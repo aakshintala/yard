@@ -123,30 +123,79 @@ impl Conductor<'_> {
         let (job, log) = match done {
             Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
+                // Never touch a worktree an unfinished or retrying build may
+                // still own. A fresh build refreshes main before its baseline.
+                if build_baseline(&events).is_none()
+                    && self
+                        .store
+                        .unfinished_job(ticket.id, JobKind::Build)?
+                        .is_none()
+                {
+                    // An open overlap wait owns this merge until it ends.
+                    // Check it before touching the worktree or recording
+                    // another preflight head.
+                    if let Some(Position::Wait { step, on }) =
+                        self.overlap_holds(ticket.id, step)?
+                    {
+                        return Err(Halt::Wait(step, on));
+                    }
+                    let before = self.git.current_head(worktree)?;
+                    match self.git.merge_main(worktree)? {
+                        MergeMain::Merged(commit) => {
+                            self.append_new_merge(
+                                ticket.id,
+                                worktree,
+                                &before,
+                                &commit,
+                                |commit| Event::BuildMainRefreshed { commit },
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::Conflict { main, paths } => {
+                            self.append(ticket.id, &Event::BuildMainRefreshed { commit: before })?;
+                            self.start_merge_repair(
+                                ticket.id,
+                                step,
+                                worktree,
+                                main,
+                                paths,
+                                Vec::new(),
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::UpToDate => {}
+                    }
+                }
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
                 (job, result.log)
             }
         };
-        // As in a fix: a pass that died after the commit leaves
-        // nothing to commit, and the head is where the worktree is.
-        // A branch with no commit main lacks has nothing to push or
-        // review: the job built nothing.
+        // All attempts in this build share its recorded starting head.
+        // Older jobs have no baseline and retain the old recovery rule.
+        let baseline = build_baseline(&self.store.events(ticket.id)?);
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
                 self.commit_job_work(ticket.id, job, worktree, &message)?
             }
-            false if !self.git.ahead_of_main(worktree)? => {
-                self.save_wip(ticket.id, job)?;
-                return Err(Halt::Park(ParkReport {
-                    step,
-                    reason: ParkReason::NothingBuilt,
-                    seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
-                    logs: vec![log],
-                }));
+            false => {
+                let head = self.git.current_head(worktree)?;
+                let unchanged = match baseline {
+                    Some(start) => start == head,
+                    None => !self.git.ahead_of_main(worktree)?,
+                };
+                if unchanged {
+                    self.save_wip(ticket.id, job)?;
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::NothingBuilt,
+                        seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
+                        logs: vec![log],
+                    }));
+                }
+                head
             }
-            false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
         // The result is of the node the job was sent for, which a restart on

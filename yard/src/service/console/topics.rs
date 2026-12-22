@@ -18,6 +18,8 @@ use crate::types::{TicketId, Timestamp};
 
 pub mod between;
 pub mod channel;
+#[cfg(test)]
+mod cost_tests;
 pub mod dm;
 pub mod inbox;
 mod nav;
@@ -257,11 +259,21 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    let all = store
+    let live = store
         .owner_needs_roots(true)?
         .into_iter()
-        .map(|root| store.topic(root))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|root| Thread::read(store, store.topic(root)?))
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    needs_you_with(store, &live)
+}
+
+/// [`needs_you`] over `live`, the request's [`live_threads`].
+fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
+    let all: Vec<Topic> = live
+        .iter()
+        .filter(|thread| thread.mine() && thread.topic.open)
+        .map(|thread| thread.topic.clone())
+        .collect();
     // The sender of the oldest post that waits on the owner: the one that
     // has waited longest; `yardd` for its own alert.
     let asked_by: BTreeMap<i64, Option<String>> = all
@@ -272,6 +284,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         })
         .collect();
     let open = shown(all);
+    let thread_of = |root: i64| live.iter().find(|thread| thread.topic.root.id == root);
     let mut owed: Vec<&Topic> = open
         .iter()
         .filter(|topic| topic.needs(OWNER).is_some())
@@ -283,8 +296,9 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
-            let thread = Thread::read(store, topic.clone())?;
-            inbox::direct(store, &thread, false, &mut value)?;
+            if let Some(thread) = thread_of(topic.root.id) {
+                inbox::direct(store, thread, false, &mut value)?;
+            }
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -330,7 +344,7 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let posts = store.read_posts_since(
         &PostFilter {
             addressee: OWNER,
-            after: 0,
+            after: store.post_id_before(since)?,
             kind: Some(PostKind::Alert),
             open_questions: false,
         },
@@ -595,11 +609,13 @@ impl Thread {
         if let Some(standing) = &self.standing {
             return standing == role;
         }
-        self.work.is_none()
-            && self.topic.subscribers.len() == 2
-            && self.subscribed(OWNER)
-            && self.subscribed(role)
-            && !(self.triage_note && self.topic.root.tags.iter().any(|name| name != OWNER))
+        direct_with(
+            self.work.is_none(),
+            &self.topic.subscribers,
+            self.triage_note,
+            &self.topic.root.tags,
+            role,
+        )
     }
 
     /// In General: no piece of work, not Direct, and not a yardd notice
@@ -732,12 +748,41 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+/// [`Thread::direct_with`]'s rule over a thread's parts: no piece of work,
+/// subscribers the owner and `role` only, and not a triage note that tags
+/// a role.
+fn direct_with(
+    no_work: bool,
+    subscribers: &[String],
+    triage_note: bool,
+    tags: &[String],
+    role: &str,
+) -> bool {
+    no_work
+        && subscribers.len() == 2
+        && subscribers.iter().any(|name| name == OWNER)
+        && subscribers.iter().any(|name| name == role)
+        && !(triage_note && tags.iter().any(|name| name != OWNER))
+}
+
 /// Visit threads without retaining the board's reply vectors.
 fn visit_threads(
     store: &Store,
     mut visit: impl FnMut(Thread) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     store.visit_topics(|topic| visit(Thread::read(store, topic)?))
+}
+
+/// The threads the badge reads (nav, needs-you, inbox) can show, from
+/// [`Store::live_topics`]: the open ones, the closed ones still unread,
+/// expired permissions not yet seen, and the standing topics. Each read
+/// builds it once and applies its own rule to it (t-1189).
+fn live_threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
+    store
+        .live_topics()?
+        .into_iter()
+        .map(|topic| Thread::read(store, topic))
+        .collect()
 }
 
 /// A post's question body, when it is a question.
@@ -1302,15 +1347,13 @@ pub fn direct(
 
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
 pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
-    Ok(store.owner_needs_roots(false)?.len()
-        + owner_parks(store)?.len()
-        + store.pending_answers()?.len())
+    let owed = store.owner_needs_roots(false)?.len();
+    Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
 }
 
 #[cfg(test)]
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1861,5 +1904,50 @@ mod tests {
         assert_eq!(by_all(&store, root), [(root, false), (reply, false)]);
         store.pick_up("switchyard", &[root, reply]).unwrap();
         assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
+    }
+    #[test]
+    fn nav_keeps_tagged_standing_topic_in_direct_not_general() {
+        let (store, clock) = store();
+        let root = store.open_standing_topic("flywheel").unwrap();
+        clock.advance(Duration::from_secs(1));
+        let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]);
+        let nav = nav(&store, &ROLES, false).unwrap();
+        let direct = nav["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["role"] == "flywheel")
+            .unwrap();
+        assert_eq!(direct["last_at"], reply.at.0);
+        assert!(nav["general"]["last_at"].is_null());
+    }
+    #[test]
+    fn nav_general_last_excludes_standing_topic_of_removed_role() {
+        let (store, clock) = store();
+        let root = store.open_standing_topic("flywheel").unwrap();
+        clock.advance(Duration::from_secs(1));
+        post(&store, OWNER, "all", Some(root), &[]);
+        assert!(nav(&store, &["switchyard"], false).unwrap()["general"]["last_at"].is_null());
+    }
+    #[test]
+    fn nav_general_last_excludes_resolved_yardd_notice() {
+        let (store, clock) = store();
+        let alert = store
+            .new_post(&NewPost {
+                sender: "yardd".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "Alert".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            nav(&store, &ROLES, false).unwrap()["general"]["last_at"],
+            alert.at.0
+        );
+        clock.advance(Duration::from_secs(1));
+        store.resolve_topic(alert.id, "yardd", None).unwrap();
+        assert!(nav(&store, &ROLES, false).unwrap()["general"]["last_at"].is_null());
     }
 }

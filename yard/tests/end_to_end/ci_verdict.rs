@@ -388,6 +388,180 @@ fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
     assert!(posted.payload["forgiven"].as_array().unwrap().is_empty());
 }
 
+#[test]
+fn forgiven_failure_after_rerun_is_not_sighted_as_a_flake() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    world.github.set_main_red("m-red", &[JOB]);
+    let ticket = pr_failing(&world, &["widget::flaky_clock", "widget::holds_four"]);
+    world
+        .github
+        .set_failed_tests(&sha("c1"), &["widget::flaky_clock", "widget::holds_four"]);
+    let conductor = verdict_conductor(&world);
+    assert_eq!(
+        conductor.run(ticket).unwrap().outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::Rerun,
+        }
+    );
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    put_run_at(
+        &world.github,
+        "c1",
+        RunAttempt { run: 1, attempt: 2 },
+        "pull_request",
+        &["widget::flaky_clock"],
+        &[],
+    );
+
+    conductor.run(ticket).unwrap();
+    let seen: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "flake.seen")
+        .map(|event| event.payload["test"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(seen, ["widget::holds_four"]);
+}
+
+#[test]
+fn rerun_sights_only_the_one_of_seven_that_passed() {
+    let failed = [
+        "widget::one",
+        "widget::two",
+        "widget::three",
+        "widget::four",
+        "widget::five",
+        "widget::six",
+    ];
+    let original = [
+        "widget::one",
+        "widget::two",
+        "widget::three",
+        "widget::four",
+        "widget::five",
+        "widget::six",
+        "widget::seven",
+    ];
+    for policy in [FlakePolicy::PassOnRerun, FlakePolicy::Fail] {
+        let world = World::new();
+        main_at(&world, "m-red", 9, &failed);
+        world.github.set_main_red("m-red", &[JOB]);
+        let ticket = pr_failing(&world, &original);
+        let closed_flake = world
+            .store
+            .new_ticket(&NewTicket {
+                github_issue: None,
+                repo: REPO.to_string(),
+                title: "Flaky test: widget::one".to_string(),
+                body: String::new(),
+                kind: TicketKind::Bug,
+                internal: false,
+                blocked_by: Vec::new(),
+                tier: Tier::Normal,
+            })
+            .unwrap()
+            .id;
+        world.store.close_ticket(closed_flake).unwrap();
+        world.github.set_failed_tests(&sha("c1"), &original);
+        let mut conductor = verdict_conductor(&world);
+        conductor.repo_mut().flake = policy;
+        assert!(matches!(
+            conductor.run(ticket).unwrap().outcome,
+            Outcome::Wait {
+                on: Wait::Rerun,
+                ..
+            }
+        ));
+        let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+        again.checks[0].name = JOB.to_string();
+        world.github.set_pr(PrNumber(1), again).unwrap();
+        put_run_at(
+            &world.github,
+            "c1",
+            RunAttempt { run: 1, attempt: 2 },
+            "pull_request",
+            &failed,
+            &[],
+        );
+        let outcome = conductor.run(ticket).unwrap().outcome;
+        if policy == FlakePolicy::Fail {
+            assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+        } else {
+            assert_eq!(outcome, Outcome::Done);
+        }
+        let events = world.store.events(ticket).unwrap();
+        let seen: Vec<_> = events
+            .iter()
+            .filter(|event| event.name == "flake.seen")
+            .map(|event| event.payload["test"].as_str().unwrap())
+            .collect();
+        assert_eq!(seen, ["widget::seven"], "{policy:?}");
+        assert_eq!(
+            world.store.ticket(closed_flake).unwrap().state,
+            TicketState::Closed
+        );
+        assert!(!events.iter().any(|event| event.name == "flake.filed"));
+    }
+}
+
+#[test]
+fn rerun_with_every_failure_forgiven_passes_without_flakes() {
+    for policy in [FlakePolicy::PassOnRerun, FlakePolicy::Fail] {
+        let world = World::new();
+        main_at(&world, "m-green", 9, &[]);
+        let ticket = pr_failing(&world, &["widget::one", "widget::two"]);
+        world
+            .github
+            .set_failed_tests(&sha("c1"), &["widget::one", "widget::two"]);
+        let mut conductor = verdict_conductor(&world);
+        conductor.repo_mut().flake = policy;
+        assert!(matches!(
+            conductor.run(ticket).unwrap().outcome,
+            Outcome::Wait {
+                on: Wait::Rerun,
+                ..
+            }
+        ));
+        main_at(&world, "m-red", 10, &["widget::one", "widget::two"]);
+        let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+        again.checks[0].name = JOB.to_string();
+        world.github.set_pr(PrNumber(1), again).unwrap();
+        put_run_at(
+            &world.github,
+            "c1",
+            RunAttempt { run: 1, attempt: 2 },
+            "pull_request",
+            &["widget::one", "widget::two"],
+            &[],
+        );
+        assert_eq!(
+            conductor.run(ticket).unwrap().outcome,
+            Outcome::Done,
+            "{policy:?}"
+        );
+        let events = world.store.events(ticket).unwrap();
+        assert!(
+            !events
+                .iter()
+                .any(|event| event.name == "flake.seen" || event.name == "flake.filed")
+        );
+        assert!(
+            !world
+                .store
+                .list_tickets()
+                .unwrap()
+                .iter()
+                .any(|ticket| ticket.title.starts_with("Flaky test"))
+        );
+    }
+}
+
 // ci-throughput.md, section 3: with a verdict, fix_ci gets the unforgiven
 // tests by full identity, even when main fails the same job.
 #[test]

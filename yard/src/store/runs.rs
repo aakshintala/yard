@@ -62,8 +62,8 @@ pub struct Job {
     /// recorded with the model. Empty for a check, and for a job recorded
     /// before the tier was kept.
     pub tier: Option<Tier>,
-    /// The commit a check was started on, recorded before it starts. Empty
-    /// for other jobs.
+    /// The commit a check or build was started on, recorded before it starts.
+    /// Empty for other jobs and older builds.
     pub commit: Option<CommitSha>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
@@ -457,8 +457,8 @@ impl Store {
         Ok(families)
     }
 
-    /// Record the commit a check is started on, before the runner is asked
-    /// to start it.
+    /// Record the commit a check or build is started on, before the runner
+    /// is asked to start it.
     pub fn set_job_commit(&self, job: JobId, commit: &CommitSha) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET commit_sha = ?2 WHERE id = ?1",

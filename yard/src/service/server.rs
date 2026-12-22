@@ -726,6 +726,7 @@ impl Server {
                         model,
                         cwd,
                         slot,
+                        output,
                         edit,
                         repo,
                         base,
@@ -733,6 +734,11 @@ impl Server {
                         ..
                     },
             } => {
+                if *output && !*slot {
+                    return Err(CliError::Usage(
+                        "yard job run --output needs --slot".to_string(),
+                    ));
+                }
                 if *slot && *edit {
                     return Err(CliError::Usage(
                         "yard job run --slot conflicts with --edit".to_string(),
@@ -768,6 +774,9 @@ impl Server {
             Command::Job {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),
+            Command::Job {
+                command: JobCommand::Output { job, file },
+            } => self.job_output(*job, file.as_deref(), caller),
             Command::Job {
                 command: JobCommand::Kill { job },
             } => self.job_kill(*job, caller),
@@ -1089,6 +1098,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
     closed
 }
 
+#[cfg(test)]
+mod output_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]

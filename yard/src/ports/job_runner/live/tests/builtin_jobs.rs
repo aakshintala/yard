@@ -555,6 +555,7 @@ fn ticketless_activation(setup: &Setup) -> JobSpec {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            outputs: None,
             id: 9,
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,

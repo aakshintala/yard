@@ -272,6 +272,7 @@ impl FakeYardd {
 /// A check order that marks its lane with `ran` and then sleeps.
 fn check_order(lane: &Path) -> Order {
     Order {
+        outputs: None,
         edit: false,
         kind: JobKind::Check,
         ticket: Some(TicketId(1)),
@@ -1240,6 +1241,7 @@ mod job_dirs;
 mod lane_runs;
 mod leases;
 mod lost_jobs;
+mod outputs;
 mod park_bundle;
 mod pinned_tools;
 mod refused_host;

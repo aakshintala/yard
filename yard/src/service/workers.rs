@@ -2068,6 +2068,7 @@ mod tests {
         Message::Finished {
             key: key.to_string(),
             ended: Ended {
+                manifest: None,
                 state: crate::ports::job_runner::JobState::Failed,
                 exit: "exit 1".to_string(),
                 log: "stdout".to_string(),
@@ -3291,6 +3292,7 @@ mod tests {
                 panic!("no result");
             };
             let how = Ended {
+                manifest: None,
                 state: JobState::Succeeded,
                 exit: "0".to_string(),
                 log: "text".to_string(),

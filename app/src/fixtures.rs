@@ -111,9 +111,7 @@ pub struct Fake {
     /// While set, a write is recorded but its answer is held back.
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
-    reads_held: (Mutex<Option<String>>, Condvar),
-    /// How many reads are blocked on `reads_held` right now: a held read is asked first and held
-    /// a moment later, and this says when it is held.
+    reads_held: (Mutex<Vec<String>>, Condvar),
     blocked: Mutex<usize>,
     /// A read whose path starts with this is answered with the status.
     failing: Mutex<Option<(String, u16)>>,
@@ -158,7 +156,7 @@ impl Fake {
             session: Mutex::default(),
             readers: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
-            reads_held: (Mutex::new(None), Condvar::new()),
+            reads_held: (Mutex::new(Vec::new()), Condvar::new()),
             blocked: Mutex::new(0),
             failing: Mutex::new(None),
             timing_out: Mutex::new(None),
@@ -326,12 +324,17 @@ impl Fake {
     }
 
     pub fn hold_reads(&self, path: &str) {
-        *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
+        *self.reads_held.0.lock().unwrap() = vec![path.to_owned()];
+    }
+
+    /// Holds the reads of `path` as well as those already held.
+    pub fn hold_reads_also(&self, path: &str) {
+        self.reads_held.0.lock().unwrap().push(path.to_owned());
     }
 
     /// Lets the held reads go.
     pub fn release_reads(&self) {
-        *self.reads_held.0.lock().unwrap() = None;
+        self.reads_held.0.lock().unwrap().clear();
         self.reads_held.1.notify_all();
     }
 
@@ -468,9 +471,9 @@ impl Fake {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
         let mut held = self.reads_held.0.lock().unwrap();
-        if held.as_deref() == Some(path.as_str()) {
+        if held.contains(&path) {
             *self.blocked.lock().unwrap() += 1;
-            while held.as_deref() == Some(path.as_str()) {
+            while held.contains(&path) {
                 held = self.reads_held.1.wait(held).unwrap();
             }
             *self.blocked.lock().unwrap() -= 1;

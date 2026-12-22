@@ -83,6 +83,60 @@ fn done_reasons(world: &World, ticket: TicketId) -> Vec<String> {
         .collect()
 }
 
+/// A build blocked by an overlapping ticket must keep waiting without
+/// repeatedly recording its preflight or parking for lack of progress.
+#[test]
+fn build_preflight_overlap_wait_stays_open_until_the_ticket_ahead_closes() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.git.set_merge_main_after(
+        1,
+        MergeMain::Conflict {
+            main: sha("main1"),
+            paths: vec!["src/widget.rs".to_string()],
+        },
+    );
+
+    let report = world.run(b);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {a} (src/widget.rs)").as_str()),
+        "{report:?}"
+    );
+    // A merge attempted during the wait would consume this failure.
+    world.git.fail_next_merge_main();
+    for _ in 0..4 {
+        let report = world.run(b);
+        assert_eq!(
+            overlap_detail(&report),
+            Some(format!("waits for {a} (src/widget.rs)").as_str()),
+            "{report:?}"
+        );
+    }
+    assert_eq!(times(&world, b, "build.main_refreshed"), 1);
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
+    assert_eq!(times(&world, b, "merge.repair_started"), 0);
+    assert!(
+        !world
+            .jobs
+            .started()
+            .iter()
+            .any(|job| job.ticket == b && job.kind == JobKind::Build)
+    );
+    assert!(
+        world.git.merge_main(&world.worktree(b)).is_err(),
+        "the pending failure proves no merge was attempted while waiting"
+    );
+
+    world.store.close_ticket(a).unwrap();
+    let report = world.run(b);
+    assert!(overlap_detail(&report).is_none(), "{report:?}");
+    assert_eq!(done_reasons(&world, b), ["closed"]);
+    assert_eq!(times(&world, b, "merge.repair_started"), 1);
+    assert_eq!(times(&world, b, "build.done"), 1);
+}
+
 /// B waits for A, holding its merge and CI, until A merges; then it repairs
 /// once.
 #[test]

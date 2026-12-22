@@ -590,6 +590,12 @@ impl Server {
         caller: &Caller,
     ) -> Result<Output, CliError> {
         let config = self.config.get();
+        let output = matches!(
+            &request.command,
+            Command::Job {
+                command: JobCommand::Run { output: true, .. }
+            }
+        );
         let named = match helper_caller(caller) {
             HelperCaller::Named(name) => Some(name),
             _ => None,
@@ -683,6 +689,11 @@ impl Server {
                         repo: repo.clone(),
                         host: host.clone(),
                         ready: &ready,
+                        outputs: output.then(|| crate::ports::job_runner::live::OutputLimits {
+                            files: config.jobs.output_max_files,
+                            mb: config.jobs.output_max_mb,
+                            total_mb: config.jobs.output_total_mb,
+                        }),
                     };
                     crate::activations::run_slot_helper(
                         &store,
@@ -766,6 +777,86 @@ impl Server {
             return crate::activations::edit_output(&helper, &result).map_err(CliError::Service);
         }
         crate::activations::helper_output(&helper).map_err(CliError::Service)
+    }
+
+    /// Read the staged manifest or one manifest-listed file for an authorized caller.
+    pub(super) fn job_output(
+        &self,
+        job: i64,
+        file: Option<&str>,
+        caller: &Caller,
+    ) -> Result<Output, CliError> {
+        use crate::ports::job_runner::live::outputs::{Manifest, safe_output_name};
+        use base64::Engine as _;
+        let role = match helper_caller(caller) {
+            HelperCaller::Named(role)
+                if !crate::activations::may_run_as_caller(&self.config.get(), &role) =>
+            {
+                return Err(CliError::Service(
+                    "only an activation, chief, owner or admin may read helper outputs".into(),
+                ));
+            }
+            HelperCaller::Activation(_, role) | HelperCaller::Named(role) => Some(role),
+            HelperCaller::Admin => None,
+            HelperCaller::None => {
+                return Err(CliError::Service(
+                    "only an activation, chief, owner or admin may read helper outputs".into(),
+                ));
+            }
+        };
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        let helper = store.helper(crate::types::JobId(job))?;
+        if role.as_ref().is_some_and(|role| role != &helper.role) {
+            return Err(CliError::Service(format!(
+                "helper job {job} is {}'s",
+                helper.role
+            )));
+        }
+        let job_dir = config.jobs.state.join(&helper.key);
+        let dir = job_dir.join("outputs");
+        let (manifest_bytes, local) = match std::fs::read(dir.join("outputs.json")) {
+            Ok(bytes) => (bytes, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+                    .map_err(|e| CliError::Service(format!("helper output manifest: {e}")))?,
+                true,
+            ),
+            Err(e) => return Err(CliError::Service(format!("helper output manifest: {e}"))),
+        };
+        let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
+        if let Some(name) = file {
+            if !safe_output_name(name) || !manifest.kept.iter().any(|entry| entry.name == name) {
+                return Err(CliError::Service(format!("no kept output named {name:?}")));
+            }
+            let bytes = if local {
+                crate::ports::job_runner::live::outputs::read_local(&job_dir, name)
+            } else {
+                std::fs::read(dir.join("files").join(name))
+            }
+            .map_err(|e| CliError::Service(format!("helper output: {e}")))?;
+            return Ok(Output {
+                value: json!({"output_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+                text: String::new(),
+                code: 0,
+                raw: true,
+                notes: Vec::new(),
+            });
+        }
+        let mut lines = Vec::new();
+        for entry in &manifest.kept {
+            lines.push(format!("{}\t{}", entry.name, entry.size));
+        }
+        for entry in &manifest.skipped {
+            lines.push(format!("{}\t{}", entry.name, entry.reason));
+        }
+        Ok(Output {
+            value: serde_json::to_value(&manifest)?,
+            text: lines.join("\n"),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
     }
 
     /// [`Self::execute`]'s `job kill` arm: cancel a helper job, for its

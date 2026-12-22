@@ -239,6 +239,7 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
         "example/widgets",
     ];
     let wait = ["job", "wait", "7"];
+    let output = ["job", "output", "7"];
     let kill = ["job", "kill", "7"];
     // A start is a role's here; yardd holds it to an activation or the
     // chief, and `--edit` to the chief (t-1211). A wait or kill is its
@@ -247,8 +248,9 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
     row(&run, &facts, "--yyy----");
     row(&edit, &facts, "--yyy----");
     row(&wait, &facts, "-yyyy----");
+    row(&output, &facts, "-yyyy----");
     row(&kill, &facts, "-yyyy----");
-    for args in [&run[..], &edit, &wait, &kill] {
+    for args in [&run[..], &edit, &wait, &output, &kill] {
         assert!(always_applied(&command(args)));
     }
 }
@@ -277,6 +279,8 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
             "cargo test",
         ],
         &["job", "wait", "7"],
+        &["job", "output", "7"],
+        &["job", "output", "7", "--file", "stdout"],
         &["job", "kill", "7"],
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
@@ -1542,6 +1546,7 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         &["activation", "cost", "--days", "1"][..],
         &["file", "read", "1", "--offset", "0", "--length", "1"][..],
         &["job", "wait", "7"][..],
+        &["job", "output", "7"][..],
         &["owner", "list"][..],
         &["pipeline", "check", "p.toml"][..],
         &["topic", "list", "--between", "roles"][..],

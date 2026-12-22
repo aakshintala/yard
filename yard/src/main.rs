@@ -22,6 +22,16 @@ use serde_json::json;
 
 use yard::cli::{Cli, run};
 
+fn write_binary_output(out: &mut impl Write, value: &serde_json::Value) -> std::io::Result<()> {
+    use base64::Engine as _;
+    let bytes = value
+        .get("output_base64")
+        .and_then(|v| v.as_str())
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .ok_or_else(|| std::io::Error::other("invalid helper output response"))?;
+    out.write_all(&bytes)
+}
+
 /// Prints the result on stdout, as text or with `--json` as one JSON value,
 /// and exits with the command's code. An error goes to stderr, as
 /// `{"error": ...}` with `--json`, and exits with its code, 1 for most.
@@ -91,7 +101,14 @@ fn main() -> ExitCode {
             for note in &output.notes {
                 let _ = writeln!(std::io::stderr(), "yard: {note}");
             }
+            let binary = matches!(
+                &cli.command,
+                yard::cli::Command::Job {
+                    command: yard::cli::JobCommand::Output { file: Some(_), .. }
+                }
+            );
             let printed = match cli.json {
+                false if binary => write_binary_output(&mut std::io::stdout(), &output.value),
                 true => writeln!(std::io::stdout(), "{}", output.value),
                 false if output.text.is_empty() => Ok(()),
                 false if output.raw => write!(std::io::stdout(), "{}", output.text),
@@ -123,5 +140,17 @@ fn main() -> ExitCode {
             let _ = writeln!(std::io::stderr(), "{message}");
             ExitCode::from(error.code())
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    #[test]
+    fn binary_output_is_written_without_text_conversion_or_newline() -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        super::write_binary_output(&mut bytes, &serde_json::json!({"output_base64":"AP8K"}))?;
+        assert_eq!(bytes, [0, 255, 10]);
+        assert!(super::write_binary_output(&mut bytes, &serde_json::json!({})).is_err());
+        Ok(())
     }
 }

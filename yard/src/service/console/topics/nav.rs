@@ -137,22 +137,24 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     let works: Vec<Value> = works
         .iter()
         .zip(channels)
-        .map(|(work, counts)| {
-            json!({
+        .map(|(work, counts)| -> Result<Value, StoreError> {
+            let last_at = store.work_last(work.id)?;
+            Ok(json!({
                 "slug": work.slug, "name": work.name,
                 "kind": if work.keeper.is_some() { "stream" } else { "work" },
                 "scope": work.scope, "keeper": work.keeper,
                 "open": counts.open, "needs_you": counts.owed, "waiting": counts.waiting,
                 "unread": if work.hidden { 0 } else { counts.unread }, "hidden": work.hidden,
-                "last_at": counts.last_at,
-            })
+                "last_at": last_at,
+            }))
         })
-        .collect();
-    let direct: Vec<Value> = roles.iter().zip(direct).map(|(role, counts)| json!({
-        "role": role, "needs_you": counts.owed, "last_at": counts.last_at,
+        .collect::<Result<_, _>>()?;
+    let direct: Vec<Value> = roles.iter().zip(direct).map(|(role, counts)| -> Result<Value, StoreError> { Ok(json!({
+        "role": role, "needs_you": counts.owed, "last_at": store.direct_last(role)?,
         "reading": false, "unread": counts.unread, "mark": marks[*role].mark,
         "activity": counts.activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
-    })).collect();
+    })) }).collect::<Result<_, _>>()?;
+    let general_last = store.general_last(roles)?;
     let state = if alert || !store.open_conditions()?.is_empty() {
         "trouble"
     } else if paused {
@@ -164,7 +166,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         "needs_you": needs_you, "pending_answers": pending_answers,
         "merged_today": store.merged_count_since(super::super::tickets::start_of_day(store))?,
         "open_tickets": store.open_ticket_count()?, "works": works,
-        "general": {"open": general.open, "needs_you": general.owed, "unread": general.unread, "last_at": general.last_at},
+        "general": {"open": general.open, "needs_you": general.owed, "unread": general.unread, "last_at": general_last},
         "direct": direct, "roles": role_marks, "owner": {"picture": pictures.get(OWNER)},
         "system": {"state": state},
     }))

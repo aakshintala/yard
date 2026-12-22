@@ -46,6 +46,7 @@ impl RemoteLane {
 /// What the fake worker says of each job it ran.
 fn failed() -> Ended {
     Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "text".to_string(),

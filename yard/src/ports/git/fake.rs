@@ -1629,10 +1629,9 @@ impl Git for FakeGit {
                 message: "the worker went away".to_string(),
             });
         }
-        self.head.borrow().clone().ok_or(PortError::Failed {
-            port: "git",
-            message: "the branch has no commit".to_string(),
-        })
+        // A fresh branch still has the base commit as its HEAD, as a real
+        // worktree does. The build records that head before making a commit.
+        Ok(self.branch_head())
     }
 
     /// The head, or the base before the first commit: a fake has no

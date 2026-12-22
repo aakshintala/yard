@@ -819,6 +819,7 @@ fn start(
         // lane's.
         token: None,
         activation: Some(ActivationJob {
+            outputs: None,
             id: row.id,
             model: name,
             // The engine stops it at `activation_max_minutes`; the
