@@ -57,8 +57,8 @@ impl Driver {
     /// Starts `yardd` on a store of its own and the app on it at the iPhone's size. `shot`
     /// writes its PNGs to `shots`.
     pub(crate) fn start(shots: PathBuf) -> Driver {
-        // The store's directory is named for the run, so two drivers in one process (the tests)
-        // never share one.
+        // The name only reaches the panic if the store cannot start: each store's folder is
+        // numbered by `Live`, so two drivers in one process (the tests) never share one.
         let name = shots
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
