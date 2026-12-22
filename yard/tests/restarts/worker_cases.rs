@@ -12,6 +12,7 @@ use std::time::Duration;
 use yard::ports::job_runner::JobKind;
 
 use super::assert_no_repeating_error;
+use super::pass::{Held, Model, Pass, ended_lost};
 use super::worker::{Job, Rig};
 
 /// A yardd with its worker and runner up and registered, and a job of `kind`
@@ -213,4 +214,90 @@ fn a_job_lost_with_no_files_while_yardd_is_down_ends_once_and_is_not_run_again()
     assert!(ended, "the lost job was never ended\n{}", rig.yard.log());
     assert_eq!(job.runs(), 1);
     assert_no_repeating_error(&rig.yard);
+}
+
+/// The rig stands in for launchd KeepAlive, restarting from the same path.
+#[test]
+fn a_deploy_restarts_the_runner_and_records_a_model_job_end_once() {
+    let mut pass = Pass::new("deploy-model", Held::Build, Model::default());
+    pass.rig.watch_runner();
+    pass.start();
+    let ticket = pass.ticket();
+    let key = pass.held(ticket, Held::Build.kind());
+    let build = pass.rig.deploy_runner();
+    pass.rig.wait_runner_exit();
+    pass.rig.start_runner();
+    let version = super::hermetic::command(pass.rig.runner_binary())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    assert!(String::from_utf8_lossy(&version.stdout).contains(&build));
+    pass.open();
+    assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
+    let builds = pass.jobs(ticket, Held::Build.kind());
+    assert_eq!(builds.len(), 1, "{}", pass.report(ticket));
+    assert_eq!(builds[0].key, key);
+    assert!(!ended_lost(&builds[0]));
+    assert_eq!(pass.count(ticket, "build.done"), 1);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(pass.rig.alive().0, "same build caused a restart loop");
+}
+
+#[test]
+fn a_deploy_loses_a_running_check_and_runs_it_again_once() {
+    let mut pass = Pass::new("deploy-check", Held::Check, Model::default());
+    pass.rig.watch_runner();
+    pass.start();
+    let ticket = pass.ticket();
+    let key = pass.held(ticket, Held::Check.kind());
+    pass.rig.deploy_runner();
+    pass.rig.wait_runner_exit();
+    pass.rig.start_runner();
+    pass.open();
+    assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
+    let checks = pass.jobs(ticket, Held::Check.kind());
+    assert_eq!(checks.len(), 2, "{}", pass.report(ticket));
+    let first = checks.iter().find(|job| job.key == key).unwrap();
+    assert!(ended_lost(first), "{first:?}");
+    assert_eq!(checks.iter().filter(|job| ended_lost(job)).count(), 1);
+    assert_eq!(pass.count(ticket, "check.done"), 1);
+    assert_eq!(pass.count(ticket, "fix.done"), 0);
+}
+
+#[test]
+fn a_runner_keeps_serving_with_a_missing_or_unrunnable_deploy() {
+    for missing in [false, true] {
+        let mut rig = Rig::new(if missing {
+            "deploy-missing"
+        } else {
+            "deploy-bad"
+        });
+        rig.watch_runner();
+        rig.yard.start();
+        rig.start_runner();
+        let mut job = rig.job(JobKind::Questions);
+        std::thread::sleep(Duration::from_secs(2));
+        if missing {
+            std::fs::remove_file(rig.runner_binary()).unwrap();
+        } else {
+            let next = rig.dir().join("bad-next");
+            std::fs::write(&next, "not an executable").unwrap();
+            std::fs::rename(next, rig.runner_binary()).unwrap();
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(rig.alive().0);
+        assert_eq!(
+            rig.log("runner").matches("keeping current build:").count(),
+            1,
+            "{}",
+            rig.log("runner")
+        );
+        rig.start_worker();
+        rig.wait_registered();
+        assert_running(&mut rig, &mut job);
+        assert_ends_done(&mut job);
+        rig.deploy_runner();
+        rig.wait_runner_exit();
+    }
 }

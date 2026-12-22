@@ -57,6 +57,7 @@ use crate::types::TicketId;
 mod cargo;
 mod edit;
 mod remove;
+mod update;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -180,6 +181,8 @@ pub struct Runner {
     /// runner's own: every job runs as the runner's user, so a job that
     /// reached the socket could cancel or remove another lane's work.
     confined: bool,
+    /// Admission and completion of calls, including their replies, during a deploy.
+    calls: (Mutex<update::Calls>, std::sync::Condvar),
 }
 
 pub(crate) enum Answer {
@@ -202,6 +205,7 @@ impl Runner {
             output_roots: Default::default(),
             stopping: AtomicBool::new(false),
             confined: false,
+            calls: Default::default(),
         }
     }
 
@@ -281,10 +285,16 @@ impl Runner {
         self.lock_peers().push(peer.clone());
         let mut reader = BufReader::new(stream);
         while let Ok(Some(message)) = read(&mut reader) {
+            let Some(call) = self.admit_call() else {
+                break;
+            };
             let arrived = Instant::now();
             let runner = self.clone();
             let peer = peer.clone();
-            std::thread::spawn(move || runner.call(&peer, message, arrived));
+            std::thread::spawn(move || {
+                runner.call(&peer, message, arrived);
+                drop(call);
+            });
         }
         peer.open.store(false, Ordering::SeqCst);
         self.lock_peers().retain(|held| !Arc::ptr_eq(held, &peer));
@@ -2044,12 +2054,21 @@ struct Args {
     /// write its lease: the lane user's unit sets it.
     #[arg(long)]
     confined: bool,
+    /// Watch an atomically replaced daemon binary and drain when its build changes.
+    #[arg(long)]
+    watch_binary: Option<PathBuf>,
 }
 
 /// `yard runner [--config <file>] [--confined]`: load the config, bind the
 /// socket and serve until killed. `args` starts with `runner`.
 pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), super::WorkerError> {
     let args = <Args as clap::Parser>::parse_from(args);
+    // SAFETY: geteuid cannot fail. Never probe deploy-writable code as root.
+    if args.watch_binary.is_some() && unsafe { libc::geteuid() } == 0 {
+        return Err(super::WorkerError::Unconfined(
+            "--watch-binary must not run as root".to_string(),
+        ));
+    }
     let config = WorkerConfig::load(&args.config)?;
     if args.confined {
         let found = unconfined(&config);
@@ -2074,6 +2093,9 @@ pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), sup
         path: runner.config.runner.clone(),
         source,
     })?;
+    if let Some(path) = args.watch_binary {
+        runner.watch_binary(path);
+    }
     runner
         .serve(listener)
         .map_err(|source| super::WorkerError::Runner {

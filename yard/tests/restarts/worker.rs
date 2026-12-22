@@ -29,6 +29,7 @@ pub struct Rig {
     dir: PathBuf,
     config: PathBuf,
     runner: Option<Child>,
+    runner_binary: Option<PathBuf>,
     worker: Option<Child>,
     jobs: u32,
     /// Whether the worker is told yardd's network API, so that its jobs
@@ -161,6 +162,7 @@ impl Rig {
             dir,
             config,
             runner: None,
+            runner_binary: None,
             worker: None,
             jobs: 0,
             url: false,
@@ -180,9 +182,21 @@ impl Rig {
             "[user]\n\tname = yard worker\n\temail = worker@example.invalid\n",
         )
         .unwrap();
-        hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        let binary = if what == "runner" {
+            self.runner_binary
+                .as_deref()
+                .unwrap_or(std::path::Path::new(env!("CARGO_BIN_EXE_yard")))
+        } else {
+            std::path::Path::new(env!("CARGO_BIN_EXE_yard"))
+        };
+        let mut command = hermetic::command(binary);
+        if what == "runner" && self.runner_binary.is_some() {
+            command.arg("runner").arg("--watch-binary").arg(binary);
+        } else {
+            command.arg(what);
+        }
+        command
             .env("GIT_CONFIG_GLOBAL", &gitconfig)
-            .arg(what)
             .arg("--config")
             .arg(&self.config)
             .stdin(Stdio::null())
@@ -190,6 +204,62 @@ impl Rig {
             .stderr(log)
             .spawn()
             .unwrap()
+    }
+
+    /// Opt in exactly as the Mac plist does, from a deploy-writable copy.
+    pub fn watch_runner(&mut self) {
+        assert!(self.runner.is_none());
+        let path = self.dir.join("yard-daemon");
+        fs::copy(env!("CARGO_BIN_EXE_yard"), &path).unwrap();
+        self.runner_binary = Some(path);
+    }
+
+    pub fn runner_binary(&self) -> &std::path::Path {
+        self.runner_binary.as_deref().unwrap()
+    }
+
+    /// A second executable copy with a different compiled-in build stamp.
+    /// Equal-length replacement avoids rebuilding the whole crate in a test.
+    pub fn deploy_runner(&self) -> String {
+        let old = yard::worker::protocol::BUILD.as_bytes();
+        let new = if old.iter().all(|b| *b == b'a') {
+            b'b'
+        } else {
+            b'a'
+        };
+        let mut bytes = fs::read(env!("CARGO_BIN_EXE_yard")).unwrap();
+        let mut hits = 0;
+        for i in 0..=bytes.len() - old.len() {
+            if &bytes[i..i + old.len()] == old {
+                bytes[i..i + old.len()].fill(new);
+                hits += 1;
+            }
+        }
+        assert!(hits > 0, "no compiled build stamp");
+        let next = self.dir.join("yard-next");
+        fs::write(&next, bytes).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&next, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::rename(next, self.runner_binary()).unwrap();
+        String::from_utf8(vec![new; old.len()]).unwrap()
+    }
+
+    /// Stand in for KeepAlive: reap the runner only after it exits itself.
+    pub fn wait_runner_exit(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Some(status) = self.runner.as_mut().unwrap().try_wait().unwrap() {
+                assert!(status.success(), "{}", self.log("runner"));
+                self.runner.take();
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "runner did not exit: {}",
+                self.log("runner")
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     pub fn start_runner(&mut self) {

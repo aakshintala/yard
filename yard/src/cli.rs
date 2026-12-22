@@ -106,7 +106,7 @@ pub const EXIT_UNREACHABLE: u8 = 3;
 #[derive(Debug, Parser)]
 #[command(
     name = "yard",
-    version,
+    version = concat!(env!("CARGO_PKG_VERSION"), "+", env!("YARD_BUILD")),
     about = "Tickets and the conductor that runs them"
 )]
 pub struct Cli {
