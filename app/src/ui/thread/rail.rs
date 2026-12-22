@@ -75,7 +75,7 @@ enum Go {
     /// "<n> done": opens the done tickets in place.
     Fold,
     /// A file on the shelf, by its id: opens in the console's viewer.
-    File(String),
+    File(crate::client::shelf::Item),
     /// A link on the shelf: opens at its address.
     Link(String),
 }
@@ -123,7 +123,7 @@ fn of_ref(r: &Ref) -> Line {
 /// A shelf item from this thread: "Pinned" at the right when pinned, and a ticket's id.
 fn shelved(item: &crate::client::shelf::Item) -> Line {
     let (mark, go) = match item.kind.as_str() {
-        "file" => (Mark::File, Go::File(item.reference.clone())),
+        "file" => (Mark::File, Go::File(item.clone())),
         "ticket" => (Mark::Ticket, Go::Ticket(item.reference.clone())),
         _ => (Mark::Link, Go::Link(item.reference.clone())),
     };
@@ -135,7 +135,7 @@ fn shelved(item: &crate::client::shelf::Item) -> Line {
     };
     Line {
         mark,
-        title: item.title.clone(),
+        title: item.title(),
         chosen: None,
         shown,
         go,
@@ -340,6 +340,9 @@ fn press(st: &mut State, id: u64, go: &Go, tx: &mut Tx) {
         st.rail.done = true;
         return;
     }
+    if matches!(go, Go::File(item) if item.file.as_ref().is_some_and(|f| f.removed || f.missing)) {
+        return;
+    }
     close(st);
     match go {
         Go::Post(post) => {
@@ -356,12 +359,11 @@ fn press(st: &mut State, id: u64, go: &Go, tx: &mut Tx) {
             }
         }
         Go::File(file) => {
-            if let (Some(t), Ok(file)) = (super::find(st, id), file.parse()) {
-                let url = crate::client::files::viewer(&t.origin, file);
-                crate::platform::open_url(tx, &url);
+            if let Some(origin) = super::find(st, id).map(|t| t.origin.clone()) {
+                crate::ui::shelf::open(st, &origin, file, tx);
             }
         }
-        Go::Link(url) => crate::platform::open_url(tx, url),
+        Go::Link(url) => crate::ui::links::press(st, url, tx),
         Go::Fold => {}
     }
 }
@@ -686,12 +688,13 @@ mod tests {
             pinned_at: None,
             state: None,
             lane: None,
+            file: None,
         }
     }
 
     #[test]
     fn shelf_rows_go_to_their_item_and_a_pinned_ticket_keeps_its_id() {
-        assert_eq!(shelved(&item("file", "4", false)).go, Go::File("4".into()));
+        assert_eq!(shelved(&item("file", "4", false)).go, Go::File(item("file", "4", false)));
         assert_eq!(shelved(&item("link", "https://e.test/", false)).go, Go::Link("https://e.test/".into()));
         assert_eq!(shelved(&item("ticket", "t-9", false)).go, Go::Ticket("t-9".into()));
         assert_eq!(shelved(&item("ticket", "t-9", false)).shown.as_deref(), Some("t-9"));
@@ -715,6 +718,26 @@ mod tests {
             rt.click(&format!("rail-row-{at}"));
             assert_eq!(rt.take_url_requests(), [address], "{title}");
         }
+    }
+
+    #[test]
+    fn a_shelf_image_opens_and_back_returns_to_the_thread() {
+        let fake = Arc::new(Fake::console());
+        let mut thread: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["shelf"] = serde_json::json!([{ "id":4,"kind":"file","ref":"7","title":"wide.png",
+            "by":"owner","at":0,"topic":500,"file":{"name":"wide.png","kind":"png","size":3000,
+            "width":1600,"height":800,"removed":false,"missing":false}}]);
+        fake.serve("/api/topics/500", thread.to_string());
+        let mut rt = opened(&fake, WIDE, 500);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        let at = rows(&rt).iter().position(|l| l == "wide.png").unwrap();
+        rt.click(&format!("rail-row-{at}"));
+        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
+        assert!(rt.take_url_requests().is_empty());
+        rt.update(|st, _| crate::ui::back(st));
+        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
     }
 
     #[test]
