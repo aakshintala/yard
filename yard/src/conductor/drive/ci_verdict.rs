@@ -77,30 +77,6 @@ fn same_post(last: &Posted, decided: &Posted) -> bool {
         && last.runs == decided.runs
 }
 
-#[cfg(test)]
-mod posting_tests {
-    use super::*;
-
-    #[test]
-    fn failure_details_alone_do_not_repost_the_same_verdict() {
-        let last = Posted {
-            state: "failure".into(),
-            description: "same failure".into(),
-            runs: vec![(1, 1)],
-            ..Posted::default()
-        };
-        let mut decided = last.clone();
-        decided.new.push("another failure".into());
-        decided
-            .failures
-            .other
-            .push("yard/check ended failure".into());
-        assert!(same_post(&last, &decided));
-        decided.description = "changed failure".into();
-        assert!(!same_post(&last, &decided));
-    }
-}
-
 /// A verdict to post once the claim is held: `None` when the last one on the
 /// head says the same.
 pub(super) type ToPost = Option<Posted>;
@@ -569,4 +545,28 @@ fn lay_over(snapshot: &mut PrSnapshot, posted: &Posted, running: bool) {
         platform: None,
         conclusion: state.conclusion(),
     });
+}
+
+#[cfg(test)]
+mod posting_tests {
+    use super::*;
+
+    #[test]
+    fn failure_details_alone_do_not_repost_the_same_verdict() {
+        let last = Posted {
+            state: "failure".into(),
+            description: "same failure".into(),
+            runs: vec![(1, 1)],
+            ..Posted::default()
+        };
+        let mut decided = last.clone();
+        decided.new.push("another failure".into());
+        decided
+            .failures
+            .other
+            .push("yard/check ended failure".into());
+        assert!(same_post(&last, &decided));
+        decided.description = "changed failure".into();
+        assert!(!same_post(&last, &decided));
+    }
 }
