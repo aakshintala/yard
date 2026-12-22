@@ -720,24 +720,72 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_shelf_image_opens_and_back_returns_to_the_thread() {
-        let fake = Arc::new(Fake::console());
-        let mut thread: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+    /// Thread 500, long enough to scroll, with one file on its shelf.
+    fn served_file(fake: &Fake, removed: bool, missing: bool) {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
         thread["id"] = 500.into();
-        thread["shelf"] = serde_json::json!([{ "id":4,"kind":"file","ref":"7","title":"wide.png",
-            "by":"owner","at":0,"topic":500,"file":{"name":"wide.png","kind":"png","size":3000,
-            "width":1600,"height":800,"removed":false,"missing":false}}]);
+        let posts = thread["posts"].as_array_mut().unwrap();
+        let mut long = posts.iter().find(|p| p["question"].is_null()).unwrap().clone();
+        long["text"] = "Filler. ".repeat(60).into();
+        for i in 0..30 {
+            long["id"] = (1000 + i).into();
+            posts.push(long.clone());
+        }
+        thread["shelf"] = serde_json::json!([{"id": 4, "kind": "file", "ref": "7", "title": "wide.png",
+            "by": "owner", "at": 0, "topic": 500, "file": {"name": "wide.png", "kind": "png",
+            "size": 3000, "width": 1600, "height": 800, "removed": removed, "missing": missing}}]);
         fake.serve("/api/topics/500", thread.to_string());
+    }
+
+    #[test]
+    fn a_shelf_image_opens_and_back_returns_to_the_thread_where_it_was_scrolled() {
+        let fake = Arc::new(Fake::console());
+        served_file(&fake, false, false);
         let mut rt = opened(&fake, WIDE, 500);
+        let settle = |rt: &mut Runtime<State>| {
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+        };
+        let offset = |rt: &Runtime<State>| rt.scroll_offset_f64("thread-posts").expect("the thread scrolls").1;
+        settle(&mut rt);
+        let foot = offset(&rt);
+        let [x, y, w, h] = crate::ui_tests::rect(&rt, "thread-posts");
+        rt.wheel(x + w / 2.0, y + h / 2.0, 400.0);
+        settle(&mut rt);
         rt.click("thread-rail");
         rt.frame(1.0 / 60.0);
-        let at = rows(&rt).iter().position(|l| l == "wide.png").unwrap();
-        rt.click(&format!("rail-row-{at}"));
+        let at = offset(&rt);
+        assert!(at > 100.0 && at < foot - 100.0, "away from both ends: {at} of {foot}");
+        let row = rows(&rt).iter().position(|l| l == "wide.png").unwrap();
+        rt.click(&format!("rail-row-{row}"));
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
         assert!(rt.take_url_requests().is_empty());
+        settle(&mut rt);
         rt.update(|st, _| crate::ui::back(st));
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
+        settle(&mut rt);
+        let now = offset(&rt);
+        assert!((now - at).abs() < 1.0, "where it was: {now}, not {at}");
+    }
+
+    #[test]
+    fn a_removed_or_missing_shelf_file_says_so_and_a_press_leaves_the_rail_open() {
+        for (removed, says) in [(true, "wide.png was removed"), (false, "wide.png is missing")] {
+            let fake = Arc::new(Fake::console());
+            served_file(&fake, removed, !removed);
+            let mut rt = opened(&fake, WIDE, 500);
+            rt.click("thread-rail");
+            rt.frame(1.0 / 60.0);
+            assert!(texts(&rt).contains(&says.to_owned()), "{says}: {:?}", texts(&rt));
+            let row = rows(&rt).iter().position(|l| l == says).expect(says);
+            rt.click(&format!("rail-row-{row}"));
+            rt.frame(1.0 / 60.0);
+            assert!(has(&rt, "rail-panel"), "{says}: the rail stays open");
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))), "{says}");
+            assert!(rt.take_url_requests().is_empty(), "{says}");
+        }
     }
 
     #[test]

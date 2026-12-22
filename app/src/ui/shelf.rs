@@ -6,7 +6,10 @@
 //! shows pressed while it is on top; under 900 it opens from the channel's More as a screen of
 //! its own (app.md, The shelf). The writes are session writes (`client::shelf`).
 
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use rune::{El, ScrollPos, ScrollSpec, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Dialog, Kit, Menu, MenuItem};
 
 use super::channel::Place;
@@ -28,6 +31,8 @@ pub struct Shelf {
     read: Read,
     /// The newest read asked for: an older one landing after it is dropped.
     seq: u64,
+    /// How far its rows are scrolled, once laid out: an image opened over it returns there.
+    pub(super) scroll: Rc<Cell<Option<f32>>>,
 }
 
 enum Read {
@@ -73,6 +78,7 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
             origin,
             read: Read::Loading,
             seq: 0,
+            scroll: Rc::default(),
         }),
     );
     reread(st, st.next - 1);
@@ -144,6 +150,7 @@ pub(super) fn sync(st: &mut State) -> bool {
 
 pub fn view(s: &Shelf, k: &Kit, back: bool, device: &Device) -> El {
     let in_card = card::on(device);
+    let scroll = Rc::clone(&s.scroll);
     let mut bar = card::bar(device);
     if back && !in_card {
         bar = bar.child(icons::back(k));
@@ -178,6 +185,7 @@ pub fn view(s: &Shelf, k: &Kit, back: bool, device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
+                .on_scroll_offset(move |at: ScrollPos| scroll.set(Some(at.offset[1])))
                 .child(body(s, k)),
             device,
         ))
@@ -289,7 +297,7 @@ fn line(item: &Item, origin: &str, k: &Kit) -> El {
         .gap(10.0)
         .center_y()
         .role("button")
-        .label(format!("{}, {word}", item.title))
+        .label(format!("{}, {word}", item.title()))
         .child(icons::mark(glyph, 18.0, k.c.text_muted))
         .child(words)
         .on_press(move |st: &mut State, tx: &mut Tx| open(st, &origin, &pressed, tx));
