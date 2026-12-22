@@ -374,13 +374,36 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "Run the repo's check (fmt and clippy) and the tests for the files the conflict touched, through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
+        "Run the repo's check (fmt and clippy) and the tests for the files the conflict touched. A formatter (fmt) compiles nothing: run it directly in the worktree, never through `yard slot run`. Run clippy and the tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
     assert!(brief.contains(
         "the check (fmt and clippy) and the tests for the files the conflict touched pass, or fail only in code identical to main's, named in `traps`."
     ));
+}
+
+/// t-1382: a formatter compiles nothing, so each brief that sends commands
+/// through `yard slot run` says what a formatter does instead of waiting for
+/// a build slot.
+#[test]
+fn the_briefs_that_send_commands_through_a_slot_say_what_a_formatter_does() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let silent: Vec<&str> = [
+        "briefs/build.md",
+        "briefs/fix.md",
+        "briefs/merge.md",
+        "deploy/briefs/yard/build.md",
+        "deploy/briefs/yard/fix.md",
+    ]
+    .into_iter()
+    .filter(|name| {
+        let brief = fs::read_to_string(root.join(name)).unwrap();
+        assert!(brief.contains("yard slot run"), "{name}");
+        !brief.contains("formatter")
+    })
+    .collect();
+    assert!(silent.is_empty(), "say nothing of a formatter: {silent:?}");
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
