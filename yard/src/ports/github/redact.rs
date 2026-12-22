@@ -558,6 +558,14 @@ impl GitHub for Redacting<'_> {
         self.github.issue_comments(repo, issue)
     }
 
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, crate::ports::github::IssueComment)>>, PortError> {
+        self.github.repo_comments(repo, instead_of)
+    }
+
     fn issue_state(
         &self,
         repo: &str,

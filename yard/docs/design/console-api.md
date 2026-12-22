@@ -1146,7 +1146,7 @@ One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. p
 
 An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so its notes stay with the alert. It waits for the fixed-clock `alerts` activation described in roles.md, Alert sweeps, except for the immediate second-review alerts and reminders named there.
 
-An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it, and the clearing line is the resolving post in the alert's own thread, never a new root (t-1194). An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved explicitly by its role with `yard resolve`, ending the owner's time limit. `yardd` also resolves a failed-activation alert when an activation next starts on that subject. Only the role's reply naming the alert post with `--reply-to` marks delivery; a reply does not resolve it. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
+An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it, and the clearing line is the resolving post in the alert's own thread, never a new root (t-1194). An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved explicitly by its role with `yard resolve`, ending the owner's time limit. `yardd` also resolves a failed-activation alert when an activation of the failing role next ends well (A role that keeps failing, below). Only the role's reply naming the alert post with `--reply-to` marks delivery; a reply does not resolve it. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
 
 The owner gets one of these as an `alert`, built by the card table above, whose "what it means" opens with why it came. Three ways:
 
@@ -1165,6 +1165,21 @@ The owner gets one of these as an `alert`, built by the card table above, whose 
 - A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good.
 - The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
 - The stale-park, red-main, failing-check and recorded-answer cards go to the owner as before, and so does a park or question whose taker is the owner.
+
+#### A role that keeps failing
+
+One fault gives one alert, not one per piece of work (t-1369). While a failed-twice alert about a role is open:
+
+| Rule | Detail |
+|---|---|
+| Gathering | A further failed-twice of that role writes no new alert, card, push or badge. Each thread of the open one (the role's, the owner's card and the copies) gets a line naming the work, with the writes of a compacted activation under it in full, and the card says how many pieces of work are affected. Each ticket or thread counts once, however it got in. A card made later from the alert carries the lines too. What the role itself is told does not change: its next activation on that work gets the compacted run and its final text in its brief, and its activations on other work get the writes as headlines (roles.md, sections 3 and 10) |
+| Parks | A park whose taker is that role raises no stale alert (parks.md section 4). When it would have gone stale, the alert counts it and gets a line for it |
+| Who and how | Who gets the first alert, and how it reaches the owner, are as above. Another role's failures have their own alert |
+| When it ends | An activation of that role ends `settled` or `waiting`, or the alert is closed as above. A start ends nothing: a fault that lets a job start and then fail would raise the alert again at each retry. A failure after it has ended raises a new one |
+| The reminder | Once, when the alert has been open 60 minutes, with the count then. When the owner has the card, it gets the line "Still failing after 60 minutes: 14 pieces of work", which sends one push. When a role holds the alert, the owner's card is made then, in the usual way, with that as its opening line: it is the reminder, and the role gets no second one. |
+| Alerts from before this rule | A role with several failed-twice alerts open when this rule was deployed keeps the oldest. The next pass adds the others' work to it, one line each naming the old alert, and ends the others, with no new card or push. The one kept gets its reminder like any other |
+
+All of it is in the store, so a restart of `yardd` loses none of it.
 
 ### A stop's notice
 
@@ -1947,7 +1962,7 @@ Each row opens a screen of its own.
 | Group | Rows |
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow in the app: it opens the "Enrol with a code" sheet (`app.md`, Sign-in), and the list is read again once the passkey is added. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
-| What you see | In the app, "Text size": its percentage, opening the steps (app.md, Text size). "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
+| What you see | In the app, "Theme": "System", "Light" or "Dark", chosen on the row (app.md, Theme). "Text size": its percentage, opening the steps (app.md, Text size). "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go. The nightly line reads "Nightly push <time>" when the latest push worked, "Nightly push failed, last worked <time>" when it failed (`<time>` is `nightly_at`), "Nightly push failed, none has worked" when it failed and `nightly_at` is null, and "No nightly push yet" when `nightly_ok` is null; a failed push is drawn as bad. The Backups row on the list reads "Last <time>" of the newest copy ("None yet" with none), and "Last <time> · nightly push failed", drawn as bad, while the latest push failed. A stale or missing copy is not marked here: home raises it as trouble |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |

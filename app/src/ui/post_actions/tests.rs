@@ -890,6 +890,15 @@ fn on_a_channel_entry_chips_draw_and_reply_opens_the_thread_with_its_box_in_focu
 fn on_the_iphone_a_swipe_right_on_an_entry_opens_its_thread() {
     let fake = Arc::new(Fake::console());
     let mut rt = general(&fake, PHONE);
+    // The list opens at its foot; bring this entry's top inside the viewport before swiping.
+    rt.wheel(195.0, 400.0, 100.0);
+    frames(&mut rt, 3);
+    let entry = rect(&rt, "acts-entry-75");
+    let view = rect(&rt, "channel-list");
+    assert!(
+        entry[1] + (entry[3] / 2.0).min(20.0) >= view[1],
+        "entry {entry:?}, view {view:?}"
+    );
     swipe_right(&mut rt, "acts-entry-75", 60.0);
     for _ in 0..600 {
         if has(&rt, "reply") {

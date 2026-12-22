@@ -119,6 +119,34 @@ fn audit(
     Ok(())
 }
 
+/// Revoke the token that token `id`, of `identity`, replaces, if it is still
+/// unrevoked, with its audit row.
+fn revoke_replaced(
+    conn: &Connection,
+    id: i64,
+    identity: &str,
+    now: Timestamp,
+) -> rusqlite::Result<()> {
+    // Records carry a role's bare name (D-55-1).
+    let identity = identity.strip_prefix("role:").unwrap_or(identity);
+    let replaced = conn
+        .query_row(
+            &format!(
+                "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+                 WHERE id = (SELECT replaces FROM tokens WHERE id = ?1)
+                   AND revoked_at IS NULL
+                 RETURNING {COLUMNS}"
+            ),
+            params![id, now.0, identity],
+            token_from,
+        )
+        .optional()?;
+    if let Some(old) = replaced {
+        audit(conn, identity, "token.revoke", &subject(&old), now)?;
+    }
+    Ok(())
+}
+
 /// SQL true when a row of `tokens` is not a lane token, or is one whose
 /// claim lives: `claims` holds a live claim on its ticket with its `gen`.
 /// `now` is the parameter holding the time. A lane token needs no revocation
@@ -339,7 +367,9 @@ impl Store {
     /// When `id`
     /// replaces a token that is still unrevoked, revoke that one in the same
     /// transaction, with a `token.revoke` audit row by `id`'s identity: a
-    /// rotate completes on the new token's first use.
+    /// rotate completes on the new token's first use, or, for a first use
+    /// while a deploy is not confirmed, once it is ([`Store::confirm_deploy`]):
+    /// a restored store would not know the new token.
     pub fn token_used(&self, id: i64, from: &str) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let now = self.now();
@@ -363,28 +393,30 @@ impl Store {
         else {
             return Ok(false);
         };
-        // Records carry a role's bare name (D-55-1).
-        let identity = identity
-            .strip_prefix("role:")
-            .unwrap_or(&identity)
-            .to_string();
-        let replaced = tx
-            .query_row(
-                &format!(
-                    "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
-                     WHERE id = (SELECT replaces FROM tokens WHERE id = ?1)
-                       AND revoked_at IS NULL
-                     RETURNING {COLUMNS}"
-                ),
-                params![id, now.0, identity],
-                token_from,
-            )
-            .optional()?;
-        if let Some(old) = replaced {
-            audit(&tx, &identity, "token.revoke", &subject(&old), now)?;
+        if super::deploys::unconfirmed(&tx)?.is_none() {
+            revoke_replaced(&tx, id, &identity, now)?;
         }
         tx.commit()?;
         Ok(true)
+    }
+
+    /// Revoke each token whose replacement has been used, as that use would
+    /// have. Runs in the caller's transaction.
+    pub(super) fn finish_rotations(&self) -> Result<(), StoreError> {
+        let used: Vec<(i64, String)> = self
+            .conn
+            .prepare(
+                "SELECT new.id, new.identity FROM tokens new
+                 JOIN tokens old ON old.id = new.replaces
+                 WHERE new.last_used_at IS NOT NULL AND old.revoked_at IS NULL
+                 ORDER BY new.id",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        for (id, identity) in used {
+            revoke_replaced(&self.conn, id, &identity, self.now())?;
+        }
+        Ok(())
     }
 
     /// Tests: end token `id`'s life now, as its expiry passing does, with no
@@ -781,6 +813,32 @@ mod tests {
         let rows = store.audit_rows().unwrap();
         assert_eq!(rows.last().unwrap().1, "token.list");
         assert_eq!(rows.last().unwrap().0, "admin");
+    }
+
+    #[test]
+    fn a_first_use_while_a_deploy_is_unconfirmed_revokes_the_old_token_once_confirmed() {
+        let (store, _) = store();
+        let old = store
+            .issue_token(&new("worker:mac", "h1"), "admin")
+            .unwrap();
+        let rotated = store
+            .rotate_token(old.id, &new("worker:mac", "h2"), "worker:mac")
+            .unwrap()
+            .unwrap();
+        let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        store
+            .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+            .unwrap();
+        let ids = || -> Vec<i64> { store.live_tokens().unwrap().iter().map(|t| t.id).collect() };
+        assert!(store.token_used(rotated.id, "socket:1").unwrap());
+        assert_eq!(ids(), [old.id, rotated.id]);
+        assert!(store.confirm_deploy(deploy.id).unwrap());
+        assert_eq!(ids(), [rotated.id]);
+        let last = store.audit_rows().unwrap().pop().unwrap();
+        assert_eq!(
+            (last.0.as_str(), last.1.as_str()),
+            ("worker:mac", "token.revoke")
+        );
     }
 
     #[test]

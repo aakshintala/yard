@@ -43,9 +43,10 @@ mod status;
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use status::{gh_token, settings, status};
 
+pub(super) use checks::deploying_text;
 use checks::{
-    adds_for_a_role, claimed_name, command_word, command_words, names_a_path, refuse_reserved,
-    uploads_a_file, wakes_dispatcher,
+    adds_for_a_role, claimed_name, command_word, command_words, names_a_path, needs_confirmed,
+    refuse_reserved, uploads_a_file, wakes_dispatcher,
 };
 use status::record_gh_token;
 
@@ -300,6 +301,9 @@ impl Server {
             }) => token.activation_id,
             _ => None,
         };
+        // A refusal for an unconfirmed deploy is recorded nowhere: the
+        // command is as if never sent (worker.md, section 9a).
+        let mut deploying = false;
         let result = caller.and_then(|caller| {
             // A refusal is logged with the caller's name, and where from.
             let refused = |refusal: &CliError| {
@@ -322,6 +326,13 @@ impl Server {
                     let _ = record_gh_token(&self.config.get(), &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
+            }
+            if needs_confirmed(&request.command) {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                if let Some(deploy) = store.unconfirmed_deploy()? {
+                    deploying = true;
+                    return Err(CliError::Service(deploying_text(&deploy)));
+                }
             }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
@@ -360,7 +371,7 @@ impl Server {
             Ok(output) => Response::Ok(output),
             Err(error) => {
                 let error = error.to_string();
-                if let Some(activation) = activation {
+                if let Some(activation) = activation.filter(|_| !deploying) {
                     let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
                             store.record_refusal(
@@ -1118,6 +1129,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
     closed
 }
 
+#[cfg(test)]
+mod deploy_tests;
 #[cfg(test)]
 mod output_tests;
 #[cfg(test)]
