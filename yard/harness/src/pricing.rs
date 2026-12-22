@@ -187,6 +187,30 @@ mod tests {
     }
 
     #[test]
+    fn required_models_and_effort_suffixes_have_prices() {
+        for model in [
+            "fiber/codex/gpt-6-luna",
+            "fiber/codex/gpt-6.1-terra",
+            "fiber/codex/gpt-6.1-sol",
+            "fiber/opencode-go/gpt-6-luna",
+            "fiber/opencode-go/deepseek-v4.1-flash",
+            "fiber/opencode-go/glm-5.3-flash",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+        ] {
+            assert!(price(model).is_some(), "missing price for {model}");
+        }
+        for (suffixed, base) in [
+            ("fiber/codex/gpt-6-luna:xhigh", "fiber/codex/gpt-6-luna"),
+            ("claude-opus-5-6:medium", "claude-opus-5-6"),
+        ] {
+            let expected = price(base).expect("base model must have a price");
+            assert_eq!(price(suffixed), Some(expected), "{suffixed}");
+        }
+    }
+
+    #[test]
     fn provider_and_effort_are_respected() {
         assert_eq!(
             price("fiber/codex/gpt-6.1-terra:xhigh"),
