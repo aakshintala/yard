@@ -1,4 +1,4 @@
-//! The alerts a role acts on (console-api.md Amendment 15): five cards
+//! The alerts a role acts on (console-api.md Amendment 15): the cards
 //! `yardd` once sent the owner go to the role `[alerts]` names, and reach
 //! the owner only when the role cannot or does not take them.
 //!
@@ -10,11 +10,14 @@
 
 pub mod batches;
 mod current;
+mod failing;
 mod owner_pass;
 mod presence;
 #[cfg(test)]
 mod subject_migration_tests;
 pub(super) mod writes_list;
+
+pub use failing::STILL_FAILING;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -32,7 +35,7 @@ const WAIT_GRACE_MS: i64 = 60_000;
 /// connected since `yardd` started, so which waiters are on it is not known.
 pub const ANY_REMOTE: &str = "*";
 
-/// The five alerts a role acts on.
+/// The six alerts a role acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertKind {
     /// A host is down (worker.md section 5).
@@ -45,6 +48,9 @@ pub enum AlertKind {
     TokenCap,
     /// An activation ended badly twice.
     ActivationFailed,
+    /// A park nobody acted on, sent to the taker's backup (parks.md
+    /// section 4).
+    StalePark,
 }
 
 impl AlertKind {
@@ -55,6 +61,7 @@ impl AlertKind {
             AlertKind::CiQueued => "ci_queued",
             AlertKind::TokenCap => "token_cap",
             AlertKind::ActivationFailed => "activation_failed",
+            AlertKind::StalePark => "stale_park",
         }
     }
 
@@ -66,14 +73,15 @@ impl AlertKind {
             AlertKind::GithubRepo => &alerts.github_repo,
             AlertKind::CiQueued => &alerts.ci_queued,
             AlertKind::TokenCap => &alerts.token_cap,
-            AlertKind::ActivationFailed => &alerts.activation_failed,
+            // A stale park's backup is found as a failed role's is.
+            AlertKind::ActivationFailed | AlertKind::StalePark => &alerts.activation_failed,
         }
     }
 
-    /// Whether `yardd` sees its cause end. A failed activation has no end
-    /// it can see: its role closes it.
+    /// Whether only `yardd` ends it. A failed activation's role closes it,
+    /// or runs well again; a stale park's backup closes it with a reason.
     fn end_seen(word: &str) -> bool {
-        word != AlertKind::ActivationFailed.word()
+        word != AlertKind::ActivationFailed.word() && word != AlertKind::StalePark.word()
     }
 }
 
@@ -88,7 +96,8 @@ pub struct Raise {
     /// is the same card less the lines written to the owner.
     pub card: Card,
     pub ticket: Option<TicketId>,
-    /// The role the card is about, when it is about one.
+    /// The role the card is about, when it is about one; for a stale park,
+    /// the taker, whose backup takes it.
     pub subject: Option<String>,
     /// For a host's alert, the address its worker connected from: a
     /// `yard wait` from there does not count as connected. [`ANY_REMOTE`]
@@ -157,6 +166,10 @@ impl Store {
             let roles = raise.kind.roles(&self.routing.alerts);
             let (role, copies) = self.alert_taker(&raise, roles);
             let opening = match raise.subject.as_deref() == Some(role.as_str()) {
+                true if raise.kind == AlertKind::StalePark => Some(format!(
+                    "{} has no backup role to take this first.",
+                    cap(&role)
+                )),
                 true => Some(format!("This is about {role}, which would have had it.")),
                 false if !self.reachable(&role, raise.away.as_deref())? => Some(format!(
                     "{} would have had this and is not running.",
@@ -207,34 +220,41 @@ impl Store {
     /// The role that takes `raise`, and the roles that get a copy. The
     /// first role of `roles` takes it, the rest get copies; but a role's
     /// failed-twice alert never goes to that role (t-1156, D-1156-1). It
-    /// goes to the role's ratifier when it has one other than itself, else
-    /// to the next role of `[alerts] activation_failed` that is not it, and
-    /// the failing role gets no copy. With neither, the taker stays the
-    /// failing role, so the owner has it at once.
+    /// goes to the role's backup ([`Store::backup_of`]), and the failing
+    /// role gets no copy. A stale park goes to its taker's backup, with no
+    /// copy. With no backup the taker stays the role itself, so the owner
+    /// has it at once.
     fn alert_taker(&self, raise: &Raise, roles: &crate::config::RoleList) -> (String, Vec<String>) {
         let first = roles.first();
+        if let (AlertKind::StalePark, Some(taker)) = (raise.kind, raise.subject.as_deref()) {
+            let backup = self.backup_of(taker).unwrap_or_else(|| taker.to_string());
+            return (backup, Vec::new());
+        }
         let failing = match (raise.kind, raise.subject.as_deref()) {
             (AlertKind::ActivationFailed, Some(subject)) if subject == first => subject,
             _ => return (first.to_string(), roles.rest().to_vec()),
         };
-        let ratifier = (self.routing.ratifiers.get(failing))
-            .filter(|ratifier| ratifier.as_str() != failing)
-            .map(String::as_str);
-        let next = || {
-            roles
-                .names()
-                .iter()
-                .map(String::as_str)
-                .find(|name| *name != failing)
-        };
-        let Some(taker) = ratifier.or_else(next) else {
+        let Some(taker) = self.backup_of(failing) else {
             return (first.to_string(), roles.rest().to_vec());
         };
         let copies = (roles.names().iter())
-            .filter(|name| name.as_str() != failing && name.as_str() != taker)
+            .filter(|name| name.as_str() != failing && **name != taker)
             .cloned()
             .collect();
-        (taker.to_string(), copies)
+        (taker, copies)
+    }
+
+    /// The role that takes what `role` cannot (D-1156-1): its ratifier when
+    /// it has one other than itself, else the first role of `[alerts]
+    /// activation_failed` that is not it.
+    pub(in crate::store) fn backup_of(&self, role: &str) -> Option<String> {
+        (self.routing.ratifiers.get(role))
+            .filter(|ratifier| ratifier.as_str() != role)
+            .or_else(|| {
+                (self.routing.alerts.activation_failed.names().iter())
+                    .find(|name| name.as_str() != role)
+            })
+            .cloned()
     }
 
     /// Post `post` is a copy of the alert for cause `key`.
@@ -460,6 +480,7 @@ impl Store {
             "UPDATE role_alerts SET owner = ?2, handed_by = ?3 WHERE id = ?1",
             params![id, post.id, handed_by],
         )?;
+        self.replay_work(id, &post)?;
         Ok(post)
     }
 
@@ -487,8 +508,8 @@ impl Store {
                 return Err(StoreError::Board(format!(
                     "post {post} is not an alert a role hands on: only yardd's alert that a \
                      host is down, that GitHub does not answer for a repo, that a check is \
-                     queued too long, that a role used its tokens or that an activation \
-                     failed twice is"
+                     queued too long, that a role used its tokens, that an activation \
+                     failed twice or that a park is stale is"
                 )));
             };
             if alert.ended_at.is_some() {
@@ -496,7 +517,7 @@ impl Store {
                     "the cause of alert {post} has ended: there is nothing to hand on"
                 )));
             }
-            if alert.owner.is_some() {
+            if alert.owner.is_some() || self.day_alert_open(&alert)? {
                 return Err(StoreError::Board(format!(
                     "the owner already has alert {post}"
                 )));
@@ -587,6 +608,9 @@ impl Store {
         let Some(root) = alert.post else {
             return Ok(None);
         };
+        if alert.kind == AlertKind::StalePark.word() {
+            return self.stale_park_quiet(&alert);
+        }
         let last: Option<i64> = self.conn.query_row(
             "SELECT MAX(at) FROM posts WHERE topic = ?1 AND sender = ?2",
             params![root, alert.role],

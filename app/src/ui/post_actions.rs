@@ -492,6 +492,8 @@ struct Said {
     reactions: Vec<Reaction>,
     /// `words` is the start of a longer post: the topics read cuts an entry's root at 600 bytes.
     cut: bool,
+    /// Edit is offered: the owner's post, not one the app can tell is protected.
+    editable: bool,
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
@@ -510,6 +512,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: t.title.clone(),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    editable: super::thread::edit::editable(p),
                 });
             }
             Screen::Channel(c) if at.direct && c.standing == Some(at.thread) => {
@@ -524,6 +527,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    editable: super::thread::edit::editable(p),
                 });
             }
             // A message of a standing topic that has a thread is drawn as an entry (D-998-1).
@@ -541,6 +545,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    editable: super::thread::edit::editable(p),
                 });
             }
             Screen::Channel(c) if at.entry => {
@@ -558,6 +563,9 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: r.title.clone(),
                     reactions: r.reactions.clone(),
                     cut: r.root_more,
+                    // An entry's read has no more of its root than who wrote it and its text.
+                    editable: r.from.as_deref().unwrap_or("owner") == "owner"
+                        && !super::thread::edit::ratified(&r.root_text),
                 });
             }
             _ => {}
@@ -661,10 +669,24 @@ pub(super) fn reply(st: &mut State, at: At, tx: &mut Tx) {
         let Some(s) = said(st, at) else { return };
         let id = if at.direct { at.post } else { at.thread };
         super::thread::open(st, s.origin, id, s.title);
-    } else {
+    } else if !super::thread::edit::blocked(st, at.thread, tx) {
         super::thread::answer(st, at.thread, at.post);
     }
     super::thread::focus_reply(st, tx);
+}
+
+/// Edit: the post's thread's box takes its text. On an entry or a Direct message the thread
+/// opens first, as on Reply (app.md, Editing a post).
+fn edit(st: &mut State, at: At, tx: &mut Tx) {
+    close(st);
+    if at.entry || at.direct {
+        let Some(s) = said(st, at) else { return };
+        let id = if at.direct { at.post } else { at.thread };
+        super::thread::open(st, s.origin, id, s.title);
+        super::thread::edit_when_read(st, id, at.post, tx);
+    } else {
+        super::thread::edit::begin(st, at.thread, at.post, tx);
+    }
 }
 
 /// Quote: the selected text goes into the box as a Markdown quote, and the reply answers its
@@ -678,6 +700,10 @@ pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     if at.direct {
         tx.clear_text_selection();
         return super::channel::add_quote(st, &quote(&words), tx);
+    }
+    if super::thread::edit::blocked(st, at.thread, tx) {
+        tx.clear_text_selection();
+        return super::thread::focus_reply(st, tx);
     }
     super::thread::add_quote(st, at.thread, at.post, &quote(&words));
     tx.clear_text_selection();
@@ -783,8 +809,8 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     }
 }
 
-/// The one menu on the Mac: Quote (with a selection in the post), Reply, Copy text, Copy link and
-/// Share….
+/// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
+/// offers it), Copy text, Copy link, Put on shelf and Share….
 fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
     let mut m = Menu::new("post-menu")
         .open(true)
@@ -805,6 +831,13 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .key("menu-reply")
                 .shortcut("R")
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
+        );
+    }
+    if offers_edit(st, at) {
+        m = m.item(
+            MenuItem::new("Edit")
+                .key("menu-edit")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| edit(st, at, tx)),
         );
     }
     m = m
@@ -839,6 +872,10 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
 /// (`Said::cut`), whose whole text may hold one past the cut.
 fn offers_shelf(st: &State, at: At) -> bool {
     said(st, at).is_some_and(|s| s.cut || !super::shelf::links(&s.words).is_empty())
+}
+
+fn offers_edit(st: &State, at: At) -> bool {
+    said(st, at).is_some_and(|s| s.editable)
 }
 
 /// "Put on shelf": the post's whole text is read (`with_words`), and each web link in it is put.
@@ -952,7 +989,7 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     layer.push(quick.pin(Some(x + 12.0), Some(pill_top), None, None));
 }
 
-/// The iPhone menu's items: Quote (with a selection in the post), Reply, Forward, Copy text,
+/// The iPhone menu's items: Quote (with a selection in the post), Reply, Edit, Forward, Copy text,
 /// Select text (on a Direct message), Copy link, Put on shelf and Share…, and how many rows that is.
 fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
     let mut rows = 0;
@@ -975,6 +1012,14 @@ fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
             MenuItem::new("Reply")
                 .key("menu-reply")
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
+        );
+    }
+    if offers_edit(st, at) {
+        m = add(
+            m,
+            MenuItem::new("Edit")
+                .key("menu-edit")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| edit(st, at, tx)),
         );
     }
     m = add(
@@ -1045,13 +1090,14 @@ fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .w_full()
                 .min_w(0.0)
                 .on_selection_change(selected(at))
-                .child(
+                .child(crate::ui::theme::select_tree(
                     Markdown::new(&s.words)
                         .html_as_text(true)
                         .wrap_anywhere(true)
                         .selectable(true)
                         .build(k),
-                ),
+                    k,
+                )),
         );
     // Quote sits in the dialog, under the text: the dialog is modal, so the floating Quote
     // would not take a press.
@@ -1104,6 +1150,7 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .child(
             TextField::new("Search emoji", &st.acts.search)
+                .selection_color(crate::ui::theme::selection(k))
                 .placeholder("Search")
                 .hide_label()
                 .on_edit(|st: &mut State| &mut st.acts.search)

@@ -161,6 +161,9 @@ pub struct Thread {
     /// On a standing topic or a thread inside one, its role: the `to` of a reply in it (t-1147).
     #[serde(default)]
     pub direct_role: Option<String>,
+    /// A topic split out of a Direct conversation, rather than the conversation itself.
+    #[serde(default)]
+    pub direct_split: bool,
     /// The clearing line when a withdrawal or dismissal, not an answer, settled the thread
     /// (console-api.md, `resolution`): the card shows it, though the event is outside the loaded
     /// posts.
@@ -281,7 +284,7 @@ impl Thread {
     /// itself. A Direct conversation has no root in this sense; every message keeps Reply, but a thread under one of its messages has its first post as root
     /// (console-api.md, Screens, "A post's actions", row "The root").
     pub fn is_root(&self, post: u64) -> bool {
-        (self.direct_in.is_some() || self.direct_role().is_none())
+        (self.direct_in.is_some() || self.direct_split || self.direct_role().is_none())
             && self.posts.first().is_some_and(|p| p.id == post)
     }
 }
@@ -340,6 +343,12 @@ pub struct Post {
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
     pub thread: Option<u64>,
+    /// Which text of the post this is: 1, and one more for each edit.
+    #[serde(default)]
+    pub revision: u64,
+    /// Its text was edited: `GET /api/posts/{id}/history` holds what it said before.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 impl Post {
@@ -536,6 +545,18 @@ mod tests {
             let old = read(serde_json::json!({ "members": members }));
             assert_eq!(old.direct_role(), None, "{members}");
         }
+    }
+
+    #[test]
+    fn split_direct_topic_keeps_its_role_and_has_a_root() {
+        let t: Thread = serde_json::from_value(serde_json::json!({
+            "id": 9, "title": "T", "state": "open", "direct_split": true,
+            "direct_role": "flywheel", "members": ["owner", "flywheel", "design"],
+            "posts": [{"id": 1, "at": 1, "sender": "owner", "kind": "message", "text": "x"}]
+        }))
+        .unwrap();
+        assert_eq!(t.direct_role(), Some("flywheel"));
+        assert!(t.is_root(1));
     }
 
     #[test]

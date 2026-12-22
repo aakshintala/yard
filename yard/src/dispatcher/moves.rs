@@ -126,6 +126,15 @@ impl Dispatcher {
         if ticket.state != TicketState::Open || ticket.host_mark.is_some() {
             return Ok(false);
         }
+        // A lane-cap display row can hide a build-slot wait. Keep that
+        // wait on the timed-out job's host and in its saved worktree.
+        if self
+            .store
+            .slot_wait(id)?
+            .is_some_and(|wait| wait.since_ms.is_some())
+        {
+            return Ok(false);
+        }
         // Never because the host is down (worker.md section 5).
         if !connected(&self.config, &self.shared, from)
             || self.shared.lock().awaiting.contains(from)

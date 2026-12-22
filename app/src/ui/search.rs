@@ -751,6 +751,7 @@ fn edit(st: &mut State) -> Option<&mut TextEdit> {
 /// The field, drawn as a capsule.
 fn field(s: &Search, k: &Kit) -> El {
     let input = TextField::new("Search", &s.edit)
+        .selection_color(crate::ui::theme::selection(k))
         .placeholder("Search")
         .hide_label()
         .ghost()

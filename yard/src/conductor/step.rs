@@ -88,6 +88,9 @@ pub enum Wait {
     /// would start unpinned. Like `HostDown`, not a failure; a
     /// `yard tools deploy` ends it.
     NoTools(String),
+    /// A job ended while every build slot on this host was taken. Its
+    /// saved work and session continue when a slot is free, within bounds.
+    BuildSlot(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the

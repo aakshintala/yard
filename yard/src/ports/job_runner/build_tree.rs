@@ -14,6 +14,11 @@
 //! itself (t-1259). The record is removed for the build and written
 //! again by [`built`] only after a build that passed, so a build that failed
 //! or was killed half way leaves no record, and the next build cleans.
+//! Each cargo run here is made in its manifest's directory, so rustup picks
+//! the toolchain the workspace's build uses (t-1381). A clean is run a second
+//! time under the `RUSTUP_TOOLCHAIN` this process inherited, which the build
+//! may run under; when that one fails, the members' build records are removed
+//! here ([`remove_units`]).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -278,42 +283,134 @@ fn clean_one(
     target: &Path,
     env: &[(String, String)],
 ) -> Result<(), String> {
-    let mut cargo = cargo(env);
-    cargo
-        .env("CARGO_TARGET_DIR", target)
-        .arg("clean")
-        .arg("--offline")
-        .arg("--manifest-path")
-        .arg(root.join("Cargo.toml"));
-    for member in members {
-        cargo.arg("-p").arg(member);
+    let clean = || {
+        let mut cargo = cargo(root, env);
+        cargo
+            .env("CARGO_TARGET_DIR", target)
+            .arg("clean")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"));
+        for member in members {
+            cargo.arg("-p").arg(member);
+        }
+        cargo
+    };
+    // The build may run under the toolchain this process was given, and one
+    // cargo version's clean can leave another's artifacts behind while
+    // exiting 0, so that toolchain cleans too. When it cannot (yard's own may
+    // be too old to read the app), it may still have built an earlier tree
+    // here, so what it would have cleaned is removed without it.
+    if !env.iter().any(|(name, _)| name == "RUSTUP_TOOLCHAIN")
+        && let Some(inherited) = std::env::var_os("RUSTUP_TOOLCHAIN")
+    {
+        let output = clean().env("RUSTUP_TOOLCHAIN", inherited).output();
+        if !output.is_ok_and(|output| output.status.success()) {
+            remove_units(target, members)
+                .map_err(|error| format!("removing the crates' build records: {error}"))?;
+        }
     }
-    let output = cargo
+    let output = clean()
         .output()
         .map_err(|error| format!("running cargo clean: {error}"))?;
     if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        let last = said.lines().rev().find(|line| !line.trim().is_empty());
         return Err(format!(
             "cargo clean in {} exited {}: {}",
             root.display(),
             output.status.code().unwrap_or(-1),
-            last.unwrap_or("").trim()
+            error_line(&output.stderr)
         ));
     }
     Ok(())
 }
 
-fn cargo(env: &[(String, String)]) -> Command {
+/// Remove cargo's record of every build of `members` (`name@version`) in the
+/// target directory `target`, whichever cargo version made it: without its
+/// fingerprint a crate is built again. A profile directory (`<target>/debug`
+/// or `<target>/<triple>/debug`) holds them as `.fingerprint/<name>-<hash>`
+/// up to cargo 1.99 and as `build/<name>` in 1.100. A directory that cannot
+/// be read or removed is an error.
+fn remove_units(target: &Path, members: &[String]) -> io::Result<()> {
+    let names: Vec<&str> = members
+        .iter()
+        .map(|member| member.split('@').next().unwrap_or(member))
+        .collect();
+    let is_members = |entry: &str| {
+        names.iter().any(|name| match entry.strip_prefix(name) {
+            Some("") => true,
+            Some(rest) => rest.strip_prefix('-').is_some_and(|hash| {
+                hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            None => false,
+        })
+    };
+    let mut profiles = Vec::new();
+    for dir in dirs_in(target)? {
+        profiles.extend(dirs_in(&dir)?);
+        profiles.push(dir);
+    }
+    for profile in profiles {
+        for units in [".fingerprint", "build"] {
+            for unit in dirs_in(&profile.join(units))? {
+                if unit
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_members)
+                {
+                    fs::remove_dir_all(&unit)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The directories in `dir`, symlinks left out; none when `dir` is not there.
+fn dirs_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// cargo run in `dir`, the directory of the manifest it is about, with `env`
+/// added. rustup picks the toolchain from where cargo runs, not from
+/// `--manifest-path`, so the inherited `RUSTUP_TOOLCHAIN`, which would
+/// override the directory's pin, is dropped; one `env` sets is the build's
+/// own and is kept. Uncoloured, for [`error_line`] to read what it says.
+fn cargo(dir: &Path, env: &[(String, String)]) -> Command {
     let mut cargo = Command::new("cargo");
+    cargo.current_dir(dir).env_remove("RUSTUP_TOOLCHAIN");
     for (name, value) in env {
         cargo.env(name, value);
     }
     cargo
+        .env("CARGO_TERM_COLOR", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     cargo
+}
+
+/// What a failed cargo said went wrong: its first `error` line, not the hint
+/// it ends on, or its last line when it printed none.
+fn error_line(stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let mut lines = said.lines().map(str::trim);
+    lines
+        .clone()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines.rfind(|line| !line.is_empty()))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Each cargo workspace among the `Cargo.toml` files git sees under
@@ -355,7 +452,8 @@ fn workspaces(
         if seen.contains(&manifest) {
             continue;
         }
-        let output = cargo(env)
+        let dir = manifest.parent().unwrap_or(build_dir);
+        let output = cargo(dir, env)
             .stdout(Stdio::piped())
             .args([
                 "metadata",
@@ -371,13 +469,11 @@ fn workspaces(
         // A manifest that cannot be read leaves its crates unknown, so none
         // can be cleaned: fail, and the caller starts the build cold.
         if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let last = said.lines().rev().find(|line| !line.trim().is_empty());
             return Err(format!(
                 "cargo metadata of {} exited {}: {}",
                 manifest.display(),
                 output.status.code().unwrap_or(-1),
-                last.unwrap_or("").trim()
+                error_line(&output.stderr)
             ));
         }
         let metadata = serde_json::from_slice::<Value>(&output.stdout)

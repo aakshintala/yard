@@ -127,6 +127,7 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         .label("Code")
         .control(
             TextInput::new(&e.code)
+                .selection_color(crate::ui::theme::selection(k))
                 .label("Code")
                 .width(None)
                 .read_only(e.busy)

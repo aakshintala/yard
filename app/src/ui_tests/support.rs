@@ -52,6 +52,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
         text_size: 100,
+        theme: rune::ColorScheme::System,
         card: None,
         reduced_motion: false,
     }
@@ -435,6 +436,16 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-error",
         "thread-try-again",
         "reply",
+        "editing",
+        "editing-cancel",
+        "edit-problem",
+        "edit-current",
+        "edit-current-text",
+        "edited-12",
+        "history-list",
+        "version-0",
+        "version-1",
+        "version-2",
         "send",
         "send-error",
         "new-messages",

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::config::Config;
 use crate::ports::PortError;
-use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId};
+use crate::types::{CommitSha, IssueNumber, PrNumber, TicketId, Timestamp};
 
 /// What [`Redactor::redact`] removes.
 pub struct Redactor<'a> {
@@ -418,8 +418,13 @@ impl GitHub for Redacting<'_> {
         self.github.open_pr(&request)
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-        self.github.find_pr(repo, branch)
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
+        self.github.find_pr(repo, branch, created_since)
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
@@ -551,6 +556,14 @@ impl GitHub for Redacting<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
         self.github.issue_comments(repo, issue)
+    }
+
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, crate::ports::github::IssueComment)>>, PortError> {
+        self.github.repo_comments(repo, instead_of)
     }
 
     fn issue_state(

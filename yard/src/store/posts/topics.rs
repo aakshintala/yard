@@ -363,6 +363,9 @@ impl Store {
             self.check_seen(by, Some(root.id), seen, None)?;
         }
         let text = text.map(str::trim).filter(|text| !text.is_empty());
+        if !yardd && by != OWNER && text.is_none() {
+            self.check_reason_given(&root)?;
+        }
         let body = match (yardd, text) {
             (true, Some(text)) => text.to_string(),
             (true, None) => "Resolved".to_string(),
@@ -733,7 +736,8 @@ impl Store {
                 let last: Option<i64> = self.conn.query_row(
                     "SELECT MAX(l.last_at) FROM topic_last l
                      WHERE l.direct_role = ?1 AND NOT EXISTS
-                       (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)",
+                       (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
+                       AND NOT EXISTS (SELECT 1 FROM direct_splits s WHERE s.root = l.root)",
                     [&name],
                     |row| row.get(0),
                 )?;

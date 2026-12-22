@@ -36,6 +36,45 @@ pub struct Item {
     /// A running ticket item's lane.
     #[serde(default)]
     pub lane: Option<String>,
+    /// File metadata is absent on older servers.
+    #[serde(default)]
+    pub file: Option<File>,
+}
+
+/// Metadata for a file on the shelf; its id is the item's reference.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct File {
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub removed: bool,
+    pub missing: bool,
+}
+
+impl Item {
+    pub fn file(&self) -> Option<super::files::File> {
+        let file = self.file.as_ref()?;
+        Some(super::files::File {
+            id: self.reference.parse().ok()?,
+            name: file.name.clone(),
+            kind: file.kind.clone(),
+            size: file.size,
+            width: file.width,
+            height: file.height,
+            removed: file.removed,
+            missing: file.missing,
+        })
+    }
+
+    pub fn title(&self) -> String {
+        match self.file.as_ref() {
+            Some(f) if f.removed => format!("{} was removed", f.name),
+            Some(f) if f.missing => format!("{} is missing", f.name),
+            _ => self.title.clone(),
+        }
+    }
 }
 
 /// A channel's shelf in its three sections, each in the console's order.

@@ -970,13 +970,15 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     last = Some(d);
                 }
                 rows = rows.child(match item {
-                    direct::Item::Thread(r) => entry(r, c.whole.get(&r.id), &c.origin, nav, k),
+                    direct::Item::Thread(r) => {
+                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone)
+                    }
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
                         let fold = c.threads.iter().find(|t| t.root == p.id);
                         // Messages are read only from a standing topic, so it is set.
                         let standing = c.standing.unwrap_or_default();
-                        direct::message(p, fold, standing, newest, &c.origin, nav, k)
+                        direct::message(p, fold, standing, newest, c, k, device.phone)
                     }
                 });
             }
@@ -1044,7 +1046,8 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     }
     let (sending, checking) = (c.sending, c.checking());
     let field = mac_box::area(
-        compose::area(&c.draft, sending, &c.draft.placeholder(&c.files), hooks),
+        compose::area(&c.draft, sending, &c.draft.placeholder(&c.files), hooks)
+            .selection_color(crate::ui::theme::selection(k)),
         Target::NewThread,
         1,
         device,
@@ -1066,6 +1069,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         field,
         send,
         sending,
+        attach: true,
     };
     out.children(chips)
         .child(mac_box::view(parts, device, k).key("compose"))
@@ -1100,7 +1104,7 @@ const CHAT: f32 = 860.0;
 
 #[cfg(test)]
 #[path = "channel_files_tests.rs"]
-mod files_tests;
+pub(crate) mod files_tests;
 
 #[cfg(test)]
 #[path = "channel_unread_tests.rs"]
@@ -1135,10 +1139,10 @@ pub(crate) mod tests {
         let before = fake.asked().len();
         crate::ui_tests::pull_down(&mut rt);
         for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
             if fake.blocked() > 0 {
                 break;
             }
-            rt.frame(1.0 / 60.0);
         }
         assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
         assert!(fake.asked().len() > before, "the gesture starts a channel read before its timer");

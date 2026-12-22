@@ -50,11 +50,54 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     ] {
         assert!(has(&rt, key), "{key}");
     }
-    assert!(
-        !has(&rt, "home-settings"),
-        "the Mac's gear is at the column's foot"
-    );
     compare(&mut rt, "home-1200");
+    crate::ui::icons::assert_glyph(&rt, "side-settings", "Settings");
+    assert!(
+        !texts(&rt).iter().any(|text| text.contains("Settings")),
+        "the left column draws no Settings text: {:?}",
+        texts(&rt)
+    );
+    let column = rect(&rt, "home");
+    assert!(
+        !on_screen(&rt).iter().any(|element| {
+            (element.rect[3] - 1.0).abs() < 0.01
+                && element.rect[2] > column[2] * 0.8
+                && element.rect[1] + element.rect[3] >= column[1] + column[3] - 48.0
+        }),
+        "the left column has no one-point divider at its foot"
+    );
+    let gear = element(&rt, "side-settings").unwrap();
+    let icon = on_screen(&rt).into_iter().find(|element| {
+        element.role == "icon"
+            && element.rect[2] > 0.0
+            && element.rect[0] >= gear.rect[0]
+            && element.rect[0] + element.rect[2] <= gear.rect[0] + gear.rect[2]
+            && element.rect[1] >= gear.rect[1]
+            && element.rect[1] + element.rect[3] <= gear.rect[1] + gear.rect[3]
+    });
+    assert!(icon.is_some_and(|icon| (icon.rect[0] - 16.0).abs() < 0.1));
+    tap(&mut rt, "side-settings");
+    assert!(
+        read(&mut rt, |state| matches!(state.top(), Screen::Settings(_))),
+        "tapping the Settings gear opens Settings"
+    );
+
+    let mut rt = home_ready(WIDE);
+    for _ in 0..100 {
+        if element(&rt, "side-settings").is_some_and(|button| button.focused) {
+            break;
+        }
+        press(&mut rt, rune::Key::Tab);
+    }
+    assert!(
+        element(&rt, "side-settings").is_some_and(|button| button.focused),
+        "the Settings gear is keyboard-focusable"
+    );
+    press(&mut rt, rune::Key::Text(" ".into()));
+    assert!(
+        read(&mut rt, |state| matches!(state.top(), Screen::Settings(_))),
+        "pressing the focused gear opens Settings"
+    );
 }
 
 #[test]
