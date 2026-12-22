@@ -1,0 +1,73 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+back "" 316 42 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Flywheel" 416 47 660 21 bg=#e0e0e0 ink=#202020
+- "Working for 1 h" 416 70 660 12 bg=#e0e0e0 ink=#606060 label="Working for 1 hour"
+- "Now" 300 92 792 32 bg=#e0e0e0 ink=#808080
+- "t-38 Split the panes" 316 130 760 20 bg=#e0e0e0 ink=#202020
+- "1 queued" 300 156 792 20 bg=#e0e0e0 ink=#606060
+- "Waiting on" 300 176 792 32 bg=#e0e0e0 ink=#808080
+- "CI on t-41" 316 214 760 20 bg=#e0e0e0 ink=#202020
+- "t-38's lane agent to clear the conflict" 316 246 760 20 bg=#e0e0e0 ink=#202020
+- "t-58's plan" 316 278 760 20 bg=#e0e0e0 ink=#202020
+- "Today" 322 326 32 12 bg=#e0e0e0 ink=#202020
+- "4" 360 326 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 391 326 43 12 bg=#e0e0e0 ink=#202020
+- "3" 440 326 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 470 326 29 12 bg=#e0e0e0 ink=#202020
+- "5" 506 326 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 536 326 44 12 bg=#e0e0e0 ink=#202020
+- "3" 586 326 7 12 bg=#e0e0e0 ink=#606060
+- "4 changed this week" 300 352 792 36 bg=#e0e0e0 ink=#606060
+- "a merge-conflict park on a pane split clears after main is merged by hand" 316 396 730 20 bg=#e0e0e0 ink=#202020
+- "fact" 1056 400 20 12 bg=#e0e0e0 ink=#606060
+- "`gh pr checks` lists a check twice while its rerun runs; read the newest" 316 432 724 20 bg=#e0e0e0 ink=#202020
+- "quirk" 1050 436 26 12 bg=#e0e0e0 ink=#606060
+- "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`" 316 468 698 20 bg=#e0e0e0 ink=#202020
+- "command" 1024 472 52 12 bg=#e0e0e0 ink=#606060
+- "Message Flywheel" 328 682 116 20 bg=#e0e0e0 ink=#202020

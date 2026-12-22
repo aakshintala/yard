@@ -824,7 +824,8 @@ pub fn authorize(
             _ => refuse("print, list, start or stop activations"),
         },
         // A role's journal is its own (roles.md, section 10): only a role
-        // writes a line, from its activation, which the store checks; a
+        // writes a line, from its activation or as the chief, which the store
+        // checks; a
         // role reads its own lines, which the store holds it to by the
         // caller's name, and the owner and admin read any.
         Command::Journal { command } => match (command, who) {

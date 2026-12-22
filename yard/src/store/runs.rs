@@ -594,6 +594,19 @@ impl Store {
         )?)
     }
 
+    /// How many started jobs a deploy's drain waits for (worker.md section
+    /// 9a): checks and the review worker's jobs too, on every host. A row with
+    /// no handle is queued, and a helper belongs to a role's activation, which
+    /// goes on; the drain waits for neither.
+    pub fn jobs_a_drain_waits_for(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs
+             WHERE state IS NULL AND handle IS NOT NULL AND kind != ?1",
+            [text(&JobKind::Helper)?],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Append the event `event` makes for `job` of `ticket` unless the job
     /// ended before `since`: a job still running, or one that ended at or
     /// after `since`, gets it. The read and the write are one transaction, so
@@ -942,6 +955,34 @@ mod tests {
         drop((store, conductor));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn a_drain_waits_for_started_checks_and_reviews_but_no_queued_job_or_helper() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let waits = || store.jobs_a_drain_waits_for().unwrap();
+        let mut started = Vec::new();
+        for (n, kind) in [JobKind::Build, JobKind::Check, JobKind::Review]
+            .into_iter()
+            .enumerate()
+        {
+            let job = store.new_job(run, id, kind).unwrap();
+            assert_eq!(waits(), n as i64, "a queued {kind} job");
+            store.set_job_handle(job.id, &job.key).unwrap();
+            assert_eq!(waits(), n as i64 + 1, "a started {kind} job");
+            started.push(job.id);
+        }
+        let helper = store.new_caller_helper("chief", "a-model").unwrap();
+        store.set_job_handle(helper.id, "helper-1").unwrap();
+        assert_eq!(waits(), 3, "a role's helper");
+        for (n, job) in started.into_iter().enumerate() {
+            store
+                .finish_job(job, JobState::Succeeded, "logs/job.log", None)
+                .unwrap();
+            assert_eq!(waits(), 2 - n as i64);
         }
     }
 

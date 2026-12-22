@@ -225,7 +225,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].root_edited` | bool | The root was edited (Posts); `false` where `root_text` is `""`. The app draws its "edited" mark under the root's text (app.md, Editing a post) | posts.revision |
 | `topics[].root_files[]` | array | The root's files, in the shape of `posts[].files[]` and the same order; `[]` for a root with none. A thread's entry draws them under `root_text` as the open thread draws them on the root: an image within the entry's width, a row for any other kind (t-775) | files |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
-| `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread | reads, posts |
+| `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread. A standing topic's root, `yardd`'s note that is never shown, never makes it unread | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (The board, Whether anything is being done), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
@@ -666,6 +666,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `version` | string | The version of `yardd` | the build |
 | `up_since` | ms or null | When this run of `yardd` started; null before any run is recorded | yardd_runs.started_at |
 | `deployed` | object or null | `{at}`: when the running version was deployed, the `started_at` of the earliest run with that version; null as `up_since` | yardd_runs.version, yardd_runs.started_at |
+| `draining` | object or null | `{jobs}` while a deploy of yard is at its drain step (worker.md section 9a): no new job or build starts, and `jobs` is how many started jobs it waits for. Each job counts once, on every host and review worker, checks included; a queued job and a role's helper job do not count. Null at every other step and with no deploy | store `deploys`, jobs |
 | `db_bytes` | integer | The database's size in bytes | the store's pages |
 | `silent[].role` | string | A silent role (System, "A silent role"): a post it was sent has waited longer than `[console] silent_minutes` with no later post from it in any thread and no later use of its token (a command over the socket) (t-832). Oldest first | posts, subscriptions |
 | `silent[].since` | ms | When the oldest such post was written | posts.at |
@@ -1001,7 +1002,7 @@ The owner can take an alert out of Needs you without its cause ending, and a que
 
 ### Unread
 
-The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
 
 ### Channels
 
@@ -1970,8 +1971,8 @@ System answers three things in order: is anything wrong, what is it doing, what 
 | A silent role | A role is silent while a post it was sent has waited longer than `[console] silent_minutes` (an operating setting, 10 to 1440, default 120, one limit for every role) and the role has written no post in any topic and run no command over the socket since it was sent. A later post or command clears every owed post older than it, whether or not it answers that post (t-832). Posts are ordered by id; a command is stamped to the millisecond only, so one in the same millisecond as an owed post does not clear it (D-832-2). A role sent nothing is idle and never silent. The time shown is the oldest such post's age |
 | The facts line | Quiet: "<version>, deployed <time>, <size>": the version, when it was deployed, and the database's size. It names no one as the deployer |
 | Trouble | A red main, by repo. A job running longer than `console.stuck_minutes`, by ticket. A host that is not connected. A host past its disk or memory guard. A backup that failed or is over 3 hours old. A nightly push that failed at a destination, until a push there works, or with no push that worked at any destination in 25 hours (`trouble[]` kinds `backup_push`, `{count, since}`, and `backup_push_stale`, `{since}`). Each `conditions[]` and `trouble[]` entry the read gives. A trouble sentence links to its ticket or thread when it has one |
-| Needs attention | A card of rows, worst first: each trouble, each subscription that runs out before its reset, and each host whose lanes are all taken while tickets wait. A row holds its mark, what is wrong, and one line of what is being done or what it holds up, and opens its ticket, thread or section. With none: "Nothing needs attention." Nothing here reaches Inbox |
-| Machines | A table, one row per host: Machine, Lanes, Builds, Jobs, Disk, Memory, Worker. Lanes, Builds and Jobs are a dot per slot, filled when in use and a ring when free, with no figures: the dots are the count. The cell's accessible name and tooltip give them, "<u> of <c> lanes in use, <n> tickets waiting". Filled dots are the good colour, full or not: full lanes are what a busy yard looks like. They turn the watch colour only while tickets wait for that resource, with "+<n> waiting" after them. Disk and Memory are a status mark and "<n> GB free": bad past the host's floor (`hosts[].past`), watch within twice it. Worker is the worker's version and thread count, and when `hosts[].worker_token` is not null (identities.md (A worker's token on its link)) its line with the watch mark, or the bad mark once expired. When `hosts[].serves_none` is not null, its words with the bad mark |
+| Needs attention | A card of rows, worst first: each trouble, each subscription that runs out before its reset, each host whose lanes are all taken while tickets wait, and at most one row for why no new work starts. While `draining` is true that row is "Deploying: waiting for <n> jobs to finish" ("1 job"), <n> being `draining.jobs` and not the hosts' `jobs_busy`, which leaves out checks and a review worker's jobs, or "Deploying" alone with none, whatever the limits; it has no second line, and stays until the deploy leaves its drain step. Otherwise, when every connected machine's lane limit is 0, it is "No new work is starting: every machine's lane limit is 0", with "<n> lanes still finishing" ("1 lane") under it while any are in use on them; when only every connected machine's job limit is 0, it says "job limit" and "<n> jobs still finishing". A machine with no job cap has no job limit of 0. It opens Machines. A row holds its mark, what is wrong, and, where there is one, a line of what is being done or what it holds up, and opens its ticket, thread or section. With none: "Nothing needs attention." Nothing here reaches Inbox |
+| Machines | A table, one row per host: Machine, Lanes, Builds, Jobs, Disk, Memory, Worker. Lanes, Builds and Jobs are a filled dot for each one in use, above the limit too, then a ring for each free slot, with no figures: the dots are the count. A limit of 0 with nothing in use reads "Off". The cell's accessible name and tooltip give them, "<u> lanes in use, limit <c>, <n> tickets waiting". Filled dots are the good colour, full or not: full lanes are what a busy yard looks like. They turn the watch colour only while tickets wait for that resource, with "+<n> waiting" after them. Disk and Memory are a status mark and "<n> GB free": bad past the host's floor (`hosts[].past`), watch within twice it. Worker is the worker's version and thread count, and when `hosts[].worker_token` is not null (identities.md (A worker's token on its link)) its line with the watch mark, or the bad mark once expired. When `hosts[].serves_none` is not null, its words with the bad mark |
 | Machines at every width | A grid of host cards, as many columns as fit at 300 points or more each; the wide table is gone. A card is the host's name on a line, then one row per column: Lanes, Builds, Jobs, Disk, Memory, Worker. The label sits in a fixed-width column on the left. The value sits to its right, and its dots wrap within it. "+<n> waiting" sits in a fixed-width column at the row's right, kept empty while nothing waits, so its coming and going moves nothing: no row wraps into another and no row changes height. A host not connected is a card holding its one line. Nothing scrolls sideways |
 | Builds | A table under the hosts, one row per entry of `repo_hosts[]`: repo, host, checks per ticket, check, base run, slots busy, slot wait, peak memory, slot directories, job builds, stale-cache passes and worktree builds. A pair reads "median / p90" (checks per ticket "mean / p90", peak memory and worktree builds "median / most"), with its unit in the column heading (min, GB, %). A field with no data shows "–". With no entry it is one line: "No checks in the last 7 days" |
 | A machine not connected | Its row holds the bad mark, its name and "not connected since <time>" across its cells; the vitals count it; and Needs attention has a row for it saying what its lanes hold up |
@@ -2043,21 +2044,30 @@ Each row opens a screen of its own.
 
 ### A role's sheet
 
-Opened from a role under "Roles". It shows everything `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). Its parts, in this order (D-584-1):
+Opened from a role under "Roles". It shows what `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). A head, Now, "Waiting on" and four tabs, in this order (D-584-1, t-1425):
 
 | Part | What it shows |
 |---|---|
-| Head | The role's mark and name; then "Doing: <doing>" and "since <how long ago>"; then "Waiting on", one line per entry of `waiting` |
-| Threads with you | `GET /api/topics?role=<name>`, newest first, each opening its thread |
-| Today | Today's decision and alert posts, newest first. A decision shows its id, and "ratified by <role>" when ratified |
-| Commitments | Trigger and text; "fired <how long ago>" when fired; for a repeating one its fire count and tokens |
-| Repo decisions | Text, repo and doc, with "lapsed" marked |
-| Lessons (<n> changed this week) | Kind, scopes and text, oldest first; `<n>` is `lessons_changed_7d` |
+| Head | The role's picture or mark, its name, and its state in words. `working`: "Working for <time>" from the earliest `started_at` in `running` ("Working" with none). `idle`: "Idle since <time>" from `idle_since`, or "Idle" when it is null. `stuck`, by `cause`: "Stuck: its last job failed" (`failed`), "Stuck: its last job ran out of time" (`timeout`), "Stuck: a job has waited over 10 minutes" (`waited`), and "Stuck" for any other. No `state`: no words |
+| Now | One line per entry of `running`, its `subject`, the oldest first. With none running, `doing` and "since <how long ago>", or "Nothing running" when the role set no line. Then "<n> queued" when `queued` is over 0 |
+| Waiting on | One line per entry of `waiting`; the part is left out when there is none |
+| Tabs | Today, Threads, To do and Lessons, each with its count; the sheet opens on Today |
+
+| Tab | What it shows | Count | A closed row's mark | With nothing |
+|---|---|---|---|---|
+| Today | Today's decision and alert posts, newest first. Opening a decision adds its id, and "ratified by <role>" when ratified | the posts | the time and "Alert" or "Decision" | "No decisions or alerts today" |
+| Threads | `GET /api/topics?state=any&role=<name>`, newest last post first, each with that post's time and opening its thread. "Show older" reads the next page (`before=next_before`) while there is one | `total` | (a row is its title and time) | "No threads with you" |
+| To do | The commitments, as trigger and text, then the repo decisions. Opening a repeating commitment adds its fire count and tokens, and a repo decision its repo and doc | both together | "fired <how long ago>" for a fired commitment, "lapsed" for a lapsed decision | "Nothing to do" |
+| Lessons | "<n> changed this week" (`lessons_changed_7d`), then the lessons, newest first. Opening one adds its scopes | the lessons | the kind | "No lessons yet" |
 
 | Item | Rule |
 |---|---|
-| An empty part | Keeps its heading and reads "None" |
-| A time | "since" and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). Any other time on the sheet is as "Times" says |
+| A closed row | In Today, To do and Lessons, the first line of its words and its one mark. A press opens the whole text and what the tab adds; a second press closes it |
+| The head's time | One unit, rounded down: "under a minute", "4 min", "2 h", "3 d" (D-1425-1). A screen reader says the words in full ("2 hours") |
+| Idle since | The time of day when it is today, else the day and time |
+| A time | "since" under Now and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). A time of today's post is the time of day; a thread's is as "Times" says |
+| The tabs | On one line at any width, count and text size, scrolling sideways when they do not fit |
+| A read that fails | The sheet: "Could not read it". The threads alone: Threads has no count and reads "Could not read it", and the rest shows. An older page: "Could not read older threads", and "Show older" stays |
 | The foot | "Message <role>" opens the role's Direct conversation |
 
 ## Reports

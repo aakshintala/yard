@@ -413,9 +413,14 @@ fn error_line(stderr: &[u8]) -> String {
         .to_string()
 }
 
+/// What cargo's `error:` line says of a package under a workspace's directory
+/// that is neither a member of it nor excluded from it (t-1438).
+const STRAY: &str = "current package believes it's in a workspace when it's not";
+
 /// Each cargo workspace among the `Cargo.toml` files git sees under
 /// `build_dir`, tracked or new but not ignored: its root and its members as
-/// `name@version`. A manifest cargo cannot read is an error.
+/// `name@version`. A manifest cargo cannot read is an error, except one it
+/// refuses as under a workspace that does not have it ([`STRAY`]).
 fn workspaces(
     build_dir: &Path,
     env: &[(String, String)],
@@ -466,9 +471,15 @@ fn workspaces(
             .arg(&manifest)
             .output()
             .map_err(|error| format!("running cargo metadata: {error}"))?;
-        // A manifest that cannot be read leaves its crates unknown, so none
-        // can be cleaned: fail, and the caller starts the build cold.
         if !output.status.success() {
+            // Cargo cannot build a stray package either, so the directory
+            // holds none of its crates.
+            if error_line(&output.stderr).contains(STRAY) {
+                continue;
+            }
+            // Any other manifest that cannot be read leaves its crates
+            // unknown, so none can be cleaned: fail, and the caller starts
+            // the build cold.
             return Err(format!(
                 "cargo metadata of {} exited {}: {}",
                 manifest.display(),

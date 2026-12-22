@@ -25,6 +25,32 @@ fn with_role(topics: &str, role: &str) -> String {
     serde_json::json!({"topics": rows, "next_before": null}).to_string()
 }
 
+/// `?state=any&role=<name>`: every thread the role is a member of, open or not, newest last
+/// post first, 20 to a page, with their total (D-1424-1).
+fn every_with_role(topics: &str, query: &str) -> Option<String> {
+    let mut pairs = query.strip_prefix("state=any&role=")?.split('&');
+    let role = pairs.next()?;
+    let before = pairs
+        .find_map(|p| p.strip_prefix("before="))
+        .and_then(|id| id.parse().ok())
+        .unwrap_or(i64::MAX);
+    let all: Value = serde_json::from_str(topics).expect("the fixture is JSON");
+    let mut rows: Vec<Value> = all["topics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| subscribers(t).iter().any(|r| r == role))
+        .cloned()
+        .collect();
+    let total = rows.len();
+    let last = |t: &Value| t["last_id"].as_i64().unwrap_or(0);
+    rows.retain(|t| last(t) < before);
+    rows.sort_by_key(|t| std::cmp::Reverse(last(t)));
+    let next = (rows.len() > 20).then(|| last(&rows[19]));
+    rows.truncate(20);
+    Some(serde_json::json!({"topics": rows, "next_before": next, "total": total}).to_string())
+}
+
 /// Direct: no piece of work, and the owner and one role its only members.
 fn direct(t: &Value) -> bool {
     let members = subscribers(t);
@@ -87,6 +113,9 @@ pub fn page(threads: &str, query: &str) -> String {
 
 pub fn serve(path: &str) -> Option<&'static str> {
     let query = path.strip_prefix("/api/topics?")?;
+    if let Some(body) = every_with_role(TOPICS, query) {
+        return Some(Box::leak(body.into_boxed_str()));
+    }
     if let Some(role) = query.strip_prefix("role=") {
         return Some(Box::leak(with_role(TOPICS, role).into_boxed_str()));
     }

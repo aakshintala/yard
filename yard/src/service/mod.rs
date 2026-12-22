@@ -332,7 +332,7 @@ impl State {
 
     /// Store a pause of `repo` for `by`, holding `reason`, in one
     /// transaction with `post` (`None` for a repeat that changes nothing),
-    /// then hold it in memory. A second pause replaces who and why and keeps
+    /// then update this process's copy of it. A second pause replaces who and why and keeps
     /// the first one's time.
     pub fn pause_repo_stored(
         &mut self,
