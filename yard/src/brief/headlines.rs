@@ -136,6 +136,59 @@ pub(super) fn first_and_newest(entries: &[String], room: usize, left_out: &str) 
     text
 }
 
+/// Validate rendered heads against their posts while retaining the revision
+/// rendered before a possible racing edit. Exact quoted heads may count.
+pub fn delivered_post_revisions(store: &Store, text: &str) -> Result<Vec<(i64, i64)>, StoreError> {
+    let mut delivered = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((is_full, head)) = line
+            .strip_prefix("### P-")
+            .map(|s| (true, s))
+            .or_else(|| line.strip_prefix("- P-").map(|s| (false, s)))
+        else {
+            continue;
+        };
+        let Some(id) = head.split(' ').next().and_then(|s| s.parse::<i64>().ok()) else {
+            continue;
+        };
+        let Some(revision) = head
+            .split_once(" [revision ")
+            .and_then(|(_, s)| s.split_once(']'))
+            .and_then(|(s, _)| s.parse::<i64>().ok())
+        else {
+            continue;
+        };
+        let post = match store.post(id) {
+            Ok(post) => post,
+            Err(StoreError::NoPost(_)) => continue,
+            Err(error) => return Err(error),
+        };
+        if revision < 1 || revision > post.revision {
+            continue;
+        }
+        let valid = if is_full {
+            ["", " (new)", " (edited)"]
+                .iter()
+                .any(|mark| line == post_head(&post, revision, mark))
+        } else {
+            let template = post_headline_head(&post, revision, "");
+            let Some((prefix, suffix)) = template.split_once(" ago [revision ") else {
+                unreachable!()
+            };
+            line.strip_prefix(prefix)
+                .and_then(|rest| rest.split_once(" ago [revision "))
+                .is_some_and(|(_, rest)| rest.starts_with(suffix))
+        };
+        if valid {
+            delivered
+                .entry(id)
+                .and_modify(|old: &mut i64| *old = (*old).max(revision))
+                .or_insert(revision);
+        }
+    }
+    Ok(delivered.into_iter().collect())
+}
+
 /// The ids of the post entries in `text`: each line that opens with
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]

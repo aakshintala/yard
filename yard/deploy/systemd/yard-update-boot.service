@@ -1,0 +1,14 @@
+# At boot, before yardd, the worker and the runner: undoes an install that a
+# reboot cut short. It starts and stops no service and reads no request. If it
+# fails, yard-update-gate.conf decides whether the services may start.
+[Unit]
+Description=yard update helper: undo an unfinished install
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/yard-update --boot
+# A large store takes long to restore, and a stop halfway leaves it undone.
+TimeoutStartSec=infinity
+
+[Install]
+WantedBy=multi-user.target

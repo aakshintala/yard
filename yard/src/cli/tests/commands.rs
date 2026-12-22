@@ -160,7 +160,9 @@ fn live_ports_built_twice_share_one_token() {
     let tokens = TokenCache::default();
     for _ in 0..2 {
         let live = live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
-        live.github.find_pr("example/widgets", "yard/t-1").unwrap();
+        live.github
+            .find_pr("example/widgets", "yard/t-1", None)
+            .unwrap();
     }
     let posts = |prefix: &str| {
         stub.lines()

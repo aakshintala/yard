@@ -1,0 +1,11 @@
+# A request file starts the update helper (docs/design/worker.md section 9a).
+# Only the owner of the request folder can write one.
+[Unit]
+Description=yard update helper: wait for a request
+
+[Path]
+PathExists=/var/lib/yard-update/request/request.json
+Unit=yard-update.service
+
+[Install]
+WantedBy=paths.target

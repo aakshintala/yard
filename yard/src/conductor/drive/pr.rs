@@ -489,7 +489,10 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let github = self.github.for_ticket(ticket.id);
-        let open = match github.find_pr(&ticket.repo, branch)? {
+        // This lookup is for the ticket's own moved branch, which may have
+        // existed before the ticket was filed; it must not use the lane-branch
+        // creation-time cutoff used by close.rs.
+        let open = match github.find_pr(&ticket.repo, branch, None)? {
             Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
             _ => None,
         };
