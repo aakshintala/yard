@@ -26,16 +26,23 @@ fn every_run_of_a_check_has_its_own_short_temp_dir_name() {
     assert_ne!(one, two);
 }
 
+/// A runner whose checks each write `mine` in their temp dir, wait for the
+/// release file named like that dir, and pass only if `mine` is still there.
+fn held_runner(setup: &Setup) -> LiveJobRunner {
+    let mut config = setup.config();
+    let root = setup.root.display();
+    config.check = format!(
+        "echo mine > \"$TMPDIR/mine\"; \
+         while [ ! -f {root}/release.${{TMPDIR##*/}} ] && [ -d {root} ]; do sleep 0.01; done; \
+         [ -f \"$TMPDIR/mine\" ]"
+    );
+    LiveJobRunner::new(config)
+}
+
 #[test]
 fn ending_or_stopping_a_run_removes_its_own_temp_dir_and_no_other() {
     let setup = Setup::new("check-tmp-own");
-    let mut config = setup.config();
-    // Each run waits for the release file named like its temp dir.
-    let root = setup.root.display();
-    config.check = format!(
-        "while [ ! -f {root}/release.${{TMPDIR##*/}} ] && [ -d {root} ]; do sleep 0.01; done"
-    );
-    let runner = LiveJobRunner::new(config);
+    let runner = held_runner(&setup);
     let tmp = setup.root.join("tmp");
     let keys = [
         KEY.to_string(),
@@ -52,13 +59,17 @@ fn ending_or_stopping_a_run_removes_its_own_temp_dir_and_no_other() {
     });
     let left = || dirs.iter().map(|dir| dir.is_dir()).collect::<Vec<_>>();
 
-    // A rerun that ends by itself.
+    // A rerun that ends by itself, and the dir an older runner named by its
+    // key.
+    let old = old_temp_dir(&tmp, &keys[1]);
+    fs::create_dir_all(old.join("left")).unwrap();
     fs::write(setup.root.join("release.28113r"), "").unwrap();
     assert_eq!(runner.wait(&jobs[1]).unwrap(), JobState::Succeeded);
     assert_eq!(left(), [true, false, true]);
+    assert!(!old.exists());
 
-    // A stopped base run, and the dir an older runner named by its key.
-    let old = tmp.join(&keys[2]);
+    // A stopped base run, with an old dir too.
+    let old = old_temp_dir(&tmp, &keys[2]);
     fs::create_dir_all(&old).unwrap();
     runner.stop(&keys[2]).unwrap();
     assert_eq!(left(), [true, false, false]);
@@ -66,4 +77,35 @@ fn ending_or_stopping_a_run_removes_its_own_temp_dir_and_no_other() {
 
     runner.stop(&keys[0]).unwrap();
     assert_eq!(left(), [false, false, false]);
+}
+
+/// Two checks of one ticket, started in the same millisecond, run at once:
+/// one that finishes or is stopped leaves the other's dir and its files.
+#[test]
+fn a_check_that_ends_leaves_the_temp_dir_of_another_running_check() {
+    for stopped in [false, true] {
+        let setup = Setup::new("check-tmp-two");
+        let runner = held_runner(&setup);
+        let tmp = setup.root.join("tmp");
+        let (one, two) = (KEY, "t-1434-check-1797972435443-28114");
+        let first = runner.start(one, &setup.spec(JobKind::Check)).unwrap();
+        let second = runner.start(two, &setup.spec(JobKind::Check)).unwrap();
+        let (one_dir, two_dir) = (tmp.join("28113"), tmp.join("28114"));
+        wait_until("both checks to write in their temp dirs", || {
+            one_dir.join("mine").is_file() && two_dir.join("mine").is_file()
+        });
+
+        if stopped {
+            runner.stop(one).unwrap();
+        } else {
+            fs::write(setup.root.join("release.28113"), "").unwrap();
+            assert_eq!(runner.wait(&first).unwrap(), JobState::Succeeded);
+        }
+        assert!(!one_dir.exists(), "stopped: {stopped}");
+        assert!(two_dir.join("mine").is_file(), "stopped: {stopped}");
+
+        fs::write(setup.root.join("release.28114"), "").unwrap();
+        assert_eq!(runner.wait(&second).unwrap(), JobState::Succeeded);
+        assert!(!two_dir.exists(), "stopped: {stopped}");
+    }
 }

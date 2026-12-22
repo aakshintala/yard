@@ -1247,6 +1247,6 @@ mod machine_sccache;
 mod measure;
 mod sccache;
 mod temp_dir;
-use self::temp_dir::temp_dir;
+use self::temp_dir::{old_temp_dir, temp_dir};
 #[cfg(test)]
 mod tests;

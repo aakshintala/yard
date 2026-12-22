@@ -44,3 +44,9 @@ pub(super) fn temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
         });
     check_tmp.join(name)
 }
+
+/// The dir a run under `key` had before t-1442, named by the whole key. A
+/// run's end or stop removes one left there; nothing makes it any more.
+pub(super) fn old_temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
+    check_tmp.join(key)
+}
