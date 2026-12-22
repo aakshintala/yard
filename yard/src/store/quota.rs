@@ -109,8 +109,38 @@ impl Store {
     /// outlasts the feed's until its reset, and the feed's last reading
     /// stands again after it.
     pub fn set_feed_readings(&self, readings: &[QuotaReading]) -> Result<(), StoreError> {
+        self.set_feed_readings_sparing(readings, &[])
+    }
+
+    /// As [`Store::set_feed_readings`], but the feed rows of the providers
+    /// `spared` names stand: their `<id>` and `<id>#<key>` rows, from the
+    /// last read that could read them (models.md, section 2).
+    pub fn set_feed_readings_sparing(
+        &self,
+        readings: &[QuotaReading],
+        spared: &[String],
+    ) -> Result<(), StoreError> {
         let tx = self.transaction()?;
-        tx.execute("DELETE FROM quota_readings WHERE source = 'feed'", [])?;
+        let stored: Vec<String> = {
+            let mut query =
+                tx.prepare("SELECT provider FROM quota_readings WHERE source = 'feed'")?;
+            let rows = query.query_map([], |row| row.get(0))?;
+            rows.collect::<Result<_, _>>()?
+        };
+        for provider in stored {
+            let is_spared = spared.iter().any(|id| {
+                provider == *id
+                    || provider
+                        .strip_prefix(id.as_str())
+                        .is_some_and(|rest| rest.starts_with('#'))
+            });
+            if !is_spared {
+                tx.execute(
+                    "DELETE FROM quota_readings WHERE provider = ?1 AND source = 'feed'",
+                    [provider],
+                )?;
+            }
+        }
         for reading in readings {
             tx.execute(
                 "INSERT INTO quota_readings (provider, status, left_pct, resets_at, at, source)

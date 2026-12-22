@@ -33,6 +33,121 @@ fn a_model_job_gets_its_lane_token_in_its_environment_only() {
     );
 }
 
+#[test]
+fn activation_git_uses_its_role_token_without_changing_other_helpers() {
+    use crate::service::actor::{Actor, hash, resolve_bearer};
+    use crate::types::Timestamp;
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let setup = Setup::new("activation-git-helper");
+    let (store, _) = crate::store::testing::store();
+    let id = crate::store::testing::running_activation(&store, "surveyor");
+    let token = "activation-secret";
+    store
+        .issue_activation_token(id, "surveyor", &hash(token), Timestamp(i64::MAX))
+        .unwrap();
+    let captured = setup.root.join("presented");
+    let fake_yard = setup.root.join("yard-helper");
+    fs::write(&fake_yard, format!(
+        "#!/bin/sh\nprintf '%s' \"$YARD_TOKEN\" > '{}'\nprintf 'username=x-access-token\\npassword=github-token\\n'\n", captured.display())).unwrap();
+    fs::set_permissions(&fake_yard, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut config = setup.config();
+    config.yard = fake_yard;
+    config.credential_config = Some(setup.root.join("yard.toml"));
+    config.own_uid_sends = true;
+    config.api_url = Some(Ok("http://127.0.0.1:7878".into()));
+    let runner = LiveJobRunner::new(config);
+    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    order.env = vec![("YARD_TOKEN".into(), token.into())];
+    let activation = runner
+        .model_command(JobKind::Activation, &setup.root, &order)
+        .unwrap();
+    let lane = runner
+        .model_command(JobKind::Build, &setup.root, &order)
+        .unwrap();
+    let global = |command: &std::process::Command| -> PathBuf {
+        command
+            .get_envs()
+            .find(|(key, _)| *key == "GIT_CONFIG_GLOBAL")
+            .unwrap()
+            .1
+            .unwrap()
+            .into()
+    };
+    let activation_config = fs::read_to_string(global(&activation)).unwrap();
+    assert!(
+        !activation_config.contains("--socket"),
+        "{activation_config}"
+    );
+    let lane_config = fs::read_to_string(global(&lane)).unwrap();
+    assert!(lane_config.contains("credential --socket"), "{lane_config}");
+    let own_env = runner.git.env().unwrap();
+    let own_config = own_env
+        .iter()
+        .find(|(name, _)| *name == "GIT_CONFIG_GLOBAL")
+        .unwrap()
+        .1
+        .as_ref()
+        .unwrap();
+    assert!(
+        fs::read_to_string(PathBuf::from(own_config))
+            .unwrap()
+            .contains("credential --socket")
+    );
+    assert!(
+        !fs::read_to_string(global(&activation))
+            .unwrap()
+            .contains("--socket")
+    );
+
+    let init = crate::testing::command("git")
+        .args(["init", "--quiet"])
+        .current_dir(&setup.root)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let local = crate::testing::command("git")
+        .args([
+            "config",
+            "--local",
+            "--add",
+            "credential.https://github.com.helper",
+            "!false --socket",
+        ])
+        .current_dir(&setup.root)
+        .status()
+        .unwrap();
+    assert!(local.success());
+    let mut git = crate::testing::command("git");
+    git.args(["credential", "fill"])
+        .current_dir(&setup.root)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    for (key, value) in activation.get_envs() {
+        if let Some(value) = value {
+            git.env(key, value);
+        }
+    }
+    let mut child = git.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"protocol=https\nhost=github.com\npath=o/r\n\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let presented = fs::read_to_string(captured).unwrap();
+    let caller = resolve_bearer(&store, &presented, "test").unwrap().unwrap();
+    assert_eq!(caller.actor, Actor::Identity("role:surveyor".into()));
+}
+
 /// What [`in_process_job_gets_yard_url_and_no_yard_config`] sets in the
 /// child it starts: the `YARD_CONFIG` a `yardd` would have in its own
 /// environment.

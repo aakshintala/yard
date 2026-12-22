@@ -425,8 +425,13 @@ impl GitHub for Limited<'_> {
         self.inner.open_pr(request)
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-        self.inner.find_pr(repo, branch)
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
+        self.inner.find_pr(repo, branch, created_since)
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
@@ -970,6 +975,7 @@ fn asked_to_close(world: &World, reason: &str, recorded: bool) -> TicketId {
 fn a_close_request_finds_a_pr_whose_opening_the_record_lost_and_closes_it() {
     let world = World::new();
     let ticket = asked_to_close(&world, "won't do.", false);
+    world.github.set_pr_created(PrNumber(1), Timestamp(1_000));
 
     assert_eq!(world.run(ticket), done());
 
@@ -1310,6 +1316,79 @@ fn a_retried_close_saves_the_worktree_again_before_removing_it() {
         .filter(|name| name == "close.saved")
         .count();
     assert_eq!(saved, 2);
+}
+
+/// A stale merged PR on a reused lane branch must not make a new ticket merged.
+#[test]
+fn close_ignores_a_merged_pr_from_before_the_ticket() {
+    let world = World::new();
+    let old_lane = world.worktree(TicketId(1));
+    let pr = world.github.open_pr(&open_pr(&old_lane, "old")).unwrap();
+    world.github.set_pr_created(pr, Timestamp(0));
+    world
+        .github
+        .set_pr(
+            pr,
+            PrSnapshot {
+                state: PrState::Merged,
+                merge_commit: Some(sha("old-merge")),
+                ..FakeGitHub::snapshot(&sha("old"), CheckState::Passed)
+            },
+        )
+        .unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: old_lane,
+        },
+    );
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "no longer needed".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+    let record = world.record(ticket);
+    assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
+    assert!(record.contains(&"close.saved".to_string()), "{record:?}");
+}
+
+/// A moved ticket still finds and closes its own older branch PR.
+#[test]
+fn close_finds_an_older_pr_on_a_moved_tickets_own_branch() {
+    let world = World::new();
+    let branch = "imported/widget";
+    let mut request = open_pr(&world.worktree(TicketId(1)), "old");
+    request.branch = branch.to_string();
+    let pr = world.github.open_pr(&request).unwrap();
+    world.github.set_pr_created(pr, Timestamp(0));
+    let ticket = world.moved(Moved {
+        branch: Some(branch.to_string()),
+        ..Moved::default()
+    });
+    world.append(
+        ticket,
+        &Event::CloseRequested {
+            reason: "no longer needed".to_string(),
+            by: "coordinator".to_string(),
+        },
+    );
+
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(
+        world.github.fetch_pr(REPO, pr).unwrap().state,
+        PrState::Closed
+    );
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.pr_closed".to_string())
+    );
 }
 
 /// A PR merged outside yardd has its work on main: the close saves nothing,

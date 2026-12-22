@@ -33,7 +33,8 @@ fn job_sessions(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
 /// session another job had.
 #[test]
 fn a_fix_after_a_build_is_one_session_with_two_jobs() {
-    let world = World::new("lane-one");
+    let mut world = World::new("lane-one");
+    world.fix_window = Some(123_456);
     let ticket = world.ticket();
     world.jobs.resumable();
     world.jobs.use_model(JobKind::Build, "example/a-1", "a");
@@ -86,7 +87,7 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
         restore.contains("the fourth item is still dropped"),
         "{restore}"
     );
-    assert_eq!(spec.lane.compact_window_tokens, Some(150_000));
+    assert_eq!(spec.lane.compact_window_tokens, Some(123_456));
     let lane = world.store.lane_session(ticket).unwrap().unwrap();
     assert_eq!(lane.job, fix.handle);
     // Its last turn is the fix's, a resume inside the cache TTL.

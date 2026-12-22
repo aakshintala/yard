@@ -213,10 +213,11 @@ pub fn ask_url_within(
         .send(serde_json::to_vec(&body)?)
         .map_err(unreachable)?;
     let status = answer.status();
+    let limit = response_limit(&request.command);
     let text = answer
         .body_mut()
         .with_config()
-        .limit(MAX_REQUEST * 64)
+        .limit(limit)
         .read_to_string()
         .map_err(unreachable)?;
     match serde_json::from_str(&text) {
@@ -270,9 +271,33 @@ fn only_test_url(url: &str) -> bool {
         .any(|own| host == *own || host.strip_prefix(own).is_some_and(|r| r.starts_with(':')))
 }
 
+fn response_limit(command: &Command) -> u64 {
+    if matches!(
+        command,
+        Command::Job {
+            command: JobCommand::Output { file: Some(_), .. }
+        }
+    ) {
+        // Yardd's configured output file limit bounds this response; base64
+        // also expands the bytes beyond that limit in transit.
+        u64::MAX
+    } else {
+        MAX_REQUEST * 64
+    }
+}
+
 #[cfg(test)]
 mod guard {
     use super::*;
+
+    #[test]
+    fn output_file_responses_are_not_cut_by_the_ordinary_response_limit() {
+        let output = |file| Command::Job {
+            command: JobCommand::Output { job: 1, file },
+        };
+        assert_eq!(response_limit(&output(Some("image".into()))), u64::MAX);
+        assert_eq!(response_limit(&output(None)), MAX_REQUEST * 64);
+    }
 
     #[test]
     fn a_test_client_refuses_an_address_that_is_not_its_own() {

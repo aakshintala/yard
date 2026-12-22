@@ -1,0 +1,5 @@
+{
+  "source": "gh api repos/<this repo>/pulls?state=all&head=<owner>:yard/t-21, synthetic missing creation time derived from pulls_all_merged.json",
+  "status": 200,
+  "body": [{"number": 78, "state": "closed", "head": {"sha": "old"}}]
+}

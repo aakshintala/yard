@@ -521,11 +521,13 @@ pub fn authorize(
             }
         },
         Command::Job {
-            command: JobCommand::Wait { .. } | JobCommand::Kill { .. },
+            command: JobCommand::Wait { .. } | JobCommand::Kill { .. } | JobCommand::Output { .. },
         } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("wait for or kill a helper job: only its caller or admin does"),
+            _ => refuse(
+                "wait for, read output of or kill a helper job: only its caller or admin does",
+            ),
         },
         Command::Job { .. } => match who {
             Admin => Ok(()),
@@ -733,7 +735,8 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_)
+        Command::Edit(_)
+        | Command::Post(_)
         | Command::Resolve(_)
         | Command::React(_)
         | Command::Card(crate::cli::CardArgs {
@@ -870,12 +873,34 @@ pub fn authorize(
         // names, when the token is made.
         // `workflows` only to a role holding the grant (section 5).
         Command::GhToken(GhTokenArgs {
-            workflows: true, ..
+            repo,
+            job,
+            workflows,
+            ..
         }) => match who {
-            Who::Role(role) if holds_workflows(config, role) => Ok(()),
-            _ => refuse("get a GitHub token with `workflows`: it needs the `workflows` grant"),
-        },
-        Command::GhToken(GhTokenArgs { repo, job, .. }) => match who {
+            Who::Role(role) => {
+                let named = config.repos.get(repo).is_some_and(|settings| {
+                    config.role(role).chief
+                        || settings.role.as_deref() == Some(role)
+                        || settings.import.triage.as_deref() == Some(role)
+                        || settings
+                            .second_review
+                            .as_ref()
+                            .is_some_and(|second| second.role == role)
+                });
+                if !named {
+                    refuse(&format!(
+                        "get a GitHub token for {repo}: role is not named for this repo"
+                    ))
+                } else if *workflows && !holds_workflows(config, role) {
+                    refuse("get a GitHub token with `workflows`: it needs the `workflows` grant")
+                } else {
+                    Ok(())
+                }
+            }
+            _ if *workflows => {
+                refuse("get a GitHub token with `workflows`: it needs the `workflows` grant")
+            }
             Admin | Worker(_) => Ok(()),
             Lane(own) => check(
                 facts.repo(own).map(|own| own == *repo),
@@ -947,7 +972,7 @@ pub fn gh_token_permissions(
         (Who::Lane(_) | Who::ReviewWorker, false) => {
             Some(serde_json::json!({ "contents": "read" }))
         }
-        (Who::Admin | Who::Worker(_), false) => Some(conductor),
+        (Who::Admin | Who::Worker(_) | Who::Role(_), false) => Some(conductor),
         _ => None,
     }
 }
@@ -998,7 +1023,7 @@ pub const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and ru
 
 /// What the owner token is refused everything else with, after its name and
 /// "may not".
-pub const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait` and `job kill` on \
+pub const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait`, `job output` and `job kill` on \
      its own jobs, `token rotate` and a role's reads: the owner token holds no role authority";
 
 /// Whether the owner-held token may send `command`, under every `enforce`
@@ -1010,7 +1035,10 @@ pub fn owner_token_may(command: &Command) -> bool {
     match command {
         Command::Job { command } => matches!(
             command,
-            JobCommand::Run { .. } | JobCommand::Wait { .. } | JobCommand::Kill { .. }
+            JobCommand::Run { .. }
+                | JobCommand::Wait { .. }
+                | JobCommand::Kill { .. }
+                | JobCommand::Output { .. }
         ),
         Command::Token { command } => matches!(command, TokenCommand::Rotate),
         Command::Ticket { command } => matches!(
@@ -1133,6 +1161,7 @@ pub fn always_applied(command: &Command) -> bool {
         command,
         Command::Token { .. }
             | Command::Owner { .. }
+            | Command::Edit(_)
             | Command::Push { .. }
             | Command::Job { .. }
             | Command::Tools { .. }

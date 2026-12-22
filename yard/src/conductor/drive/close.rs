@@ -37,10 +37,12 @@ impl Conductor<'_> {
             &ticket.branch,
         ) {
             (Some(pr), ..) => Some(pr),
-            (None, Some(lane), Some(_), _) => {
-                github.find_pr(&ticket.repo, &pr_branch(ticket, lane))?
-            }
-            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch)?,
+            (None, Some(lane), Some(_), _) => github.find_pr(
+                &ticket.repo,
+                &pr_branch(ticket, lane),
+                ticket.branch.is_none().then_some(ticket.created_at),
+            )?,
+            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch, None)?,
             _ => None,
         };
         // A close request does not say whether its PR merged. GitHub does, and
@@ -298,8 +300,23 @@ impl Conductor<'_> {
     /// pass is waiting on (t-1221).
     #[inline(never)]
     pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
-        if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
-            return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+        self.check_merge_hold(ticket.id)?;
+        match self.store.begin_merge(self.held(ticket.id)) {
+            Ok(Some(hold)) => return Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+            Ok(None) => {}
+            Err(StoreError::Blocked { by, .. }) => {
+                return Err(Halt::Wait(
+                    Step::Merge,
+                    Wait::Blockers(format!(
+                        "waiting for {}",
+                        by.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                ));
+            }
+            Err(error) => return Err(ConductorError::Store(error).into()),
         }
         self.stop_open(ticket, facts, Some(JobKind::Check), MERGE_CHECK_STOP)?;
         Ok(())

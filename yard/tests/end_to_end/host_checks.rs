@@ -161,7 +161,80 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
-/// What the check applies to is the pushed head's diff, not the worktree's:
+/// A queued host check cannot hide red CI, even when another ticket blocks
+/// the eventual merge.
+#[test]
+fn red_ci_reaches_repair_with_an_unplaced_host_check_and_open_blocker() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.queued.set(true);
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let _ = conductor.run(ticket).unwrap();
+    world.store.block(ticket, blocker).unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 1),
+        )
+        .unwrap();
+    let _ = conductor.run(ticket).unwrap();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+        )
+        .unwrap();
+    let _ = conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert!(record.contains(&"wait_ci.failed".to_string()), "{record:?}");
+    assert!(record.contains(&"fix.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
+}
+
+/// A blocker added after the PR was opened holds its merge until removed.
+#[test]
+fn a_blocker_added_after_the_pr_holds_only_its_merge() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let _ = conductor.run(ticket).unwrap();
+    world.store.block(ticket, blocker).unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::Blockers(_)
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(world.record(ticket).contains(&"wait_ci.done".to_string()));
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    world.store.unblock(ticket, blocker).unwrap();
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// What the check applies to is the pushed head's own diff, not the worktree's:
 /// a worktree that has moved off the push, with no app change at its head,
 /// still gets the check for a push that changed `app/` (F-4594).
 #[test]
@@ -308,6 +381,75 @@ fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac
         Some("mac")
     );
     assert!(world.github.squashes().is_empty());
+}
+
+/// A failed host check followed by a host-fit park can be rechecked on
+/// that host without starting a model job; failure goes to repair.
+#[test]
+fn host_fit_recheck_runs_the_local_check_on_the_failed_host() {
+    for fails_again in [false, true] {
+        let world = World::new();
+        let mac = failing_mac();
+        world.git.set_changed_paths(&["Cargo.lock"]);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let facts = mac_facts(None);
+        let read = || facts.clone();
+        let mut linux = checked_on(&world, &mac, "test-host");
+        linux.hosts = Some(&read);
+        assert!(matches!(
+            linux.run(ticket).unwrap().outcome,
+            Outcome::Wait {
+                on: Wait::Marked(_),
+                ..
+            }
+        ));
+
+        let mut model = super::models_and_titles::entry("a-1", "a");
+        model.harness = Some("claude".into());
+        world
+            .jobs
+            .use_list(JobKind::Build, Tier::Normal, vec![model]);
+        world.jobs.refuse_harness(&["claude"]);
+        let mut on_mac = world.conductor("run@mac");
+        on_mac.host = "mac".to_string();
+        on_mac.repo_mut().host_checks = vec![macos()];
+        on_mac.others = Some(&mac);
+        let Outcome::Park(park) = on_mac.run(ticket).unwrap().outcome else {
+            panic!("expected a host-fit park");
+        };
+        assert_eq!(park.reason, ParkReason::HostFit);
+        assert_eq!(park.step, Step::Check);
+        let builds = jobs_of(&world, JobKind::Build).len();
+        let checks = jobs_of(&world, JobKind::Check).len();
+        world
+            .store
+            .unpark_rechecking(ticket, "role", true, || Ok(()))
+            .unwrap();
+        if fails_again {
+            world.jobs.script(
+                JobKind::Check,
+                JobState::Failed,
+                local_failure(&["app::opens_the_board"], &[]),
+            );
+            world.jobs.refuse_harness(&[]);
+        }
+        let outcome = on_mac.run(ticket).unwrap().outcome;
+        let record = world.record(ticket);
+        let unparked = record.iter().rposition(|name| name == "unparked").unwrap();
+        if fails_again {
+            assert_eq!(record[unparked + 1], "check.failed", "{record:?}");
+            let repairs = jobs_of(&world, JobKind::Build);
+            assert!(repairs.len() > builds);
+            assert!(repairs[builds].repair.is_some());
+        } else {
+            assert_eq!(record[unparked + 1], "check.done", "{record:?}");
+            assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+            assert_eq!(jobs_of(&world, JobKind::Build).len(), builds);
+            assert!(jobs_of(&world, JobKind::Fix).is_empty());
+        }
+        assert!(jobs_of(&world, JobKind::Check).len() > checks);
+        assert_eq!(mac.checks().len(), 1, "no second remote host check");
+    }
 }
 
 /// A ticket that cannot be marked for the host parks `ci_failed`, naming the

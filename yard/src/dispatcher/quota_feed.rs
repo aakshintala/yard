@@ -3,11 +3,13 @@
 //! tick starts a read and takes the one that finished; it never waits on
 //! one, so no job start waits on the feed.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::Duration;
 
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::config::Quota;
 use crate::ports::job_runner::QuotaView;
@@ -24,6 +26,9 @@ pub struct Reader {
     pending: Option<Receiver<Result<String, String>>>,
     /// When the last read started, on the clock's monotonic reading.
     last_start: Option<Duration>,
+    /// The providers the last read could not read, each with its reason,
+    /// so a reason is logged once per change and not on every read.
+    unreadable: BTreeMap<String, String>,
 }
 
 impl Reader {
@@ -32,6 +37,7 @@ impl Reader {
             fetch,
             pending: None,
             last_start: None,
+            unreadable: BTreeMap::new(),
         }
     }
 
@@ -47,24 +53,24 @@ impl Reader {
     pub fn turn(&mut self, store: &Store, quota: &Quota, now: Duration) {
         if let Some(pending) = &self.pending {
             let body = match pending.try_recv() {
-                Ok(body) => Some(body),
+                Ok(body) => body,
                 Err(TryRecvError::Empty) => return,
-                Err(TryRecvError::Disconnected) => Some(Err("the read ended".to_string())),
+                Err(TryRecvError::Disconnected) => Err("the read ended".to_string()),
             };
             self.pending = None;
             // Each read also records the subscriptions' readings for Fuel
             // (console-api.md, System), at most every 15 minutes each.
-            let stored = body.into_iter().map(|body| parse(&body?)).map(|readings| {
-                let readings = readings?;
+            let stored = body.and_then(|body| parse(&body)).and_then(|parsed| {
+                self.note_unreadable(&parsed.unreadable);
+                let spared: Vec<String> =
+                    parsed.unreadable.iter().map(|(id, _)| id.clone()).collect();
                 store
-                    .set_feed_readings(&readings)
-                    .and_then(|()| store.record_quota_history(&readings))
+                    .set_feed_readings_sparing(&parsed.readings, &spared)
+                    .and_then(|()| store.record_quota_history(&parsed.readings))
                     .map_err(|e| e.to_string())
             });
-            for result in stored {
-                if let Err(error) = result {
-                    eprintln!("yardd: reading the quota feed: {error}");
-                }
+            if let Err(error) = stored {
+                eprintln!("yardd: reading the quota feed: {error}");
             }
         }
         let Some(url) = quota.feed.clone() else {
@@ -95,6 +101,23 @@ impl Reader {
     }
 }
 
+impl Reader {
+    /// Logs each provider the read could not read, once for each change of
+    /// its reason, and forgets those a read now reads.
+    fn note_unreadable(&mut self, unreadable: &[(String, String)]) {
+        for (id, reason) in unreadable {
+            if self.unreadable.get(id) != Some(reason) {
+                eprintln!(
+                    "yardd: quota feed: {id} is unreadable, its last readings stand: {reason}"
+                );
+                self.unreadable.insert(id.clone(), reason.clone());
+            }
+        }
+        self.unreadable
+            .retain(|id, _| unreadable.iter().any(|(other, _)| other == id));
+    }
+}
+
 /// `GET url`, given 30 seconds.
 fn get(url: &str) -> Result<String, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -113,33 +136,24 @@ fn get(url: &str) -> Result<String, String> {
         .map_err(|e| e.to_string())
 }
 
-/// The feed's shape (D-183-1): every field named is required, so a body
-/// missing one is a failed read that leaves the last readings standing.
-/// Fields not named are ignored.
+/// The feed's top level (D-183-1, as amended by t-1380): `generatedAt`,
+/// `providers` and `disabledProviderIds` are required, and each provider
+/// entry is one value read on its own. Fields not named are ignored.
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Feed {
     generated_at: String,
-    providers: Vec<Provider>,
+    providers: Vec<Value>,
     disabled_provider_ids: Vec<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Provider {
-    id: String,
-    status: String,
-    captured_at: String,
-    quotas: Vec<Limit>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Limit {
-    key: String,
-    percent_remaining: f64,
-    resets_at: String,
-    status: String,
+/// What a feed body gives: the readings of every entry that could be read,
+/// and the entries that could not, each with its id and why (models.md,
+/// section 2). An unreadable provider's last stored readings stand.
+#[derive(Debug, Default, PartialEq)]
+pub struct Parsed {
+    pub readings: Vec<QuotaReading>,
+    pub unreadable: Vec<(String, String)>,
 }
 
 /// The readings a feed body gives (D-183-1): per provider one reading under
@@ -147,48 +161,94 @@ struct Limit {
 /// reset, and one under `<id>#<key>` for each of its quotas. The tightest
 /// limit is chosen on the percent as the feed gives it; a reading keeps
 /// its whole part, so a floor read against it is never passed by rounding
-/// up. A disabled provider gives none, but is validated like the rest. A
-/// body not of the feed's shape is an error.
-pub fn parse(body: &str) -> Result<Vec<QuotaReading>, String> {
+/// up. A disabled provider gives none and is not read. A provider entry
+/// that cannot be read is reported in `unreadable` (t-1380), and the other
+/// providers are still read. A body not of the feed's shape is an error.
+pub fn parse(body: &str) -> Result<Parsed, String> {
     let feed: Feed =
         serde_json::from_str(body).map_err(|e| format!("not the feed's shape: {e}"))?;
     rfc3339(&feed.generated_at)
         .ok_or_else(|| format!("generatedAt {:?} is not a time", feed.generated_at))?;
-    let mut readings = Vec::new();
-    for provider in feed.providers {
-        let at = rfc3339(&provider.captured_at)
-            .ok_or_else(|| format!("{}: capturedAt {:?}", provider.id, provider.captured_at))?;
-        let mut limits = Vec::new();
-        let mut own = Vec::new();
-        for limit in &provider.quotas {
-            let reset = rfc3339(&limit.resets_at)
-                .ok_or_else(|| format!("{}: resetsAt {:?}", provider.id, limit.resets_at))?;
-            if !limit.percent_remaining.is_finite() {
-                return Err(format!("{}: percentRemaining is not a number", provider.id));
-            }
-            limits.push((limit.percent_remaining, reset));
-            own.push(reading(
-                QuotaView::key(&provider.id, Some(&limit.key)),
-                &limit.status,
-                Some(limit.percent_remaining),
-                Some(reset),
-                at,
-            ));
-        }
-        if feed.disabled_provider_ids.contains(&provider.id) {
+    let mut parsed = Parsed::default();
+    for entry in &feed.providers {
+        let id = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "a provider entry has no id".to_string())?;
+        if feed.disabled_provider_ids.iter().any(|off| off == id) {
             continue;
         }
-        readings.append(&mut own);
-        let lowest = limits.iter().min_by(|a, b| a.0.total_cmp(&b.0));
+        match provider_readings(entry, id) {
+            Ok(mut readings) => parsed.readings.append(&mut readings),
+            Err(reason) => parsed.unreadable.push((id.to_string(), reason)),
+        }
+    }
+    Ok(parsed)
+}
+
+/// One provider entry's readings, its quotas' first. Its `status`,
+/// `capturedAt` and `quotas` are required, and each quota's `key` and
+/// `status`. A quota's `percentRemaining` and `resetsAt` may be absent:
+/// without a percent the quota is left out of the lowest; without a reset
+/// it has none. Either present but bad, a null included, makes the entry
+/// unreadable.
+fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, String> {
+    let status = text(entry, "status")?;
+    let at = rfc3339(text(entry, "capturedAt")?)
+        .ok_or_else(|| "capturedAt is not a time".to_string())?;
+    let quotas = entry
+        .get("quotas")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "quotas is missing or not a list".to_string())?;
+    let mut readings = Vec::new();
+    let mut lowest: Option<(f64, Option<Timestamp>)> = None;
+    for quota in quotas {
+        let key = text(quota, "key")?;
+        let quota_status = text(quota, "status")?;
+        let left = match quota.get("percentRemaining") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_f64()
+                    .ok_or_else(|| format!("{key}: percentRemaining is not a number"))?,
+            ),
+        };
+        let resets_at = match quota.get("resetsAt") {
+            None => None,
+            Some(value) => Some(
+                value
+                    .as_str()
+                    .and_then(rfc3339)
+                    .ok_or_else(|| format!("{key}: resetsAt is not a time"))?,
+            ),
+        };
+        if let Some(left) = left
+            && lowest.is_none_or(|(least, _)| left.total_cmp(&least).is_lt())
+        {
+            lowest = Some((left, resets_at));
+        }
         readings.push(reading(
-            provider.id,
-            &provider.status,
-            lowest.map(|(left, _)| *left),
-            lowest.map(|(_, reset)| *reset),
+            QuotaView::key(id, Some(key)),
+            quota_status,
+            left,
+            resets_at,
             at,
         ));
     }
+    let (left, resets_at) = match lowest {
+        Some((left, resets_at)) => (Some(left), resets_at),
+        None => (None, None),
+    };
+    readings.push(reading(id.to_string(), status, left, resets_at, at));
     Ok(readings)
+}
+
+/// A field of `object` that must be text.
+fn text<'a>(object: &'a Value, field: &str) -> Result<&'a str, String> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{field} is missing or not text"))
 }
 
 fn reading(

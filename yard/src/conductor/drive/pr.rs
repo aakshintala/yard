@@ -124,6 +124,20 @@ impl Conductor<'_> {
 
     /// A wait at merge if the ticket carries a merge hold.
     pub(super) fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
+        let blockers = self.store.open_blockers(ticket)?;
+        if !blockers.is_empty() {
+            return Err(Halt::Wait(
+                Step::Merge,
+                Wait::Blockers(format!(
+                    "waiting for {}",
+                    blockers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            ));
+        }
         match self.store.merge_hold(ticket)? {
             Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
             None => Ok(()),
@@ -475,7 +489,10 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let github = self.github.for_ticket(ticket.id);
-        let open = match github.find_pr(&ticket.repo, branch)? {
+        // This lookup is for the ticket's own moved branch, which may have
+        // existed before the ticket was filed; it must not use the lane-branch
+        // creation-time cutoff used by close.rs.
+        let open = match github.find_pr(&ticket.repo, branch, None)? {
             Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
             _ => None,
         };

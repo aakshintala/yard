@@ -160,7 +160,9 @@ fn live_ports_built_twice_share_one_token() {
     let tokens = TokenCache::default();
     for _ in 0..2 {
         let live = live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
-        live.github.find_pr("example/widgets", "yard/t-1").unwrap();
+        live.github
+            .find_pr("example/widgets", "yard/t-1", None)
+            .unwrap();
     }
     let posts = |prefix: &str| {
         stub.lines()
@@ -696,6 +698,8 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         card: None,
         card_text: None,
         card_answer: None,
+        revision: 1,
+        edited: false,
     };
     let line = post_line(&post);
     let fields: Vec<&str> = line.split('\t').collect();

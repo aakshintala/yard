@@ -445,10 +445,10 @@ mod workflow_edit {
         let world = world(Arc::new(Mutex::new(None)));
         let ticket = world.ticket(TicketKind::Task, &[]);
         world.git.set_workflow_behind(&[PATH]);
-        // Main moves on after the claim's merge of it.
+        // Main moves on after the claim and build preflight.
         world
             .git
-            .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
+            .set_merge_main_after(2, MergeMain::Merged(sha("m1")));
 
         assert_eq!(world.run(ticket), done());
         assert_eq!(world.git.pushed(), [sha("m1")]);
@@ -468,9 +468,9 @@ mod workflow_edit {
         let world = world(Arc::new(Mutex::new(None)));
         let ticket = world.ticket(TicketKind::Task, &[]);
         world.git.set_workflow_behind(&[PATH]);
-        // Main moves on after the claim's merge of it.
+        // Main moves on after the claim and build preflight.
         world.git.set_merge_main_after(
-            1,
+            2,
             MergeMain::Conflict {
                 main: sha("main1"),
                 paths: vec!["src/lib.rs".to_string()],
@@ -496,10 +496,10 @@ mod workflow_edit {
         let world = world(Arc::new(Mutex::new(None)));
         let ticket = world.ticket(TicketKind::Task, &[]);
         world.git.set_workflow_behind(&[PATH]);
-        // Main moves on after the claim's merge of it.
+        // Main moves on after the claim and build preflight.
         world
             .git
-            .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
+            .set_merge_main_after(2, MergeMain::Merged(sha("m1")));
         world.git.refuse_next_push_for_workflows();
 
         let Outcome::Park(report) = world.run(ticket).outcome else {

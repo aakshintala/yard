@@ -395,7 +395,12 @@ impl Facts {
                     close_parked = false;
                 }
                 Event::IssueReopened { .. } => {}
+                Event::BuildMainRefreshed { commit } => {
+                    facts.build_refresh_pending = true;
+                    facts.head = Some(commit.clone());
+                }
                 Event::Built { commit, .. } => {
+                    facts.build_refresh_pending = false;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;
@@ -1293,7 +1298,9 @@ impl Facts {
                     // the repair, with the ruling when one was given.
                     let recheck = *recheck
                         && step == Some(Step::Check)
-                        && last_park == Some(ParkReason::JobFailed);
+                        && (last_park == Some(ParkReason::JobFailed)
+                            || (last_park == Some(ParkReason::HostFit)
+                                && facts.failed_here(None)));
                     match (ruling, check_park) {
                         _ if recheck => {
                             facts.check_failed = None;

@@ -132,6 +132,8 @@ pub(super) struct Pull {
     /// merge commit, which is not read).
     #[serde(default)]
     pub(super) merge_commit_sha: Option<String>,
+    #[serde(default)]
+    pub(super) created_at: Option<String>,
     pub(super) head: Head,
     /// `null` while GitHub is still computing it.
     #[serde(default)]

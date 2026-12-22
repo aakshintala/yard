@@ -4,7 +4,9 @@
 
 use serde_json::{Value, json};
 
-use super::{Thread, visit_threads};
+#[cfg(test)]
+use super::visit_threads;
+use super::{Thread, live_threads};
 use crate::store::{OWNER, Store, StoreError};
 
 /// The page a read or `POST /api/seen?in=` names.
@@ -112,6 +114,46 @@ impl Unread {
 /// threads whose row moved: those unread, or whose row was behind their
 /// newest post; so a repeat marks none. `None` for no such channel or role.
 pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
+    store.joined(|| {
+        let Some(on) = On::of(store, roles, channel)? else {
+            return Ok(None);
+        };
+        let mut threads: std::collections::BTreeMap<_, _> = live_threads(store)?
+            .into_iter()
+            .map(|thread| (thread.topic.root.id, thread))
+            .collect();
+        for root in store.behind_topic_roots()? {
+            if let std::collections::btree_map::Entry::Vacant(entry) = threads.entry(root) {
+                entry.insert(Thread::read(store, store.topic(root)?)?);
+            }
+        }
+        let mut marked = 0;
+        for thread in threads.into_values() {
+            if !on.holds(&thread) || !thread.subscribed(OWNER) {
+                continue;
+            }
+            let newest = thread.last().id;
+            let behind = thread.read.is_none_or(|(post, _)| post < newest);
+            if behind || thread.unread() {
+                store.mark_read(thread.topic.root.id, newest)?;
+                marked += 1;
+            }
+            // Each thread inside a standing topic is read too (D-998-1).
+            let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
+            for top in std::collections::BTreeSet::from_iter(tops) {
+                store.mark_read(*top, newest)?;
+            }
+        }
+        Ok(Some(marked))
+    })
+}
+
+#[cfg(test)]
+pub fn mark_legacy(
+    store: &Store,
+    roles: &[&str],
+    channel: Channel,
+) -> Result<Option<usize>, StoreError> {
     let Some(on) = On::of(store, roles, channel)? else {
         return Ok(None);
     };

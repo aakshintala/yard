@@ -17,6 +17,7 @@ mod baseline;
 mod blocks;
 mod board_search;
 pub use board_search::{TicketHit, TopicHit, board_words};
+pub(crate) use posts::TopicPage;
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -78,7 +79,7 @@ mod migrate;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
-use migrate::{back_up_before_migrating, copy_name, migration_pending};
+use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
@@ -266,11 +267,11 @@ pub use pictures::{
 };
 pub use posts::{
     BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
-    NewPost, OWNER, Post, PostActivation, PostFilter, PostKind, QuestionBody, QuestionDiff,
-    QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES,
-    TEMPLATE_TEXT_BYTES, Topic, Unstarted, check_headline, check_title, first_line, fit_headline,
-    fit_template, fit_text, headed, outside_comments_headline, post_activations, red_main_title,
-    replaced_text_headline, resolves,
+    NewPost, OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
+    QuestionBody, QuestionDiff, QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS,
+    TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES, Topic, Unstarted, check_headline,
+    check_title, first_line, fit_headline, fit_template, fit_text, headed,
+    outside_comments_headline, post_activations, red_main_title, replaced_text_headline, resolves,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
 pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
@@ -425,15 +426,8 @@ impl Store {
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
-        // Checked read-only before `connect`, which would switch a store in
-        // rollback-journal mode to WAL for good.
-        if path.metadata().is_ok_and(|meta| meta.len() > 0) {
-            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-            let peek = Connection::open_with_flags(path, flags)?;
-            peek.busy_timeout(wal::BUSY_WAIT)?;
-            if migration_pending(&peek, MIGRATIONS, &baseline::squashes())? {
-                return Err(StoreError::MigrationPending(path.to_path_buf()));
-            }
+        if migrate::pending_at(path)? {
+            return Err(StoreError::MigrationPending(path.to_path_buf()));
         }
         Store::prepare(Store::connect(path)?, clock)
     }
@@ -630,6 +624,27 @@ impl Store {
         Ok(value)
     }
 
+    /// One deferred snapshot for a console read's whole-channel facts and
+    /// page rows. Nested reads participate in the caller's transaction.
+    pub(crate) fn reading<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let snapshot = if self.conn.is_autocommit() {
+            Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?)
+        } else {
+            None
+        };
+        let result = read()?;
+        if let Some(snapshot) = snapshot {
+            snapshot.commit()?;
+        }
+        Ok(result)
+    }
+
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
@@ -787,6 +802,8 @@ pub(crate) mod testing {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                revision: 1,
+                edited: false,
             })
             .unwrap()
     }

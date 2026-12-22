@@ -39,6 +39,7 @@ fn every_check_passes_on_this_tree() {
         "merge-check",
         "leak-scan",
         "deploy",
+        "release",
         "briefs",
         "fixtures",
         "hermetic",
@@ -49,6 +50,67 @@ fn every_check_passes_on_this_tree() {
             "{text}"
         );
     }
+}
+
+/// The release guard's mutation tests run with the rest of the repo checks.
+#[test]
+fn release_workflow_guard_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts",
+            "-p",
+            "test_release_workflow.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The update helper's installer, units and plists, on both platforms, with
+/// fake system commands and a temporary folder for `/` (t-1358).
+#[test]
+fn update_helper_setup_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy",
+            "-p",
+            "test_yard_update_setup.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The macOS release uses the supported arm64 runner image.
+#[test]
+fn release_macos_uses_macos_latest() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    assert!(workflow.contains(
+        "  release-macos:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: macos-latest\n"
+    ));
 }
 
 /// The files the text checks read, as paths under `yard/`.
@@ -63,6 +125,11 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-review-runner.service",
     "deploy/launchd/dev.yard.runner.plist",
     "deploy/launchd/dev.yard.worker.plist",
+    "deploy/launchd/dev.yard.update.plist",
+    "deploy/systemd/yard-update-gate.conf",
+    "deploy/systemd/yard-update-boot.service",
+    "deploy/systemd/yard-update.path",
+    "deploy/systemd/yard-update.service",
     "briefs/activation.md",
     "briefs/build.md",
     "briefs/fix.md",
@@ -286,6 +353,22 @@ fn seeds() -> Vec<Seed> {
             "<string>/etc/yard/worker.toml</string>",
             "<string>/tmp/worker.toml</string>",
             None,
+        ),
+        // The services ask the update helper's gate, and nothing they start
+        // starts the boot repair (D-1358-1).
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.worker.plist",
+            "yard-update --gate",
+            "yard-update",
+            None,
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yard-update-gate.conf",
+            "After=yard-update-boot.service",
+            "After=yard-update-boot.service\nRequires=yard-update-boot.service",
+            Some("Requires=yard-update-boot"),
         ),
         // the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided
         seed("briefs", "briefs/verify.md", "`spec_gap`", "spec gap", None),

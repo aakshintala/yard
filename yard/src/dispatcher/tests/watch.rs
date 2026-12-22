@@ -144,6 +144,97 @@ impl Watched {
 /// hour its stall reaches the coordinator's route, once, and its next event
 /// clears it.
 #[test]
+fn startup_tick_reads_existing_pr_before_watch_and_throttles_refresh() {
+    use crate::ports::github::PrState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct ClosedPr(Arc<AtomicUsize>);
+    impl Lanes for ClosedPr {
+        fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+            WaitingOnPass.pass(id, shared)
+        }
+        fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+            WaitingOnPass.main_ci(repo)
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+        fn ticket_pr_state(
+            &self,
+            _: &str,
+            _: crate::types::PrNumber,
+        ) -> Result<Option<PrState>, ConductorError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Some(PrState::Closed))
+        }
+    }
+    let (config, _dir) = config("watch-startup-pr-refresh");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    let id = ticket(&store, "existing", &[]).id;
+    store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    fake.advance(Duration::from_secs(46 * 60));
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock,
+        Arc::new(ClosedPr(reads.clone())),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    assert_eq!(
+        store
+            .open_ticket_prs(&store.ticket(id).unwrap().repo)
+            .unwrap(),
+        0
+    );
+    assert!(
+        !store
+            .open_conditions()
+            .unwrap()
+            .iter()
+            .any(|c| c.name == format!("stall:{id}"))
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    fake.advance(Duration::from_secs(59));
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    assert_eq!(reads.load(Ordering::SeqCst), 1);
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn externally_closed_pr_does_not_stall_but_reopened_quiet_pr_does() {
+    use crate::ports::github::PrState;
+    let (mut watched, _dir) = Watched::new("watch-external-close");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    super::super::watch::reconcile_ticket_prs(&watched.store, |_, _| Some(PrState::Closed))
+        .unwrap();
+    watched.tick_after(46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    super::super::watch::reconcile_ticket_prs(&watched.store, |_, _| Some(PrState::Open)).unwrap();
+    watched.tick_after(2);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+#[test]
 fn a_ticket_with_its_pr_open_and_no_event_for_45_minutes_is_alerted_once() {
     let (mut watched, _dir) = Watched::new("watch-stall");
     let id = ticket(&watched.store, "a", &[]).id;
@@ -471,6 +562,7 @@ fn watch_after(watched: &mut Watched, minutes: u64) {
 fn a_merge_held_ticket_is_not_a_stall() {
     let waits = [
         Wait::MergeHeld("held by admin: ship order".into()),
+        Wait::Blockers("waiting for t-1".into()),
         Wait::Overlap("t-1 is ahead".into()),
         Wait::SecondReview("surveyor has not approved".into()),
     ];
