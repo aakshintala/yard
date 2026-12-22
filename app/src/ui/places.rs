@@ -84,6 +84,17 @@ pub(super) struct Places {
     /// A thread opened again for the place gone back to, by its uid, and where its posts were
     /// scrolled.
     scroll: Option<(u64, f32)>,
+    /// The thread or shelf an image was opened over on a wide window, by its id on the stack.
+    under: Option<Under>,
+}
+
+/// Where the pane under a full-size image was scrolled. The image takes the whole window, so on
+/// a wide one the pane is not drawn beside it and Rune forgets its scroll.
+struct Under {
+    id: u64,
+    y: f32,
+    /// The image has closed: the pane is scrolled to `y` once it is laid out again.
+    closed: bool,
 }
 
 fn wide(st: &State) -> bool {
@@ -283,6 +294,60 @@ pub(super) fn route(st: &mut State, id: u64, open: impl FnOnce(&mut State)) {
     }
 }
 
+/// Before an image opens over the screen on top: on a wide window, keeps where a thread the owner
+/// had scrolled up, or a shelf, was scrolled, for [`uncover`].
+pub(super) fn cover(st: &mut State) {
+    let y = match st.top() {
+        _ if !wide(st) => None,
+        Screen::Thread(t) => thread::keep::offset(t),
+        Screen::Shelf(s) => s.scroll.get(),
+        _ => None,
+    };
+    let id = *st.nav.top();
+    st.places.under = y.map(|y| Under {
+        id,
+        y,
+        closed: false,
+    });
+}
+
+/// Once the image has closed, however it did, scrolls the pane it was opened over to where it
+/// was. Returns whether anything changed.
+fn uncover(st: &mut State, tx: &mut Tx) -> bool {
+    if matches!(st.top(), Screen::Image(_)) {
+        return false;
+    }
+    let Some(under) = st.places.under.take() else {
+        return false;
+    };
+    if *st.nav.top() != under.id {
+        return false;
+    }
+    match st.top() {
+        Screen::Thread(t) => {
+            let _ = thread::keep::rewind(t);
+            st.places.scroll = Some((t.uid(), under.y));
+        }
+        Screen::Shelf(s) if !under.closed => {
+            // Forgotten, so the next place reported is of the shelf laid out again.
+            s.scroll.set(None);
+            st.places.under = Some(Under {
+                closed: true,
+                ..under
+            });
+        }
+        Screen::Shelf(s) if s.scroll.get().is_some() => {
+            tx.scroll_to_instant("shelf-body", 0.0, under.y);
+        }
+        Screen::Shelf(_) => {
+            st.places.under = Some(under);
+            return false;
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Runs each frame: moves a routed thread to its home once it is read, and scrolls a thread
 /// opened again to where it was. Returns whether anything changed.
 pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
@@ -302,6 +367,7 @@ pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= uncover(st, tx);
     if let Some((uid, y)) = st.places.scroll
         && let Screen::Thread(t) = st.top()
     {
