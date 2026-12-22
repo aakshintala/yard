@@ -6,8 +6,9 @@
 //! readable (D-205-1).
 //!
 //! Holds: Journal lines (`J-<n>`): add from an activation, stamped with role,
-//! activation, session, ticket or topic and time; close by a later line; read
-//! by the line's own role, the owner or admin.
+//! activation, session, ticket or topic and time, or by the chief outside one,
+//! stamped with role and time; close by a later line; read by the line's own
+//! role, the owner or admin.
 //!
 //! Edit it for: What a journal line holds and who reads it
 //! (`docs/design/roles.md`, section 10).
@@ -26,10 +27,11 @@ pub const JOURNAL_TEXT_MAX: usize = 400;
 pub struct JournalLine {
     pub id: i64,
     pub role: String,
-    pub activation: i64,
+    /// None for a line the chief wrote outside any activation.
+    pub activation: Option<i64>,
     /// The session it was written on: `ticket:<id>`, `topic:<root>`,
-    /// `post:<id>` or `activation:<id>`.
-    pub session_id: String,
+    /// `post:<id>` or `activation:<id>`; None with no activation.
+    pub session_id: Option<String>,
     pub ticket: Option<TicketId>,
     pub topic: Option<i64>,
     pub text: String,
@@ -42,6 +44,15 @@ impl JournalLine {
     /// `J-<id>`.
     pub fn name(&self) -> String {
         format!("J-{}", self.id)
+    }
+
+    /// ` A-<n> <session>`, what leads to the line's source; empty for a
+    /// line written outside any activation.
+    pub fn source(&self) -> String {
+        match (self.activation, &self.session_id) {
+            (Some(activation), Some(session)) => format!(" A-{activation} {session}"),
+            _ => String::new(),
+        }
     }
 }
 
@@ -86,18 +97,35 @@ pub fn session_of(ticket: Option<TicketId>, kind: SubjectKind, id: Option<i64>) 
 }
 
 impl Store {
+    /// The store knowing which role is the chief (`chief = true`), the one
+    /// caller that writes a journal line outside an activation.
+    pub(crate) fn with_chief(mut self, chief: Option<&str>) -> Store {
+        self.chief = chief.map(str::to_string);
+        self
+    }
+
     /// Write a journal line for the activation whose token made the call
-    /// ([`Store::with_activation`]), stamped from its row. `closes` names an
-    /// open line of the same role, which this line closes in the same
-    /// transaction. Refused, writing nothing, with no activation, on a blank
-    /// text or one over [`JOURNAL_TEXT_MAX`] bytes, and when `closes` names
-    /// a line that does not exist, is another role's or is already closed.
+    /// ([`Store::with_activation`]), stamped from its row; or, outside any
+    /// activation, for the chief calling with its role token, stamped with
+    /// its role and the time. `closes` names an open line of the same role,
+    /// which this line closes in the same transaction. Refused, writing
+    /// nothing, for any other caller with no activation, on a blank text or
+    /// one over [`JOURNAL_TEXT_MAX`] bytes, and when `closes` names a line
+    /// that does not exist, is another role's or is already closed.
     pub fn add_journal(&self, text: &str, closes: Option<i64>) -> Result<JournalLine, StoreError> {
-        let Some((activation, role)) = self.activation.clone() else {
-            return Err(StoreError::Journal(
-                "yard journal add runs only from an activation: it needs the activation's own token"
-                    .to_string(),
-            ));
+        let chief = self
+            .chief
+            .as_ref()
+            .filter(|chief| self.caller.as_ref() == Some(*chief));
+        let (activation, role) = match (&self.activation, chief) {
+            (Some((activation, role)), _) => (Some(*activation), role.clone()),
+            (None, Some(chief)) => (None, chief.clone()),
+            (None, None) => {
+                return Err(StoreError::Journal(
+                    "yard journal add runs only from an activation: it needs the activation's own token"
+                        .to_string(),
+                ));
+            }
         };
         if text.trim().is_empty() {
             return Err(StoreError::Journal("the text is blank".to_string()));
@@ -110,18 +138,24 @@ impl Store {
         }
         let text = self.redacted(text);
         let tx = self.transaction()?;
-        let row = self.activation(activation)?;
-        let subject = row.subject()?;
-        // The session's own key (R15); a row from before sessions has the
-        // key its subject would have.
-        let session = match row.session_id {
-            Some(session) => self.role_session(session)?.key,
-            None => session_of(row.ticket, subject.kind, subject.id)
-                .unwrap_or_else(|| format!("activation:{activation}")),
-        };
-        let topic = match subject.kind {
-            SubjectKind::Topic => subject.id,
-            _ => None,
+        let (session, ticket, topic) = match activation {
+            Some(activation) => {
+                let row = self.activation(activation)?;
+                let subject = row.subject()?;
+                // The session's own key (R15); a row from before sessions has
+                // the key its subject would have.
+                let session = match row.session_id {
+                    Some(session) => self.role_session(session)?.key,
+                    None => session_of(row.ticket, subject.kind, subject.id)
+                        .unwrap_or_else(|| format!("activation:{activation}")),
+                };
+                let topic = match subject.kind {
+                    SubjectKind::Topic => subject.id,
+                    _ => None,
+                };
+                (Some(session), row.ticket, topic)
+            }
+            None => (None, None, None),
         };
         if let Some(closed) = closes {
             let line = self
@@ -146,7 +180,7 @@ impl Store {
                 role,
                 activation,
                 session,
-                row.ticket.map(|ticket| ticket.0),
+                ticket.map(|ticket| ticket.0),
                 topic,
                 text,
                 self.now().0
@@ -329,9 +363,13 @@ pub(crate) mod tests {
             (
                 line.role.as_str(),
                 line.activation,
-                line.session_id.as_str()
+                line.session_id.as_deref()
             ),
-            ("flywheel", a, format!("ticket:{}", t.id.0).as_str())
+            (
+                "flywheel",
+                Some(a),
+                Some(format!("ticket:{}", t.id.0).as_str())
+            )
         );
         assert_eq!(
             (line.ticket, line.topic, line.at),
@@ -363,14 +401,61 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             (line.session_id, line.topic),
-            (format!("topic:{topic}"), Some(topic))
+            (Some(format!("topic:{topic}")), Some(topic))
         );
         let (store, _) = crate::store::testing::store();
         let a = running(&store, "flywheel", "due:4", None);
         let line = writing(store, a, "flywheel")
             .add_journal("x", None)
             .unwrap();
-        assert_eq!(line.session_id, format!("activation:{a}"));
+        assert_eq!(line.session_id, Some(format!("activation:{a}")));
+    }
+
+    #[test]
+    fn the_chief_writes_outside_an_activation_and_no_other_role_does() {
+        let (store, _) = store();
+        let store = store.with_chief(Some("chief"));
+        let a = running(&store, "flywheel", "due:1", None);
+        let store = writing(store, a, "flywheel");
+        let theirs = store.add_journal("flywheel's", None).unwrap();
+        let mut store = store.without_activation();
+        for caller in ["flywheel", "owner", "admin", "lane:t-1"] {
+            store = store.with_caller(caller);
+            assert!(matches!(
+                store.add_journal("x", None),
+                Err(StoreError::Journal(why)) if why.contains("only from an activation")
+            ));
+        }
+        let store = store.with_caller("chief");
+        let open = store.add_journal("held: the rollout", None).unwrap();
+        assert_eq!((open.role.as_str(), open.at), ("chief", Timestamp(1_000)));
+        assert_eq!(
+            (open.activation, &open.session_id, open.ticket, open.topic),
+            (None, &None, None, None)
+        );
+        assert!(matches!(
+            store.add_journal(&"x".repeat(JOURNAL_TEXT_MAX + 1), None),
+            Err(StoreError::Journal(why)) if why.contains("401 bytes")
+        ));
+        assert!(matches!(
+            store.add_journal("x", Some(theirs.id)),
+            Err(StoreError::Journal(why)) if why.contains("flywheel's line")
+        ));
+        let closing = store.add_journal("rolled out", Some(open.id)).unwrap();
+        assert_eq!(
+            store.journal_line(open.id).unwrap().closed_by,
+            Some(closing.id)
+        );
+        assert_eq!(
+            store.journal_lines(&JournalFilter::default()).unwrap(),
+            vec![closing.clone()]
+        );
+        let read = store.journal_line(closing.id).unwrap();
+        assert_eq!(
+            (read.activation, read.session_id, read.ticket),
+            (None, None, None)
+        );
+        assert_eq!(closing.source(), "");
     }
 
     #[test]
