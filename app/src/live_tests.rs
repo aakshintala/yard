@@ -554,6 +554,13 @@ fn a_long_caller_name_gets_a_short_store_folder() {
         "the store's folder name is {} bytes: {folder}",
         folder.len()
     );
+    // yardd's socket is `<temp dir>/<folder>/yardd.sock`, and macOS takes 103 bytes of it. The
+    // check's temp dir is about 55 bytes, so the path must fit one of 70 bytes.
+    let socket = 70 + "/".len() + folder.len() + "/yardd.sock".len();
+    assert!(
+        socket <= 103,
+        "a 70-byte temp dir gives a {socket}-byte socket path"
+    );
 }
 
 /// Two stores started by one process get two folders, so neither start can reuse the other's
@@ -569,15 +576,22 @@ fn two_stores_in_one_process_have_different_folders() {
 /// last start (t-1375).
 #[test]
 fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
+    // The stub numbers its runs in a counter file, so each start's stderr names its attempt.
     let stub = std::env::temp_dir().join(format!("yard-live-stub-{}", std::process::id()));
+    let count = stub.with_extension("count");
     std::fs::write(
         &stub,
-        "#!/bin/sh\necho 'stub yardd refused its socket: marker-7d1c' >&2\nexit 1\n",
+        format!(
+            "#!/bin/sh\nn=$(cat '{0}' 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > '{0}'\n\
+             echo \"stub yardd refused its socket: attempt $n\" >&2\nexit 1\n",
+            count.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let failed = std::panic::catch_unwind(|| Live::start_with("stub", &stub));
     let _ = std::fs::remove_file(&stub);
+    let _ = std::fs::remove_file(&count);
     let payload = failed
         .err()
         .expect("a yardd that exits must fail the start");
@@ -591,7 +605,11 @@ fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
         "the panic: {message}"
     );
     assert!(
-        message.contains("marker-7d1c"),
-        "yardd's stderr is not in the panic: {message}"
+        message.contains("attempt 5"),
+        "the last start's stderr is not in the panic: {message}"
+    );
+    assert!(
+        !message.contains("attempt 4"),
+        "an earlier start's stderr is in the panic: {message}"
     );
 }
