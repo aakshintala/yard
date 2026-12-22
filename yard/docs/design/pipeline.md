@@ -114,7 +114,7 @@ type = "job"
 brief = "plan-verify"     # its handoff form holds its notes; it writes nothing
 when = { label = "needs-plan" }
 session = "fresh"
-models = "verify"         # a [models] step of another family than the planner's
+models = "verify"         # may share the planner's families: the plan's own family is passed over
 limit = { park = 3, reason = "round_limit" }
 done = "plan_review"
 findings = "plan"         # the planner revises with the findings; verify runs again
@@ -141,7 +141,7 @@ done = "check"
 - Split: `yard ticket close <ticket> --split '<json>'`, as at `too_big` (section "Splitting a big ticket").
 - Replan: `yard ticket place <ticket> plan --decision <D>`; the planner runs again with the decision in its brief, then `plan_verify`, and the ticket stops at `plan_review` again.
 
-The `plan` brief edits no file: it ends `done` with its plan in the form's `plan` field (event `plan.done`), and yard posts the plan on the ticket as a note and adds it, under `## Plan`, to the briefs of the `plan_verify` and `build` jobs after it. The `plan-verify` brief reads the plan against the ticket and its docs and ends as a verify does: `done` when the plan holds, or `findings` with a list of them (event `plan_verify.done`). Load refuses a `plan_verify` node without a `findings` edge back to a `plan` node (D-1198-1): the planner revises with the findings, listed in its brief under `## Plan verify findings`, and verify runs again. The node's `limit` bounds the loop and parks `round_limit` as any other loop does; load refuses the loop without one, as it refuses any unbounded cycle. Load also refuses a `plan_verify` whose list can pick the planner's family anywhere but its last entry, the fallback, and at run time the job never runs on a family a `plan` job of the ticket ran on unless it reaches that entry (models.md section 3).
+The `plan` brief edits no file: it ends `done` with its plan in the form's `plan` field (event `plan.done`), and yard posts the plan on the ticket as a note and adds it, under `## Plan`, to the briefs of the `plan_verify` and `build` jobs after it. The `plan-verify` brief reads the plan against the ticket and its docs and ends as a verify does: `done` when the plan holds, or `findings` with a list of them (event `plan_verify.done`). Load refuses a `plan_verify` node without a `findings` edge back to a `plan` node (D-1198-1): the planner revises with the findings, listed in its brief under `## Plan verify findings`, and verify runs again. The node's `limit` bounds the loop and parks `round_limit` as any other loop does; load refuses the loop without one, as it refuses any unbounded cycle. Load also refuses a `plan_verify` whose list, at some tier, holds no entry of another family than one the `plan` node's list can pick (D-1431-1); the two lists may otherwise share families. At run time the job never runs on a family a `plan` job of the ticket ran on unless it reaches the list's last entry, its fallback (models.md section 3).
 
 Rejected: conditions written in an expression language on each edge. An expression that reads the event log is a second fold beside the first. Rejected: `verify` as a node of its own. Its place in the order depends on whether a fix is unverified, which an outcome-only edge cannot say.
 
