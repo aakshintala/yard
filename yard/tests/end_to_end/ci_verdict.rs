@@ -135,6 +135,49 @@ pub(super) fn statuses(world: &World) -> Vec<(String, String)> {
 }
 
 #[test]
+fn stale_pending_checks_record_the_verdict_test_and_stop_a_repeat() {
+    let world = World::new();
+    main_at(&world, "main", 9, &[]);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    let mut pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    pending.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let merges: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "wait_ci.merged_main_before_rerun")
+        .collect();
+    assert_eq!(merges.len(), 1);
+    assert_eq!(
+        merges[0].payload["failed"],
+        serde_json::json!(["widget::holds_four"])
+    );
+
+    let mut pending = FakeGitHub::snapshot(&sha("m1"), CheckState::Pending);
+    pending.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    put_run(&world, "m1", 2, "pull_request", &["widget::holds_four"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert_eq!(
+        record
+            .iter()
+            .filter(|name| *name == "wait_ci.merged_main_before_rerun")
+            .count(),
+        1,
+        "{record:?}"
+    );
+    assert!(record.contains(&"wait_ci.failed".to_string()), "{record:?}");
+    assert!(!world.git.pushed().contains(&sha("m2")));
+}
+
+#[test]
 fn a_head_failing_only_what_main_fails_now_passes_and_merges() {
     let world = World::new();
     main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
