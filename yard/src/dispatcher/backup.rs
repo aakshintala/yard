@@ -89,15 +89,13 @@ pub(crate) struct Made {
     pub(crate) pushes: Vec<BackupPushed>,
 }
 
-/// Why `yard backup now` made nothing, or pushed nothing.
+/// Why `yard backup now` made nothing.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NowError {
     #[error("a backup or push is running, so no second one was started: try again once it ends")]
     Running,
     #[error("the backup failed: {0}")]
     Backup(#[from] DispatchError),
-    #[error("{copy} was written but not pushed: {why}")]
-    NotPushed { copy: String, why: String },
 }
 
 /// Make a backup on this thread, as the hourly one is made, and push it to
@@ -108,16 +106,17 @@ pub(crate) fn now(
     runs: &BackupRuns,
 ) -> Result<Made, NowError> {
     let _run = runs.asked().ok_or(NowError::Running)?;
+    let destinations = &config.service.backup_push;
     let copier = Copier {
         store: Store::open_configured(config, clock.clone()).map_err(DispatchError::from)?,
         service: config.service.clone(),
-        // No push is running: this run is alone.
-        push_busy: Arc::default(),
+        // With a destination set, the copy leaves `files/` to the push below,
+        // so a sync that fails is each destination's failure, on its record.
+        push_busy: Arc::new(AtomicBool::new(!destinations.is_empty())),
         #[cfg(test)]
         before_sync: None,
     };
     let copy = copier.write(clock.now())?;
-    let destinations = &config.service.backup_push;
     let pushes = match destinations.is_empty() {
         true => Vec::new(),
         false => sync_and_push(
@@ -126,39 +125,34 @@ pub(crate) fn now(
             destinations,
             &copy,
             clock.now(),
-        )
-        .map_err(|why| NowError::NotPushed {
-            copy: copy.display().to_string(),
-            why,
-        })?,
+        ),
     };
     Ok(Made { copy, pushes })
 }
 
 /// Bring the backup's `files/` up to the live one, then push `copy` and it to
-/// `destinations`.
+/// `destinations`. When `files/` cannot be brought up, nothing is sent, as
+/// the copy would lack attachments, and each destination's push failed.
 fn sync_and_push(
     store: &Store,
     service: &Service,
     destinations: &[String],
     copy: &Path,
     at: Timestamp,
-) -> Result<Vec<BackupPushed>, String> {
+) -> Vec<BackupPushed> {
     let files = service.backup_dir.join("files");
-    store
+    let synced = store
         .files_dir()
         .map_err(|error| error.to_string())
         .and_then(|live| crate::store::sync_files(&live, &files).map_err(|e| e.to_string()))
-        .map_err(|error| format!("syncing the backup's files before the push: {error}"))?;
-    let limits = backup_push::Limits::of(service);
-    Ok(backup_push::push(
-        store,
-        destinations,
-        copy,
-        &files,
-        at,
-        limits,
-    ))
+        .map_err(|error| format!("syncing the backup's files before the push: {error}"));
+    match synced {
+        Ok(()) => {
+            let limits = backup_push::Limits::of(service);
+            backup_push::push(store, destinations, copy, &files, at, limits)
+        }
+        Err(why) => backup_push::not_sent(store, destinations, copy, at, &why),
+    }
 }
 
 /// The hourly copy on its own thread: what it returns, with the monotonic
@@ -457,9 +451,7 @@ impl Dispatcher {
                     // The backup may have left `files/` unsynced while the
                     // last push ran; it is brought up to the copy before it
                     // is read, here and not on the tick's thread.
-                    if let Err(error) = sync_and_push(&store, &service, &due, &copy, now) {
-                        eprintln!("yardd: {error}");
-                    }
+                    sync_and_push(&store, &service, &due, &copy, now);
                 }
                 Err(error) => eprintln!("yardd: opening the store to push the backup: {error}"),
             }

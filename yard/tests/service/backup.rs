@@ -381,6 +381,76 @@ fn backup_now_names_the_destination_that_failed_and_exits_non_zero() {
     }
 }
 
+/// Attachments that cannot be synced fail each destination's push: a line and
+/// a record for each, and nothing sent.
+#[test]
+fn backup_now_fails_and_records_each_destination_when_the_files_do_not_sync() {
+    let away = ["one", "two"].map(|name| private_dir(&format!("backup-now-unsynced-{name}")));
+    let to = away
+        .each_ref()
+        .map(|dir| dir.to_string_lossy().into_owned());
+    let world = World::with("backup-now-unsynced", |text| {
+        let text = text.replacen(
+            "backup_keep = 6",
+            &format!(
+                "backup_keep = 6\nbackup_push = [\"{}\", \"{}\"]",
+                to[0], to[1]
+            ),
+            1,
+        );
+        text + "\n[[hosts.lane-host.disks]]\npath = \"/\"\nmin_free_gb = 0\n"
+    });
+    let limits = world.config().file_limits();
+    world
+        .store
+        .add_file("a.txt", b"kept", "surveyor", &limits)
+        .unwrap();
+    // A file where the backup's `files/` goes: the sync fails.
+    let local = world.config().service.backup_dir.clone();
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(local.join("files"), "").unwrap();
+
+    let answer = world.ask(&["backup", "now"]);
+    assert_eq!(answer.code, 1);
+    let lines: Vec<_> = answer.text.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", answer.text);
+    assert_eq!(lines[0], "yard-1000000.db.gz");
+    for (line, to) in lines[1..].iter().zip(&to) {
+        let failed = format!("{to}: failed: syncing the backup's files before the push: ");
+        assert!(line.starts_with(&failed), "{line}");
+    }
+    let read = world.store.backup_pushes(&to).unwrap();
+    let read: Vec<_> = read.iter().map(|p| (&p.destination, p.ok)).collect();
+    assert_eq!(read, [(&to[0], false), (&to[1], false)]);
+    for dir in away {
+        assert!(listed(&dir).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// A push that worked but could not be recorded does not count for the day,
+/// so it is told as failed.
+#[test]
+fn backup_now_exits_non_zero_when_a_push_cannot_be_recorded() {
+    let (world, away) = pushing("backup-now-unrecorded");
+    rusqlite::Connection::open(&world.config().database)
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER full BEFORE INSERT ON backup_events
+             BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+        )
+        .unwrap();
+    let answer = world.ask(&["backup", "now"]);
+    assert_eq!(answer.code, 1);
+    let to = &world.config().service.backup_push[0];
+    let failed = format!("{to}: failed: the copy was sent, but the push could not be recorded: ");
+    let line = answer.text.lines().nth(1).unwrap();
+    assert!(line.starts_with(&failed), "{line}");
+    assert!(line.contains("the disk is full"), "{line}");
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.gz"]);
+    let _ = std::fs::remove_dir_all(&away);
+}
+
 #[test]
 fn backup_now_with_no_destination_makes_the_local_backup() {
     let world = World::new("backup-now-local");
