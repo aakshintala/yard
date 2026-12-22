@@ -188,9 +188,10 @@ pub fn parse(body: &str) -> Result<Parsed, String> {
 
 /// One provider entry's readings, its quotas' first. Its `status`,
 /// `capturedAt` and `quotas` are required, and each quota's `key` and
-/// `status`. A quota's `percentRemaining` and `resetsAt` may be absent (or
-/// null): without a percent the quota is left out of the lowest; without
-/// a reset it has none. Either present but bad makes the entry unreadable.
+/// `status`. A quota's `percentRemaining` and `resetsAt` may be absent:
+/// without a percent the quota is left out of the lowest; without a reset
+/// it has none. Either present but bad, a null included, makes the entry
+/// unreadable.
 fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, String> {
     let status = text(entry, "status")?;
     let at = rfc3339(text(entry, "capturedAt")?)
@@ -204,7 +205,7 @@ fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, Strin
     for quota in quotas {
         let key = text(quota, "key")?;
         let quota_status = text(quota, "status")?;
-        let left = match optional(quota, "percentRemaining") {
+        let left = match quota.get("percentRemaining") {
             None => None,
             Some(value) => Some(
                 value
@@ -212,7 +213,7 @@ fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, Strin
                     .ok_or_else(|| format!("{key}: percentRemaining is not a number"))?,
             ),
         };
-        let resets_at = match optional(quota, "resetsAt") {
+        let resets_at = match quota.get("resetsAt") {
             None => None,
             Some(value) => Some(
                 value
@@ -248,11 +249,6 @@ fn text<'a>(object: &'a Value, field: &str) -> Result<&'a str, String> {
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{field} is missing or not text"))
-}
-
-/// A field of `object` that may be absent or null.
-fn optional<'a>(object: &'a Value, field: &str) -> Option<&'a Value> {
-    object.get(field).filter(|value| !value.is_null())
 }
 
 fn reading(

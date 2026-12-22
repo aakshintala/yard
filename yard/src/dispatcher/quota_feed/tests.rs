@@ -520,12 +520,12 @@ fn a_body_missing_a_top_level_field_is_a_failed_read() {
 /// t-1380 (D-1380-1): a provider entry that cannot be read is reported with
 /// why, and the other providers are read, quotas and all. Its `status`,
 /// `capturedAt` and `quotas`, and each quota's `key` and `status`, are
-/// required, and a `resetsAt` or `percentRemaining` present but bad makes
-/// the entry unreadable.
+/// required, and a `resetsAt` or `percentRemaining` present but bad, a null
+/// included, makes the entry unreadable.
 #[test]
 fn a_provider_entry_that_cannot_be_read_is_reported_and_the_others_are_read() {
     let good = provider("a", "healthy", json!([limit("weekly", 50, NOW, "healthy")]));
-    let broken: [(Vec<&str>, Option<Value>); 11] = [
+    let broken: [(Vec<&str>, Option<Value>); 13] = [
         (vec!["status"], None),
         (vec!["status"], Some(json!(5))),
         (vec!["capturedAt"], None),
@@ -536,6 +536,8 @@ fn a_provider_entry_that_cannot_be_read_is_reported_and_the_others_are_read() {
         (vec!["quotas", "0", "status"], None),
         (vec!["quotas", "0", "resetsAt"], Some(json!("noon"))),
         (vec!["quotas", "0", "resetsAt"], Some(json!(5))),
+        (vec!["quotas", "0", "resetsAt"], Some(Value::Null)),
+        (vec!["quotas", "0", "percentRemaining"], Some(Value::Null)),
         (
             vec!["quotas", "0", "percentRemaining"],
             Some(json!("fifty")),
@@ -562,70 +564,59 @@ fn a_provider_entry_that_cannot_be_read_is_reported_and_the_others_are_read() {
 
 /// t-1380 (D-1380-1): a quota with no `resetsAt` keeps its percent and has
 /// no reset; a quota with no `percentRemaining` keeps its status, has no
-/// percent, and is left out of the provider's lowest. An explicit null is
-/// the same as an absent field.
+/// percent, and is left out of the provider's lowest.
 #[test]
 fn a_quota_without_its_reset_or_its_percent_keeps_what_it_has() {
-    for null in [false, true] {
-        let mut no_reset = limit("weekly", 50, NOW, "healthy");
-        set(
-            &mut no_reset,
-            &["resetsAt"],
-            if null { Some(Value::Null) } else { None },
-        );
-        let parsed = parse(&feed(json!([provider("a", "healthy", json!([no_reset]))]))).unwrap();
-        assert!(parsed.unreadable.is_empty());
-        let quota = parsed
-            .readings
-            .iter()
-            .find(|r| r.provider == "a#weekly")
-            .unwrap();
-        assert_eq!(
-            (quota.status.as_str(), quota.left, quota.resets_at),
-            ("healthy", Some(50), None)
-        );
-        let whole = parsed.readings.iter().find(|r| r.provider == "a").unwrap();
-        assert_eq!((whole.left, whole.resets_at), (Some(50), None));
-
-        let mut no_percent = limit("session", 20, NOW, "warning");
-        set(
-            &mut no_percent,
-            &["percentRemaining"],
-            if null { Some(Value::Null) } else { None },
-        );
-        let weekly = limit("weekly", 30, "2026-12-14T00:00:00Z", "healthy");
-        let parsed = parse(&feed(json!([
-            provider("a", "warning", json!([no_percent, weekly])),
-            provider(
-                "b",
-                "healthy",
-                json!([{"key": "weekly", "resetsAt": NOW, "status": "healthy"}])
-            ),
-        ])))
+    let mut no_reset = limit("weekly", 50, NOW, "healthy");
+    set(&mut no_reset, &["resetsAt"], None);
+    let parsed = parse(&feed(json!([provider("a", "healthy", json!([no_reset]))]))).unwrap();
+    assert!(parsed.unreadable.is_empty());
+    let quota = parsed
+        .readings
+        .iter()
+        .find(|r| r.provider == "a#weekly")
         .unwrap();
-        assert!(parsed.unreadable.is_empty());
-        let session = parsed
-            .readings
-            .iter()
-            .find(|r| r.provider == "a#session")
-            .unwrap();
-        assert_eq!(
-            (session.status.as_str(), session.left, session.resets_at),
-            ("warning", None, Some(now()))
-        );
-        let whole = parsed.readings.iter().find(|r| r.provider == "a").unwrap();
-        assert_eq!(
-            whole.left,
-            Some(30),
-            "the quota with no percent is left out of the lowest"
-        );
-        assert_eq!(
-            whole.resets_at,
-            Some(crate::store::parse_stamp("2026-12-14T00:00:00Z").unwrap())
-        );
-        let alone = parsed.readings.iter().find(|r| r.provider == "b").unwrap();
-        assert_eq!((alone.status.as_str(), alone.left), ("healthy", None));
-    }
+    assert_eq!(
+        (quota.status.as_str(), quota.left, quota.resets_at),
+        ("healthy", Some(50), None)
+    );
+    let whole = parsed.readings.iter().find(|r| r.provider == "a").unwrap();
+    assert_eq!((whole.left, whole.resets_at), (Some(50), None));
+
+    let mut no_percent = limit("session", 20, NOW, "warning");
+    set(&mut no_percent, &["percentRemaining"], None);
+    let weekly = limit("weekly", 30, "2026-12-14T00:00:00Z", "healthy");
+    let parsed = parse(&feed(json!([
+        provider("a", "warning", json!([no_percent, weekly])),
+        provider(
+            "b",
+            "healthy",
+            json!([{"key": "weekly", "resetsAt": NOW, "status": "healthy"}])
+        ),
+    ])))
+    .unwrap();
+    assert!(parsed.unreadable.is_empty());
+    let session = parsed
+        .readings
+        .iter()
+        .find(|r| r.provider == "a#session")
+        .unwrap();
+    assert_eq!(
+        (session.status.as_str(), session.left, session.resets_at),
+        ("warning", None, Some(now()))
+    );
+    let whole = parsed.readings.iter().find(|r| r.provider == "a").unwrap();
+    assert_eq!(
+        whole.left,
+        Some(30),
+        "the quota with no percent is left out of the lowest"
+    );
+    assert_eq!(
+        whole.resets_at,
+        Some(crate::store::parse_stamp("2026-12-14T00:00:00Z").unwrap())
+    );
+    let alone = parsed.readings.iter().find(|r| r.provider == "b").unwrap();
+    assert_eq!((alone.status.as_str(), alone.left), ("healthy", None));
 }
 
 /// RFC 3339 allows a lowercase `t` and `z` (F-3296): the same readings come
@@ -741,6 +732,74 @@ fn a_provider_that_turns_bad_keeps_its_reading_and_its_floor() {
         !store.quota_view(&quota).unwrap().out.contains_key("claude"),
         "past max_age_minutes the reading is unknown"
     );
+}
+
+/// t-1380 (D-1380-1): a null `percentRemaining` or `resetsAt` is present but
+/// bad, so claude's last readings stand and still hold `min_left`, while the
+/// other provider's new reading is stored.
+#[test]
+fn a_null_quota_field_keeps_the_providers_readings_and_its_peer_updates() {
+    for field in ["percentRemaining", "resetsAt"] {
+        let claude = |left| {
+            provider(
+                "claude",
+                "healthy",
+                json!([limit("weekly", left, NOW, "healthy")]),
+            )
+        };
+        let peer = |left| {
+            provider(
+                "peer",
+                "healthy",
+                json!([limit("weekly", left, NOW, "healthy")]),
+            )
+        };
+        let (store, _clock, _dir) = store_with(
+            &format!("null-{field}"),
+            &feed(json!([claude(15), peer(80)])),
+        );
+        crate::store::testing::ticket(&store, "open", &[]);
+        // Its percent, when it is not the null, is over the floor.
+        let mut bad = claude(90);
+        set(&mut bad, &["quotas", "0", field], Some(Value::Null));
+        let body = feed(json!([bad, peer(60)]));
+        let mut reader = Reader::new(Arc::new(move |_| Ok(body.clone())));
+        let mut quota = Quota {
+            feed: Some("http://quota.invalid/v1".to_string()),
+            ..Quota::default()
+        };
+        quota.providers.insert(
+            "claude".to_string(),
+            QuotaProvider {
+                min_left: Some(20),
+                ..QuotaProvider::default()
+            },
+        );
+
+        reader.turn(&store, &quota, Duration::ZERO);
+        crate::testing::wait::wait_until("the read with the null ends", || {
+            reader.turn(&store, &quota, Duration::ZERO);
+            reader.pending.is_none()
+        });
+
+        let readings = store.quota_readings().unwrap();
+        let left = |provider: &str| {
+            let reading = readings.iter().find(|r| r.provider == provider);
+            reading.unwrap().left
+        };
+        for (provider, percent) in [
+            ("claude", 15),
+            ("claude#weekly", 15),
+            ("peer", 60),
+            ("peer#weekly", 60),
+        ] {
+            assert_eq!(left(provider), Some(percent), "{field}: {provider}");
+        }
+        assert!(
+            store.quota_view(&quota).unwrap().out.contains_key("claude"),
+            "{field}: the last reading still holds the floor"
+        );
+    }
 }
 
 /// A floor reads the percent left as the feed gives it: 9.6 is under a
