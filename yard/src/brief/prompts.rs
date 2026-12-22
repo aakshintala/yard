@@ -208,7 +208,7 @@ pub fn resume_prompt_shown(
             ) =>
             {
                 let about = about(store, subject)?;
-                text += &hold(subject_part(store, name, role, subject, &about, false)?.0).text;
+                text += &hold(subject_part(store, name, role, subject, &about, None)?.0).text;
             }
             None => {
                 text += part("Subject");

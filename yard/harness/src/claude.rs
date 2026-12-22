@@ -16,7 +16,7 @@ pub const NO_RESULT: &str = "no result line";
 /// Argv for a run, without the program. Every job runs with writes enabled:
 /// `--permission-mode auto`. A fresh run gets the id `session` names. The
 /// prompt is not in it: standard input carries it, and each later message,
-/// as stream-json lines ([`user_line`]), and the harness replays each one in
+/// as stream-json lines ([`prompt_lines`], [`user_line`]), and the harness replays each one in
 /// its stream when the model is given it.
 pub fn argv(model: &str, effort: Option<&str>, session: Session<'_>) -> Vec<String> {
     let mut args: Vec<String> = [
@@ -118,6 +118,27 @@ pub fn user_line(text: &str) -> String {
     format!("{line}\n")
 }
 
+/// A run's first input: `prompt`, then each of the owner's messages, a user
+/// message each. All but the last say `shouldQuery: false`, so Claude Code
+/// adds them to the session without asking the model, and the model first
+/// answers with every one before it. Without that the model answers `prompt`
+/// alone before the owner's messages are read.
+pub fn prompt_lines(prompt: &str, owner_messages: &[String]) -> String {
+    let mut lines = String::new();
+    let mut last = prompt;
+    for message in owner_messages {
+        let line = serde_json::json!({
+            "type": "user",
+            "shouldQuery": false,
+            "message": {"role": "user", "content": [{"type": "text", "text": last}]},
+        });
+        lines.push_str(&format!("{line}\n"));
+        last = message;
+    }
+    lines.push_str(&user_line(last));
+    lines
+}
+
 /// The session a run starts or continues.
 #[derive(Debug, Clone, Copy)]
 pub enum Session<'a> {
@@ -146,6 +167,14 @@ pub struct Parser {
     /// Each result line's own cost; None once one gave none.
     since_cost: Option<f64>,
     results: u32,
+    /// Messages sent without asking the model whose result line is still to
+    /// come ([`prompt_lines`]).
+    unasked: usize,
+    /// The run's first input, one text per message, that the stream has not
+    /// replayed yet: the session was not seen to take these.
+    unread: Vec<String>,
+    /// How many of the first input's messages are the owner's.
+    owner_messages: usize,
     /// User messages the stream replayed since last taken: the model was
     /// given them.
     given: Vec<String>,
@@ -167,6 +196,29 @@ impl Parser {
             resumed,
             ..Self::default()
         }
+    }
+
+    /// Expect the run's first input ([`prompt_lines`]). Claude Code replays
+    /// each message as it adds it to the session, and writes a result line
+    /// for each sent without asking the model, which ends no turn.
+    pub fn opening(mut self, prompt: &str, owner_messages: &[String]) -> Self {
+        self.unasked = owner_messages.len();
+        self.owner_messages = owner_messages.len();
+        self.unread = vec![prompt.to_string()];
+        self.unread.extend_from_slice(owner_messages);
+        self
+    }
+
+    /// The session took a user message. It takes them in the order they were
+    /// written, so it holds every one before this too. Space at the end is
+    /// not compared: Claude Code can add a newline to a message it joins
+    /// with the next.
+    fn took(&mut self, text: String) {
+        let same = |m: &String| m.trim_end() == text.trim_end();
+        if let Some(at) = self.unread.iter().position(same) {
+            self.unread.drain(..=at);
+        }
+        self.given.push(text);
     }
 
     /// True while a tool call the model made has no result: the tool idle
@@ -296,7 +348,7 @@ impl Parser {
             (Some("user"), _) => {
                 let replay = ev.get("isReplay").and_then(Value::as_bool) == Some(true);
                 if replay && let Some(text) = str_at(&ev, "/message/content") {
-                    self.given.push(text.to_string());
+                    self.took(text.to_string());
                 }
                 for item in ev
                     .pointer("/message/content")
@@ -321,12 +373,20 @@ impl Parser {
                             }
                         }
                         Some("text") if replay => {
-                            self.given
-                                .push(str_at(item, "/text").unwrap_or_default().to_string());
+                            self.took(str_at(item, "/text").unwrap_or_default().to_string());
                         }
                         _ => {}
                     }
                 }
+            }
+            // An unasked message's: no turn ran. A version that asked the
+            // model anyway counts a turn, and its result is read as one.
+            (Some("result"), _)
+                if self.unasked > 0
+                    && ev.get("num_turns").and_then(Value::as_u64) == Some(0)
+                    && ev.get("is_error").and_then(Value::as_bool) == Some(false) =>
+            {
+                self.unasked -= 1;
             }
             (Some("result"), _) => {
                 if let Some(u) = ev.get("usage").filter(|u| u.is_object()) {
@@ -381,6 +441,8 @@ impl Parser {
                 .map(|(_, usage)| *usage)
                 .unwrap_or_default(),
             clean_exit,
+            // The prompt comes first, so what is left past it is the owner's.
+            owner_unread: self.unread.len().min(self.owner_messages),
             ..Outcome::default()
         };
         let Some(r) = self.result else {
@@ -491,6 +553,52 @@ fn u64_at(v: &Value, ptr: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A result line that counts a turn is the model's, even while an
+    /// unasked message's is expected: a version that asked the model anyway
+    /// still ends its turn.
+    #[test]
+    fn only_a_result_of_no_turn_is_taken_for_an_unasked_message() {
+        let result = |turns: u32, text: &str| {
+            format!(
+                r#"{{"type":"result","is_error":false,"num_turns":{turns},"result":"{text}","session_id":"s"}}"#
+            )
+        };
+        let mut p = Parser::new(false).opening("yard", &["owner".into()]);
+        p.line(&result(0, ""));
+        assert!(!p.take_turn_end());
+        p.line(&result(0, ""));
+        assert!(p.take_turn_end(), "only one was expected");
+
+        let mut p = Parser::new(false).opening("yard", &["owner".into()]);
+        p.line(&result(1, "asked"));
+        assert!(p.take_turn_end());
+        assert_eq!(p.finish(true, String::new(), None).text, "asked");
+    }
+
+    /// A replayed message was taken, and so was each before it. One Claude
+    /// Code ended with a newline of its own is still known.
+    #[test]
+    fn an_owner_message_not_replayed_is_unread() {
+        let owner = ["Yes.".to_string(), "Yes.".into(), "Not on Friday.".into()];
+        let unread = |replayed: &[&str]| {
+            let mut p = Parser::new(false).opening("yard", &owner);
+            for text in replayed {
+                let content = serde_json::json!([{"type": "text", "text": text}]);
+                let line = serde_json::json!({
+                    "type": "user", "isReplay": true, "message": {"content": content},
+                });
+                p.line(&line.to_string());
+            }
+            p.finish(false, String::new(), None).owner_unread
+        };
+        assert_eq!(unread(&[]), 3);
+        assert_eq!(unread(&["yard"]), 3);
+        assert_eq!(unread(&["yard", "Yes."]), 2);
+        assert_eq!(unread(&["yard", "Yes.", "Yes.\n"]), 1);
+        assert_eq!(unread(&["yard", "a message sent mid-run"]), 3);
+        assert_eq!(unread(&["Not on Friday."]), 0);
+    }
 
     #[test]
     fn argv_starts_or_resumes_with_writes_enabled() {

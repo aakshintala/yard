@@ -17,6 +17,11 @@ pub const UNMEASURED_TTL_MINUTES: u64 = 5;
 /// starts fresh with a handoff, the default of `[jobs] resume_max_tokens`.
 pub const DEFAULT_RESUME_MAX_TOKENS: u64 = 100_000;
 
+/// The same for a role's session, the default of `[jobs] role_resume_max_tokens`
+/// (roles.md section 10): a role's context is worth less to keep than a
+/// lane's builder's, so it is written again at a smaller size.
+pub const DEFAULT_ROLE_RESUME_MAX_TOKENS: u64 = 40_000;
+
 /// A session's transcript size in tokens: the context its last turn read as
 /// the harness reported it, or, when it reported none, the bytes the
 /// session's runs wrote over 4, marked an estimate.

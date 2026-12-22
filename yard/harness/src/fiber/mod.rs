@@ -243,7 +243,7 @@ pub(crate) fn attempt(
     let request = hub::HubRequest {
         cwd: spec.cwd.display().to_string(),
         model: spec.model.clone(),
-        prompt: spec.prompt.clone(),
+        prompt: spec.one_message(),
         bounds: hub::Bounds::default(),
         overrides: start_overrides(spec),
         env: session_env(spec),

@@ -1454,3 +1454,85 @@ fn the_push_key_check_asks_the_running_yardd() {
     assert!(off.note.unwrap().contains("is not set"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_subshells_parentheses_are_not_part_of_its_programs() {
+    assert_eq!(programs("(cd app && cargo test)"), ["cd", "cargo"]);
+}
+
+#[test]
+fn a_subshell_names_the_programs_inside_it_nested_or_not() {
+    assert_eq!(
+        programs("if a; then (b; if c; then d; fi); fi"),
+        ["a", "b", "c", "d"]
+    );
+    assert_eq!(
+        programs("( (cd app && make) && cargo test )"),
+        ["cd", "make", "cargo"]
+    );
+    // A missing program inside a subshell is still named.
+    assert_eq!(
+        programs("(yard-no-such-program x) && cargo"),
+        ["yard-no-such-program", "cargo"]
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_is_part_of_its_word() {
+    assert_eq!(programs("echo \"(\" && cargo"), ["echo", "cargo"]);
+    assert_eq!(programs("echo ')' && make"), ["echo", "make"]);
+    assert_eq!(programs("\"(\" x"), ["("]);
+}
+
+#[test]
+fn a_case_is_skipped_through_its_esac_and_its_nested_ones() {
+    assert_eq!(
+        programs("case $x in (a) cargo;; b|c) make | tee;; esac && yard-x"),
+        ["yard-x"]
+    );
+    assert_eq!(
+        programs("case a in x) case b in y) cargo;; esac;; z) make;; esac; ls"),
+        ["ls"]
+    );
+}
+
+#[test]
+fn a_substitution_is_unread_and_its_parentheses_match() {
+    assert_eq!(programs("echo $(cd x && make) && cargo"), ["echo", "cargo"]);
+    assert_eq!(
+        programs("echo $(echo $((1+2)) (x)) && cargo"),
+        ["echo", "cargo"]
+    );
+    assert_eq!(programs("echo $(echo \")\") && cargo"), ["echo", "cargo"]);
+    // A word that starts with a substitution names no program.
+    assert_eq!(programs("$(which x) arg && cargo"), ["cargo"]);
+    assert_eq!(programs("X=$(make) cargo test"), ["cargo"]);
+    assert_eq!(programs("echo a$(b) \"$(c)\" `d` && e"), ["echo", "e"]);
+    assert_eq!(programs("diff <(a) <(b) && cargo"), ["diff", "cargo"]);
+    assert_eq!(programs("(( i++ )) && cargo"), ["cargo"]);
+}
+
+#[test]
+fn a_case_inside_a_substitution_is_skipped_through_its_esac() {
+    // The pattern's `)` does not end the substitution, so the body is unread.
+    assert_eq!(
+        programs("echo $(case x in a) yard-no-such-program;; esac) && echo after"),
+        ["echo", "echo"]
+    );
+}
+
+#[test]
+fn a_comment_inside_a_substitution_hides_its_parenthesis() {
+    // The `)` in the comment does not close the substitution.
+    assert_eq!(
+        programs("out=$(printf ok # ) ; yard-doctor-fake\n); printf \"%s\\n\" \"$out\""),
+        ["printf"]
+    );
+}
+
+#[test]
+fn a_comment_at_top_level_hides_the_rest_of_its_line() {
+    assert_eq!(programs("cargo test # ; yard-x"), ["cargo"]);
+    // A `#` inside a word is not a comment.
+    assert_eq!(programs("echo a#b ; cargo"), ["echo", "cargo"]);
+}

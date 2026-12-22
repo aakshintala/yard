@@ -171,6 +171,6 @@ pub fn matched_lessons(
         return Ok(store.matched_lessons(name, subject, role.lessons_matched_max_bytes)?);
     }
     let about = about(store, subject)?;
-    let rendered = hold(subject_part(store, name, role, subject, &about, true)?.0);
+    let rendered = hold(subject_part(store, name, role, subject, &about, Some(None))?.0);
     Ok(matched(store, name, role, subject, &rendered.text)?.1)
 }

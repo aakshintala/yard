@@ -86,7 +86,7 @@ One interface for every harness. A harness is named in config and chosen by the 
 
 | Operation | Meaning |
 |---|---|
-| Start | Start a session in a directory with a prompt, a model, an effort and an environment. Gives the harness's session id as soon as the stream shows it |
+| Start | Start a session in a directory with a prompt, a model, an effort and an environment. The prompt is yard's text followed by any number of the owner's messages (The owner's messages, below). Gives the harness's session id as soon as the stream shows it |
 | Resume | The same, continuing a session by id |
 | Events | The run's stream, parsed into the event kinds of section 3 as it arrives |
 | Send | Give the running session a message. The answer is one of `sent` (the harness confirmed the model was given it), `held` (not given mid-run: this harness takes none, or it took the request and did not confirm it; it is given when the turn ends, below) or `ended` (the run is over) |
@@ -96,6 +96,21 @@ One interface for every harness. A harness is named in config and chosen by the 
 Usage is per run. The parser adds up the usage of the run's own turns from the stream. A cost the harness reports at the end is stored beside it and never summed, since on a resumed session it can cover the session's earlier runs (roles.md section 10).
 
 The parser also reports a compaction when the stream shows one, and roles.md section 10 takes a compaction from that report.
+
+### The owner's messages
+
+A prompt is yard's text, then the owner's messages in order, each whole and unchanged (`Spec::owner_messages`). The status instruction, where a job gets it, stays with yard's text, so the owner's words come last. A job with no owner message is started as before. No job carries one yet: that comes with t-1415's later slices.
+
+| Harness | What it is given |
+|---|---|
+| Claude Code | Each part as a user message of its own, one stream-json line each. All but the last carry `"shouldQuery": false`: Claude Code adds them to the session without asking the model, which first answers with all of them before it |
+| Fiber, Muse, Cursor | One message: the same parts with a blank line between them, the owner's last |
+
+- Without `shouldQuery` the lines after the first are read too late. Tested 2026-12-22 on Claude Code 2.1.347: three plain lines written at once gave a whole turn answering yard's text alone, then one user message holding both of the owner's.
+- With it, on the same version, the session's own record holds three user messages before the model's first tool call; on a resumed session it holds them before the model's answer. The ignored test `live_claude_holds_each_owner_message_as_its_own_user_message` in `send.rs` checks a new session. In the request to the model, Claude Code still joins neighbouring user messages into one, a text block each.
+- Claude Code writes a result line for each unasked message, with `num_turns` 0. The driver skips as many as it sent, so none of them ends the run.
+- An attempt that resumes the session, after a provider error or for `held` messages, gives again only the owner's messages the session was not seen to take, after that attempt's own text. A session id does not show that every line was read. Claude Code replays each message in its stream as it adds it to the session, the unasked ones too, and in order: checked on 2.1.347, also against a stand-in API that answers 500, where the session's record held each replayed message. A message with no replay is given again, since a repeat costs less than an owner's word lost. A harness that takes one message had all of it if a turn ran, so nothing is repeated there.
+- The `told` event of the session log is the parts as one text, on every harness.
 
 ### Where it runs
 

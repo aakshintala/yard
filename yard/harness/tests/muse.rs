@@ -238,6 +238,7 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
         tool_idle: Duration::from_secs(300),
         deadline: None,
         grace: Duration::from_secs(5),
+        owner_messages: Vec::new(),
         keep_days: None,
         compact_tokens: None,
         startup: None,

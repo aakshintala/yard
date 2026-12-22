@@ -598,6 +598,7 @@ fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
 fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     let config = Config::load(Path::new("yard.example.toml")).unwrap();
     assert_eq!(config.jobs.resume_max_tokens, 100_000);
+    assert_eq!(config.jobs.role_resume_max_tokens, 40_000);
     assert_eq!(config.harness["claude"].cache_ttl_minutes, Some(60));
     let min = |minutes: u64| Duration::from_secs(minutes * 60);
     let mut unset = config.harness["claude"].clone();
@@ -611,9 +612,12 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     let text = testing::text("yard.db");
     let omitted: String = text
         .lines()
-        .filter(|line| !line.starts_with("resume_max_tokens"))
+        .filter(|line| {
+            !line.starts_with("resume_max_tokens") && !line.starts_with("role_resume_max_tokens")
+        })
         .map(|line| format!("{line}\n"))
         .collect();
     let config = Config::parse(&omitted, Path::new("")).unwrap();
     assert_eq!(config.jobs.resume_max_tokens, 100_000);
+    assert_eq!(config.jobs.role_resume_max_tokens, 40_000);
 }
