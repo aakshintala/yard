@@ -492,3 +492,100 @@ fn a_device_token_is_hex_and_the_environment_is_known() {
     assert_eq!(apns::host_for("production"), Some(apns::PRODUCTION_HOST));
     assert_eq!(apns::host_for("staging"), None);
 }
+
+/// systemd hands `LoadCredential=` to a `User=` service as a root-owned file
+/// whose ACL mask reads as group-readable. `/etc/sudoers` has that owner and
+/// mode, so with `/etc` as the credentials directory it stands for one: the
+/// mode rule lets it through, and only reading it fails here. A child process
+/// carries the variable, so no other test sees it.
+#[test]
+fn a_root_owned_0440_credential_is_not_refused_for_its_mode() {
+    const NAME: &str = "a_root_owned_0440_credential_is_not_refused_for_its_mode";
+    // hermetic: this test sets it for the child it starts below.
+    if std::env::var_os("CREDENTIALS_DIRECTORY").is_some_and(|dir| dir == "/etc") {
+        let line = apns::ApnsKey::open(Path::new("/etc/sudoers")).unwrap_err();
+        assert!(!line.contains("group or others"), "{line}");
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let out = crate::testing::command(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{NAME}"), "--nocapture"])
+        .env("CREDENTIALS_DIRECTORY", "/etc")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
+/// A root-owned credential directly in the credentials directory is read in
+/// any group-readable mode; the same mode elsewhere, a file another user owns,
+/// a file others can read, or one group can write is refused (t-1422).
+#[test]
+fn a_credential_is_read_by_its_mode_only_in_the_credentials_directory() {
+    assert!(
+        apns::mode_allows(0o100440, 0, true),
+        "0440 root-owned credential"
+    );
+    assert!(!apns::mode_allows(0o100440, 0, false), "0440 elsewhere");
+    assert!(
+        !apns::mode_allows(0o100440, 1000, true),
+        "0440 not root-owned"
+    );
+    assert!(!apns::mode_allows(0o100444, 0, true), "others can read it");
+    assert!(!apns::mode_allows(0o100460, 0, true), "group can write it");
+    assert!(apns::mode_allows(0o100600, 1000, false), "0600 elsewhere");
+}
+
+/// A valid key as systemd hands it over loads through the whole of opening it:
+/// root-owned, 0440, directly in the credentials directory. The owner is
+/// given, since a test cannot make a root-owned file. The same key elsewhere,
+/// one others can read or its group can write, and one another user owns are
+/// each refused for their mode (t-1422).
+#[test]
+fn a_valid_0440_credential_loads_and_others_are_refused() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = crate::testing::TempDir::new("apns", "credential");
+    let credentials = dir.join("credentials");
+    let below = credentials.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    let (pem, _) = p8();
+    let open = |at: &Path, mode: u32, owner: u32| {
+        let path = key_file(at, &pem, mode);
+        let got = apns::ApnsKey::open_owned(&path, Some(&credentials), |_| owner);
+        std::fs::remove_file(&path).unwrap();
+        got.map(|_| ())
+    };
+    assert_eq!(open(&credentials, 0o440, 0), Ok(()));
+    for (why, at, mode, owner) in [
+        ("elsewhere", &*dir, 0o440, 0),
+        ("in a directory below", &below, 0o440, 0),
+        ("others can read it", &credentials, 0o444, 0),
+        ("group can write it", &credentials, 0o460, 0),
+        ("another user owns it", &credentials, 0o440, 1000),
+    ] {
+        let line = open(at, mode, owner).unwrap_err();
+        assert!(line.contains("group or others"), "{why}: {line}");
+    }
+
+    // `open_in` goes by the file's real owner: this test's own user.
+    let path = key_file(&credentials, &pem, 0o440);
+    let root = std::fs::metadata(&path).unwrap().uid() == 0;
+    let got = apns::ApnsKey::open_in(&path, Some(&credentials));
+    assert_eq!(got.is_ok(), root, "{got:?}");
+}
+
+/// A key file in a directory other than the credentials directory, with group
+/// access, is refused by `open_in`: the exception does not reach it.
+#[test]
+fn a_group_readable_key_outside_the_credentials_directory_is_refused() {
+    let dir = crate::testing::temp_path("apns-outside-credentials");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("credentials")).unwrap();
+    let path = dir.join("apns.p8");
+    std::fs::write(&path, p8().0).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440)).unwrap();
+    let line = apns::ApnsKey::open_in(&path, Some(&dir.join("credentials"))).unwrap_err();
+    assert!(line.contains("group or others"), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

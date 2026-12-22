@@ -79,6 +79,7 @@ impl Worker {
                     self.forward(link, Message::Retool { id, key, to })
                 }
             }
+            Message::Update { id, order } => self.update_call(id, &order),
             Message::JobGit {
                 id,
                 job,

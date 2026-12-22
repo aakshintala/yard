@@ -1,6 +1,8 @@
 {
+  "cause": "waited",
   "commitments": [],
   "doing": "waiting on your answer to Q-2 before installing the boot service",
+  "idle_since": null,
   "lessons": [],
   "lessons_changed_7d": 0,
   "name": "switchyard",
@@ -21,8 +23,11 @@
       "ticket": null
     }
   ],
+  "queued": 1,
   "repo_decisions": [],
+  "running": [],
   "since": 1796215800000,
+  "state": "stuck",
   "waiting": [
     "your answer to Q-2",
     "Codex quota reset, Fri 00:00"

@@ -294,7 +294,10 @@ impl Store {
 
     /// The commitment a fire's due post `post` is about: its body names it
     /// after the headline, `C-<id>: <text>`.
-    fn fire_commitment(&self, post: i64) -> Result<Option<crate::store::Commitment>, StoreError> {
+    pub(in crate::store) fn fire_commitment(
+        &self,
+        post: i64,
+    ) -> Result<Option<crate::store::Commitment>, StoreError> {
         let body = self.post(post)?.body;
         let id = body
             .split("\n\nC-")

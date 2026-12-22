@@ -75,7 +75,7 @@ Each step names who does it. The owner's steps need the Apple account or a hand 
 
 ## Keeping up with Rune
 
-Rune has no release; the app pins one commit of its `dev` branch (`Cargo.toml`). Move the pin when the app needs something Rune has added or fixed since, or when the pin is a month old, and before an app ticket that names a newer Rune. A bump is its own pull request, holding the pin and what the bump breaks, and nothing else.
+Rune has no release; the app pins one commit of its `dev` branch (`Cargo.toml`). The pin moves once a day by its own ticket. It also moves at once when Rune ships something the app has asked for, and before an app ticket that names a newer Rune. A bump is its own pull request, holding the pin and what the bump breaks, and nothing else.
 
 ```sh
 python3 app/bump-rune.py            # to the tip of dev; or name a commit

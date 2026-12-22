@@ -441,3 +441,21 @@ fn a_pinned_plan_verify_entry_of_the_planner_s_family_is_no_fallback() {
     let pick = pick_refused_with(&list[1..], &spec, fallback, |_| None);
     assert_eq!(pick.chosen.unwrap().model, "example/a-1");
 }
+
+/// A list that shares the planner's families is walked past the family that
+/// wrote this ticket's plan (t-1431, models.md section 3).
+#[test]
+fn a_plan_verify_passes_over_the_family_that_wrote_the_plan() {
+    let setup = Setup::new("plan-verify-shared");
+    let list = [
+        entry("example/b-1", "b"),
+        entry("example/c-1", "c"),
+        entry("example/d-1", "d"),
+    ];
+    let mut spec = setup.spec(JobKind::PlanVerify);
+    for (planner, checker) in [("b", "example/c-1"), ("a", "example/b-1")] {
+        spec.authors = vec![planner.to_string()];
+        let pick = pick_from(&list, &spec);
+        assert_eq!(pick.chosen.unwrap().model, checker, "planned by {planner}");
+    }
+}

@@ -1,7 +1,7 @@
 //! The role reads of the console API: `GET /api/roles`,
 //! `GET /api/roles/{name}` and `GET /api/roles/{name}/activations`
-//! (`docs/design/console-api.md`). A role's open
-//! topics with the owner are `GET /api/topics?state=open&role=<name>`, so
+//! (`docs/design/console-api.md`). A role's
+//! threads with the owner are `GET /api/topics?state=any&role=<name>`, so
 //! the sheet does not repeat them.
 
 use serde_json::{Value, json};
@@ -33,8 +33,24 @@ pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     Ok(json!({ "roles": roles, "callers": [head(owner, None)] }))
 }
 
-/// `GET /api/roles/{name}`; `None` for a name not in `roles`.
-pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, StoreError> {
+/// `GET /api/roles/{name}`; `None` for a name not in `roles`. `jobs` are
+/// the roles yard runs as jobs: any other has no state.
+pub fn one(
+    store: &Store,
+    roles: &[&str],
+    jobs: &[&str],
+    name: &str,
+) -> Result<Option<Value>, StoreError> {
+    // One snapshot, so the state agrees with the running jobs and the count.
+    store.reading(|| snapshot(store, roles, jobs, name))
+}
+
+fn snapshot(
+    store: &Store,
+    roles: &[&str],
+    jobs: &[&str],
+    name: &str,
+) -> Result<Option<Value>, StoreError> {
     if !roles.contains(&name) {
         return Ok(None);
     }
@@ -49,6 +65,14 @@ pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, S
     if let Value::Object(map) = &mut value {
         let waiting = status.map(|status| status.waiting).unwrap_or_default();
         map.insert("waiting".to_string(), json!(waiting));
+        let now = jobs.contains(&name).then(|| store.role_jobs(name));
+        let now = now.transpose()?;
+        map.insert("state".to_string(), json!(now.map(|now| now.state)));
+        map.insert("cause".to_string(), json!(now.and_then(|now| now.cause)));
+        let idle_since = now.and_then(|now| now.idle_since).map(|at| at.0);
+        map.insert("idle_since".to_string(), json!(idle_since));
+        map.insert("running".to_string(), json!(store.running_jobs(name)?));
+        map.insert("queued".to_string(), json!(store.queued_jobs(name)?));
         map.insert("posts".to_string(), json!(posts));
         map.insert("lessons".to_string(), lessons(store, name)?);
         let week = Timestamp(store.now().0 - WEEK_MS);
