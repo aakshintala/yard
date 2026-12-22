@@ -119,7 +119,11 @@ fn a_started_ticket_launches_on_a_critical_provider_and_a_new_one_does_not() {
     })
     .to_string();
     store
-        .set_feed_readings(&crate::dispatcher::quota_feed::parse(&body).unwrap())
+        .set_feed_readings(
+            &crate::dispatcher::quota_feed::parse(&body)
+                .unwrap()
+                .readings,
+        )
         .unwrap();
     let shared = Arc::new(Shared::new(4));
     let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();

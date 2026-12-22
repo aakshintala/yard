@@ -516,9 +516,11 @@ Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-79
 
 Every screen and control of console-api.md's page, as built in the app or left out with its reason (t-309). A screen built by its own ticket names it; what t-309 built, and each difference it made, is said in the row. A link between two built screens is never missing: a row that opens another screen opens the built one, and the only stub left is the Notifications sheet's, which t-306 replaces.
 
+The dark theme's text/surface pairs must meet the highest WCAG contrast step reached by the corresponding neutral-dark pair: 7:1, 4.5:1 or 3:1; this includes each text colour over the selection, compared with neutral dark's own selection (D-1202-3). Ghostty's #606060 selection is darkened to #585858 so #feffff text reaches the required 7:1 step (D-1202-6).
+
 | Of the page | In the app |
 |---|---|
-| Every screen: the name Yard, Markdown, light and dark, the colours, role marks, times | Built (t-786, t-787) |
+| Every screen: the name Yard, Markdown, light and dark, the colours, role marks, times | Built (t-786, t-787). Light is Rune's neutral kit; dark follows Ghostty's "12-bit Rainbow" theme (t-1202): the kit is built from its background #040404, foreground #feffff and bright cyan #00b0c0 as the accent and focus ring, with danger its bright red #c06060, success its green #40d080, warning its yellow #e09040 and info its cyan #0090c0, each state's text moved only as far as it must to read at 4.5:1 on its fill and the surfaces under it. The theme's selection #585858 (Ghostty's #606060, darkened so white text reaches 7:1) is the highlight of selected text in every field and in selectable Markdown (Rune's kit has no selection token, so each field takes it by `selection_color` and each Markdown by `theme::select_tree`); light keeps Rune's. The values are one set in `app/src/ui/theme.rs`, so another theme is one more set; no setting chooses a theme |
 | The hash routes and the page's keys | Left out: the app has no address. Places and Back follow the place model (On the Mac, A place keeps its thread) and the keys are menu commands |
 | One set of status marks | Built: one set of marks for Good, Watch, Bad, Paused and Last known, used by the health dot, System, reports and a machine's row, each with its sign or word (`system_page.rs`) |
 | The Mac's left column: "Yard" and the health dot, Search, Inbox, Channels, Direct, Tickets, System, Reports, Settings | Built (t-786, t-713, t-796) |

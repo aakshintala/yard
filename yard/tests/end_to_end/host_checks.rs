@@ -383,6 +383,75 @@ fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac
     assert!(world.github.squashes().is_empty());
 }
 
+/// A failed host check followed by a host-fit park can be rechecked on
+/// that host without starting a model job; failure goes to repair.
+#[test]
+fn host_fit_recheck_runs_the_local_check_on_the_failed_host() {
+    for fails_again in [false, true] {
+        let world = World::new();
+        let mac = failing_mac();
+        world.git.set_changed_paths(&["Cargo.lock"]);
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let facts = mac_facts(None);
+        let read = || facts.clone();
+        let mut linux = checked_on(&world, &mac, "test-host");
+        linux.hosts = Some(&read);
+        assert!(matches!(
+            linux.run(ticket).unwrap().outcome,
+            Outcome::Wait {
+                on: Wait::Marked(_),
+                ..
+            }
+        ));
+
+        let mut model = super::models_and_titles::entry("a-1", "a");
+        model.harness = Some("claude".into());
+        world
+            .jobs
+            .use_list(JobKind::Build, Tier::Normal, vec![model]);
+        world.jobs.refuse_harness(&["claude"]);
+        let mut on_mac = world.conductor("run@mac");
+        on_mac.host = "mac".to_string();
+        on_mac.repo_mut().host_checks = vec![macos()];
+        on_mac.others = Some(&mac);
+        let Outcome::Park(park) = on_mac.run(ticket).unwrap().outcome else {
+            panic!("expected a host-fit park");
+        };
+        assert_eq!(park.reason, ParkReason::HostFit);
+        assert_eq!(park.step, Step::Check);
+        let builds = jobs_of(&world, JobKind::Build).len();
+        let checks = jobs_of(&world, JobKind::Check).len();
+        world
+            .store
+            .unpark_rechecking(ticket, "role", true, || Ok(()))
+            .unwrap();
+        if fails_again {
+            world.jobs.script(
+                JobKind::Check,
+                JobState::Failed,
+                local_failure(&["app::opens_the_board"], &[]),
+            );
+            world.jobs.refuse_harness(&[]);
+        }
+        let outcome = on_mac.run(ticket).unwrap().outcome;
+        let record = world.record(ticket);
+        let unparked = record.iter().rposition(|name| name == "unparked").unwrap();
+        if fails_again {
+            assert_eq!(record[unparked + 1], "check.failed", "{record:?}");
+            let repairs = jobs_of(&world, JobKind::Build);
+            assert!(repairs.len() > builds);
+            assert!(repairs[builds].repair.is_some());
+        } else {
+            assert_eq!(record[unparked + 1], "check.done", "{record:?}");
+            assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+            assert_eq!(jobs_of(&world, JobKind::Build).len(), builds);
+            assert!(jobs_of(&world, JobKind::Fix).is_empty());
+        }
+        assert!(jobs_of(&world, JobKind::Check).len() > checks);
+        assert_eq!(mac.checks().len(), 1, "no second remote host check");
+    }
+}
+
 /// A ticket that cannot be marked for the host parks `ci_failed`, naming the
 /// check, the host, its output and why it was not marked.
 #[test]

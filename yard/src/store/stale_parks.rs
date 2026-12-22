@@ -13,7 +13,7 @@
 //! resolved. When it is answered or withdrawn the clock restarts from that
 //! moment (t-1229, D-1229-1).
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::cards::{Card, cap, duration_words, key_line};
 use super::posts::{OWNER, PostKind, answered_by};
@@ -42,6 +42,25 @@ const STALE_PARK_PREFIX: &str = "park stale ";
 struct OwnerWait {
     open: bool,
     ended: Option<i64>,
+}
+
+struct DeclaredParkWait {
+    on: String,
+    ended: i64,
+}
+
+struct RawDeclaredParkWait {
+    on: Option<String>,
+    ended: Option<i64>,
+    declared: Option<String>,
+    reason: Option<String>,
+}
+
+struct StaleParkStatus {
+    there: bool,
+    quiet_ms: i64,
+    ended: Option<i64>,
+    declared_wait: Option<DeclaredParkWait>,
 }
 
 impl Store {
@@ -83,9 +102,10 @@ impl Store {
         let sent = self.stale_alerts_sent()?;
         let mut written = Vec::new();
         for park in &parks {
-            let Some((_, _, ended)) = self.stale(park, stale_hours, absent_minutes)? else {
+            let Some(status) = self.stale(park, stale_hours, absent_minutes)? else {
                 continue;
             };
+            let ended = status.ended;
             let key = stale_park_round_key(park.topic, ended);
             let alerted = sent.iter().any(|(detail, body)| {
                 let line = key_line(&key);
@@ -148,8 +168,11 @@ impl Store {
                 cap(&park.taker)
             )));
         }
-        Ok((self.clock_start(park, &wait)? >= alerted)
-            .then(|| format!("{} acted on the park.", cap(&park.taker))))
+        let declared_wait = self.declared_park_wait(park)?;
+        Ok(
+            (self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted)
+                .then(|| format!("{} acted on the park.", cap(&park.taker))),
+        )
     }
 
     /// The alert for the park whose topic is `topic`, if it is still open
@@ -164,7 +187,13 @@ impl Store {
             return Ok(None);
         };
         match self.stale(&park, stale_hours, absent_minutes)? {
-            Some((there, quiet_ms, ended)) => self.stale_park_alert(&park, there, quiet_ms, ended),
+            Some(status) => self.stale_park_alert(
+                &park,
+                status.there,
+                status.quiet_ms,
+                status.ended,
+                status.declared_wait.as_ref(),
+            ),
             None => Ok(None),
         }
     }
@@ -178,7 +207,7 @@ impl Store {
         park: &Park,
         stale_hours: u32,
         absent_minutes: u32,
-    ) -> Result<Option<(bool, i64, Option<i64>)>, StoreError> {
+    ) -> Result<Option<StaleParkStatus>, StoreError> {
         if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(None);
         }
@@ -186,18 +215,24 @@ impl Store {
         if wait.open {
             return Ok(None);
         }
+        let declared_wait = self.declared_park_wait(park)?;
         let running = self
             .running_activations()?
             .into_iter()
             .any(|activation| activation.role == park.taker);
         let now = self.now().0;
-        let there = running || self.connected(&park.taker, None)?;
+        let there = running || self.connected(&park.taker, None)? || declared_wait.is_some();
         let limit_ms = match there {
             true => i64::from(stale_hours) * 3_600_000,
             false => i64::from(absent_minutes) * 60_000,
         };
-        let quiet_ms = now - self.clock_start(park, &wait)?;
-        Ok((quiet_ms >= limit_ms).then_some((there, quiet_ms, wait.ended)))
+        let quiet_ms = now - self.clock_start(park, &wait, declared_wait.as_ref())?;
+        Ok((quiet_ms >= limit_ms).then_some(StaleParkStatus {
+            there,
+            quiet_ms,
+            ended: wait.ended,
+            declared_wait,
+        }))
     }
 
     /// The detail and body of every stale-park alert ever written, read once
@@ -235,11 +270,54 @@ impl Store {
         Ok(posted.into_iter().chain(acted).fold(opened, i64::max))
     }
 
+    fn declared_park_wait(&self, park: &Park) -> Result<Option<DeclaredParkWait>, StoreError> {
+        let latest: Option<RawDeclaredParkWait> = self
+            .conn
+            .query_row(
+                "SELECT declared_on, ended_at, declared, end_reason FROM activations
+                 WHERE role = ?1 AND subject_kind = 'park' AND ticket = ?2
+                   AND state = 'ended' AND queued_at >= (SELECT at FROM posts WHERE id = ?3)
+                 ORDER BY id DESC LIMIT 1",
+                params![park.taker, park.ticket.0, park.topic],
+                |row| {
+                    Ok(RawDeclaredParkWait {
+                        on: row.get(0)?,
+                        ended: row.get(1)?,
+                        declared: row.get(2)?,
+                        reason: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(latest.and_then(|wait| {
+            match (
+                wait.on,
+                wait.ended,
+                wait.declared.as_deref(),
+                wait.reason.as_deref(),
+            ) {
+                (Some(on), Some(ended), Some("waiting"), Some("waiting")) => {
+                    Some(DeclaredParkWait { on, ended })
+                }
+                _ => None,
+            }
+        }))
+    }
+
     /// When the park's clock last started: the taker's last action, or the
-    /// latest end of a wait on the owner on its ticket (D-1229-1).
-    fn clock_start(&self, park: &Park, wait: &OwnerWait) -> Result<i64, StoreError> {
+    /// latest end of a wait on the owner or a declared park wait.
+    fn clock_start(
+        &self,
+        park: &Park,
+        wait: &OwnerWait,
+        declared_wait: Option<&DeclaredParkWait>,
+    ) -> Result<i64, StoreError> {
         let acted = self.last_taker_action(park)?;
-        Ok(wait.ended.map_or(acted, |ended| acted.max(ended)))
+        Ok(wait
+            .ended
+            .into_iter()
+            .chain(declared_wait.map(|wait| wait.ended))
+            .fold(acted, i64::max))
     }
 
     /// The questions and posts a role sent the owner on the park's ticket:
@@ -303,7 +381,6 @@ impl Store {
     /// of the post, that the filing activation had as its subject
     /// (console-api.md, `refs[]`). `None` when it was filed from none.
     fn filing_topic(&self, ticket: crate::types::TicketId) -> Result<Option<i64>, StoreError> {
-        use rusqlite::OptionalExtension;
         Ok(self
             .conn
             .query_row(
@@ -323,23 +400,34 @@ impl Store {
         there: bool,
         quiet_ms: i64,
         ended: Option<i64>,
+        declared_wait: Option<&DeclaredParkWait>,
     ) -> Result<Option<Post>, StoreError> {
         let ticket = self.ticket(park.ticket)?;
         let age = duration_words(self.now().0 - park.since.0);
         let quiet = duration_words(quiet_ms);
         let taker = cap(&park.taker);
-        let means = match there {
-            true => format!("{taker} has not acted on it for {quiet}."),
-            false => format!(
-                "{taker} has not acted on it for {quiet} and is not running: no activation, \
-                 no `yard wait`."
-            ),
+        let means = if let Some(wait) = declared_wait {
+            format!(
+                "{taker} is waiting on {} and has not acted on it for {quiet}.",
+                wait.on
+            )
+        } else {
+            match there {
+                true => format!("{taker} has not acted on it for {quiet}."),
+                false => format!(
+                    "{taker} has not acted on it for {quiet} and is not running: no activation, \
+                     no `yard wait`."
+                ),
+            }
         };
         let card = Card {
             first: super::cards::first_line(&[
                 super::cards::words(format!("{} stopped for {age}; ", park.ticket)),
                 super::cards::fill(park.taker.as_str()),
-                super::cards::words(" has not acted"),
+                super::cards::words(match declared_wait {
+                    Some(wait) => format!(" is waiting on {}", wait.on),
+                    None => " has not acted".to_string(),
+                }),
             ]),
             means,
             act: Vec::new(),
@@ -452,6 +540,60 @@ mod tests {
         assert!(alerts(&store).is_empty(), "the taker posted at 3 hours");
         clock.advance(HOUR * 3);
         assert_eq!(alerts(&store).len(), 1, "4 hours after its post");
+    }
+
+    #[test]
+    fn declared_wait_on_another_role_is_not_absent() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        store.conn.execute(
+            "INSERT INTO activations (role, subject_kind, subject_id, ticket, state, queued_at, started_at, ended_at, end_reason, declared, declared_on, declared_why, declared_at, started_by)
+             VALUES ('flywheel', 'park', ?1, ?2, 'ended', ?3, ?3, ?3, 'waiting', 'waiting', 'switchyard', 'awaiting a decision', ?3, 'yardd')",
+            rusqlite::params![store.events(id).unwrap().iter().find(|event| event.name == "parked").unwrap().seq.to_string(), id.0, store.now().0],
+        ).unwrap();
+        clock.advance(MINUTE * 30);
+        let written = alerts(&store);
+        assert!(
+            written.is_empty(),
+            "declared waiting should not be absent: {written:?}"
+        );
+        clock.advance(HOUR * 3 + MINUTE * 30);
+        let written = alerts(&store);
+        assert_eq!(written.len(), 1);
+        assert!(
+            written[0].contains("waiting on switchyard"),
+            "{}",
+            written[0]
+        );
+        assert!(!written[0].contains("not running"), "{}", written[0]);
+    }
+
+    #[test]
+    fn later_failed_activation_with_null_declaration_is_absent() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let seq = store
+            .events(id)
+            .unwrap()
+            .iter()
+            .find(|event| event.name == "parked")
+            .unwrap()
+            .seq;
+        let at = store.now().0;
+        store.conn.execute(
+            "INSERT INTO activations (role, subject_kind, subject_id, ticket, state, queued_at, started_at, ended_at, end_reason, declared, declared_on, started_by)
+             VALUES ('flywheel', 'park', ?1, ?2, 'ended', ?3, ?3, ?3, 'waiting', 'waiting', 'switchyard', 'yardd')",
+            rusqlite::params![seq.to_string(), id.0, at],
+        ).unwrap();
+        store.conn.execute(
+            "INSERT INTO activations (role, subject_kind, subject_id, ticket, state, queued_at, started_at, ended_at, end_reason, started_by)
+             VALUES ('flywheel', 'park', ?1, ?2, 'ended', ?3, ?3, ?3, 'failed', 'yardd')",
+            rusqlite::params![seq.to_string(), id.0, at + 1],
+        ).unwrap();
+        clock.advance(MINUTE * 30);
+        let written = alerts(&store);
+        assert_eq!(written.len(), 1);
+        assert!(written[0].contains("not running"), "{}", written[0]);
     }
 
     #[test]
@@ -913,7 +1055,7 @@ mod tests {
         // Written as the old pass did: the alert alone, no resolving.
         let park = store.parks().unwrap().into_iter().next().unwrap();
         store
-            .stale_park_alert(&park, false, 0, None)
+            .stale_park_alert(&park, false, 0, None, None)
             .unwrap()
             .unwrap();
         store

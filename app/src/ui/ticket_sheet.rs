@@ -217,7 +217,7 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
     };
     body = body.child(
         col().w_full().px(16.0).pt(8.0).child(
-            TextInput::new(&s.words)
+            TextInput::new(&s.words).selection_color(crate::ui::theme::selection(k))
                 .label(label)
                 .width(None)
                 .read_only(s.busy)
