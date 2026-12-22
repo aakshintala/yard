@@ -1,0 +1,161 @@
+//! A fake of `deploy/yard-update.py` for one host: it takes the requests in
+//! a test's folder and answers them by the helper's own rules, installing
+//! nothing.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use super::{Helper, NOT_THE_PREVIOUS};
+
+/// The builds of one fake host.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Host {
+    pub installed: String,
+    pub previous: Option<String>,
+    pub fetched: BTreeSet<String>,
+    /// The reason every `fetch` is refused with, if any.
+    pub no_fetch: Option<String>,
+    /// The reason every `install` is refused with, if any.
+    pub no_install: Option<String>,
+    /// Every request taken, in order.
+    pub taken: Vec<Value>,
+}
+
+impl Host {
+    pub fn on(installed: &str, previous: Option<&str>) -> Host {
+        Host {
+            installed: installed.to_string(),
+            previous: previous.map(str::to_string),
+            ..Host::default()
+        }
+    }
+
+    /// Do `request`: its outcome and reason.
+    fn done(&mut self, request: &Value) -> (&'static str, String) {
+        let commit = request["commit"].as_str().unwrap_or_default().to_string();
+        match request["action"].as_str().unwrap() {
+            "install" if self.no_install.is_some() => {
+                return ("refused", self.no_install.clone().unwrap());
+            }
+            "fetch" => {
+                if let Some(reason) = &self.no_fetch {
+                    return ("refused", reason.clone());
+                }
+                if !self.fetched.insert(commit) {
+                    return ("refused", "build already staged".to_string());
+                }
+                return ("fetched", String::new());
+            }
+            "install" if !self.fetched.contains(&commit) => {
+                let reason = "build not fetched in the last 24 hours";
+                return ("refused", reason.to_string());
+            }
+            "previous" if self.installed != commit && self.previous.as_ref() != Some(&commit) => {
+                return ("refused", NOT_THE_PREVIOUS.to_string());
+            }
+            "install" | "previous" => {}
+            other => panic!("the fake helper does no {other}"),
+        }
+        if self.installed != commit {
+            self.previous = Some(std::mem::replace(&mut self.installed, commit));
+        }
+        ("installed", String::new())
+    }
+}
+
+/// A fake helper that runs until dropped.
+pub(crate) struct FakeHelper {
+    pub helper: Helper,
+    pub host: Arc<Mutex<Host>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl FakeHelper {
+    /// A helper in `dir` on a host with `host`'s builds. `restarted` is
+    /// called with the commit of each build it puts in place, before the
+    /// result says so, as the services restart before it.
+    pub fn start(dir: &Path, host: Host, restarted: impl Fn(&str) + Send + 'static) -> FakeHelper {
+        fs::create_dir_all(dir.join("request")).unwrap();
+        let helper = Helper {
+            dir: dir.to_path_buf(),
+            every: Duration::from_millis(5),
+            limit: crate::testing::wait::bound(),
+        };
+        let host = Arc::new(Mutex::new(host));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (us, state, stopped) = (helper.clone(), host.clone(), stop.clone());
+        let thread = std::thread::spawn(move || {
+            while !stopped.load(Ordering::SeqCst) {
+                take(&us, &state, &restarted);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        FakeHelper {
+            helper,
+            host,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// The `action` and `id` of each request taken.
+    pub fn taken(&self) -> Vec<(String, String)> {
+        let text = |value: &Value| value.as_str().unwrap().to_string();
+        self.host
+            .lock()
+            .unwrap()
+            .taken
+            .iter()
+            .map(|request| (text(&request["action"]), text(&request["id"])))
+            .collect()
+    }
+}
+
+impl Drop for FakeHelper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn take(helper: &Helper, host: &Mutex<Host>, restarted: &dyn Fn(&str)) {
+    let file = helper.request_file();
+    let Ok(text) = fs::read(&file) else { return };
+    fs::remove_file(&file).unwrap();
+    let request: Value = serde_json::from_slice(&text).unwrap();
+    let last = helper.answer().ok().and_then(|answer| answer.id);
+    if last.as_deref() == request["id"].as_str() {
+        return;
+    }
+    let (outcome, reason, before, running) = {
+        let mut host = host.lock().unwrap();
+        host.taken.push(request.clone());
+        let before = host.installed.clone();
+        let (outcome, reason) = host.done(&request);
+        (outcome, reason, before, host.installed.clone())
+    };
+    let answer = |outcome: &str, reason: &str, running: &str| {
+        let text = json!({
+            "id": request["id"], "action": request["action"], "commit": request["commit"],
+            "outcome": outcome, "reason": reason, "running": running,
+            "from": null, "to": null,
+        });
+        let staged = helper.dir.join(".result");
+        fs::write(&staged, text.to_string()).unwrap();
+        fs::rename(&staged, helper.result_file()).unwrap();
+    };
+    if outcome == "installed" {
+        answer("working", "", &before);
+        restarted(&running);
+    }
+    answer(outcome, &reason, &running);
+}

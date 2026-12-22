@@ -26,6 +26,7 @@ mod calls;
 mod config;
 mod link;
 mod serve;
+mod update;
 
 pub use config::{WorkerConfig, WorkerError, bare_root, key_kind, key_ticket};
 use link::{Ending, Link, ask_yardd, fetch_token_from, stop_named};
@@ -252,6 +253,15 @@ pub struct Worker {
     /// Tests: how many heartbeat acks were taken in.
     #[cfg(test)]
     pub(crate) acks_taken: AtomicU64,
+    /// Held while an order for the update helper is carried out: the helper
+    /// takes one request at a time.
+    updating: Mutex<()>,
+    /// The last order the helper never answered, until one is.
+    unanswered: Mutex<Option<crate::update_helper::Answer>>,
+    /// The version the worker registers with; [`protocol::VERSION`] but in
+    /// tests.
+    #[cfg(test)]
+    pub(crate) version: Mutex<String>,
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
     connections: AtomicU64,

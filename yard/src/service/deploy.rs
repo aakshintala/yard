@@ -5,19 +5,22 @@
 //!
 //! Holds: the reader of the result file, the check each dispatcher tick
 //! makes of it, which confirms the deploy, ends it or goes on waiting, and
-//! what the chief is told.
+//! what the chief is told. `helpers` holds what yardd asks of its own host's
+//! updater and of the lane hosts'.
 //!
-//! Edit it for: What yardd reads of the updater's result, or does on it.
+//! Edit it for: What yardd does on the updater's result.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
-
-use serde::{Deserialize, Deserializer};
 
 use crate::ports::job_runner::remote::Workers;
 use crate::service::deploy_pick::running_build;
 use crate::store::{Deploy, NewPost, OWNER, PostKind, Store, StoreError, YARDD, format_stamp};
 use crate::types::Timestamp;
+use crate::update_helper::{Answer, read};
+
+mod helpers;
+pub use helpers::Helpers;
 
 /// Where the updater (`deploy/yard-update.py`) writes the state of the
 /// request it last took.
@@ -31,51 +34,6 @@ const TELL_AFTER: Duration = Duration::from_secs(20 * 60);
 /// chief is told. The yardd that has just asked for an install still finds
 /// the answer to the request before it.
 const STALE_FOR: Duration = Duration::from_secs(60);
-
-/// The updater's result file. The updater writes every field each time, with
-/// null for one it has no value for, so a file that lacks one is not a whole
-/// result and is not read as one.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct UpdateResult {
-    /// The request it answers; `None` when the updater could read none.
-    #[serde(deserialize_with = "present")]
-    id: Option<String>,
-    #[serde(deserialize_with = "present")]
-    action: Option<String>,
-    /// Only checked to be there.
-    #[serde(rename = "commit", deserialize_with = "present")]
-    _commit: Option<String>,
-    outcome: String,
-    #[serde(deserialize_with = "present")]
-    reason: Option<String>,
-    /// The full commit of the build now installed.
-    #[serde(deserialize_with = "present")]
-    running: Option<String>,
-    /// Between which times the new yardd ran unconfirmed, in unix seconds;
-    /// `None` when it never started.
-    #[serde(deserialize_with = "present")]
-    from: Option<i64>,
-    #[serde(deserialize_with = "present")]
-    to: Option<i64>,
-}
-
-/// A field that may be null but not absent: serde reads an absent `Option`
-/// as `None` only when the field names no function of its own.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::deserialize(deserializer)
-}
-
-/// Read the updater's result. A file that is missing, unreadable, half
-/// written or without one of the fields is an error, and says nothing of the
-/// deploy.
-fn read(path: &Path) -> Result<UpdateResult, String> {
-    let text = std::fs::read(path).map_err(|error| error.to_string())?;
-    serde_json::from_slice(&text).map_err(|error| error.to_string())
-}
 
 /// What a result means for the unconfirmed deploy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,7 +57,7 @@ enum Verdict {
 /// keeps an old answer until the updater takes a new request, so an answer
 /// to another deploy, or `installed` for a request made before the last one
 /// recorded, ends nothing.
-fn verdict(result: &UpdateResult, deploy: &Deploy, build: Option<&str>) -> Verdict {
+fn verdict(result: &Answer, deploy: &Deploy, build: Option<&str>) -> Verdict {
     let counter = result
         .id
         .as_deref()
@@ -271,7 +229,7 @@ fn alert(store: &Store, to: &str, body: String) -> Result<(), StoreError> {
 }
 
 /// The updater's reason, as a line of its own.
-fn reason(result: &UpdateResult) -> String {
+fn reason(result: &Answer) -> String {
     match result.reason.as_deref().map(str::trim) {
         Some(reason) if !reason.is_empty() => format!("The updater's reason: {reason}"),
         _ => "The updater gave no reason.".to_string(),
@@ -283,7 +241,7 @@ fn reason(result: &UpdateResult) -> String {
 // lines that need the reader come first.
 
 /// The post on a restored store.
-fn rolled_back(deploy: &Deploy, result: &UpdateResult) -> String {
+fn rolled_back(deploy: &Deploy, result: &Answer) -> String {
     let at = |seconds: i64| format_stamp(Timestamp(seconds.saturating_mul(1000)));
     let lost = match (result.from, result.to) {
         (None, _) => "The new yardd never started, so no post or command was lost.".to_string(),
@@ -304,7 +262,7 @@ fn rolled_back(deploy: &Deploy, result: &UpdateResult) -> String {
 }
 
 /// The post on an install refused with nothing changed.
-fn refused(deploy: &Deploy, result: &UpdateResult) -> String {
+fn refused(deploy: &Deploy, result: &Answer) -> String {
     format!(
         "{} failed: the updater refused it\n\n{}\n\n\
          yardd's build is unchanged, the caps are back, and work goes on.\n\n\
@@ -316,7 +274,7 @@ fn refused(deploy: &Deploy, result: &UpdateResult) -> String {
 }
 
 /// The post on a deploy that yardd cannot end by itself.
-fn stuck(deploy: &Deploy, read: &Result<UpdateResult, String>, build: Option<&str>) -> String {
+fn stuck(deploy: &Deploy, read: &Result<Answer, String>, build: Option<&str>) -> String {
     let said = match read {
         Err(error) => format!("The updater's result file cannot be read: {error}"),
         Ok(result) => format!(
