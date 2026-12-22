@@ -1446,10 +1446,10 @@ impl Store {
     /// `yard activation end` (section 3; D-1156-1): running activation `id`
     /// declares its own end, with a one-line `why`. The last declaration
     /// stands. `--settled` is refused, saying what is open, while the store
-    /// holds the subject open: a park still parked, an alert not ended, a
-    /// commitment not done or dropped, an improve run's report; those
-    /// settle through their own commands. `--waiting-on` names a
-    /// configured role other than the activation's, or the owner.
+    /// holds the subject open: a park still parked, an unanswered alert
+    /// whose cause yardd closes, another alert not ended, or a commitment
+    /// not done or dropped; an improve run settles by its report.
+    /// `--waiting-on` names a configured role or the owner.
     pub fn declare_activation_end(
         &self,
         id: i64,
@@ -1535,14 +1535,43 @@ impl Store {
         if self.subject_is_alert(subject)? {
             let post = self.post(id)?;
             let root = post.topic.unwrap_or(id);
-            let open = match self.alert_of_post(root)? {
+            let alert = self.alert_of_post(root)?;
+            let open = match &alert {
                 Some(alert) => alert.ended_at.is_none(),
                 None => self.topic(root)?.open,
             };
-            return Ok(open.then(|| {
+            if !open {
+                return Ok(None);
+            }
+            let root_post = self.post(root)?;
+            if root_post.addressee != row.role {
+                return Ok(Some(format!(
+                    "the alert #{root} is still open: it is addressed to {}, not {}; ask its recipient to deal with it",
+                    root_post.addressee, row.role
+                )));
+            }
+            match self.check_alert_close(&root_post, &row.role) {
+                Err(StoreError::Board(_)) => {
+                    if self.alert_delivery_answered(root)? {
+                        return Ok(None);
+                    }
+                    return Ok(Some(format!(
+                        "the alert #{root} is still open: reply with yard post --reply-to {root}, then end again"
+                    )));
+                }
+                Err(err) => return Err(err),
+                Ok(()) => {}
+            }
+            let hand = alert.as_ref().is_some_and(|alert| alert.owner.is_none());
+            return Ok(Some(if hand {
                 format!(
-                    "the alert #{root} is still open: close its thread when it is dealt with, \
-                     or hand it on with yard alert hand"
+                    "the alert #{root} is still open: close it with yard resolve {root} --by {}, or hand it on with yard alert hand {root} --why <why>",
+                    row.role
+                )
+            } else {
+                format!(
+                    "the alert #{root} is still open: close it with yard resolve {root} --by {}",
+                    row.role
                 )
             }));
         }

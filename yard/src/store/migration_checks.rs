@@ -488,7 +488,7 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
     (
-        // Post history accepts only the post.edited event name.
+        // Post events have a single permitted name.
         "post_events",
         "INSERT INTO post_events (post, name, payload, at)
              VALUES ((SELECT MIN(id) FROM posts), 'post.edited', '{}', 1);",
