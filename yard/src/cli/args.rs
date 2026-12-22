@@ -57,6 +57,79 @@ mod post_id_tests {
         assert!(parses(&["wait", "--for", "owner", "--after", "P-5"]));
         assert!(!parses(&["wait", "--for", "owner", "--after", "P-x"]));
     }
+
+    /// `template` with each `ID` replaced by `id`.
+    fn with_id<'a>(template: &[&'a str], id: &'a str) -> Vec<&'a str> {
+        template
+            .iter()
+            .map(|arg| if *arg == "ID" { id } else { *arg })
+            .collect()
+    }
+
+    /// One command per post-id argument the CLI takes, with `ID` for the id.
+    const POST_ID_COMMANDS: &[&[&str]] = &[
+        &[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "post",
+            "--reply-to",
+            "ID",
+            "--text",
+            "x",
+        ],
+        &[
+            "post", "--from", "owner", "--kind", "post", "--seen", "ID", "--text", "x",
+        ],
+        &[
+            "post", "--from", "owner", "--kind", "post", "--quote", "ID", "--text", "x",
+        ],
+        &[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "post",
+            "--replaces",
+            "ID",
+            "--text",
+            "x",
+        ],
+        &["edit", "ID", "--at", "1", "--text", "x"],
+        &["react", "ID", "+1", "--from", "owner"],
+        &["resolve", "ID", "--by", "owner"],
+        &["miss", "ID", "--kind", "context", "--why", "x"],
+        &["read", "--id", "ID"],
+        &["read", "--topic", "ID"],
+        &["read", "--for", "owner", "--after", "ID"],
+        &["export", "--topic", "ID"],
+        &["wait", "--for", "owner", "--after", "ID"],
+        &["topic", "list", "--between", "roles", "--before", "ID"],
+        &["topic", "place", "ID", "--work", "w"],
+        &["topic", "rename", "ID", "--title", "t"],
+        &["topic", "detach", "ID"],
+        &["topic", "pass", "ID", "--why", "x"],
+        &["topic", "subscribe", "ID"],
+        &["topic", "unsubscribe", "ID"],
+        &["alert", "hand", "ID", "--why", "x"],
+        &["card", "withdraw", "ID", "--why", "x"],
+    ];
+
+    #[test]
+    fn every_post_id_argument_takes_its_p_prefix_and_refuses_a_non_number() {
+        for template in POST_ID_COMMANDS {
+            assert!(
+                parses(&with_id(template, "P-5")),
+                "P-5 refused: {template:?}"
+            );
+            assert!(parses(&with_id(template, "5")), "5 refused: {template:?}");
+            assert!(
+                !parses(&with_id(template, "P-x")),
+                "P-x taken: {template:?}"
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
