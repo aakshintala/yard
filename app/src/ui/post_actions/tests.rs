@@ -645,7 +645,7 @@ fn forward_picker_label_starts_at_the_list_row_inset() {
     hover(&mut rt, "acts-91");
     crate::ui_tests::tap(&mut rt, "acts-91-forward");
     frames(&mut rt, 2);
-    let [x, y, _, h] = rect(&rt, "forward-0");
+    let [x, y, _, h] = rect(&rt, "forward-general");
     let label = crate::ui_tests::on_screen(&rt)
         .into_iter()
         .find(|e| e.text.as_deref() == Some("General") && e.rect[1] >= y && e.rect[1] < y + h)
@@ -670,7 +670,7 @@ fn forward_picker_row_shows_hover_press_and_takes_keyboard_focus() {
         press(&mut rt, Key::Tab);
         if crate::ui_tests::on_screen(&rt)
             .iter()
-            .any(|e| e.key.as_deref() == Some("forward-0") && e.focused)
+            .any(|e| e.key.as_deref() == Some("forward-general") && e.focused)
         {
             keyboard_focused = true;
             break;
@@ -681,7 +681,7 @@ fn forward_picker_row_shows_hover_press_and_takes_keyboard_focus() {
         "Tab reaches the first forward destination"
     );
 
-    let [x, y, w, h] = rect(&rt, "forward-0");
+    let [x, y, w, h] = rect(&rt, "forward-general");
     let sample = |rt: &mut Runtime<State>| {
         let (width, _, pixels) = rt
             .capture_subtree_pixels("kit-root")
@@ -697,7 +697,7 @@ fn forward_picker_row_shows_hover_press_and_takes_keyboard_focus() {
     rt.pointer_move(0.0, 0.0);
     frames(&mut rt, 10);
     let idle = sample(&mut rt);
-    hover(&mut rt, "forward-0");
+    hover(&mut rt, "forward-general");
     frames(&mut rt, 10);
     let hovered = sample(&mut rt);
     rt.pointer_down(x + w - 12.0, y + h / 2.0);
@@ -736,12 +736,18 @@ fn forward_picker_rows_match_the_sidebar_inset_on_mac_and_iphone() {
         frames(&mut rt, 2);
         let elements = crate::ui_tests::on_screen(&rt);
         let [list_x, _, list_w, _] = rect(&rt, "forward-list");
-        for line in elements.iter().filter(|e| {
-            e.key.as_deref().is_some_and(|key| {
-                key.strip_prefix("forward-")
-                    .is_some_and(|tail| tail.parse::<usize>().is_ok())
+        let destinations: Vec<_> = elements
+            .iter()
+            .filter(|e| {
+                e.key.as_deref().is_some_and(|key| {
+                    key == "forward-general"
+                        || key.starts_with("forward-c-")
+                        || key.starts_with("forward-r-")
+                })
             })
-        }) {
+            .collect();
+        assert!(destinations.len() > 1, "the destination rows");
+        for line in destinations {
             let [x, y, w, h] = line.rect;
             assert_eq!((x, w), (list_x, list_w), "the whole list row is the target");
             if size == PHONE {
@@ -768,7 +774,7 @@ fn forward_picker_rows_match_the_sidebar_inset_on_mac_and_iphone() {
         }
         crate::ui_tests::compare(&mut rt, drawing);
         // A press at the far edge, outside the label, still chooses the destination.
-        let [x, y, w, h] = rect(&rt, "forward-0");
+        let [x, y, w, h] = rect(&rt, "forward-general");
         rt.pointer_down(x + w - 4.0, y + h / 2.0);
         rt.pointer_up(x + w - 4.0, y + h / 2.0);
         frames(&mut rt, 2);
@@ -789,7 +795,7 @@ fn forward_opens_a_thread_there_with_the_post_quoted_and_linked_unsent() {
     crate::ui_tests::tap(&mut rt, "acts-91-forward");
     frames(&mut rt, 2);
     assert!(has(&rt, "forward-picker-dialog"), "{:?}", keys(&rt));
-    crate::ui_tests::tap(&mut rt, "forward-0");
+    crate::ui_tests::tap(&mut rt, "forward-general");
     frames(&mut rt, 4);
     let text = read(&mut rt, |st| {
         st.screens.iter().find_map(|(_, s)| match s {
@@ -1126,7 +1132,7 @@ fn forward_of_a_cut_entry_quotes_the_whole_post() {
     hover(&mut rt, "acts-entry-75");
     crate::ui_tests::tap(&mut rt, "acts-entry-75-forward");
     frames(&mut rt, 2);
-    crate::ui_tests::tap(&mut rt, "forward-0");
+    crate::ui_tests::tap(&mut rt, "forward-general");
     let mut text = String::new();
     for _ in 0..600 {
         text = read(&mut rt, |st| {

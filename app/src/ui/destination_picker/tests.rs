@@ -9,6 +9,7 @@ use serde_json::Value;
 use super::*;
 use crate::fixtures::Fake;
 use crate::ui::Screen;
+use crate::ui::channel::Place;
 use crate::ui::thread::tests::opened;
 use crate::ui_tests::{
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, on_screen, press, read, rect, runtime,
@@ -435,11 +436,14 @@ fn up_and_down_mark_a_row_return_picks_it_and_escape_closes() {
     let mut rt = forward_to(&fake, WIDE, false);
     assert_eq!(marked(&mut rt), None);
     press(&mut rt, Key::Down);
-    assert_eq!(marked(&mut rt).as_deref(), Some("forward-0"));
+    assert_eq!(marked(&mut rt).as_deref(), Some("forward-general"));
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Up);
-    assert_eq!(marked(&mut rt).as_deref(), Some("forward-1"));
+    assert_eq!(
+        marked(&mut rt),
+        Some(rows(&rt, "forward-list")[1].0.clone())
+    );
     press(&mut rt, Key::Up);
     press(&mut rt, Key::Up);
     assert_eq!(marked(&mut rt), None);
@@ -466,11 +470,37 @@ fn up_and_down_mark_a_row_return_picks_it_and_escape_closes() {
 
     // Return takes the marked row.
     let fake = Arc::new(Fake::console());
+    let mut rt = forward_to(&fake, WIDE, false);
+    press(&mut rt, Key::Down);
+    press(&mut rt, Key::Down);
+    let second = rows(&rt, "forward-list")[1].0.clone();
+    assert_eq!(marked(&mut rt), Some(second.clone()));
+    press(&mut rt, Key::Enter);
+    frames(&mut rt, 4);
+    let slug = second.strip_prefix("forward-c-").unwrap();
+    assert!(has(&rt, &format!("channel-{slug}")), "{:?}", texts(&rt));
+    assert!(box_text(&mut rt).unwrap().contains("Forwarded from"));
+
+    let fake = Arc::new(Fake::console());
     let mut rt = put_ticket(&fake, WIDE, false);
     press(&mut rt, Key::Down);
     press(&mut rt, Key::Down);
     let second = rows(&rt, "shelf-to")[1].0.clone();
     assert_eq!(marked(&mut rt), Some(second.clone()));
+    press(&mut rt, Key::Enter);
+    let slug = second.strip_prefix("shelf-to-").unwrap();
+    assert_eq!(
+        put_to(&fake, &mut rt),
+        [format!("{KEPT}/api/works/{slug}/shelf")]
+    );
+
+    // Return with nothing marked takes the first match, which is not the first row.
+    let fake = Arc::new(Fake::console());
+    let mut rt = put_ticket(&fake, WIDE, false);
+    let (second, name, _) = rows(&rt, "shelf-to")[1].clone();
+    type_in(&mut rt, &name);
+    assert_eq!(rows(&rt, "shelf-to")[0].0, second);
+    assert_eq!(marked(&mut rt), None);
     press(&mut rt, Key::Enter);
     let slug = second.strip_prefix("shelf-to-").unwrap();
     assert_eq!(
@@ -524,6 +554,92 @@ fn a_put_on_shelf_row_shows_hover_press_and_keyboard_focus() {
     assert!(
         idle != hovered && hovered != pressed,
         "{idle:?} {hovered:?} {pressed:?}"
+    );
+}
+
+/// The pixels just above and just under the row `key`, where its focus ring is drawn. At the
+/// row's sides the list clips the ring.
+fn ring_of(rt: &mut Runtime<State>, key: &str) -> [Vec<u8>; 2] {
+    frames(rt, 30);
+    let (width, _, pixels) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let scale = width as f32 / rect(rt, "kit-root")[2];
+    let [x, y, w, h] = rect(rt, key);
+    [y - 3.0, y + h + 3.0].map(|line| {
+        let at = ((line * scale) as usize * width as usize + ((x + w / 2.0) * scale) as usize) * 4;
+        pixels[at..at + 4].to_vec()
+    })
+}
+
+#[test]
+fn a_row_with_keyboard_focus_shows_its_ring_in_both_pickers() {
+    let pickers: [(Open, &str); 2] = [
+        (|f| forward_to(f, WIDE, false), "forward-list"),
+        (|f| put_ticket(f, WIDE, false), "shelf-to"),
+    ];
+    for (open, list) in pickers {
+        let fake = Arc::new(Fake::console());
+        let mut rt = open(&fake);
+        let row = rows(&rt, list)[1].0.clone();
+        rt.pointer_move(0.0, 0.0);
+        let idle = ring_of(&mut rt, &row);
+        for _ in 0..30 {
+            if focused(&rt).as_ref() == Some(&row) {
+                break;
+            }
+            press(&mut rt, Key::Tab);
+        }
+        assert_eq!(focused(&rt), Some(row.clone()), "Tab reaches the rows");
+        let ringed = ring_of(&mut rt, &row);
+        assert!(
+            idle[0] != ringed[0] && idle[1] != ringed[1],
+            "{list}: {idle:?} {ringed:?}"
+        );
+        assert_eq!(ringed[0], ringed[1], "{list}");
+    }
+}
+
+#[test]
+fn a_nav_read_while_forward_to_is_open_keeps_the_marked_destination() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = forward_to(&fake, (1100.0, 1200.0), false);
+    let at = names(&rt, "forward-list")
+        .iter()
+        .position(|n| n == "Flywheel")
+        .unwrap();
+    for _ in 0..=at {
+        press(&mut rt, Key::Down);
+    }
+
+    // A new channel moves every Direct row down one.
+    let mut nav: Value =
+        serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+    let mut new = nav["works"][0].clone();
+    new["slug"] = "new".into();
+    new["name"] = "New".into();
+    nav["works"].as_array_mut().unwrap().insert(0, new);
+    fake.serve("/api/nav", nav.to_string());
+    rt.update(|st, _| crate::ui::home::refresh(st));
+    until(&mut rt, |st| {
+        crate::ui::home::nav_now(st).is_some_and(|n| n.works.iter().any(|w| w.slug == "new"))
+    });
+    frames(&mut rt, 2);
+    assert!(names(&rt, "forward-list").contains(&"New".to_owned()));
+
+    press(&mut rt, Key::Enter);
+    frames(&mut rt, 4);
+    let opened_at = read(&mut rt, |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Channel(c) => Some(c.place.clone()),
+            _ => None,
+        })
+    });
+    assert!(
+        matches!(&opened_at, Some(Place::Role(role)) if role == "flywheel"),
+        "the marked destination"
     );
 }
 

@@ -1139,20 +1139,27 @@ fn ask_forward(st: &mut State, at: At, tx: &mut Tx) {
 pub(super) fn destinations(st: &State) -> Option<Picker> {
     let at = st.acts.forwarding?;
     let nav = home::nav_now(st);
-    let choice = |i: usize, name: String, sign: Sign, place: Place| Choice {
-        key: format!("forward-{i}"),
+    // A row's key names its destination, not its place in the list: the nav is read again while
+    // the picker is open, and the marked row is kept by key.
+    let choice = |key: String, name: String, sign: Sign, place: Place| Choice {
+        key,
         finds: vec![name.clone()],
         name,
         sign,
         pick: Rc::new(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx)),
     };
     let general = Place::Channel(topics::Channel::General, "General".to_owned());
-    let mut channels = vec![choice(0, "General".to_owned(), Sign::Channel("#"), general)];
+    let mut channels = vec![choice(
+        "forward-general".to_owned(),
+        "General".to_owned(),
+        Sign::Channel("#"),
+        general,
+    )];
     let mut direct = Vec::new();
     if let Some(nav) = nav {
         for w in &nav.works {
             channels.push(choice(
-                channels.len(),
+                format!("forward-c-{}", w.slug),
                 w.name.clone(),
                 Sign::Channel(home::sign(&w.kind)),
                 Place::Channel(topics::Channel::Work(w.slug.clone()), w.name.clone()),
@@ -1164,7 +1171,7 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
         roles.dedup();
         for role in roles {
             direct.push(choice(
-                channels.len() + direct.len(),
+                format!("forward-r-{role}"),
                 home::name(role),
                 Sign::Role(role.clone()),
                 Place::Role(role.clone()),
