@@ -21,7 +21,7 @@ What yard has today: a ticket with `repo`, `title`, `body`, `state`, `kind`, `ti
 ## Order
 
 1. The roles trial (section 5a): the coordinator runs on activations, not a long session.
-2. Fiber's v1.0.0 ships, and v1.0.1 drains, on the old tools, and yard's own backlog is mostly done.
+2. Fiber's v1.0.0 ships on the old tools, nothing of Fiber's is in flight under them, and yard's own backlog is mostly done. Amended: owner 2026-12-20; "nothing in flight" replaces "v1.0.1 drains".
 3. After Fiber's repo moves (sections 7 and 8; Fiber runs only the few proof-run tickets of section 6 before it), each repo has one role, and a chief of staff outside yard holds the machines and the tools (roles.md section 1, Areas). Amended: owner 2026-12-19, one role per repo; it replaces the plan to merge the roles into three.
 4. Fiber 2 is built in Fiber's existing repo, on yard; yard's own pieces come across where they fit. Fiber's first batch (section 10), the canary run after the switch, is early Fiber 2 work.
 
@@ -301,7 +301,7 @@ Preconditions:
 | The three roles' charters for yard | Section 9 |
 | The old tools' off marker, merged | Step 2 |
 | For a repo that runs a trial: the old tools' fence, merged, and the trial's bars. For Fiber the fence applies and the bars do not | Section 6 |
-| For Fiber: v1.0.1 drained on the old tools, and the proof run passed | Section 6 |
+| For Fiber: no ticket in flight under the old tools, and the proof run passed | Section 6 |
 | The roles trial passed | Section 5a |
 | The restart test passes | t-934 |
 | The repo's own blockers for running under yard are merged | Named by the scheduler role at the time |
@@ -379,7 +379,7 @@ This section says what is left before the first Fiber ticket runs on yard, and s
 
 ### When
 
-Before the switch, yard works only the 3 to 5 labelled tickets of the proof run (section 6). Amended: owner 2026-12-22; it replaces "no yard lane on Fiber before the switch". For those days two pipelines merge in Fiber, on different issues, each under Fiber's merge rule. The first batch is the first work dispatched after the switch (section 7), which waits for v1.0.1 to drain on the old tools and the proof run to pass, once the rows of "What is left" are done. It is early Fiber 2 work, picked by the product role.
+Before the switch, yard works only the 3 to 5 labelled tickets of the proof run (section 6). Amended: owner 2026-12-22; it replaces "no yard lane on Fiber before the switch". For those days two pipelines merge in Fiber, on different issues, each under Fiber's merge rule. The first batch is the first work dispatched after the switch (section 7), which waits until nothing is in flight under the old tools and the proof run has passed, once the rows of "What is left" are done. It is early Fiber 2 work, picked by the product role.
 
 ### The first batch
 
