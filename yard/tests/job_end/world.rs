@@ -44,6 +44,7 @@ pub(crate) struct World {
     pub(crate) github: FakeGitHub,
     pub(crate) jobs: FakeJobRunner,
     pub(crate) git: FakeGit,
+    pub(crate) fix_window: Option<u64>,
 }
 
 impl Drop for World {
@@ -69,6 +70,7 @@ impl World {
                 jobs
             },
             git: FakeGit::new(),
+            fix_window: None,
         }
     }
 
@@ -140,6 +142,20 @@ impl World {
                 );
                 let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
                 repo.receipt_days = 0;
+                if let Some(window) = self.fix_window {
+                    let mut pipeline =
+                        yard::conductor::pipeline::Pipeline::default_pipeline().clone();
+                    pipeline
+                        .nodes
+                        .iter_mut()
+                        .find(|node| node.name == "fix")
+                        .unwrap()
+                        .compact_window_tokens = window;
+                    config
+                        .pipelines
+                        .pipelines
+                        .insert("default".to_string(), Box::leak(Box::new(pipeline)));
+                }
                 config
             }),
         };
