@@ -141,6 +141,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             // No compaction; the last turn's input, cache read and write.
             compactions: Some(0),
             last_context: Some(30_094),
+            owner_unread: Some(0),
             ..Usage::default()
         }
     );

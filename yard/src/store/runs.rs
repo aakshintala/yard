@@ -240,6 +240,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             duration_ms: None,
             compactions: None,
             last_context: None,
+            owner_unread: None,
             build: Default::default(),
             // Read for the System table alone, by its own query.
             worktree_build_mb: None,

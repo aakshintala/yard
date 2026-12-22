@@ -595,6 +595,11 @@ pub struct Usage {
     pub compactions: Option<u32>,
     #[serde(default)]
     pub last_context: Option<u64>,
+    /// How many of an activation's owner messages, counted from the last,
+    /// the session was not seen to take (`docs/design/harness.md`, section
+    /// 1). `None` from a harness that takes one message.
+    #[serde(default)]
+    pub owner_unread: Option<u32>,
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,

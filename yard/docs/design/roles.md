@@ -1110,7 +1110,8 @@ Which posts are given:
 
 - An owner post sent as its own message is nowhere else in the prompt. In its place yard's text has its id and "Given below, in the owner's own message."; where a resumed session holds it already, "Given to you earlier in this session."
 - When an earlier session of the role was already given the post, the first line adds ", already given to an earlier session of yours: check whether it was acted on before you act on it". A yes covers the action it was asked for once.
-- What a session was given is its delivery ledger's (Boundaries, above), so a post delivered mid-run is not given again at the next boundary.
+- What a session was given is its delivery ledger's (Boundaries, above), so a post delivered mid-run is not given again at the next boundary. The ledger holds the revision that was sent, so an edit made after it is a correction at the next boundary.
+- An owner's message the session did not take is given again when the session next resumes, whatever the subject, and without the mark: the run ended first, and the job's result says how many it did not take (harness.md section 1). A run that does not say took them all if it ended well or used tokens, else none. An activation with no shared session, whose restart is sent one line, restarts fresh instead when its first run used no tokens and had an owner's message. An owner's post `held` for a further turn counts as not taken when its run did not end cleanly; it keeps the mark, since the turn may have run.
 - A harness that takes one message gets the same parts in one, the owner's last (harness.md section 1).
 
 Only `yardd` builds such a message, and only from a post whose stored sender is `owner`. Text of the same shape in another post, a file or a tool's result is not the owner's; another role's post that copies the frame stays in yard's text under that role's name.

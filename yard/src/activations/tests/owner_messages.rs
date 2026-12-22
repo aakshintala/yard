@@ -2,7 +2,7 @@
 //! yard's text (`docs/design/roles.md` section 10, "The owner's words").
 
 use super::*;
-use crate::ports::job_runner::JobSpec;
+use crate::ports::job_runner::{JobSpec, Usage};
 
 const BELOW: &str = "Given below, in the owner's own message.";
 
@@ -296,4 +296,164 @@ fn a_refused_resume_starts_fresh_with_the_earlier_posts_again() {
     assert!(messages[0].ends_with("First words."));
     assert!(messages[1].ends_with("Second words."));
     assert!(!text.contains("Second words."), "{text}");
+}
+
+/// Reply `body` to `root` as the owner while the role's activation runs, and
+/// answer its delivery.
+fn say_mid_run(h: &Harness, root: i64, body: &str, answer: harness::Sent) -> i64 {
+    let id = say(h, "owner", Some(root), body);
+    let [send] = h.store.pending_sends().unwrap().try_into().unwrap();
+    assert_eq!(send.item, format!("P-{id}"));
+    h.store.answer_send(send.id, answer).unwrap();
+    id
+}
+
+/// The running activation's job fails, its session not seen to take
+/// `unread` of its owner messages, and its restart starts.
+fn fail_and_restart(h: &Harness, unread: Option<u32>) {
+    h.jobs.use_usage(Usage {
+        owner_unread: unread,
+        ..Usage::default()
+    });
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.use_usage(Usage::default());
+}
+
+/// A post sent mid-run and edited before the next resume: the session holds
+/// the words it was sent, so it gets the new ones as a correction, once.
+#[test]
+fn a_post_sent_mid_run_then_edited_is_corrected_at_the_next_resume() {
+    let h = harness("");
+    h.jobs.resumable();
+    h.jobs.hold(true);
+    let root = say(&h, "surveyor", None, "The surveyor's thread");
+    h.tick();
+    let sent = say_mid_run(&h, root, "Delete it.", harness::Sent::Sent);
+    answer_and_end(&h, root, "Deleting.");
+    h.store
+        .edit_post(sent, 1, "owner", "Do not delete it.")
+        .unwrap();
+    say(&h, "surveyor", Some(root), "Anything new?");
+    h.tick();
+    let (text, messages) = resumed(&h);
+    assert!(messages.is_empty(), "{messages:?}");
+    let edits = section(&text, "Edited posts");
+    assert!(edits.contains("(edited) [revision 2]"), "{text}");
+    assert!(edits.contains("Do not delete it."), "{text}");
+
+    answer_and_end(&h, root, "Kept.");
+    say(&h, "surveyor", Some(root), "And now?");
+    h.tick();
+    assert_eq!(h.jobs.resumed().len(), 2);
+    let (text, _) = resumed(&h);
+    assert!(!text.contains("Do not delete it."), "{text}");
+}
+
+/// A run that ends before its session took every owner message: the restart,
+/// which resumes the session, gives the unread one again and no other.
+#[test]
+fn an_owner_message_the_session_did_not_take_is_given_again() {
+    let h = harness("");
+    h.jobs.resumable();
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.jobs.hold(true);
+    let root = say(&h, "surveyor", None, "The surveyor's thread");
+    say(&h, "owner", Some(root), "Read words.");
+    let unread = say(&h, "owner", Some(root), "Unread words.");
+    h.tick();
+    assert_eq!(started(&h).1.len(), 2);
+    fail_and_restart(&h, Some(1));
+    let (text, messages) = resumed(&h);
+    let [message] = &messages[..] else {
+        panic!("{messages:?}")
+    };
+    assert!(message.ends_with("Unread words."), "{message}");
+    // The session never saw it, so it is not marked as given before.
+    assert!(!message.contains("already given"), "{message}");
+    assert!(text.contains(&format!("names it: P-{unread}.")), "{text}");
+
+    // Taken this time, it is not given a third time.
+    h.jobs.hold(true);
+    h.tick();
+    answer_and_end(&h, root, "Done.");
+    say(&h, "owner", Some(root), "Later words.");
+    h.tick();
+    let (_, messages) = resumed(&h);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].ends_with("Later words."));
+}
+
+/// A run that did not say what its session took: with no tokens used no
+/// model answered, so every owner message is given again; else none is.
+#[test]
+fn a_run_that_said_nothing_took_its_owner_messages_when_it_used_tokens() {
+    for (tokens, again) in [(None, 2), (Some(0), 2), (Some(100), 0)] {
+        let h = harness("");
+        h.jobs.resumable();
+        h.jobs.use_tokens(tokens);
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.jobs.hold(true);
+        let root = say(&h, "surveyor", None, "The surveyor's thread");
+        say(&h, "owner", Some(root), "First words.");
+        say(&h, "owner", Some(root), "Second words.");
+        h.tick();
+        fail_and_restart(&h, None);
+        let (_, messages) = resumed(&h);
+        assert_eq!(messages.len(), again, "{tokens:?}: {messages:?}");
+    }
+}
+
+/// A `held` message waits for a turn after the run's own. A run that failed
+/// may never have had it, so the owner's words are given again.
+#[test]
+fn an_owner_post_held_by_a_run_that_failed_is_given_again() {
+    let h = harness("");
+    h.jobs.resumable();
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.jobs.hold(true);
+    let root = say(&h, "surveyor", None, "The surveyor's thread");
+    h.tick();
+    say_mid_run(&h, root, "Held words.", harness::Sent::Held);
+    fail_and_restart(&h, Some(0));
+    let (_, messages) = resumed(&h);
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(messages[0].ends_with("Held words."));
+}
+
+/// A `wake_on` match is its own session, whose one restart is sent one
+/// line. When no model answered in it, that restart starts fresh instead, so
+/// the owner's post that fired it is not lost.
+#[test]
+fn a_firing_that_used_no_tokens_restarts_fresh_with_the_owners_post() {
+    for (tokens, fresh) in [(Some(0), true), (Some(100), false)] {
+        let h = harness("wake_on = [\"post:post\"]");
+        h.jobs.resumable();
+        h.jobs.use_tokens(tokens);
+        let new = NewPost {
+            sender: "owner".to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "Fired words.".to_string(),
+        };
+        h.store.new_post(&new).unwrap();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        // The post starts two activations, the firing and the post's topic,
+        // and each restarts once.
+        h.tick();
+        assert_eq!(h.jobs.started().len(), 2);
+        h.tick();
+        let resumes = if fresh { 0 } else { 2 };
+        assert_eq!(h.jobs.resumed().len(), resumes, "{tokens:?}");
+        assert_eq!(h.jobs.started().len(), 4);
+        if fresh {
+            assert!(started(&h).1[0].ends_with("Fired words."));
+        }
+    }
 }

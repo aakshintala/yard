@@ -733,6 +733,8 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
+            // Only Claude Code says which messages it took.
+            "ownerUnread": (harness == "claude").then_some(finished.last.owner_unread),
             "cut": cut(finished),
             "ended": ended_name(finished.last.ended),
             "cleanExit": finished.last.clean_exit,

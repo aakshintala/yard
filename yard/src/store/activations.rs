@@ -466,6 +466,9 @@ pub struct Ended {
     pub cost_per_session: Option<bool>,
     /// The context in tokens the job's newest turn read (section 10).
     pub last_context: Option<u64>,
+    /// How many of its owner messages, counted from the last, the session
+    /// was not seen to take; None when the job did not say.
+    pub owner_unread: Option<u32>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -1689,6 +1692,18 @@ impl Store {
                 figure(ended.last_context),
             ],
         )?;
+        // A model answers only once it has every message it was started with,
+        // so a run that used tokens or ended well took them all. Of any
+        // other that did not say, none is known to be read.
+        let answered = matches!(exit, Exit::Job { succeeded: true })
+            || ended
+                .tokens
+                .or(row.tokens.map(|n| n.max(0) as u64))
+                .is_some_and(|tokens| tokens > 0);
+        match ended.owner_unread {
+            None if answered => {}
+            unread => self.end_owner_messages(id, unread)?,
+        }
         self.revoke_activation_tokens(id)?;
         let run = crate::session_age::TranscriptSize::of_run(
             ended.last_context,

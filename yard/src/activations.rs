@@ -287,6 +287,7 @@ fn read_cut(
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
+        owner_unread: result.usage.owner_unread,
     };
     Ok(((ended, seen), result.cut))
 }
@@ -700,9 +701,22 @@ fn start(
             }
             _ => None,
         });
+    // One line carries no owner's message. When the run it would go on from
+    // is not known to have used a token, its session may hold none of them:
+    // the restart is a fresh one, which gives them (section 10, The owner's
+    // words).
+    let words_unread = match &unsettled {
+        Some(earlier) if earlier.tokens.unwrap_or(0) == 0 => {
+            !Owners::fresh(store, &row.role, subject)
+                .map_err(|error| error.to_string())?
+                .below
+                .is_empty()
+        }
+        _ => false,
+    };
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = match (&unsettled, &session) {
-            (Some(_), _) if earlier_reset => return None,
+            (Some(_), _) if earlier_reset || words_unread => return None,
             (Some(_), _) => None,
             (None, Some(session)) if session.job.is_some() => Some(session),
             (None, _) => return None,
@@ -918,6 +932,10 @@ fn start(
                                 .map_err(|error| error.to_string())?
                                 .is_empty()
                             || !store
+                                .posts_unread(session.id)
+                                .map_err(|error| error.to_string())?
+                                .is_empty()
+                            || !store
                                 .written_after(last.shown_seq)
                                 .map_err(|error| error.to_string())?
                                 .is_empty());
@@ -1056,6 +1074,12 @@ fn start(
     if let Some(session) = &session {
         store
             .record_post_deliveries(session.id, &revisions, fresh)
+            .map_err(|error| error.to_string())?;
+        // Whether the session took the owner's messages is known when the
+        // run ends (`Store::end_activation`).
+        let given: Vec<i64> = owners.below.iter().map(|message| message.post).collect();
+        store
+            .record_owner_messages(session.id, row.id, &given)
             .map_err(|error| error.to_string())?;
         // A one-line resume showed neither the new writes nor the brief's
         // fixed part: the cursor and hash stay where the session last

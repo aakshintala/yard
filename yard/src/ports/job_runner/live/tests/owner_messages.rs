@@ -71,6 +71,25 @@ fn claude_gets_each_owner_message_as_its_own_user_message() {
     assert_eq!(sent[1], TWO);
 }
 
+/// The job's result says how many of the owner's messages Claude Code did not
+/// replay, counted from the last.
+#[test]
+fn the_result_counts_the_owner_messages_claude_did_not_take() {
+    let setup = Setup::new("owner-messages-unread");
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    fs::write(setup.bin("claude.lines"), "3").unwrap();
+    let replay = serde_json::json!({
+        "type": "user", "isReplay": true,
+        "message": {"role": "user", "content": [{"type": "text", "text": ONE}]},
+    });
+    fs::write(setup.bin("claude.stdout"), format!("{replay}\n")).unwrap();
+    fs::write(setup.bin("claude.exit"), "1").unwrap();
+    let spec = activation(&setup, &[ONE, TWO]);
+    let job = runner.start("t-0-activation-1-9", &spec).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
+    assert_eq!(runner.result(&job).unwrap().usage.owner_unread, Some(1));
+}
+
 #[test]
 fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let setup = Setup::new("owner-messages-cursor");
@@ -101,4 +120,6 @@ fn a_one_message_harness_gets_yards_text_then_the_owners_words_last() {
     let sent = fs::read_to_string(&stdin).unwrap();
     assert!(sent.contains("Yard's text."), "{sent}");
     assert!(sent.ends_with(&format!("\n\n{ONE}\n\n{TWO}")), "{sent}");
+    // It does not say what it read.
+    assert_eq!(runner.result(&job).unwrap().usage.owner_unread, None);
 }

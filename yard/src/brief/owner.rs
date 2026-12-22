@@ -56,6 +56,8 @@ impl Owners {
     /// Those a resumed `session` is given: every one it was not given
     /// before, or what a fresh session gets when it holds nothing of the
     /// subject. `also` are posts of a post subject's thread written since.
+    /// One the session was given and did not take comes again, whatever its
+    /// subject: no cursor would bring it back.
     pub(super) fn resumed(
         store: &Store,
         name: &str,
@@ -77,18 +79,27 @@ impl Owners {
             .into_iter()
             .partition(|post| given.contains(&post.id));
         let held = held.iter().map(|post| post.id).collect();
-        if !joined {
-            return Self::joining(store, name, new, held);
+        let mut owners = if joined {
+            let below = new
+                .iter()
+                .map(|post| message(store, name, post))
+                .collect::<Result<_, _>>()?;
+            Self {
+                below,
+                held,
+                older: Vec::new(),
+            }
+        } else {
+            Self::joining(store, name, new, held)?
+        };
+        for id in store.posts_unread(session)? {
+            if !owners.is_below(id) {
+                owners.older.retain(|(post, _)| *post != id);
+                owners.below.push(message(store, name, &store.post(id)?)?);
+            }
         }
-        let below = new
-            .iter()
-            .map(|post| message(store, name, post))
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            below,
-            held,
-            older: Vec::new(),
-        })
+        owners.below.sort_by_key(|message| message.post);
+        Ok(owners)
     }
 
     /// The newest of `posts` within [`JOIN_MAX_BYTES`], and always the

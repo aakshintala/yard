@@ -441,7 +441,8 @@ impl Store {
             for &(post, revision) in posts {
                 self.conn.execute(
                     "INSERT INTO session_posts (session, post, revision) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(session, post) DO UPDATE SET revision = MAX(revision, excluded.revision)",
+                     ON CONFLICT(session, post) DO UPDATE
+                     SET revision = MAX(revision, excluded.revision), given_in = NULL, unread = 0",
                     params![session, post, revision],
                 )?;
             }
@@ -449,14 +450,57 @@ impl Store {
         })
     }
 
+    /// Note that activation `activation` gives `posts` to `session` as the
+    /// owner's own messages. For [`Store::end_owner_messages`], once
+    /// [`Store::record_post_deliveries`] has recorded them.
+    pub fn record_owner_messages(
+        &self,
+        session: i64,
+        activation: i64,
+        posts: &[i64],
+    ) -> Result<(), StoreError> {
+        for post in posts {
+            self.conn.execute(
+                "UPDATE session_posts SET given_in = ?3 WHERE session = ?1 AND post = ?2",
+                params![session, post, activation],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Mark the owner's messages the ended `activation`'s session did not
+    /// take: the newest `unread`, or every one when that is None.
+    pub(super) fn end_owner_messages(
+        &self,
+        activation: i64,
+        unread: Option<u32>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE session_posts SET unread = 1 WHERE rowid IN (
+                 SELECT rowid FROM session_posts WHERE given_in = ?1
+                 ORDER BY post DESC LIMIT ?2)",
+            params![activation, unread.map_or(-1, i64::from)],
+        )?;
+        Ok(())
+    }
+
     /// Record the posts activation `activation` of `session` was sent while it
-    /// ran: its conversation holds them. One already recorded keeps the
-    /// revision it was given at.
+    /// ran, each at the revision it was sent: its conversation holds them. An
+    /// older send kept no revision and counts as the first. A post of the
+    /// owner's that was `held` for a further turn is unread when the run did
+    /// not end cleanly, since `held` is answered before that turn.
     pub fn record_sent_posts(&self, session: i64, activation: i64) -> Result<(), StoreError> {
         self.conn.execute(
-            "INSERT OR IGNORE INTO session_posts (session, post, revision)
-             SELECT ?1, p.id, p.revision FROM sends s JOIN posts p ON s.item = 'P-' || p.id
-             WHERE s.activation = ?2 AND s.state IN ('sent', 'held')",
+            "INSERT INTO session_posts (session, post, revision, unread)
+             SELECT ?1, p.id, COALESCE(s.revision, 1),
+                    s.state = 'held' AND p.sender = 'owner'
+                        AND a.end_reason NOT IN ('settled', 'waiting', 'unsettled')
+             FROM sends s JOIN posts p ON s.item = 'P-' || p.id
+             JOIN activations a ON a.id = s.activation
+             WHERE s.activation = ?2 AND s.state IN ('sent', 'held')
+             ON CONFLICT(session, post) DO UPDATE
+             SET revision = MAX(revision, excluded.revision), unread = 0
+             WHERE excluded.unread = 0",
             [session, activation],
         )?;
         Ok(())
@@ -464,10 +508,26 @@ impl Store {
 
     /// The posts the conversation of `session` was given.
     pub fn posts_given(&self, session: i64) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+        self.session_posts(session, false)
+    }
+
+    /// The owner's posts `session` was given and did not take.
+    pub fn posts_unread(
+        &self,
+        session: i64,
+    ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+        self.session_posts(session, true)
+    }
+
+    fn session_posts(
+        &self,
+        session: i64,
+        unread: bool,
+    ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
         let mut statement = self
             .conn
-            .prepare("SELECT post FROM session_posts WHERE session = ?1")?;
-        let rows = statement.query_map([session], |row| row.get(0))?;
+            .prepare("SELECT post FROM session_posts WHERE session = ?1 AND unread = ?2")?;
+        let rows = statement.query_map(params![session, unread], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -476,7 +536,7 @@ impl Store {
     pub fn post_given_to_role(&self, role: &str, post: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM session_posts p JOIN sessions s ON s.id = p.session
-                           WHERE p.post = ?2 AND s.role = ?1)
+                           WHERE p.post = ?2 AND s.role = ?1 AND p.unread = 0)
                  OR EXISTS(SELECT 1 FROM sends d JOIN activations a ON a.id = d.activation
                            WHERE d.item = 'P-' || ?2 AND a.role = ?1
                              AND d.state IN ('sent', 'held'))",
@@ -490,7 +550,8 @@ impl Store {
     pub fn edited_session_posts(&self, session: i64) -> Result<Vec<super::Post>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT p.id FROM posts p JOIN session_posts s ON s.post = p.id
-             WHERE s.session = ?1 AND p.revision > s.revision ORDER BY p.id",
+             WHERE s.session = ?1 AND s.unread = 0 AND p.revision > s.revision
+             ORDER BY p.id",
         )?;
         let ids = statement.query_map([session], |row| row.get::<_, i64>(0))?;
         ids.map(|id| self.post(id?)).collect()
