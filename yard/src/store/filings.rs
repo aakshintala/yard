@@ -1357,6 +1357,114 @@ mod tests {
         assert_eq!(payload["reason"], json!("fixed"));
     }
 
+    #[test]
+    fn merged_fix_does_not_reopen_for_sighting_before_merge() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        let target = ticket(&store, "fix the flakes", &[]).id;
+        close_into(&store, old, target).unwrap();
+        assert!(sight("c3").is_empty());
+        assert!(
+            store
+                .events(target)
+                .unwrap()
+                .iter()
+                .any(|e| e.name == "flake.sighted")
+        );
+        store
+            .append_event(target, "merge.done", &json!({"pr": 42}))
+            .unwrap();
+        store
+            .append_event(target, "after_merge.done", &json!({}))
+            .unwrap();
+        store.close_ticket(target).unwrap();
+        assert_eq!(store.ticket(target).unwrap().state, TicketState::Closed);
+    }
+
+    #[test]
+    fn sightings_after_merge_reopen_unless_they_lack_the_fix() {
+        for lacks_fix in [false, true] {
+            let (store, _) = store();
+            let (old, _) = filed_flake(&store);
+            let on = ticket(&store, "failing", &[]).id;
+            store
+                .append_event(old, "merge.done", &json!({"pr": 42}))
+                .unwrap();
+            if lacks_fix {
+                store
+                    .note_lacks_fix(old, "a", on, &CommitSha("old".into()))
+                    .unwrap();
+            } else {
+                store
+                    .append_event(old, "flake.sighted", &json!({"test": "a", "on": on}))
+                    .unwrap();
+            }
+            store
+                .append_event(old, "after_merge.done", &json!({}))
+                .unwrap();
+            store.close_ticket(old).unwrap();
+            assert_eq!(
+                store.ticket(old).unwrap().state,
+                if lacks_fix {
+                    TicketState::Closed
+                } else {
+                    TicketState::Open
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn close_start_is_not_moved_by_a_later_merge_or_request() {
+        for merge_first in [true, false] {
+            let (store, _) = store();
+            let (old, _) = filed_flake(&store);
+            let on = ticket(&store, "failing", &[]).id;
+            let merge = ("merge.done", json!({"pr": 42}));
+            let request = (
+                "close.requested",
+                json!({"reason": "fixed", "by": "surveyor"}),
+            );
+            let (first, second) = if merge_first {
+                (merge, request)
+            } else {
+                (request, merge)
+            };
+            store.append_event(old, first.0, &first.1).unwrap();
+            store
+                .append_event(old, "flake.sighted", &json!({"test": "a", "on": on}))
+                .unwrap();
+            store.append_event(old, second.0, &second.1).unwrap();
+            store.close_ticket(old).unwrap();
+            assert_eq!(
+                store.ticket(old).unwrap().state,
+                TicketState::Open,
+                "merge_first={merge_first}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sighting_before_reopening_does_not_reopen_a_later_close() {
+        let (store, _) = store();
+        let (old, _) = filed_flake(&store);
+        let on = ticket(&store, "failing", &[]).id;
+        store
+            .append_event(
+                old,
+                "close.requested",
+                &json!({"reason": "fixed", "by": "surveyor"}),
+            )
+            .unwrap();
+        store
+            .append_event(old, "flake.sighted", &json!({"test": "a", "on": on}))
+            .unwrap();
+        store.close_ticket(old).unwrap();
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        store.close_ticket(old).unwrap();
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+    }
+
     /// A close still under way, asked again `--into` another ticket, moves
     /// the test to the newer target.
     #[test]
