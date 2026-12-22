@@ -1,14 +1,15 @@
 //! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
 //! its step, the request yardd last asked its host's updater for, the caps
-//! from before the drain, and whether the new build is confirmed. Every place
-//! that must not act while it is not asks [`Store::unconfirmed_deploy`].
+//! from before the drain, whether the new build is confirmed, and whether the
+//! chief was told of it. Every place that must not act while it is not confirmed
+//! asks [`Store::unconfirmed_deploy`].
 
 use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Store, StoreError};
+use super::{Caps, Store, StoreError};
 use crate::types::Timestamp;
 
 /// A step of a deploy, recorded before it starts.
@@ -223,20 +224,64 @@ impl Store {
         })
     }
 
-    /// Record that running deploy `id` ended with `outcome`. `false`, and
-    /// nothing recorded, when it does not run.
+    /// Record that the chief is told of unconfirmed deploy `id`, in the
+    /// caller's transaction with the post. `false`, and nothing recorded,
+    /// when they were told before or `id` is not the unconfirmed deploy.
+    pub fn tell_deploy(&self, id: i64) -> Result<bool, StoreError> {
+        self.joined(|| {
+            if unconfirmed(&self.conn)? != Some(id) {
+                return Ok(false);
+            }
+            Ok(self.conn.execute(
+                "UPDATE deploys SET told_at = ?2 WHERE id = ?1 AND told_at IS NULL",
+                params![id, self.now().0],
+            )? == 1)
+        })
+    }
+
+    /// Record that running deploy `id` ended with `outcome`. From the drain
+    /// on, each host's caps go back to those from before it. An unconfirmed
+    /// deploy's end revokes the tokens [`Store::confirm_deploy`] would.
+    /// `false`, and nothing changed, when it does not run.
     pub fn end_deploy(&self, id: i64, outcome: &str) -> Result<bool, StoreError> {
-        Ok(self.conn.execute(
-            "UPDATE deploys SET ended_at = ?2, outcome = ?3 WHERE id = ?1 AND ended_at IS NULL",
-            params![id, self.now().0, outcome],
-        )? == 1)
+        self.joined(|| {
+            let Some(deploy) = self.deploy()?.filter(|deploy| deploy.id == id) else {
+                return Ok(false);
+            };
+            if deploy.step >= DeployStep::Drain {
+                for (host, caps) in &deploy.caps {
+                    self.restore_caps(host, caps)?;
+                }
+            }
+            let held = unconfirmed(&self.conn)?.is_some();
+            self.conn.execute(
+                "UPDATE deploys SET ended_at = ?2, outcome = ?3 WHERE id = ?1",
+                params![id, self.now().0, outcome],
+            )?;
+            if held {
+                self.finish_rotations()?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// Put `host`'s caps back to `caps`: one `yard caps` had not set is
+    /// cleared, so the config's holds again.
+    fn restore_caps(&self, host: &str, caps: &HostCaps) -> Result<(), StoreError> {
+        match (caps.lanes, caps.builds) {
+            (Some(lanes), Some(builds)) => self.set_caps(host, Caps { lanes, builds })?,
+            _ => self.clear_caps(host)?,
+        }
+        match caps.jobs {
+            Some(jobs) => self.set_job_cap(host, jobs),
+            None => self.clear_job_cap(host),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::Caps;
     use crate::store::testing::store;
 
     #[test]
@@ -261,6 +306,8 @@ mod tests {
         };
         store.set_caps("mac", drained).unwrap();
         store.set_job_cap("mac", 0).unwrap();
+        store.set_caps("box", drained).unwrap();
+        store.set_job_cap("box", 0).unwrap();
         let request = store.deploy_request(begun.id).unwrap().unwrap();
 
         let deploy = store.deploy().unwrap().unwrap();
@@ -277,11 +324,20 @@ mod tests {
         assert_eq!(deploy.caps["box"], HostCaps::default());
 
         assert!(store.end_deploy(begun.id, "done").unwrap());
+        assert!(!store.end_deploy(begun.id, "done").unwrap());
         assert_eq!(store.deploy().unwrap(), None);
+        assert_eq!(store.caps("mac").unwrap(), Some(before));
+        assert_eq!(store.job_cap("mac").unwrap(), Some(9));
+        assert_eq!(store.caps("box").unwrap(), None, "the config's holds");
+        assert_eq!(store.job_cap("box").unwrap(), None);
         assert!(!store.deploy_step(begun.id, DeployStep::Caps).unwrap());
         assert_eq!(store.deploy_request(begun.id).unwrap(), None);
         let next = store.begin_deploy("def456", &hosts).unwrap().unwrap();
         assert!(next.id > begun.id);
+        // Before its drain a deploy has changed no caps, so it restores none.
+        store.set_job_cap("mac", 3).unwrap();
+        store.end_deploy(next.id, "stopped").unwrap();
+        assert_eq!(store.job_cap("mac").unwrap(), Some(3));
     }
 
     #[test]
@@ -308,6 +364,9 @@ mod tests {
         let next = store.begin_deploy("def456", &[]).unwrap().unwrap();
         store.deploy_step(next.id, DeployStep::Yardd).unwrap();
         assert_eq!(store.unconfirmed_deploy().unwrap(), Some(next.name()));
+        assert!(!store.tell_deploy(deploy.id).unwrap());
+        assert!(store.tell_deploy(next.id).unwrap());
+        assert!(!store.tell_deploy(next.id).unwrap(), "once a deploy");
         store.end_deploy(next.id, "rolled back").unwrap();
         assert_eq!(store.unconfirmed_deploy().unwrap(), None);
     }
