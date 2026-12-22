@@ -466,7 +466,7 @@ Rejected: holding a deploy until no lane is between two steps. With twelve lanes
 
 ## 9a. Deploying yardd and workers
 
-`yardd` and the worker binaries are installed by hand from a commit (deploy/INSTALL.md). With the full suite off the pull request gate (the light-gate trial), main's head can hold code no full run has passed, so that commit is never simply main's head: it is the one `yard deploy pick` prints. Tools deploys (section 9) are of another repo, whose own merge rule and CI decide them, and are not gated here.
+Until the chief's deploys below are built, `yardd` and the worker binaries are installed by hand from a commit (deploy/INSTALL.md). With the full suite off the pull request gate (the light-gate trial), main's head can hold code no full run has passed, so that commit is never simply main's head: it is the one `yard deploy pick` prints. Tools deploys (section 9) are of another repo, whose own merge rule and CI decide them, and are not gated here.
 
 `yard deploy pick [<sha>] [--repo <owner/name>]` is read-only. It prints a commit and deploys nothing. `--repo` defaults to the one repo `yardd` serves.
 
@@ -478,6 +478,39 @@ Rejected: holding a deploy until no lane is between two steps. With twelve lanes
 - Exit codes: 0 when it printed a commit (the first line is the hash), 1 when it refused. A GitHub read that fails is an error, not a pick.
 
 Every role and admin may run it (identities.md, section 1).
+
+### The chief deploys
+
+Decided 2026-12-22, not built yet. The chief deploys yard itself, with one command and without sudo. The chief runs as an activation on yardd's host, so it has no root, and the deploy ends the yardd it is talking to. So the chief only asks: yardd runs the deploy, and a small root helper on each host changes the files.
+
+| Command | What it does |
+|---|---|
+| `yard deploy start [<sha>]` | Starts a deploy of the commit `yard deploy pick` prints, or of the one named, under the same rules. The chief's role and admin only. One deploy at a time |
+| `yard deploy status` | The deploy's step, each host's build, and what it waits on. Every role |
+| `yard deploy stop` | Ends a deploy before any host has changed, and restores the caps. The chief's role and admin only |
+| `yard deploy rollback` | Goes back to the build before this one. The chief's role and admin only |
+
+The steps, each recorded in the store before it starts, so a restarted yardd goes on from the one it was in:
+
+1. Fetch. CI builds `yard` and `yardd` for Linux and macOS on every push to main and keeps them as artifacts of the run. Each host's helper fetches and checks its own. A host that cannot fetch stops the deploy here, with nothing changed.
+2. Drain. No new job starts on any host. After `deploy_drain_minutes` (default 45), what still runs is left to the restart rules of section 5.
+3. yardd. Its helper stops yardd, copies the store, installs the build and its briefs, and starts yardd. If the new yardd does not answer within two minutes, the helper puts back the old build and the store's copy, and starts that.
+4. Workers. As each old worker is refused (section 2), its helper installs the build and restarts the worker and the runner. A host that does not come back on the new build within five minutes takes no jobs, and the chief is told. The other hosts go on.
+5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left behind.
+
+The helper, `yard-update`:
+
+- It is a program of root's, with its own small config, also root's, that names the one repo it installs from. It is installed once per host, by hand, and never replaces itself.
+- It does not run all the time. A request file starts it: a systemd path unit on Linux, launchd's `WatchPaths` on macOS. The file is written by `yard` on yardd's host and by `yard-worker` on a lane host. `yard-lane` cannot write it.
+- A request names a commit, or asks for the build before this one, and carries a read-only token for the download. It names no path, command or address.
+- The helper trusts nothing else from the request. It asks GitHub itself whether the commit is among main's last 50 and green as above, and whether the artifact came from the `yard` workflow's push run on main at that commit. It compares the download's digest with the one GitHub gives. Any mismatch changes nothing and is logged.
+- It installs binaries and briefs only. When a commit also changes a unit, a plist, the helper or its config, `yard deploy start` says so and refuses, unless `--units-by-hand` says the hand step is done. On the Mac that step is the owner's.
+
+So a chief that is wrong or misled can install only code that is already on main and passed CI. Code that is not on main keeps the chief's emergency route in its charter, which this does not provide.
+
+`yard.toml` changes are not part of a deploy. A config the new build refuses is found in step 1, by running the new build's `config check`, and stops the deploy.
+
+Rejected: letting the chief use sudo on the hosts, since a role that reads tickets and web pages would then hold root everywhere. Rejected: a daemon binary in a folder the deploying account owns (t-1347), which lets anything running as that account choose what the daemons run, and does not help on the boxes. Rejected: sending the build through the worker's connection, which carries nothing a host executes (section 2). Rejected: building on each host, where the build runs as the user that jobs run as.
 
 ## Owner's steps
 
