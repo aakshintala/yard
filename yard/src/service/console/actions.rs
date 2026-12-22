@@ -139,9 +139,10 @@ impl Console {
             Ok(_) => return bad("it must be an object".into()),
             Err(error) => return bad(error.to_string()),
         };
-        // Stop revokes the lane's token, so it waits for a deploy as
-        // `yard lane stop` does (worker.md, section 9a).
-        if action == "stop-lane" {
+        // Stop revokes the lane's token and stops its job, and a restart
+        // orders the workers, so both wait for a deploy as `yard lane stop`
+        // and `yard restart workers` do (worker.md, section 9a).
+        if matches!(action, "stop-lane" | "restart-workers") {
             let deploy = Store::open_configured(&self.config.get(), self.clock.clone())
                 .and_then(|store| store.unconfirmed_deploy());
             match deploy {

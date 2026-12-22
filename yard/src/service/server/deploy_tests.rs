@@ -4,16 +4,28 @@
 use super::*;
 use crate::conductor::ConductorError;
 use crate::config::Config;
+use crate::ports::PortError;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::remote::Connection;
+use crate::ports::job_runner::{JobKind, JobRunner, fake::FakeJobRunner, slots};
 use crate::store::{Deploy, DeployStep};
 use crate::types::Timestamp;
+use std::io::{BufRead, BufReader, ErrorKind};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// Counts the times it is asked to write a repo's issues to GitHub.
+/// Keeps what it was asked to do outside the store.
 #[derive(Default)]
-struct Issues(AtomicUsize);
+struct Asked {
+    /// The times it was asked to write a repo's issues to GitHub.
+    issues: AtomicUsize,
+    /// What it was asked of the jobs' runner, in order.
+    jobs: Mutex<Vec<String>>,
+}
 
-impl Lanes for Issues {
+impl Lanes for Asked {
     fn pass(&self, _: TicketId, _: &Shared) -> Result<crate::conductor::Report, ConductorError> {
         unreachable!("no pass")
     }
@@ -30,28 +42,42 @@ impl Lanes for Issues {
         unreachable!("no adoption")
     }
     fn sync_issues(&self, _: &str, _: bool) -> Result<(), ConductorError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        self.issues.fetch_add(1, Ordering::SeqCst);
         Ok(())
+    }
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        self.jobs.lock().unwrap().push("runner".into());
+        Ok(Box::new(FakeJobRunner::new()))
+    }
+    fn stop_job(&self, _: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
+        self.jobs.lock().unwrap().push(format!("stop {key}"));
+        Ok(crate::cli::JobStop::Stopped)
     }
 }
 
 struct World {
     server: Server,
-    lanes: Arc<Issues>,
+    lanes: Arc<Asked>,
     store: Store,
     deploy: Deploy,
     _dir: crate::testing::TempDir,
 }
 
 /// A server on a store whose deploy is at the workers step, unconfirmed.
+/// Its config has a worker host, `lane-b`, beside its own.
 fn world(name: &str) -> World {
     let dir = crate::testing::TempDir::new("deploy", name);
-    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let text = crate::config::testing::text("yard.db").replacen(
+        "\n[service]\n",
+        "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+        1,
+    ) + "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let config = Config::parse(&text, dir.path()).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
     store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
-    let lanes = Arc::new(Issues::default());
+    let lanes = Arc::new(Asked::default());
     let server = Server {
         config: config.into(),
         clock,
@@ -136,6 +162,81 @@ fn a_command_that_does_more_than_write_the_store_is_refused_and_records_nothing(
     assert_eq!(world.store.live_tokens().unwrap().len(), 1);
 }
 
+/// A command that stops a job, reads a job's result, restarts the workers or
+/// removes a build cache asks nothing of a runner or a worker and changes no
+/// record until the deploy is confirmed; then each does its work.
+#[test]
+fn a_command_that_orders_a_runner_or_a_worker_waits_for_the_confirmation() {
+    let world = world("orders");
+    let store = &world.store;
+    let helper = store.new_caller_helper("flywheel", "model-a").unwrap();
+    let ticket = crate::store::testing::ticket(store, "one", &[]).id;
+    let run = store.start_run(ticket, "test-host").unwrap();
+    store.new_job(run, ticket, JobKind::Build).unwrap();
+    let key = store.unfinished_jobs(ticket).unwrap()[0].key.clone();
+    let cache = slots::cache_of(
+        &world.server.config.get().worktrees,
+        Path::new("example/widgets"),
+    );
+    std::fs::create_dir_all(&cache).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut far = BufReader::new(listener.accept().unwrap().0);
+    let connection = Arc::new(Connection::new("lane-b", near));
+    assert!(world.server.shared.workers.insert(connection));
+
+    let (helper_id, ticket_id) = (helper.id.0.to_string(), ticket.to_string());
+    let kill: &[&str] = &["job", "kill", &helper_id];
+    let wait: &[&str] = &["job", "wait", &helper_id];
+    let stop: &[&str] = &["job", "stop", &ticket_id, "--why", "enough"];
+    let restart: &[&str] = &["restart", "workers"];
+    let clear: &[&str] = &["cache", "clear", "--repo", "example/widgets"];
+    let clear_far: &[&str] = &[
+        "cache",
+        "clear",
+        "--repo",
+        "example/widgets",
+        "--host",
+        "lane-b",
+    ];
+    let events = store.events(ticket).unwrap();
+    let posts = store.posts_after(0).unwrap();
+    for args in [kill, wait, stop, restart, clear, clear_far] {
+        let error = world.send(args).unwrap_err();
+        assert!(
+            error.contains(&world.deploy.name()) && error.contains("nothing was done"),
+            "{args:?}: {error}"
+        );
+    }
+    assert!(world.lanes.jobs.lock().unwrap().is_empty());
+    assert_eq!(store.helper(helper.id).unwrap().state, None);
+    assert_eq!(store.unfinished_jobs(ticket).unwrap().len(), 1);
+    assert_eq!(store.events(ticket).unwrap(), events);
+    assert_eq!(store.posts_after(0).unwrap(), posts);
+    assert!(cache.exists());
+    let mut line = String::new();
+    far.get_ref().set_nonblocking(true).unwrap();
+    let nothing = far.read_line(&mut line).unwrap_err();
+    assert_eq!(nothing.kind(), ErrorKind::WouldBlock, "{line}");
+    far.get_ref().set_nonblocking(false).unwrap();
+
+    store.confirm_deploy(world.deploy.id).unwrap();
+    world.send(kill).unwrap();
+    assert!(store.helper(helper.id).unwrap().state.is_some());
+    world.send(wait).unwrap();
+    world.send(stop).unwrap();
+    let asked = world.lanes.jobs.lock().unwrap().clone();
+    assert_eq!(asked, ["runner", "runner", &format!("stop {key}")]);
+    let stopped = store.events(ticket).unwrap();
+    assert!(stopped.iter().any(|event| event.name == "job.stopped"));
+    world.send(clear).unwrap();
+    assert!(!cache.exists());
+    world.send(restart).unwrap();
+    far.read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"type\":\"restart\"}\n");
+    assert!(store.posts_after(0).unwrap().len() > posts.len());
+}
+
 #[test]
 fn reads_and_posts_work_and_a_new_ticket_gets_its_issue_later() {
     let world = world("answers");
@@ -164,9 +265,9 @@ fn reads_and_posts_work_and_a_new_ticket_gets_its_issue_later() {
         filed.notes
     );
     assert_eq!(world.store.list_tickets().unwrap().len(), 1);
-    assert_eq!(world.lanes.0.load(Ordering::SeqCst), 0);
+    assert_eq!(world.lanes.issues.load(Ordering::SeqCst), 0);
 
     world.store.confirm_deploy(world.deploy.id).unwrap();
     world.send(&new).unwrap();
-    assert_eq!(world.lanes.0.load(Ordering::SeqCst), 1);
+    assert_eq!(world.lanes.issues.load(Ordering::SeqCst), 1);
 }

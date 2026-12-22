@@ -470,8 +470,9 @@ pub(super) fn wakes_dispatcher(command: &Command) -> bool {
 /// Whether `command` does more than write the store, so it is refused while a
 /// deploy is not confirmed (docs/design/worker.md, section 9a): its caller
 /// gets a job or a token, or it writes to GitHub, changes which tokens live,
-/// or asks a worker to change something. A store restored from before the
-/// deploy would not know of any of it.
+/// stops a job, collects a job's result, restarts workers or removes a build
+/// cache. A store restored from before the deploy would not know of any of
+/// it.
 pub(super) fn needs_confirmed(command: &Command) -> bool {
     matches!(
         command,
@@ -490,8 +491,18 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
                 command: TicketCommand::Return(_)
             }
             | Command::Job {
-                command: JobCommand::Run { .. } | JobCommand::Retool { .. }
+                command: JobCommand::Run { .. }
+                    | JobCommand::Wait { .. }
+                    | JobCommand::Kill { .. }
+                    | JobCommand::Stop { .. }
+                    | JobCommand::Retool { .. }
             }
+            | Command::Restart {
+                command: RestartCommand::Workers
+            }
+            | Command::Build(BuildCommand::Cache {
+                command: CacheCommand::Clear { .. }
+            })
             | Command::Role {
                 command: RoleCommand::Remove { .. }
             }
