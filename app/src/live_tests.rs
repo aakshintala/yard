@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -82,21 +83,31 @@ impl Drop for Live {
     }
 }
 
+/// Stores started by this process: each start takes the next count, so no two folders match.
+static STORES: AtomicUsize = AtomicUsize::new(0);
+
 impl Live {
+    /// Starts `yardd` on a store of its own. `name` says who asked; it only reaches the panic.
     pub(crate) fn start(name: &str) -> Live {
         // The port is free when chosen, and another process may take it before `yardd` binds it:
         // `yardd` then exits, and the whole start is tried again on a new port and a new store.
-        for attempt in 0..5 {
-            if let Some(live) = Live::try_start(&format!("{name}{attempt}")) {
-                return live;
+        let mut last = String::new();
+        for _ in 0..5 {
+            match Live::try_start() {
+                Ok(live) => return live,
+                Err(stderr) => last = stderr,
             }
         }
-        panic!("yardd did not start in 5 tries");
+        panic!("yardd did not start in 5 tries for {name}; its last stderr:\n{last}");
     }
 
-    fn try_start(name: &str) -> Option<Live> {
+    /// One start: the live `yardd`, or yardd's stderr when it exited before it answered.
+    fn try_start() -> Result<Live, String> {
         let built = built();
-        let dir = std::env::temp_dir().join(format!("yard-live-{name}-{}", std::process::id()));
+        // The folder holds the pid and a count, never the caller's name: `yardd`'s socket is
+        // `<dir>/yardd.sock`, and macOS takes at most 103 bytes of a path (t-1375).
+        let count = STORES.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("yard-live-{}-{count}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -108,6 +119,8 @@ impl Live {
         let mut lines = out.lines();
         let session = lines.next().unwrap();
         let role = lines.next().unwrap();
+        // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
+        let stderr_path = dir.join("yardd.err");
         let daemon = Command::new(&built.yardd)
             .arg("--config")
             .arg(dir.join("yard.toml"))
@@ -117,7 +130,7 @@ impl Live {
             .env("TZ", "UTC")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
             .spawn()
             .unwrap();
         let origin = format!("http://127.0.0.1:{port}");
@@ -133,7 +146,7 @@ impl Live {
         let start = Instant::now();
         while nav::get(&*live.http, &live.origin).is_err() {
             if live.daemon.try_wait().unwrap().is_some() {
-                return None;
+                return Err(std::fs::read_to_string(&stderr_path).unwrap_or_default());
             }
             assert!(
                 start.elapsed() < Duration::from_secs(60),
@@ -141,7 +154,7 @@ impl Live {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        Some(live)
+        Ok(live)
     }
 
     /// A post from flywheel through `yard post`, which `yardd` writes: its id.
@@ -522,4 +535,26 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     redrawn(&mut rt, "the hidden channel gone", |rt| {
         !has(rt, &format!("channel-{more}"))
     });
+}
+
+/// `yardd`'s socket is `<store>/yardd.sock` and macOS takes at most 103 bytes of it, so a long
+/// caller name must not lengthen the store's folder name (t-1375).
+#[test]
+fn a_long_caller_name_gets_a_short_store_folder() {
+    let live = Live::start(&"n".repeat(40));
+    let folder = live.dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        folder.len() <= 32,
+        "the store's folder name is {} bytes: {folder}",
+        folder.len()
+    );
+}
+
+/// Two stores started by one process get two folders, so neither start can reuse the other's
+/// (t-1375).
+#[test]
+fn two_stores_in_one_process_have_different_folders() {
+    let first = Live::start("twice");
+    let second = Live::start("twice");
+    assert_ne!(first.dir, second.dir);
 }
