@@ -111,17 +111,24 @@ jobs:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
-      # the job still runs and reports, so the required check is never missing.
+      # A PR whose every changed file is documentation skips the Rust steps: the
+      # job still runs and reports, so the required check is never missing.
+      # Documentation: Markdown at the repo root, docs/ (its images), LICENSE, any
+      # AGENTS.md or CLAUDE.md, and yard/docs/. A file a yard test or build reads
+      # is never documentation here, so a PR that changes it runs the suite.
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
         env:
           EVENT: ${{ github.event_name }}
         run: |
+          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
+          # Read by a test or build: include_str! in yard/src/settings.rs (its test).
+          read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
           if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+            && ! printf '%s\n' "$files" | grep -qvE "$docs" \
+            && ! printf '%s\n' "$files" | grep -qE "$read_by_build"; then
             docs_only=true
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -302,17 +309,24 @@ jobs:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
-      # the job still runs and reports, so the required check is never missing.
+      # A PR whose every changed file is documentation skips the Rust steps: the
+      # job still runs and reports, so the required check is never missing.
+      # Documentation: Markdown at the repo root, docs/ (its images), LICENSE, any
+      # AGENTS.md or CLAUDE.md, and yard/docs/. A file a yard test or build reads
+      # is never documentation here, so a PR that changes it runs the suite.
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
         env:
           EVENT: ${{ github.event_name }}
         run: |
+          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
+          # Read by a test or build: include_str! in yard/src/settings.rs (its test).
+          read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
           if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+            && ! printf '%s\n' "$files" | grep -qvE "$docs" \
+            && ! printf '%s\n' "$files" | grep -qE "$read_by_build"; then
             docs_only=true
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
