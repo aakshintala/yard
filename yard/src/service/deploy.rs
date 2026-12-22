@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::ports::job_runner::remote::Workers;
 use crate::service::deploy_pick::running_build;
@@ -32,29 +32,46 @@ const TELL_AFTER: Duration = Duration::from_secs(20 * 60);
 /// the answer to the request before it.
 const STALE_FOR: Duration = Duration::from_secs(60);
 
-/// The part of the updater's result file yardd reads.
+/// The updater's result file. The updater writes every field each time, with
+/// null for one it has no value for, so a file that lacks one is not a whole
+/// result and is not read as one.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct UpdateResult {
     /// The request it answers; `None` when the updater could read none.
+    #[serde(deserialize_with = "present")]
     id: Option<String>,
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     action: Option<String>,
+    /// Only checked to be there.
+    #[serde(rename = "commit", deserialize_with = "present")]
+    _commit: Option<String>,
     outcome: String,
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     reason: Option<String>,
     /// The full commit of the build now installed.
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     running: Option<String>,
     /// Between which times the new yardd ran unconfirmed, in unix seconds;
     /// `None` when it never started.
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     from: Option<i64>,
-    #[serde(default)]
+    #[serde(deserialize_with = "present")]
     to: Option<i64>,
 }
 
-/// Read the updater's result. A file that is missing, unreadable or half
-/// written is an error, and says nothing of the deploy.
+/// A field that may be null but not absent: serde reads an absent `Option`
+/// as `None` only when the field names no function of its own.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::deserialize(deserializer)
+}
+
+/// Read the updater's result. A file that is missing, unreadable, half
+/// written or without one of the fields is an error, and says nothing of the
+/// deploy.
 fn read(path: &Path) -> Result<UpdateResult, String> {
     let text = std::fs::read(path).map_err(|error| error.to_string())?;
     serde_json::from_slice(&text).map_err(|error| error.to_string())

@@ -1,7 +1,7 @@
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::store::testing::store;
-use crate::store::{Caps, DeployStep, PostFilter};
+use crate::store::{Caps, DeployStep, NewToken, PostFilter};
 use crate::testing::TempDir;
 
 /// The build of the yardd under test, and the full commit of it.
@@ -210,6 +210,80 @@ fn a_file_that_says_nothing_holds_the_deploy_and_the_chief_is_told_once() {
         rig.assert_running();
         let request = rig.store.deploy().unwrap().unwrap().request_id();
         assert_eq!(request, rig.install, "{name}: nothing more is asked for");
+    }
+}
+
+#[test]
+fn a_result_without_one_of_its_fields_ends_nothing() {
+    for outcome in ["installed", "restored", "refused"] {
+        for field in [
+            "id", "action", "commit", "outcome", "reason", "running", "from", "to",
+        ] {
+            let case = format!("{outcome} without {field}");
+            let mut rig = rig("incomplete");
+            let whole = line(&rig.install, "install", outcome, OWN);
+            let mut value: serde_json::Value = serde_json::from_str(&whole).unwrap();
+            value.as_object_mut().unwrap().remove(field).unwrap();
+            rig.write(&value.to_string());
+            assert!(rig.held(0) && rig.held(20 * 60 - 1), "{case}");
+            assert_eq!(rig.told(), Vec::<String>::new(), "{case}");
+            assert!(rig.held(1), "{case}");
+            rig.assert_running();
+            let told = rig.told();
+            assert_eq!(told.len(), 1, "{case}: {told:?}");
+            assert!(told[0].contains("cannot be read"), "{case}: {}", told[0]);
+
+            rig.write(&whole);
+            assert!(!rig.held(1), "{case}: the whole result is acted on");
+        }
+    }
+}
+
+#[test]
+fn a_null_field_is_a_whole_result() {
+    let mut rig = rig("nulls");
+    let text = serde_json::json!({
+        "id": rig.install, "action": null, "commit": null, "outcome": "restored",
+        "reason": null, "running": null, "from": null, "to": null,
+    });
+    rig.write(&text.to_string());
+    assert!(!rig.held(0));
+    rig.assert_ended();
+}
+
+#[test]
+fn a_deploy_that_ends_without_its_build_finishes_the_held_rotations() {
+    for outcome in ["restored", "refused"] {
+        let mut rig = rig("rotation");
+        let token = |hash: &str| NewToken {
+            identity: "worker:mac".to_string(),
+            hash: hash.to_string(),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        let old = rig.store.issue_token(&token("h1"), "admin").unwrap();
+        let replacement = rig
+            .store
+            .rotate_token(old.id, &token("h2"), "worker:mac")
+            .unwrap()
+            .unwrap();
+        let live = |rig: &Rig| -> Vec<i64> {
+            let tokens = rig.store.live_tokens().unwrap();
+            tokens.iter().map(|token| token.id).collect()
+        };
+        // First used while the deploy is unconfirmed.
+        assert!(rig.store.token_used(replacement.id, "socket:1").unwrap());
+        rig.write(&line(&rig.install, "install", "working", OWN));
+        assert!(rig.held(0), "{outcome}");
+        assert_eq!(live(&rig), [old.id, replacement.id], "{outcome}");
+
+        rig.write(&line(&rig.install, "install", outcome, OWN));
+        assert!(!rig.held(1), "{outcome}");
+        rig.assert_ended();
+        assert_eq!(live(&rig), [replacement.id], "{outcome}");
     }
 }
 
