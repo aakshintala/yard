@@ -137,7 +137,7 @@ impl Store {
     }
 
     fn topic_page_keyed(&self, page: &TopicPage<'_>) -> Result<Vec<(i64, i64)>, StoreError> {
-        if page.general && page.work.is_some() {
+        if (page.general && page.work.is_some()) || page.role == Some("") {
             return Ok(Vec::new());
         }
         let member = page.role.unwrap_or("");

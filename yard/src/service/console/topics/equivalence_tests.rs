@@ -145,6 +145,7 @@ fn lists_match_full_scan_with_channel_facts_and_two_pages() {
             "all=1",
             "role=flywheel",
             "role=absent",
+            "role=",
             "ticket=t-1",
             "ticket=bad",
             "needs=1",

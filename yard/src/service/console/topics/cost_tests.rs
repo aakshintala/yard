@@ -127,6 +127,7 @@ fn filtered_pages_ignore_closed_history() {
         for state in ["closed", "any"] {
             for filter in [
                 "role=absent",
+                "role=",
                 "role=rare",
                 "ticket=t-999999",
                 "general=1",
