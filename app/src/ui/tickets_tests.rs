@@ -729,3 +729,59 @@ fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
         assert_eq!(ids, ["t-52", "t-50", "t-49"]);
     });
 }
+
+#[test]
+fn done_waits_for_the_new_footer_to_be_visible_before_reading_another_page() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/tickets", r#"{"tickets": []}"#);
+    let rows = (1..=50)
+        .map(|n| format!(r#"{{"id":"t-{n}","title":"Ticket {n}","state":"done","group":"done"}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    fake.serve(
+        "/api/tickets?state=closed",
+        format!(r#"{{"tickets":[{rows}],"next_before":"t-1"}}"#),
+    );
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    fake.hold_reads("/api/tickets?state=closed");
+    click(&mut rt, "tickets-tab-done");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "tickets-more"));
+    fake.release_reads();
+    until(&mut rt, |st| top(st).is_some_and(|t| t.closed_read && !t.paging));
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!fake.asked().iter().any(|p| p.contains("before=t-1")));
+}
+
+#[test]
+fn done_loads_next_page_when_first_page_finishes_after_footer_is_visible() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/tickets", r#"{"tickets": []}"#);
+    fake.serve(
+        "/api/tickets?state=closed",
+        r#"{"tickets": [{"id":"t-9","title":"Nine","state":"done","group":"done"}], "next_before":"t-9"}"#,
+    );
+    fake.serve(
+        "/api/tickets?state=closed&before=t-9",
+        r#"{"tickets": [], "next_before":null}"#,
+    );
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    fake.hold_reads("/api/tickets?state=closed");
+    click(&mut rt, "tickets-tab-done");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "tickets-more"));
+    fake.release_reads();
+    until(&mut rt, |st| {
+        top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
+    });
+}
