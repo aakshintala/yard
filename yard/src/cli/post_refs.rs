@@ -8,6 +8,7 @@
 //! words. A change to the app's link rules changes `bare_numbers` in step.
 
 use super::*;
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 
 /// Refuse `text` when `sender` is a configured role and `text` holds a bare
 /// `#<n>` that names no post in `store`.
@@ -54,187 +55,160 @@ pub(super) fn check(
 }
 
 /// The digits of each `#<n>` in `text` that the app links as a post
-/// (app.md, Links in a post), in order and possibly repeated. Code spans,
-/// code blocks, a link's own text and target, bare URLs, and a number after
-/// `PR`, `issue` or `pull request` are not links.
+/// (app.md, Links in a post), in order and possibly repeated. The app reads
+/// the Markdown source, and a `#<n>` is a link only in prose: outside code
+/// spans and code blocks, a link's text and target, and a reference
+/// definition. `prose` reads those as pulldown-cmark does, the parser the
+/// app's Markdown uses.
 pub(super) fn bare_numbers(text: &str) -> Vec<String> {
+    let prose = prose(text);
     let mut found = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
-    let mut after_blank = true;
-    let mut in_indented = false;
-    for line in text.lines() {
-        if let Some((mark, len)) = fence {
-            if closes_fence(line, mark, len) {
-                fence = None;
+    let mut i = 0;
+    while i < text.len() {
+        let ch = char_at(text, i);
+        if !prose[i] {
+            i += ch.len_utf8();
+            continue;
+        }
+        if matches!(ch, 'h' | 'w') && word_start(text, i) && is_url(&text[i..]) {
+            // A bare URL runs to a space or `<`; a fragment in it is not a link.
+            let end = text[i..]
+                .find(|c: char| c.is_whitespace() || c == '<')
+                .unwrap_or(text.len() - i);
+            i += end;
+            continue;
+        }
+        if let Some(len) = github(text, i) {
+            i += len;
+            continue;
+        }
+        let digits = (ch == '#' && !after(text, i, "/#@.-"))
+            .then(|| number(text, i + 1))
+            .flatten();
+        if let Some(n) = digits {
+            let digits = &text[i + 1..i + 1 + n];
+            // A number past u64 is no post the app links.
+            if digits.parse::<u64>().is_ok() {
+                found.push(digits.to_owned());
             }
+            i += 1 + n;
             continue;
         }
-        if let Some(open) = opens_fence(line) {
-            fence = Some(open);
-            in_indented = false;
-            after_blank = false;
-            continue;
-        }
-        if line.trim().is_empty() {
-            after_blank = true;
-            in_indented = false;
-            continue;
-        }
-        let indented = line.starts_with("    ") || line.starts_with('\t');
-        if indented && (after_blank || in_indented) {
-            // An indented code block: it follows a blank line or another
-            // line of one.
-            in_indented = true;
-            after_blank = false;
-            continue;
-        }
-        in_indented = false;
-        after_blank = false;
-        scan_line(&line.chars().collect::<Vec<_>>(), &mut found);
+        i += ch.len_utf8();
     }
     found
 }
 
-/// The fence a line opens, its mark and length, if it opens one.
-fn opens_fence(line: &str) -> Option<(char, usize)> {
-    let trimmed = line.trim_start();
-    let mark = trimmed.chars().next()?;
-    if mark != '`' && mark != '~' {
-        return None;
-    }
-    let len = trimmed.chars().take_while(|&c| c == mark).count();
-    (len >= 3).then_some((mark, len))
-}
-
-/// Whether a line closes a fence of `len` marks of `mark` or more.
-fn closes_fence(line: &str, mark: char, len: usize) -> bool {
-    let trimmed = line.trim();
-    let count = trimmed.chars().take_while(|&c| c == mark).count();
-    count >= len && trimmed.chars().all(|c| c == mark)
-}
-
-/// Scan one line outside any code block, adding each bare number to `found`.
-fn scan_line(chars: &[char], found: &mut Vec<String>) {
-    let mut i = 0;
-    while i < chars.len() {
-        match chars[i] {
-            '`' => {
-                let run = run_len(chars, i, '`');
-                i = match closing_run(chars, i + run, run) {
-                    Some(close) => close + run,
-                    None => i + run,
-                };
-            }
-            '[' => match link_end(chars, i) {
-                Some(end) => i = end + 1,
-                None => i += 1,
-            },
-            'h' if starts_with(chars, i, "http://") || starts_with(chars, i, "https://") => {
-                // A bare URL is not a link to a post: skip to its end.
-                i += chars[i..].iter().take_while(|c| !c.is_whitespace()).count();
-            }
-            '#' => {
-                let digits = chars[i + 1..]
-                    .iter()
-                    .take_while(|c| c.is_ascii_digit())
-                    .count();
-                let prev = i.checked_sub(1).map(|p| chars[p]);
-                let excluded = prev.is_some_and(|c| c.is_alphanumeric() || "/#@.-".contains(c));
-                if digits > 0 && !excluded && !names_a_kind(chars, i) {
-                    found.push(chars[i + 1..i + 1 + digits].iter().collect());
-                }
-                i += 1 + digits;
-            }
-            _ => i += 1,
-        }
-    }
-}
-
-/// Whether the word before the `#` at `hash` is `PR` or `issue`, or the
-/// two words `pull request`: a number after one of them is a GitHub
-/// reference, not a post.
-fn names_a_kind(chars: &[char], hash: usize) -> bool {
-    let (word, start) = word_before(chars, hash);
-    match word.as_str() {
-        "pr" | "issue" => true,
-        "request" => word_before(chars, start).0 == "pull",
-        _ => false,
-    }
-}
-
-/// The lowercased alphabetic word that ends before `end`, past any spaces,
-/// and the index where it starts; empty when there is none.
-fn word_before(chars: &[char], end: usize) -> (String, usize) {
-    let mut stop = end;
-    while stop > 0 && chars[stop - 1] == ' ' {
-        stop -= 1;
-    }
-    let mut start = stop;
-    while start > 0 && chars[start - 1].is_ascii_alphabetic() {
-        start -= 1;
-    }
-    let word = chars[start..stop]
-        .iter()
-        .collect::<String>()
-        .to_ascii_lowercase();
-    (word, start)
-}
-
-/// How many of `mark` run from `at`.
-fn run_len(chars: &[char], at: usize, mark: char) -> usize {
-    chars[at..].iter().take_while(|&&c| c == mark).count()
-}
-
-/// The index where a backtick run of exactly `len` starts, at or after `from`.
-fn closing_run(chars: &[char], from: usize, len: usize) -> Option<usize> {
-    let mut i = from;
-    while i < chars.len() {
-        if chars[i] == '`' {
-            let run = run_len(chars, i, '`');
-            if run == len {
-                return Some(i);
-            }
-            i += run;
-        } else {
-            i += 1;
-        }
-    }
-    None
-}
-
-/// The index of the last character of a link that opens with `[` at `open`
-/// and is followed by `(target)` or `[ref]`: its text and target are not
-/// text the app links. None when the brackets are not a link.
-fn link_end(chars: &[char], open: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut close = None;
-    for (j, &c) in chars.iter().enumerate().skip(open) {
-        match c {
-            '[' => depth += 1,
-            ']' => {
-                depth -= 1;
-                if depth == 0 {
-                    close = Some(j);
-                    break;
-                }
-            }
+/// Whether each byte of `text` is prose: text outside a code span, a code
+/// block, a link's text or target, and a reference definition (which
+/// Markdown draws nowhere), or inline and block HTML, which the app reads as
+/// text.
+fn prose(text: &str) -> Vec<bool> {
+    let mut mask = vec![false; text.len()];
+    let mut hidden = 0usize;
+    for (event, range) in Parser::new(text).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Link { .. } | Tag::Image { .. } | Tag::CodeBlock(_)) => hidden += 1,
+            Event::End(TagEnd::Link | TagEnd::Image | TagEnd::CodeBlock) => hidden -= 1,
+            Event::Text(_) if hidden == 0 => mask[range].fill(true),
+            Event::Html(_) | Event::InlineHtml(_) => mask[range].fill(true),
             _ => {}
         }
     }
-    let close = close?;
-    let end_mark = match chars.get(close + 1)? {
-        '(' => ')',
-        '[' => ']',
-        _ => return None,
-    };
-    chars[close + 2..]
-        .iter()
-        .position(|&c| c == end_mark)
-        .map(|offset| close + 2 + offset)
+    mask
 }
 
-/// Whether `chars` at `at` begins with `text`.
-fn starts_with(chars: &[char], at: usize, text: &str) -> bool {
-    let text: Vec<char> = text.chars().collect();
-    chars.len() >= at + text.len() && chars[at..at + text.len()] == text[..]
+/// The character at byte `i`, which is on a char boundary.
+fn char_at(text: &str, i: usize) -> char {
+    text[i..].chars().next().unwrap_or_default()
+}
+
+/// The length of a GitHub reference at `i` (the app's `github`): `PR #<n>`,
+/// `pull request #<n>` or `issue #<n>`, each also with `<owner>/<repo>`
+/// before the `#`, or `<owner>/<repo>#<n>` alone. The app reads these as
+/// GitHub links, so the number after `#` is not a post, a repo or not.
+fn github(p: &str, i: usize) -> Option<usize> {
+    if !word_start(p, i) {
+        return None;
+    }
+    let word = ["pull request ", "pr ", "issue "].into_iter().find(|w| {
+        p.as_bytes()[i..]
+            .get(..w.len())
+            .is_some_and(|b| b.eq_ignore_ascii_case(w.as_bytes()))
+    });
+    let Some(word) = word else {
+        let (r, n) = repo_number(p, i)?;
+        return Some(r + 1 + n);
+    };
+    let at = i + word.len();
+    let (r, n) = if p[at..].starts_with('#') {
+        (0, number(p, at + 1)?)
+    } else {
+        repo_number(p, at)?
+    };
+    Some(at + r + 1 + n - i)
+}
+
+/// A `<owner>/<repo>#<n>` from `i`: the repo's length and the number's.
+fn repo_number(p: &str, i: usize) -> Option<(usize, usize)> {
+    if after(p, i, "/._-") {
+        return None;
+    }
+    let hash = i + p[i..].find(|c: char| !(c.is_ascii_alphanumeric() || "-_./".contains(c)))?;
+    if p.as_bytes()[hash] != b'#' || !is_repo(&p[i..hash]) {
+        return None;
+    }
+    Some((hash - i, number(p, hash + 1)?))
+}
+
+/// Whether `r` is written `<owner>/<name>`, as GitHub names a repo.
+fn is_repo(r: &str) -> bool {
+    let ok = |s: &str, more: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || more.contains(c))
+    };
+    r.split_once('/')
+        .is_some_and(|(o, n)| ok(o, "-") && ok(n, "-_.") && !n.starts_with('.'))
+}
+
+/// Whether a bare URL the app skips starts at the text: `http://`,
+/// `https://` or `www.`.
+fn is_url(s: &str) -> bool {
+    ["http://", "https://", "www."]
+        .iter()
+        .any(|p| s.starts_with(p))
+}
+
+/// Whether the character before `i` is a letter, a digit, or one of `also`.
+fn after(p: &str, i: usize, also: &str) -> bool {
+    p[..i]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || also.contains(c))
+}
+
+/// Whether a word starts at `i`: no letter, digit or `_` before it.
+fn word_start(p: &str, i: usize) -> bool {
+    !p[..i]
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// Whether a word ends at `end`: no letter, digit or `_` after it.
+fn word_end(p: &str, end: usize) -> bool {
+    !p[end..]
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_alphanumeric() || c == '_')
+}
+
+/// The length of the digits from `from` that end a word, or `None`.
+fn number(p: &str, from: usize) -> Option<usize> {
+    let n = p.as_bytes()[from..]
+        .iter()
+        .take_while(|c| c.is_ascii_digit())
+        .count();
+    (n > 0 && word_end(p, from + n)).then_some(n)
 }

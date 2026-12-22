@@ -78,7 +78,11 @@ pub(super) fn post_command(
             ))
         })?;
     }
-    super::post_refs::check(store, config, from, &body)?;
+    if let Err(error) = super::post_refs::check(store, config, from, &body) {
+        // A refused post stores no file: the uploads yardd staged for it go (t-606).
+        store.discard_uploads(&file_ids[..], from)?;
+        return Err(error);
+    }
     let asked = (reach.is_some()
         || *major
         || repo.is_some()
