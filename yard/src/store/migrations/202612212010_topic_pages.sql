@@ -73,3 +73,58 @@ CREATE INDEX topic_page_work_open ON topic_last (work, root) WHERE closed_id IS 
 CREATE INDEX topic_page_owner_started ON topic_last (root DESC) WHERE owner_sub = 1;
 CREATE INDEX topic_page_work_started ON topic_last (work, root DESC);
 CREATE INDEX topic_page_behind ON topic_last (root) WHERE owner_sub = 1 AND last_id > read_id;
+
+-- Notice eligibility independent of subscription and placement.
+CREATE VIEW topic_page_notice_visible AS
+SELECT r.id AS root FROM posts r WHERE r.topic IS NULL AND (
+ r.sender <> 'yardd'
+ OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
+ OR (r.kind = 'alert' AND NOT EXISTS (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event' AND
+     ((e.sender = 'yardd' AND e.detail = 'card resolved') OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
+ OR (r.kind IN ('question', 'park') AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+     ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))))
+ OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND
+     ((c.kind = 'answer' AND NOT EXISTS (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
+     AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id AND q.kind = 'question' AND q.addressee = 'owner'
+         AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id AND a.kind = 'answer' AND a.reply_to = q.id)))
+);
+
+CREATE TABLE topic_page_keys (
+ member TEXT NOT NULL, place TEXT NOT NULL, mine INTEGER NOT NULL,
+ root INTEGER NOT NULL, last_id INTEGER NOT NULL, closed_id INTEGER,
+ PRIMARY KEY (member, place, root)
+) WITHOUT ROWID;
+CREATE INDEX topic_keys_last ON topic_page_keys (member, place, mine, last_id DESC);
+CREATE INDEX topic_keys_closed ON topic_page_keys (member, place, mine, closed_id DESC) WHERE closed_id IS NOT NULL;
+CREATE INDEX topic_keys_started ON topic_page_keys (member, place, mine, root DESC);
+CREATE INDEX topic_keys_root ON topic_page_keys (root);
+CREATE INDEX topic_roots_ticket ON posts (ticket, id) WHERE topic IS NULL;
+
+-- The view is also the fresh recomputation used by trigger tests.
+CREATE VIEW topic_page_keys_now AS
+WITH members AS (
+ SELECT root, '' AS member FROM topic_last
+ UNION ALL SELECT topic, name FROM subscriptions WHERE name <> ''
+), places AS (
+ SELECT root, '' AS place FROM topic_last
+ UNION ALL SELECT l.root, CASE WHEN l.work IS NOT NULL THEN 'w:' || l.work
+    WHEN l.direct_role IS NOT NULL THEN 'd:' || l.direct_role ELSE 'g' END
+ FROM topic_last l WHERE NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
+   AND (l.work IS NOT NULL OR l.direct_role IS NOT NULL OR EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root))
+)
+SELECT m.member, p.place, l.owner_sub AS mine, l.root, l.last_id, l.closed_id
+FROM topic_last l JOIN members m ON m.root = l.root JOIN places p ON p.root = l.root;
+
+INSERT INTO topic_page_keys SELECT * FROM topic_page_keys_now;
+CREATE TRIGGER topic_keys_insert AFTER INSERT ON topic_last BEGIN
+ INSERT INTO topic_page_keys SELECT * FROM topic_page_keys_now WHERE root = NEW.root;
+END;
+CREATE TRIGGER topic_keys_update AFTER UPDATE OF work, owner_sub, direct_role, last_id, closed_id ON topic_last BEGIN
+ DELETE FROM topic_page_keys WHERE root = OLD.root;
+ INSERT INTO topic_page_keys SELECT * FROM topic_page_keys_now WHERE root = NEW.root;
+END;
+CREATE TRIGGER topic_keys_delete AFTER DELETE ON topic_last BEGIN
+ DELETE FROM topic_page_keys WHERE root = OLD.root;
+END;

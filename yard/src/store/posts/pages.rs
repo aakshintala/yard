@@ -203,6 +203,11 @@ mod tests {
     use crate::store::YARDD;
 
     fn check(store: &Store) {
+        let difference: i64 = store.conn.query_row(
+            "SELECT (SELECT COUNT(*) FROM (SELECT * FROM topic_page_keys EXCEPT SELECT * FROM topic_page_keys_now)) + (SELECT COUNT(*) FROM (SELECT * FROM topic_page_keys_now EXCEPT SELECT * FROM topic_page_keys))",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(difference, 0, "page keys differ from recompute");
         let mut stmt = store
             .conn
             .prepare("SELECT root, last_id, closed_id, read_id FROM topic_last ORDER BY root")
@@ -337,9 +342,26 @@ mod tests {
         let a = post(&store, PostKind::Question, None);
         check(&store);
         let b = post(&store, PostKind::Post, None);
+        store.conn.execute("INSERT INTO subscriptions (topic, name, since) VALUES (?1, 'extra', 1)", [b]).unwrap();
+        check(&store);
+        store.conn.execute("DELETE FROM subscriptions WHERE topic = ?1 AND name = 'extra'", [b]).unwrap();
+        check(&store);
         let reply = post(&store, PostKind::Post, Some(a));
         check(&store);
         store.mark_read(a, reply).unwrap();
+        check(&store);
+        let newer = post(&store, PostKind::Post, Some(a));
+        store.mark_read(a, newer).unwrap();
+        check(&store);
+        let deleted = post(&store, PostKind::Post, Some(a));
+        store
+            .conn
+            .execute("DELETE FROM post_recipients WHERE post = ?1", [deleted])
+            .unwrap();
+        store
+            .conn
+            .execute("DELETE FROM posts WHERE id = ?1", [deleted])
+            .unwrap();
         check(&store);
         let answer = post(&store, PostKind::Answer, Some(a));
         check(&store);
