@@ -44,7 +44,8 @@ impl Store {
                          INDEXED BY activations_role_ended
                          WHERE role = ?1 AND state = 'ended'
                          ORDER BY ended_at DESC, id DESC LIMIT 1), 0),
-               (SELECT MIN(queued_at) FROM activations WHERE role = ?1 AND state = 'queued')",
+               (SELECT MIN(queued_at) FROM activations INDEXED BY activations_role_queued
+                WHERE role = ?1 AND state = 'queued')",
             [role],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?;

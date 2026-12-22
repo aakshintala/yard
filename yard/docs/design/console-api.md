@@ -185,7 +185,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | A job has been queued for it for more than 10 minutes | `stuck` |
 | Otherwise | `idle` |
 
-Each is a keyed lookup in `activations` for the role (the newest ended one by `activations_role_ended`), so the read's cost does not grow with the jobs that have ended.
+Each is a keyed lookup in `activations` for the role (the newest ended one by `activations_role_ended`, the oldest queued one by `activations_role_queued`), so the read's cost does not grow with the jobs that have ended or are queued.
 
 ### GET /api/topics
 

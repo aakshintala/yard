@@ -380,6 +380,22 @@ fn nav_state_cost_ignores_ended_activations() {
 }
 
 #[test]
+fn nav_state_cost_ignores_queued_activations() {
+    fn work(queued: usize) -> (usize, usize) {
+        let (mut store, _) = crate::store::testing::store();
+        let now = store.now().0;
+        crate::store::testing::queued_activations(&store, "flywheel", queued, now);
+        let counted = count_work(&mut store);
+        let answer = nav(&store, &ROLES, &ROLES, false).unwrap();
+        assert_eq!(answer["direct"][0]["state"], "idle");
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(4000));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
 fn ticket_list_cost_ignores_closed_ticket_history() {
     use crate::service::console::tickets::{Filter, list};
     use crate::store::testing::ticket;

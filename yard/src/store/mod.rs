@@ -948,6 +948,22 @@ pub(crate) mod testing {
             .unwrap()
     }
 
+    /// `count` activations of `role` queued at `at`, each its own row.
+    pub(crate) fn queued_activations(store: &Store, role: &str, count: usize, at: i64) {
+        for _ in 0..count {
+            let id = ended_activation(store, role, (at, at), [None; 5], "h");
+            store
+                .conn
+                .execute(
+                    "UPDATE activations SET state = 'queued', end_reason = NULL,
+                         started_at = NULL, ended_at = NULL
+                     WHERE id = ?1",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+        }
+    }
+
     /// A running activation of `role` on a ticketless post subject.
     /// Returns its id.
     pub(crate) fn running_activation(store: &Store, role: &str) -> i64 {
