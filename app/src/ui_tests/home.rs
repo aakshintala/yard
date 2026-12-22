@@ -76,6 +76,13 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
             && element.rect[1] + element.rect[3] <= gear.rect[1] + gear.rect[3]
     });
     assert!(icon.is_some_and(|icon| (icon.rect[0] - 16.0).abs() < 0.1));
+    tap(&mut rt, "side-settings");
+    assert!(
+        read(&mut rt, |state| matches!(state.top(), Screen::Settings(_))),
+        "tapping the Settings gear opens Settings"
+    );
+
+    let mut rt = home_ready(WIDE);
     for _ in 0..100 {
         if element(&rt, "side-settings").is_some_and(|button| button.focused) {
             break;
