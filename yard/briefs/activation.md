@@ -15,6 +15,8 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer or exit 1 on failure.
 
+`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
+
 ## What you post
 
 | Kind | When |
@@ -23,7 +25,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 | `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in and sends it this post too |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner, as below |
-| `answer` | You answer a question addressed to you |
+| `answer` | You answer a question to you |
 
 You post no status: the console shows it.
 
@@ -31,7 +33,7 @@ A reply stays in its thread. A new one goes in the channel whose subject fits, e
 
 ## Headlines
 
-A post's first line is its headline: 140 bytes at most, saying what changes for its reader; a question's is its `title`. Put the rest below. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
+A post's first line is its headline: 140 bytes at most, saying what changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 

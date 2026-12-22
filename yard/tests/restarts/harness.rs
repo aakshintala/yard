@@ -51,7 +51,7 @@ pub struct Lane {
 /// touches when it starts and waits for before it ends.
 pub struct Build {
     pub job: String,
-    pub child: Child,
+    pub child: super::freer_support::GuardedChild,
     pub started: PathBuf,
     pub release: PathBuf,
     /// Written by the guard once yardd has answered its record of the
@@ -62,6 +62,7 @@ pub struct Build {
 impl Build {
     /// Whether its command has started.
     pub fn started(&self) -> bool {
+        self.child.observe_guard();
         self.started.exists()
     }
 
@@ -129,11 +130,10 @@ impl Build {
 
 impl Drop for Build {
     fn drop(&mut self) {
-        // The command ends at its release; the guard then frees the slot,
-        // or hands it to a freer that gives up with the root gone.
+        // Capture the guard before asking the caller to leave. GuardedChild
+        // then waits for the handoff and cleans up its recorded freer.
+        self.child.observe_guard();
         let _ = fs::write(&self.release, "");
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }
 
@@ -369,6 +369,10 @@ impl Yard {
     /// for a command that touches a file as it starts and runs until it is
     /// released.
     pub fn build(&self, lane: &Lane) -> Build {
+        self.build_with_socket(lane, false)
+    }
+
+    pub fn build_with_socket(&self, lane: &Lane, socket: bool) -> Build {
         let marks = self.root.join("run");
         let started = marks.join(format!("{}.started", lane.job));
         let release = marks.join(format!("{}.release", lane.job));
@@ -378,12 +382,21 @@ impl Yard {
             started.display(),
             release.display()
         );
-        let child = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        static NEXT_FREER_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT_FREER_FILE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let freer_file = marks.join(format!("{}-{n}.freer", lane.job));
+        let mut command = hermetic::command(env!("CARGO_BIN_EXE_yard"));
+        command.env("YARD_TEST_FREER_PID", &freer_file);
+        if socket {
+            command.env("YARD_CONFIG", self.root.join("yard.toml"));
+        } else {
+            command.env("YARD_URL", &self.url);
+        }
+        let child = command
             .env("YARD_TEST_GUARD_ACKED", &acked)
             .args(["slot", "run", "--job", &lane.job, "--max-wait", "0", "--"])
             .args(["sh", "-c", &script])
             .current_dir(&lane.worktree)
-            .env("YARD_URL", &self.url)
             .env("YARD_TOKEN", &lane.token)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -392,7 +405,12 @@ impl Yard {
             .unwrap();
         Build {
             job: lane.job.clone(),
-            child,
+            child: super::freer_support::GuardedChild::new(
+                child,
+                freer_file,
+                self.config.worktrees.join(".guards"),
+                &lane.job,
+            ),
             started,
             release,
             acked,

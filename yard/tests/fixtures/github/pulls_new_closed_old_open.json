@@ -1,0 +1,8 @@
+{
+  "source": "gh api repos/<this repo>/pulls?state=all&head=<owner>:yard/t-21, synthetic newer closed PR and older open PR derived from pulls_all_merged.json",
+  "status": 200,
+  "body": [
+    {"number": 79, "state": "closed", "created_at": "2026-12-02T23:20:00Z", "head": {"sha": "new"}},
+    {"number": 78, "state": "open", "created_at": "2026-12-01T23:20:00Z", "head": {"sha": "old"}}
+  ]
+}

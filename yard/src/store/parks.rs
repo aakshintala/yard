@@ -165,6 +165,8 @@ pub fn is_annotation(name: &str) -> bool {
         super::REVIEW_PASS_FENCED,
         super::REVIEW_ASKED_AGAIN,
         "findings.cause_set",
+        "pr.observed_closed",
+        "pr.observed_open",
     ]
     .contains(&name)
 }

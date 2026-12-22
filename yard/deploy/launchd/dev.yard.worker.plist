@@ -6,6 +6,10 @@
   token and talks to yardd; it starts nothing itself and forwards every job,
   check and git call to the runner, which runs as yard-lane. Install to
   /Library/LaunchDaemons, owner root, mode 0644.
+
+  The shell line first asks the update helper, on a Mac that has it, whether an
+  install is unfinished; then this daemon stays down and launchd tries again
+  every few seconds (docs/design/worker.md section 9a).
 -->
 <plist version="1.0">
 <dict>
@@ -17,7 +21,10 @@
   <string>yard-worker</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/usr/local/bin/yard</string>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>if [ -e /usr/local/sbin/yard-update ]; then /usr/local/sbin/yard-update --gate || exit 1; fi; exec /usr/local/bin/yard "$1"</string>
+    <string>sh</string>
     <string>worker</string>
   </array>
   <key>EnvironmentVariables</key>

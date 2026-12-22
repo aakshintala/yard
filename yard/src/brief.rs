@@ -23,8 +23,8 @@ pub use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
+pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 use headlines::{first_and_newest, headlines};
-pub use headlines::{shown_posts, write_line};
 pub use lessons::matched_lessons;
 use lessons::{always, commitments, matched};
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
@@ -870,20 +870,37 @@ pub(crate) fn when(at: Timestamp) -> String {
     crate::store::format_at(at)
 }
 
+pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
+    format!(
+        "### P-{} {} from {} to {}, {}{mark} [revision {revision}]",
+        post.id,
+        post.kind.word(),
+        post.sender,
+        post.addressee,
+        when(post.at),
+    )
+}
+
 fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
     let new = match new_since {
         Some(since) if post.at > since => " (new)",
         _ => "",
     };
-    let head = format!(
-        "### P-{} {} from {} to {}, {}{new}\n",
+    format!(
+        "{}\n{}\n\n",
+        post_head(post, post.revision, new),
+        plain(post.brief_body().trim_end())
+    )
+}
+
+pub(crate) fn post_headline_head(post: &Post, revision: i64, age: &str) -> String {
+    format!(
+        "- P-{} {} from {} to {}, {age} ago [revision {revision}]: ",
         post.id,
         post.kind.word(),
         post.sender,
-        post.addressee,
-        when(post.at)
-    );
-    format!("{head}{}\n\n", plain(post.brief_body().trim_end()))
+        post.addressee
+    )
 }
 
 /// An entry ending in a blank line, cut to `max` bytes when it is longer.
