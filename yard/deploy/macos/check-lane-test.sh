@@ -42,11 +42,41 @@ done
 as_lane() { return 0; }
 (failed=0; eval "$controls") >/dev/null
 
+# The pinned app toolchain must have its iOS target (use a stand-in rustup).
+target_check=$(sed -n '/^check_ios_target()/,/^}/p' "$script")
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+mkdir -p "$tmp/home/.cargo/bin"
+printf '%s\n' '[toolchain]' 'channel = "1.99.1"' > "$tmp/rust-toolchain.toml"
+cat > "$tmp/home/.cargo/bin/rustup" <<'RUSTUP'
+#!/bin/sh
+case ${RUSTUP_MODE:-present} in
+  present) printf '%s\n' aarch64-apple-ios ;;
+  other) printf '%s\n' x86_64-apple-darwin ;;
+  fail) exit 1 ;;
+esac
+RUSTUP
+chmod +x "$tmp/home/.cargo/bin/rustup"
+as_lane() { HOME="$tmp/home" "$@"; }
+failed=0
+eval "$target_check"
+check_ios_target "$tmp"
+[ "$failed" = 0 ]
+RUSTUP_MODE=other; export RUSTUP_MODE
+failed=0
+check_ios_target "$tmp" > "$tmp/out"
+[ "$failed" = 1 ]
+grep -F 'missing target aarch64-apple-ios' "$tmp/out" >/dev/null
+RUSTUP_MODE=fail; export RUSTUP_MODE
+failed=0
+check_ios_target "$tmp" > "$tmp/out"
+[ "$failed" = 1 ]
+grep -F 'missing target aarch64-apple-ios' "$tmp/out" >/dev/null
+unset RUSTUP_MODE
+
 # Read configured paths, preserving spaces and ignoring nested table keys.
 parser=$(sed -n '/^worker_path()/,/^clones=/{ /^clones=/!p; }' "$script")
 # Redirect only the config filename to a temporary fixture.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 printf '%s\n' 'clones = "/Volumes/Lane Disk/clones" # comment' "worktrees = '/Volumes/Lane Disk/worktrees'" '[other]' 'clones = "wrong"' > "$tmp/worker.toml"
 worker_config=$tmp/worker.toml
 eval "$parser"

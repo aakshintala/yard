@@ -193,6 +193,22 @@ refuse_at "yard-lane cannot write the worker's directory (the lease)" /var/lib/y
 expect "yard-worker reads the lanes disk's free space" sudo -u yard-worker df "$worktrees"
 refuse_at "yard-worker cannot list the lane clones" "$clones" sudo -u yard-worker ls "$clones"
 
+# Check whether the app's pinned toolchain has the iOS target. A missing target
+# is a setup failure, not an app compile failure.
+check_ios_target() {
+  app_root=$1
+  channel=$(sed -n 's/^channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$app_root/rust-toolchain.toml" | head -n 1)
+  if [ -z "$channel" ]; then
+    fail "app pinned toolchain declares a channel"
+    return
+  fi
+  if as_lane sh -c 'PATH="$HOME/.cargo/bin:$PATH" rustup target list --installed --toolchain "$1"' sh "$channel" | grep -Fxq aarch64-apple-ios; then
+    pass "app pinned toolchain ($channel) has target aarch64-apple-ios"
+  else
+    fail "app pinned toolchain ($channel) is missing target aarch64-apple-ios"
+  fi
+}
+
 # The lane user's credentials file, when there is one: yard-lane's alone.
 env_file=/var/lib/yard-lane/.config/yard/harness.env
 if [ -e "$env_file" ]; then
@@ -239,6 +255,7 @@ else
 fi
 
 if [ -n "$app" ]; then
+  check_ios_target "$app/app"
   expect "cargo test --locked --lib passes in app/ as yard-lane" \
     as_lane sh -c 'cd "$1/app" && PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin" TMPDIR="$HOME/tmp" cargo test --locked --lib' sh "$app"
 fi
