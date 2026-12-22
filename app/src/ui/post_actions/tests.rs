@@ -704,9 +704,9 @@ fn forward_picker_row_shows_hover_press_and_takes_keyboard_focus() {
     let pressed = sample(&mut rt);
     // Headless light-theme colours at a clear point in the row, away from text and the ring.
     for (actual, expected, state) in [
-        (idle, [235, 237, 239, 255], "unhovered"),
-        (hovered, [224, 225, 228, 255], "hover"),
-        (pressed, [213, 215, 218, 255], "pressed"),
+        (idle, [251, 251, 252, 255], "unhovered"),
+        (hovered, [238, 238, 239, 255], "hover"),
+        (pressed, [227, 227, 227, 255], "pressed"),
     ] {
         assert!(
             actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 4),

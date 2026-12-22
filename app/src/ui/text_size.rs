@@ -60,6 +60,7 @@ pub(super) fn kit(dark: bool, device: f32, step: u32) -> Kit {
     };
     let total = device * step as f32 / 100.0;
     let mut k = super::theme::kit(dark).with_text_scale(total.min(KIT_RANGE.1));
+    super::dialog_surface::apply(&mut k);
     let more = total / total.min(KIT_RANGE.1);
     if more > 1.0 {
         k.ty = Type {
