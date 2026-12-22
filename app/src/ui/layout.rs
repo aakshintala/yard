@@ -68,6 +68,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
     // Every other screen starts below the band that holds them, which drags the window.
     let full = matches!(st.top(), Screen::Image(_));
+    // A text file covers the window too, but starts below the band like any other screen.
+    let covers = full || matches!(st.top(), Screen::TextFile(_));
     let band = controls_band(st, cx);
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
@@ -95,7 +97,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         ..st.device.clone()
     };
     let (inner, to) = match st.screen(*st.nav.root()) {
-        Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
+        Screen::Home(home) if width >= WIDE && !covers => wide(st, home, width, &k, &device),
         _ => (
             narrow(st, &k, &device, cx.keyboard_inset() > 0.0),
             narrow_target(st),
@@ -194,8 +196,10 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
     // From 900 points a full-size image has no bottom bar: it takes the height the bar would
     // keep clear (app.md, Files on a post in the app), and the rule follows the width, so a resize
     // across 900 adds or removes the bar with the image where it is.
-    let image_wide = device.pane[0] >= WIDE && matches!(st.top(), Screen::Image(_));
-    let bar = if image_wide {
+    // A text file's screen is the same (app.md, Files on a post in the app).
+    let file_wide =
+        device.pane[0] >= WIDE && matches!(st.top(), Screen::Image(_) | Screen::TextFile(_));
+    let bar = if file_wide {
         None
     } else {
         needs::phone_bar(st, k).or_else(|| bar::view(st, k))
