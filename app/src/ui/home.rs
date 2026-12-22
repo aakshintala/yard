@@ -1672,6 +1672,32 @@ mod tests {
     }
 
     #[test]
+    fn pull_while_loading_blocked_before_first_frame_reproduces_spinner_race() {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/nav", Some(500));
+        fake.hold_reads("/api/nav");
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| {
+            assert!(matches!(find(st).unwrap().read, Read::Loading));
+            assert!(pull_read(st));
+        });
+        let start = std::time::Instant::now();
+        while fake.blocked() == 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            if fake.blocked() > 0 {
+                break;
+            }
+        }
+        let spinner = has(&rt, "pull-spinner");
+        fake.release_reads();
+        assert!(spinner, "the spinner is missing when the read blocks before the first frame");
+    }
+
+    #[test]
     fn pull_while_loading_starts_a_read_and_failure_ends_busy() {
         let fake = Arc::new(Fake::console());
         fake.fail_reads("/api/nav", Some(500));
@@ -1683,10 +1709,10 @@ mod tests {
             assert!(pull_read(st));
         });
         for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
             if fake.blocked() > 0 {
                 break;
             }
-            rt.frame(1.0 / 60.0);
         }
         assert!(
             fake.blocked() > 0,

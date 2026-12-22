@@ -1136,10 +1136,10 @@ pub(crate) mod tests {
         let before = fake.asked().len();
         crate::ui_tests::pull_down(&mut rt);
         for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
             if fake.blocked() > 0 {
                 break;
             }
-            rt.frame(1.0 / 60.0);
         }
         assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
         assert!(fake.asked().len() > before, "the gesture starts a channel read before its timer");
