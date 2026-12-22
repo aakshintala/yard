@@ -156,6 +156,17 @@ impl Store {
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
     pub fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
+        let owner = raise.card.clone();
+        self.raise_alert_worded(raise, owner)
+    }
+
+    /// [`Self::raise_alert`] where the owner's cards say `owner`, which
+    /// calls a role by its display name, and the roles' say `raise.card`.
+    pub(in crate::store) fn raise_alert_worded(
+        &self,
+        raise: Raise,
+        owner: Card,
+    ) -> Result<Option<Post>, StoreError> {
         self.joined(|| {
             if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
                 return Ok(None);
@@ -165,15 +176,19 @@ impl Store {
             }
             let roles = raise.kind.roles(&self.routing.alerts);
             let (role, copies) = self.alert_taker(&raise, roles);
+            let labels = self.labels()?;
             let opening = match raise.subject.as_deref() == Some(role.as_str()) {
                 true if raise.kind == AlertKind::StalePark => Some(format!(
                     "{} has no backup role to take this first.",
-                    cap(&role)
+                    labels.start(&role)
                 )),
-                true => Some(format!("This is about {role}, which would have had it.")),
+                true => Some(format!(
+                    "This is about {}, which would have had it.",
+                    labels.label(&role)
+                )),
                 false if !self.reachable(&role, raise.away.as_deref())? => Some(format!(
                     "{} would have had this and is not running.",
-                    cap(&role)
+                    labels.start(&role)
                 )),
                 false => None,
             };
@@ -185,7 +200,7 @@ impl Store {
                     raise.key,
                     role,
                     raise.ticket.map(|ticket| ticket.0),
-                    serde_json::to_string(&raise.card)?,
+                    serde_json::to_string(&owner)?,
                     self.now().0,
                     raise.away,
                 ],
@@ -522,7 +537,8 @@ impl Store {
                     "the owner already has alert {post}"
                 )));
             }
-            self.owner_card_of(alert.id, &format!("{}: {why}", cap(by)), Some(by))
+            let by_name = self.labels()?.start(by);
+            self.owner_card_of(alert.id, &format!("{by_name}: {why}"), Some(by))
         })
     }
 
@@ -621,7 +637,7 @@ impl Store {
         if now - since < i64::from(minutes) * 60_000 {
             return Ok(None);
         }
-        let role = cap(&alert.role);
+        let role = self.labels()?.start(&alert.role);
         let had = duration_words(now - alert.at);
         let opening = match last {
             Some(last) => format!(

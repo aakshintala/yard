@@ -174,7 +174,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].last_at` | ms or null | The newest post in any Direct thread with the role; `null` when the owner has no Direct thread with it. Those rows are listed last | topics |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
-| `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "picture"}`, for the marks drawn beside a sender; `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; pictures |
+| `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; role_names; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
 
@@ -1873,6 +1873,22 @@ Each role and the owner may set a picture.
 
 A picture is never fetched by URL: the console would fetch from wherever a role names, and the owner's address would go with it.
 
+### Display names
+
+A role may set the name the owner sees in place of its id. The id (roles.d) stays what addresses it.
+
+| Item | Rule |
+|---|---|
+| Setting | A role: `yard role name <text>`, and `yard role name --clear`. Only its own, checked against its token as `yard role picture` is |
+| What is accepted | 1 to 24 characters: ASCII letters, digits, spaces and hyphens, with no space at either end. Compared without case, a name equal to another role's id or display name, or to `owner`, `admin`, `yard`, `yardd`, `you` or `all`, is refused with the reason. A role's own id is its to take |
+| Changing | An operating setting, no release. A change writes the audit action `role.name_set` or `role.name_cleared`; it posts nothing and starts no role |
+| In nav | `roles.<id>.name`: the display name, or `null` |
+| Label | A role's label is its display name, else its id. A name starts a sentence as written; an id is capitalised there |
+| Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored |
+| Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role. A card's buttons name a role by its id |
+
+The app's own labels still show the id (app.md).
+
 ## Notifications
 
 The installed page's notifications are gone (t-1129): `sw.js` and the manifest are deleted, and `POST /api/push/subscriptions` takes only the app's `apns` form (app.md, Notifications); the Web Push form is refused 400 `kind`. What is sent, and to which device, stands for the app. The key pair and `yard push rotate` stay: an app device is stored under the key's fingerprint and the console's origin, so a new pair or origin ends app devices too, and the sender still serves a Web Push row stored before. The Web Push lines below record what was built.
@@ -1892,7 +1908,7 @@ Each of the two kinds has a switch in the console, under Settings, "Notification
 
 | Item | Rule |
 |---|---|
-| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes: a standing topic's is its role's name, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
+| Words | The title is the role's label (Display names), as when it is sent. The body is the thread's title, cut at 120 bytes: a standing topic's is its role's label, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
 | Opening | A press opens the thread. A notification has no buttons |
 | One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |

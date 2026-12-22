@@ -674,25 +674,27 @@ impl Store {
         )? == 1;
         if first {
             let day_start = now.0 - now.0.rem_euclid(DAY_MS);
-            let mut card = super::cards::token_cap_card(
-                &row.role,
-                used,
-                cap,
-                Timestamp(day_start + DAY_MS),
-                now,
-            );
-            card.detail = Some(format!(
-                "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
-                row.role
-            ));
-            self.raise_alert(super::alerts::Raise {
+            let worded = |labels: &super::Labels| {
+                let turns = Timestamp(day_start + DAY_MS);
+                let mut card =
+                    super::cards::token_cap_card(&row.role, used, cap, turns, now, labels);
+                card.detail = Some(format!(
+                    "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
+                    labels.label(&row.role)
+                ));
+                card
+            };
+            let card = worded(&Default::default());
+            let owner = worded(&self.labels()?);
+            let raise = super::alerts::Raise {
                 kind: super::alerts::AlertKind::TokenCap,
                 key: token_cap_key(&row.role, day),
                 card,
                 ticket: None,
                 subject: Some(row.role.clone()),
                 away: None,
-            })?;
+            };
+            self.raise_alert_worded(raise, owner)?;
         }
         Ok(Verdict::Capped)
     }
@@ -1345,11 +1347,20 @@ impl Store {
             .yardd_replies_to
             .clone()
             .unwrap_or_else(|| self.routing.unknown_filer.clone());
-        let mut card = super::cards::failed_twice_card(&row.role, doing, &reason, &looker);
-        card.detail = Some(format!(
-            "activation A-{id} of {} on {subject} ended {reason} twice in a row",
-            row.role
-        ));
+        let labels = self.labels()?;
+        let named =
+            super::cards::failed_twice_card(&row.role, doing.clone(), &reason, &looker, &labels);
+        let mut card = super::cards::failed_twice_card(
+            &row.role,
+            doing,
+            &reason,
+            &looker,
+            &Default::default(),
+        );
+        let head = |name: &str| {
+            format!("activation A-{id} of {name} on {subject} ended {reason} twice in a row")
+        };
+        card.detail = Some(head(&row.role));
         // The last stop of a compacted chain: one alert carries both the
         // failure and the writes (D-207-1).
         let mut more = Vec::new();
@@ -1367,14 +1378,26 @@ impl Store {
             }
         }
         let key = failed_key(&row.role, subject, row.ticket);
-        let post = self.raise_alert(super::alerts::Raise {
+        // The owner's card differs only where it calls a role by name.
+        let mut owner = super::cards::Card {
+            first: named.first,
+            act: named.act,
+            ..card.clone()
+        };
+        if let Some(detail) = &mut owner.detail
+            && let Some(rest) = detail.strip_prefix(&head(&row.role))
+        {
+            *detail = format!("{}{rest}", head(labels.label(&row.role)));
+        }
+        let raise = super::alerts::Raise {
             kind: super::alerts::AlertKind::ActivationFailed,
             key: key.clone(),
             card,
             ticket: row.ticket,
             subject: Some(row.role.clone()),
             away: None,
-        })?;
+        };
+        let post = self.raise_alert_worded(raise, owner)?;
         // A list too long for the detail goes on in the alert's topic, and
         // in each copy's (D-527-1).
         if let Some(post) = post {

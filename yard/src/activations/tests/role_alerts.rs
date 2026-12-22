@@ -774,3 +774,40 @@ fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
     assert!(h.tick().is_empty());
     assert_eq!(h.rows().len(), 2);
 }
+
+/// The owner's card calls roles by their display names; the role's alert
+/// keeps their ids, and a later name does not reword what is written.
+#[test]
+fn the_owners_copy_of_an_alert_uses_display_names_and_the_roles_keeps_ids() {
+    let h = harness("");
+    h.store.waiter_opened("switchyard", None).unwrap();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+    h.store
+        .set_role_name("surveyor", "Signal Box", &roles)
+        .unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.tick();
+    h.tick();
+    assert!(h.tick().is_empty());
+    let [alert] = to(&h, "switchyard").try_into().unwrap();
+    assert!(
+        alert.body.starts_with("Flywheel failed twice on "),
+        "{}",
+        alert.body
+    );
+    assert!(!alert.body.contains("Lantern"), "{}", alert.body);
+    h.clock.advance(Duration::from_secs(60 * 60));
+    let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    assert!(
+        card.body.starts_with("Lantern failed twice on "),
+        "{}",
+        card.body
+    );
+    let detail = card.detail.clone().unwrap_or_default();
+    assert!(detail.contains("of Lantern on "), "{detail}");
+    assert!(card.body.contains("Signal Box"), "{}", card.body);
+    let kept = card.body.clone();
+    assert!(h.store.clear_role_name(ROLE).unwrap());
+    assert_eq!(h.store.post(card.id).unwrap().body, kept);
+}

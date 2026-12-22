@@ -693,6 +693,17 @@ pub fn authorize(
                 "set a picture with `yard role picture`: a role sets its own, the owner theirs on the console",
             ),
         },
+        // A display name (console-api.md, "Display names"): as a picture, a
+        // role sets only its own, by the name its token gives.
+        Command::Role {
+            command: RoleCommand::Name { by, .. },
+        } => match who {
+            Who::Role(own) => check(
+                Ok(by.as_deref().is_none_or(|by| by == own)),
+                "set another role's name",
+            ),
+            _ => refuse("set a role's name: only the role itself may"),
+        },
         // Not in the table (console-api.md, "Pieces of work and streams"):
         // a role or the owner opens a piece of work and places a thread; the
         // store holds a stream and most placements to the triage role and

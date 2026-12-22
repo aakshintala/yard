@@ -931,6 +931,22 @@ pub enum RoleCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Set the caller's own display name, what the owner sees in place of
+    /// its id, or clear it with `--clear`. 1 to 24 ASCII letters, digits,
+    /// spaces and hyphens, no space at either end; not another role's id or
+    /// name, nor owner, admin, yard, yardd, you or all, in any case.
+    #[command(group(clap::ArgGroup::new("name").required(true).args(["text", "clear"])))]
+    Name {
+        /// The name.
+        text: Option<String>,
+        /// Clear the name: the owner sees the id again.
+        #[arg(long)]
+        clear: bool,
+        /// Whose name: the caller's own, checked against its token.
+        /// Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
     /// Add a role with no restart: write `roles.d/<name>.toml` and
     /// `roles.d/<name>.md` beside yard.toml, check the whole config and
     /// reload it. A failed check leaves no file. Issues no token. Appends

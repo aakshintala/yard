@@ -108,6 +108,7 @@ mod pickups;
 mod pictures;
 pub mod pipeline_stats;
 mod posts;
+mod role_names;
 #[cfg(test)]
 pub(crate) use posts::measured_post_reads;
 mod push;
@@ -292,6 +293,7 @@ pub use review_trust::{
     may_write_review_record, record_actor,
 };
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
+pub use role_names::{Labels, ROLE_NAME_CLEARED, ROLE_NAME_MAX, ROLE_NAME_SET};
 pub use roles::{RoleState, RoleStatus};
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};

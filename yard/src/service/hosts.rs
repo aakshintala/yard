@@ -339,6 +339,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             Timestamp(now),
             waiting,
             &forgetter,
+            &store.labels().unwrap_or_default(),
         );
         // A worker yardd refused (another version) is down for that reason.
         let card = match &refused {

@@ -107,7 +107,7 @@ Amended: owner 2026-12-19, one role per repo. It replaces three roles with split
 
 ### Naming
 
-A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>` (not built yet). Admin then writes the name into `roles.d` (below, "Where a role's table lives"). There is no rename command, so the name a role picks is final.
+A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>` (not built yet). Admin then writes the name into `roles.d` (below, "Where a role's table lives"). The role id in roles.d is fixed and has no rename command. A role sets or changes the display name the owner sees with `yard role name` (console-api.md, "Display names"). The owner asked for the display name on 2026-12-22.
 
 Amended: owner 2026-12-19, one role per repo.
 

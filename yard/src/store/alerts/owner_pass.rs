@@ -6,7 +6,7 @@
 use rusqlite::params;
 
 use super::{ROW, row_alert};
-use crate::store::cards::{BODY_MAX_BYTES, Card, cap, cut};
+use crate::store::cards::{BODY_MAX_BYTES, Card, cut};
 use crate::store::posts::{OWNER, Post, PostKind};
 use crate::store::{Store, StoreError};
 
@@ -77,7 +77,10 @@ impl Store {
             if !self.reachable(&role, away.as_deref())? && !self.backup_alert_over(id)? {
                 due.push((
                     id,
-                    format!("{} would have had this and is not running.", cap(&role)),
+                    format!(
+                        "{} would have had this and is not running.",
+                        self.labels()?.start(&role)
+                    ),
                 ));
             }
         }

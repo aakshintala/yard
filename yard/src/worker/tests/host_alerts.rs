@@ -444,6 +444,7 @@ fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
         crate::types::Timestamp(2),
         1,
         "switchyard",
+        &Default::default(),
     )
     .keyed("host lane-host");
     let root = store

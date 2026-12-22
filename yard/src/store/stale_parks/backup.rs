@@ -12,7 +12,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{OwnerWait, STALE_PARK_PREFIX};
 use crate::store::alerts::{AlertKind, Raise, RoleAlert};
-use crate::store::cards::{Card, cap, duration_words};
+use crate::store::cards::{Card, duration_words};
 use crate::store::parks::{PARK_MOVED, stop_reason};
 use crate::store::posts::{OWNER, PostKind};
 use crate::store::{EventRow, Park, Post, Store, StoreError, TicketState};
@@ -205,7 +205,7 @@ impl Store {
         }
         Ok(Some(format!(
             "{} has had this for {} and has not acted on the ticket.",
-            cap(&alert.role),
+            self.labels()?.start(&alert.role),
             duration_words(had)
         )))
     }
@@ -505,15 +505,19 @@ impl Store {
             return Ok(None);
         }
         let age = duration_words(self.now().0 - since);
+        let labels = self.labels()?;
         let card = Card {
             first: format!("{} stopped for {age}", park.ticket),
-            means: format!("{} takes it and it is still parked.", cap(&park.taker)),
+            means: format!(
+                "{} takes it and it is still parked.",
+                labels.start(&park.taker)
+            ),
             act: Vec::new(),
             controls: Vec::new(),
             evidence: vec![format!(
                 "Reason: {}; {} last declared {}.",
                 park.reason,
-                park.taker,
+                labels.label(&park.taker),
                 self.last_declared(park)?
             )],
             detail: Some(format!(

@@ -1960,6 +1960,9 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Picture { file, clear, by },
         } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+        Command::Role {
+            command: RoleCommand::Name { text, clear, by },
+        } => roles::role_name(store, config, text.as_deref(), *clear, by.as_deref()),
         Command::Role { command } => roles::role_rest(command, store, config),
         Command::Work {
             command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),

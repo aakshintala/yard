@@ -15,7 +15,7 @@ use super::posts::{
     CLOSES, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES, TEMPLATE_HEADLINE_CHARS,
     fit_text,
 };
-use super::{Store, StoreError};
+use super::{Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 /// The most bytes a post's text and detail hold together: what a post sent
@@ -718,6 +718,7 @@ pub fn park_card(
     controls: Option<Vec<String>>,
     now: Timestamp,
     detail: String,
+    labels: &Labels,
 ) -> Card {
     let mut means: Vec<String> = Vec::new();
     if !stop.happened.trim().is_empty() {
@@ -726,7 +727,7 @@ pub fn park_card(
     if let Some(moved) = moved {
         let mut line = format!(
             "{} handed it to {} at {}",
-            cap(&moved.by),
+            labels.start(&moved.by),
             match taker {
                 super::posts::OWNER => "you".to_string(),
                 role => role.to_string(),
@@ -775,6 +776,7 @@ pub fn host_card(
     now: Timestamp,
     waiting: usize,
     forgetter: &str,
+    labels: &Labels,
 ) -> Card {
     let when = clock_words(since, now);
     if review {
@@ -799,7 +801,8 @@ pub fn host_card(
         ]),
         means: format!("{} on it.", tickets_wait(waiting)),
         act: vec![format!(
-            "Nothing is needed while it may return. If it is gone, {forgetter} forgets it."
+            "Nothing is needed while it may return. If it is gone, {} forgets it.",
+            labels.label(forgetter)
         )],
         controls: vec![
             ask(forgetter),
@@ -927,10 +930,17 @@ pub fn tokens_words(used: u64, cap: u64) -> String {
 }
 
 /// A role reached its day's token cap; its work waits until `turns`.
-pub fn token_cap_card(role: &str, used: u64, cap: u64, turns: Timestamp, now: Timestamp) -> Card {
+pub fn token_cap_card(
+    role: &str,
+    used: u64,
+    cap: u64,
+    turns: Timestamp,
+    now: Timestamp,
+    labels: &Labels,
+) -> Card {
     Card {
         first: first_line(&[
-            fill(self::cap(role)),
+            fill(labels.start(role)),
             words(" has used its tokens for today"),
         ]),
         means: format!("Its work waits until {}.", clock_words(turns, now)),
@@ -963,14 +973,20 @@ pub fn ended_words(reason: &str) -> &'static str {
 
 /// An activation ended badly twice and was not restarted. `doing` is what
 /// it was doing in words; `looker` the role that looks at why.
-pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &str) -> Card {
-    let mut parts = vec![fill(cap(role)), words(" failed twice on ")];
+pub fn failed_twice_card(
+    role: &str,
+    doing: Vec<Part>,
+    reason: &str,
+    looker: &str,
+    labels: &Labels,
+) -> Card {
+    let mut parts = vec![fill(labels.start(role)), words(" failed twice on ")];
     parts.extend(doing);
     parts.push(words(", not restarted"));
     Card {
         first: first_line(&parts),
         means: format!("It ended {} both times.", ended_words(reason)),
-        act: vec![format!("{} looks at why.", cap(looker))],
+        act: vec![format!("{} looks at why.", labels.start(looker))],
         controls: vec![ask(looker)],
         evidence: Vec::new(),
         detail: None,
@@ -979,9 +995,18 @@ pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &st
 }
 
 /// A role recorded an answer in the owner's name.
-pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timestamp) -> Card {
+pub fn recorded_answer_card(
+    role: &str,
+    text: &str,
+    said: Timestamp,
+    now: Timestamp,
+    labels: &Labels,
+) -> Card {
     Card {
-        first: first_line(&[fill(cap(role)), words(" recorded an answer as yours")]),
+        first: first_line(&[
+            fill(labels.start(role)),
+            words(" recorded an answer as yours"),
+        ]),
         means: "It counts as your answer from when you said it.".to_string(),
         act: vec!["If you did not say this, retract it under Settings.".to_string()],
         controls: vec![
@@ -1154,15 +1179,39 @@ pub(crate) mod tests {
         vec![
             (
                 "park to the owner, moved",
-                park_card(&stop(), OWNER, Some(&moved()), None, NOW, detail.clone()),
+                park_card(
+                    &stop(),
+                    OWNER,
+                    Some(&moved()),
+                    None,
+                    NOW,
+                    detail.clone(),
+                    &Default::default(),
+                ),
             ),
             (
                 "park to the owner",
-                park_card(&stop(), OWNER, None, None, NOW, detail.clone()),
+                park_card(
+                    &stop(),
+                    OWNER,
+                    None,
+                    None,
+                    NOW,
+                    detail.clone(),
+                    &Default::default(),
+                ),
             ),
             (
                 "park to a role",
-                park_card(&stop(), "switchyard", None, None, NOW, detail.clone()),
+                park_card(
+                    &stop(),
+                    "switchyard",
+                    None,
+                    None,
+                    NOW,
+                    detail.clone(),
+                    &Default::default(),
+                ),
             ),
             (
                 "host",
@@ -1173,6 +1222,7 @@ pub(crate) mod tests {
                     NOW,
                     3,
                     "switchyard",
+                    &Default::default(),
                 ),
             ),
             (
@@ -1184,6 +1234,7 @@ pub(crate) mod tests {
                     NOW,
                     0,
                     "switchyard",
+                    &Default::default(),
                 ),
             ),
             ("github", github_card("o/r", 45 * 60_000, 2, Some(SEEN))),
@@ -1199,19 +1250,38 @@ pub(crate) mod tests {
                     12_000_000,
                     Timestamp(NOW.0 + 5 * HOUR),
                     NOW,
+                    &Default::default(),
                 ),
             ),
             (
                 "failed twice",
-                failed_twice_card("builder", failed, "unsettled", "flywheel"),
+                failed_twice_card(
+                    "builder",
+                    failed,
+                    "unsettled",
+                    "flywheel",
+                    &Default::default(),
+                ),
             ),
             (
                 "failed twice on a ticket",
-                failed_twice_card("builder", vec![words("t-5")], "timeout", "flywheel"),
+                failed_twice_card(
+                    "builder",
+                    vec![words("t-5")],
+                    "timeout",
+                    "flywheel",
+                    &Default::default(),
+                ),
             ),
             (
                 "recorded answer",
-                recorded_answer_card("surveyor", "Yes, install it.", Timestamp(NOW.0 - HOUR), NOW),
+                recorded_answer_card(
+                    "surveyor",
+                    "Yes, install it.",
+                    Timestamp(NOW.0 - HOUR),
+                    NOW,
+                    &Default::default(),
+                ),
             ),
         ]
     }
@@ -1257,6 +1327,7 @@ pub(crate) mod tests {
             None,
             NOW,
             "reason: ci_failed".into(),
+            &Default::default(),
         );
         assert_eq!(card.first, "t-5 stopped in ci: ci-tests failed after a fix");
         let at = clock_words(Timestamp(NOW.0 - HOUR), NOW);
@@ -1290,7 +1361,15 @@ pub(crate) mod tests {
         let since = Timestamp(NOW.0 - 2 * HOUR);
         let why = "worker build a (0.1.0+a) is not yardd's b (0.1.0+b): upgrade the worker";
         let card = host_refused(
-            host_card("lane-host", false, since, NOW, 3, "switchyard"),
+            host_card(
+                "lane-host",
+                false,
+                since,
+                NOW,
+                3,
+                "switchyard",
+                &Default::default(),
+            ),
             why,
         );
         assert!(
@@ -1305,7 +1384,15 @@ pub(crate) mod tests {
     #[test]
     fn the_host_card_says_since_when_and_who_forgets_it() {
         let since = Timestamp(NOW.0 - 2 * HOUR);
-        let card = host_card("lane-host", false, since, NOW, 3, "switchyard");
+        let card = host_card(
+            "lane-host",
+            false,
+            since,
+            NOW,
+            3,
+            "switchyard",
+            &Default::default(),
+        );
         assert_eq!(
             card.first,
             format!(
@@ -1320,7 +1407,15 @@ pub(crate) mod tests {
         );
         assert_eq!(card.controls[0], ask("switchyard"));
         assert_eq!(card.detail.as_deref(), Some("yard host forget lane-host"));
-        let review = host_card("review", true, since, NOW, 0, "switchyard");
+        let review = host_card(
+            "review",
+            true,
+            since,
+            NOW,
+            0,
+            "switchyard",
+            &Default::default(),
+        );
         assert_eq!(
             review.first,
             format!(
@@ -1359,7 +1454,14 @@ pub(crate) mod tests {
     #[test]
     fn the_token_cap_card_links_the_setting() {
         let turns = Timestamp(NOW.0 + 5 * HOUR);
-        let card = token_cap_card("builder", 12_400_000, 12_000_000, turns, NOW);
+        let card = token_cap_card(
+            "builder",
+            12_400_000,
+            12_000_000,
+            turns,
+            NOW,
+            &Default::default(),
+        );
         assert_eq!(card.first, "Builder has used its tokens for today");
         assert_eq!(
             card.means,
@@ -1379,7 +1481,13 @@ pub(crate) mod tests {
 
     #[test]
     fn the_failed_twice_card_names_the_role_and_carries_ask() {
-        let card = failed_twice_card("coordinator", vec![words("t-924")], "unsettled", "flywheel");
+        let card = failed_twice_card(
+            "coordinator",
+            vec![words("t-924")],
+            "unsettled",
+            "flywheel",
+            &Default::default(),
+        );
         assert_eq!(
             card.first,
             "Coordinator failed twice on t-924, not restarted"
@@ -1397,7 +1505,13 @@ pub(crate) mod tests {
     #[test]
     fn the_recorded_answer_card_quotes_the_words_and_says_how_to_retract() {
         let said = Timestamp(NOW.0 - HOUR);
-        let card = recorded_answer_card("surveyor", "  Yes, install it.\n", said, NOW);
+        let card = recorded_answer_card(
+            "surveyor",
+            "  Yes, install it.\n",
+            said,
+            NOW,
+            &Default::default(),
+        );
         assert_eq!(card.first, "Surveyor recorded an answer as yours");
         assert_eq!(
             card.means,
@@ -1444,7 +1558,13 @@ pub(crate) mod tests {
         let key = "recorded t-5";
         let cards = [
             // An owner's words, as the recorded-answer card holds them.
-            recorded_answer_card("builder", &long, Timestamp(0), Timestamp(0)),
+            recorded_answer_card(
+                "builder",
+                &long,
+                Timestamp(0),
+                Timestamp(0),
+                &Default::default(),
+            ),
             // A park move's reason, in the means.
             park_card(
                 &stop(),
@@ -1457,6 +1577,7 @@ pub(crate) mod tests {
                 None,
                 Timestamp(0),
                 long.clone(),
+                &Default::default(),
             ),
         ];
         for card in cards {
@@ -1491,6 +1612,7 @@ pub(crate) mod tests {
             vec![words("t-924")],
             "unsettled",
             "coordinator",
+            &Default::default(),
         );
         card.means = format!(
             "This is about coordinator, which would have had it.\n\n{}",
@@ -1525,21 +1647,55 @@ pub(crate) mod tests {
             ..moved()
         };
         let cards = [
-            park_card(&stop, OWNER, Some(&moved), None, NOW, long.clone()),
-            park_card(&stop, "switchyard", Some(&moved), None, NOW, long.clone()),
-            host_refused(host_card(&long, false, at, NOW, 300, &long), &long),
-            host_card("review", true, at, NOW, 0, "switchyard"),
+            park_card(
+                &stop,
+                OWNER,
+                Some(&moved),
+                None,
+                NOW,
+                long.clone(),
+                &Default::default(),
+            ),
+            park_card(
+                &stop,
+                "switchyard",
+                Some(&moved),
+                None,
+                NOW,
+                long.clone(),
+                &Default::default(),
+            ),
+            host_refused(
+                host_card(&long, false, at, NOW, 300, &long, &Default::default()),
+                &long,
+            ),
+            host_card(
+                "review",
+                true,
+                at,
+                NOW,
+                0,
+                "switchyard",
+                &Default::default(),
+            ),
             github_card(&long, 300 * HOUR, 300, Some(&long)),
             queued_card(TicketId(123_456), 300 * HOUR, 300, Some(&long)),
-            token_cap_card(&long, u64::MAX, u64::MAX, at, NOW),
-            failed_twice_card(&long, vec![words("t-123456")], "compacted", &long),
+            token_cap_card(&long, u64::MAX, u64::MAX, at, NOW, &Default::default()),
+            failed_twice_card(
+                &long,
+                vec![words("t-123456")],
+                "compacted",
+                &long,
+                &Default::default(),
+            ),
             failed_twice_card(
                 "builder",
                 vec![words("the thread "), fill(&long)],
                 "x",
                 "flywheel",
+                &Default::default(),
             ),
-            recorded_answer_card(&long, &long, at, NOW),
+            recorded_answer_card(&long, &long, at, NOW, &Default::default()),
         ];
         for card in cards {
             assert_budget(&card.first, &card.body());
