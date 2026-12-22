@@ -341,14 +341,17 @@ pub(super) fn markdown_text(body: &str, repo: Option<&str>, at: At, nav: Option<
         .min_w(0.0)
         .on_selection_change(post_actions::selected(at))
         .child(
-        Markdown::new(&shown)
-            .scroll_wide(true)
-            .html_as_text(true)
-            .wrap_anywhere(true)
-            .missing_image(MissingImage::AltText)
-            .selectable(!post_actions::phone())
-            .on_link_tx(links::press)
-            .build(k),
+        crate::ui::theme::select_tree(
+            Markdown::new(&shown)
+                .scroll_wide(true)
+                .html_as_text(true)
+                .wrap_anywhere(true)
+                .missing_image(MissingImage::AltText)
+                .selectable(!post_actions::phone())
+                .on_link_tx(links::press)
+                .build(k),
+            k,
+        ),
     )
 }
 

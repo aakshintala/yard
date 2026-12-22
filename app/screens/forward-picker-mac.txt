@@ -5,7 +5,7 @@ home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
 side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
 - "Search" 28 75 216 20 bg=#a0a0a0 ink=#404040
 - "⌘K" 254 79 18 12 bg=#a0a0a0 ink=#606060
-home-list "" 0 109 300 654 bg=#c0c0c0 ink=#202020
+home-list "" 0 109 300 647 bg=#c0c0c0 ink=#202020
 needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
 - "4" 277 121 7 12 bg=#c0c0c0 ink=#604000
@@ -39,8 +39,7 @@ home-system "" 0 683 300 36 bg=#c0c0c0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#c0c0c0 ink=#202020
 home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#c0c0c0 ink=#202020
-side-settings "" 0 764 300 36 bg=#c0c0c0 ink=#202020 label="Settings"
-- "Settings" 16 772 50 20 bg=#c0c0c0 ink=#202020
+side-settings "" 5 756 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
 main "" 300 28 332 772 bg=#c0c0c0 ink=#202020
 channel "" 301 36 322 756 bg=#c0c0c0 ink=#202020
 - "General" 317 52 63 21 bg=#c0c0c0 ink=#202020
