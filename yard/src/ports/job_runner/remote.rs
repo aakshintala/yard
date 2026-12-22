@@ -188,6 +188,7 @@ impl Connection {
         );
         let _ = self.send(&Message::Refused {
             reason: "the worker's token is no longer live".to_string(),
+            update: None,
         });
         self.close();
         true

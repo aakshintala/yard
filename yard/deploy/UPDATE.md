@@ -6,8 +6,10 @@ does not work or nobody confirms it. It never replaces itself, its config, a uni
 or a plist.
 
 A request file starts it, and so does boot: a systemd path unit and a boot unit
-on Linux, one launchd job on macOS. Nothing in yard writes a request yet: `yard
-deploy` is not built.
+on Linux, one launchd job on macOS. yardd writes the requests on its own
+host and `yard worker` on a lane host, but nothing starts a deploy yet: `yard
+deploy start` is not built. What each does with a refused request is in
+`docs/design/worker.md`, section 9a.
 
 ## Root's one-time setup
 

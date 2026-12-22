@@ -74,7 +74,7 @@ The order is the preference: the first entry is the model wanted when quota is n
 
 Config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
 
-A pipeline's `plan` and `plan_verify` nodes (pipeline.md section 1) take the `build` and `verify` steps' lists, or the step a node's `models` names. Beside the build and fix rule, config load checks the plan's: it fails when a `plan_verify` list, at any tier, holds an entry of a family the `plan` node's list can pick anywhere but its last entry. The last entry is the fallback (D-1198-1): a repo that wants the plan verified when no other family has quota puts one of the planner's family there, and no other marker names it.
+A pipeline's `plan` and `plan_verify` nodes (pipeline.md section 1) take the `build` and `verify` steps' lists, or the step a node's `models` names. Beside the build and fix rule, config load checks the plan's: it fails when, at some tier of the `plan_verify` list, there is a family the `plan` node's list can pick (at any of its tiers) for which that tier holds no entry of another family, and it names the pipeline, the node, the tier and that family (D-1431-1). The two lists may otherwise share families in any order, since the pick passes over the family that wrote the ticket's plan (section 3). The list's last entry is its fallback (D-1198-1), the only one that may run on the planner's family: a repo that wants the plan verified when no other family has quota puts one of the planner's family there, and no other marker names it.
 
 ## 2. The quota reading
 
@@ -226,7 +226,7 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park. A host fits a ticket before it is placed; the condition `fit:<step>` and the park cause `host_fit` (section 4) |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to `[alerts] quota` |
-| pipeline.md section 1 | A `plan_verify` node walks its list barring the planner's families but at its last entry; load refuses a planner-family entry anywhere else |
+| pipeline.md section 1 | A `plan_verify` node walks its list barring the planner's families but at its last entry; load refuses a list with no entry of another family than one the planner's list can pick (section 1) |
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5 |
 

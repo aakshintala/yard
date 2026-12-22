@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use super::tickets::{at, json_of, rebuilt, ticket_n};
 use super::*;
+use crate::store::testing::{ended_activation, queued_activations, running_on_ticket};
 use crate::store::{
     CommitmentState, DecisionKind, LessonKind, NewLesson, NewPost, NewReach, PostKind, ReachKind,
 };
@@ -50,7 +51,15 @@ fn surveyor_repo_decisions(world: &World) -> Value {
 
 #[test]
 fn role_reads_rebuild_the_fixtures() {
-    let world = world("roles", Duration::from_secs(5));
+    // Tables with no charter: yard says the roles are run as jobs, so the
+    // sheet has a state, and no post here queues one.
+    let world = world_config(
+        "roles",
+        "\n[roles]\nstandup_chair = \"switchyard\"\n\
+         \n[roles.surveyor]\nmax_tokens_per_day = 1000000\n\
+         \n[roles.flywheel]\nmax_tokens_per_day = 1000000\n\
+         \n[roles.switchyard]\nmax_tokens_per_day = 1000000\n",
+    );
     let t38 = ticket_n(&world, 38, "example/fiber", "Split the panes", "", None);
     let t39 = ticket_n(&world, 39, "example/yard", "Base runs", "", None);
     let t56 = ticket_n(&world, 56, "example/fiber", "Tab order", "", None);
@@ -370,6 +379,13 @@ fn role_reads_rebuild_the_fixtures() {
             "t-58's plan",
         ],
     );
+    // Surveyor's last job ended well, flywheel runs one with another
+    // queued, and switchyard's has waited over 10 minutes.
+    let ended = (1_796_220_700_000, 1_796_220_900_000);
+    ended_activation(&world.store, "surveyor", ended, [None; 5], "h");
+    running_on_ticket(&world.store, "flywheel", t38.0, 1_796_220_800_000);
+    queued_activations(&world.store, "flywheel", 1, 1_796_221_100_000);
+    queued_activations(&world.store, "switchyard", 1, 1_796_220_000_000);
     at(&world, 1_796_221_200_000);
 
     let roles = json_of(&world, "/api/roles");
@@ -445,41 +461,6 @@ fn role_reads_rebuild_the_fixtures() {
     assert_eq!(surveyor["posts"][0]["decision"]["id"], "D-58-1");
     assert_eq!(surveyor["posts"][0]["decision"]["ratified_by"], Value::Null);
     assert_eq!(surveyor["posts"][0]["ticket"], "t-58");
-}
-
-#[test]
-fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
-    let world = world("roles-empty", Duration::from_secs(5));
-    let roles = json_of(&world, "/api/roles");
-    assert_eq!(
-        roles["roles"][0],
-        json!({"name": "surveyor", "doing": null, "since": null})
-    );
-    let sheet = json_of(&world, "/api/roles/switchyard");
-    assert_eq!(
-        sheet,
-        json!({
-            "name": "switchyard",
-            "doing": null,
-            "since": null,
-            "waiting": [],
-            "posts": [],
-            "lessons": [],
-            "lessons_changed_7d": 0,
-            "commitments": [],
-            "repo_decisions": [],
-        })
-    );
-    for path in [
-        "/api/roles/owner",
-        "/api/roles/nobody",
-        "/api/roles/",
-        "/api/roles/flywheel/x",
-    ] {
-        let answer = owner_get(&world, path);
-        assert_eq!(status(&answer), "404", "{path}");
-        assert_eq!(header(&answer, "cache-control"), Some("no-store"));
-    }
 }
 
 const TWO_ROLES: &str =

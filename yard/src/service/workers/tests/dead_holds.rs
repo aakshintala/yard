@@ -188,6 +188,7 @@ impl Beating {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards,
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,

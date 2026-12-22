@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::ports::PortError;
-use protocol::{JobDirState, JobEntry, Message, VERSION};
+use protocol::{JobDirState, JobEntry, Message};
 use tools::Tools;
 
 use super::*;
@@ -34,6 +34,8 @@ impl Worker {
             #[cfg(test)]
             rotate_with: Mutex::new(None),
             #[cfg(test)]
+            version: Mutex::new(protocol::VERSION.to_string()),
+            #[cfg(test)]
             faults: Mutex::new(Vec::new()),
             #[cfg(test)]
             fault_hits: AtomicU64::new(0),
@@ -49,6 +51,8 @@ impl Worker {
             ceiling: Mutex::new(Ceiling::of(&config)),
             hup: Arc::new(AtomicBool::new(false)),
             config,
+            updating: Mutex::new(()),
+            unanswered: Mutex::new(None),
             live: AtomicU64::new(0),
             connections: AtomicU64::new(0),
             writer: Mutex::new(None),
@@ -261,7 +265,7 @@ impl Worker {
         let register = Message::Register {
             host: self.config.host.clone(),
             token: token.clone(),
-            version: VERSION.to_string(),
+            version: self.version(),
             build: protocol::BUILD.to_string(),
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),
@@ -272,6 +276,7 @@ impl Worker {
                 .as_ref()
                 .and_then(|root| Tools::new(root).current()),
             guards,
+            update: self.last_update(),
             jobs: protocol::bounded_jobs(jobs, protocol::REGISTER_JOBS_BUDGET),
             scope: protocol::Scope {
                 review: self.config.review,
@@ -304,10 +309,17 @@ impl Worker {
                 }
                 stop
             }
-            Some(Message::Refused { reason }) => {
+            Some(Message::Refused { reason, update }) => {
                 // A refusal removes nothing: the next try is the other file's
                 // token, and the one after this one's again.
                 self.skip_next.store(from_next, Ordering::SeqCst);
+                if let Some(order) = update {
+                    // yardd's place for this connection is not held while
+                    // the helper works, and no push waits on it.
+                    let _ = writer.shutdown(std::net::Shutdown::Both);
+                    drop(ending);
+                    self.update_as_refused(&order);
+                }
                 return Err(WorkerError::Refused(reason));
             }
             other => {

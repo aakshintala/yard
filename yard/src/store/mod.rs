@@ -123,6 +123,8 @@ mod receipts;
 mod reloads;
 mod review_trust;
 mod reviews;
+mod role_sheet;
+pub use role_sheet::{RoleJobs, SheetJob, StuckCause};
 mod roles;
 mod round_alerts;
 mod rounds;
@@ -995,6 +997,20 @@ pub(crate) mod testing {
             )
             .unwrap();
         id
+    }
+
+    /// A running activation of `role` on `ticket`, started at `at`.
+    pub(crate) fn running_on_ticket(store: &Store, role: &str, ticket: i64, at: i64) {
+        let id = ended_activation(store, role, (at, at), [None; 5], "h");
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET state = 'running', end_reason = NULL, ended_at = NULL,
+                     ticket = ?2
+                 WHERE id = ?1",
+                rusqlite::params![id, ticket],
+            )
+            .unwrap();
     }
 
     /// Mark activation `id` as resuming `resumes`'s harness session, as a

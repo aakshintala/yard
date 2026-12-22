@@ -1375,6 +1375,7 @@ mod post_edits;
 mod push;
 mod readers;
 mod refs;
+mod role_sheet;
 mod roles;
 mod rounds;
 mod search;

@@ -465,6 +465,7 @@ fn a_register_refused_while_the_host_is_connected_keeps_both_files() {
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("worktrees"),
         guards: Some(Vec::new()),
+        update: None,
         jobs: Vec::new(),
         pinned: false,
         tools: None,

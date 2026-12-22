@@ -160,7 +160,12 @@ fn lists_match_full_scan_with_channel_facts_and_two_pages() {
                 let mut query = Query::parse(&text).unwrap();
                 for _ in 0..2 {
                     let old = read_legacy::list(&store, &ROLES, &query).unwrap();
-                    let new = list(&store, &ROLES, &query).unwrap();
+                    let mut new = list(&store, &ROLES, &query).unwrap();
+                    // The full-board read counted no total.
+                    let total = new.as_object_mut().unwrap().remove("total");
+                    let whole =
+                        state == "any" && ["role=flywheel", "role=absent"].contains(&filter);
+                    assert_eq!(total.is_some(), whole, "{text}");
                     assert_eq!(new, old, "{text}, before {:?}", query.before);
                     let Some(before) = old["next_before"].as_i64() else {
                         break;
