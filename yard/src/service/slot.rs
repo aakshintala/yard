@@ -1946,6 +1946,67 @@ mod tests {
         shared.lock().awaiting.remove(host);
     }
 
+    /// A worker's first registration reports a dead supervisor even when no
+    /// ticket pass is available to collect the job.
+    #[test]
+    fn restart_ends_a_job_reported_lost_without_a_waiting_pass() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, key) = lane(&store, &host);
+        let shared = Shared::new(1);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let entries = [crate::worker::protocol::JobEntry {
+            key: key.clone(),
+            state: crate::worker::protocol::JobDirState::Lost,
+            tools: None,
+        }];
+        crate::service::reserve_unfinished(
+            &store,
+            &config,
+            &host,
+            &shared,
+            &jobs,
+            Some(&entries),
+            Some(&[]),
+        )
+        .unwrap();
+        let job = store
+            .jobs(id)
+            .unwrap()
+            .into_iter()
+            .find(|job| job.key == key)
+            .unwrap();
+        assert_eq!(job.log.as_deref(), Some(crate::store::LOST_UNREAD));
+        assert!(job.ended_at.is_some());
+        assert_eq!(jobs.stopped(), [key]);
+        assert_eq!(shared.slots(&host).in_use(), 0);
+    }
+
+    /// A local job with a recorded handle and no supervisor is lost, not a
+    /// launch that never started, even when its result cannot be read.
+    #[test]
+    fn restart_ends_a_local_job_whose_supervisor_is_gone() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, key) = lane(&store, &host);
+        let id_of_job = store.jobs(id).unwrap()[0].id;
+        store.set_job_handle(id_of_job, "missing-handle").unwrap();
+        let shared = Shared::new(1);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, Some(&[]))
+            .unwrap();
+        let job = store
+            .jobs(id)
+            .unwrap()
+            .into_iter()
+            .find(|job| job.key == key)
+            .unwrap();
+        assert_eq!(job.log.as_deref(), Some(crate::store::LOST_UNREAD));
+        assert_eq!(jobs.stopped(), [key]);
+    }
+
     /// t-922: a slot run's command that still runs across a restart keeps
     /// its slot. A take before the worker registers waits, and one after is
     /// given another free slot, never the running command's.

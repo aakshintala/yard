@@ -1625,8 +1625,9 @@ impl Store {
         Ok(blockers)
     }
 
-    /// The ready list: every open ticket with no open blocker, no live claim
-    /// and no hold that has not ended, in the order of [`Store::ready_ordered`].
+    /// The ready list: open tickets with no live claim and no hold. A blocker
+    /// excludes a ticket unless it has a pushed head. Ordered by
+    /// [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         Ok(self
             .ready_ordered()?
@@ -1756,10 +1757,12 @@ impl Store {
              WHERE state = ?1
                AND NOT {HELD}
                AND run_mark = 0
-               AND NOT EXISTS (
+               AND (NOT EXISTS (
                    SELECT 1 FROM deps
                    JOIN tickets blocker ON blocker.id = deps.blocked_by
                    WHERE deps.ticket_id = tickets.id AND blocker.state = ?1)
+                   OR EXISTS (SELECT 1 FROM events WHERE ticket_id = tickets.id
+                              AND name IN ('push.done', 'head.adopted')))
                AND NOT EXISTS (
                    SELECT 1 FROM claims
                    WHERE claims.ticket_id = tickets.id AND claims.expires_at > :now)
@@ -2000,8 +2003,10 @@ impl Store {
             )?;
         }
         self.note_ticket_action(ticket, &format!("blocked by {by}"))?;
-        // A blocked ticket waits on no limit (worker.md section 6b).
-        self.end_open_wait(ticket)?;
+        // A ticket already at work continues to report its actual wait.
+        if !self.blocker_allows_pass(ticket)? {
+            self.end_open_wait(ticket)?;
+        }
         tx.commit()?;
         Ok(())
     }

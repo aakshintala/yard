@@ -417,9 +417,32 @@ pub fn reserve_unfinished(
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
-        } else if lost(&job.key) {
-            // Its supervisor died with no `exit`: nothing runs to hold a
-            // slot for. The wait on it ends it as `lost`.
+        } else if lost(&job.key)
+            || (listed.is_none()
+                && (jobs.supervisor_gone(&job.key)
+                    || jobs.recorded_lost(&JobHandle(job.key.clone()))))
+        {
+            // The worker confirmed that its supervisor is gone. Stop under
+            // the key to clean up its descendants before releasing the slot.
+            match slots.stop(jobs, &job.key) {
+                Ok(()) => {
+                    store.end_job_unfenced(
+                        &job.key,
+                        crate::store::LOST_UNREAD,
+                        (None, Usage::default()),
+                    )?;
+                    shared.stopped(&job.key);
+                }
+                Err(error) => {
+                    if gate::takes_a_slot(job.kind) {
+                        slots.reserve_numbered(&job.key, None, need(&job)?, slot(&job));
+                    }
+                    if gate::takes_a_job(job.kind) {
+                        slots.reserve_job(&job.key, None, ask(&job)?);
+                    }
+                    shared.stop_failed(job.key, job.ticket, host, &error, store.now());
+                }
+            }
             continue;
         } else if let Some(handle) = find(&job.key)? {
             if job.kind == JobKind::Check
@@ -438,13 +461,18 @@ pub fn reserve_unfinished(
                 slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
             }
             continue;
+        } else if job.handle.is_some() {
+            crate::store::LOST_UNREAD
         } else {
             &restarted
         };
-        match slots
-            .stop(jobs, &job.key)
-            .and_then(|()| spent_by(jobs, &job))
-        {
+        match slots.stop(jobs, &job.key).and_then(|()| {
+            if ended == crate::store::LOST_UNREAD {
+                Ok((None, Usage::default()))
+            } else {
+                spent_by(jobs, &job)
+            }
+        }) {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, ended, spent)?;
                 shared.stopped(&job.key);
