@@ -124,3 +124,90 @@ fn migration_and_reopen_preserve_membership_and_delivery() {
         .unwrap();
     assert!(store.alert_batch_members(next).unwrap().is_empty());
 }
+
+/// A failed-twice alert held by switchyard with a routing copy for
+/// flywheel, raised on the first of `tickets` and counting them all.
+/// Gives its post and the copy.
+fn copied_alert(store: &Store, tickets: &[crate::types::TicketId]) -> (i64, i64) {
+    let key = "activation-failed surveyor topic:900";
+    let taker = store
+        .raise_alert(crate::store::alerts::Raise {
+            kind: crate::store::alerts::AlertKind::ActivationFailed,
+            key: key.into(),
+            card: crate::store::cards::Card {
+                first: "Surveyor failed twice".into(),
+                means: "One ticket waits.".into(),
+                act: vec!["Look at it.".into()],
+                controls: Vec::new(),
+                evidence: Vec::new(),
+                detail: None,
+                key: None,
+            },
+            ticket: Some(tickets[0]),
+            subject: None,
+            away: None,
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    let id = store.open_alert(key).unwrap().unwrap().id;
+    for ticket in tickets {
+        store.count_first_work(id, &ticket.to_string()).unwrap();
+    }
+    let [copy] = store.alert_copies(key).unwrap().try_into().unwrap();
+    assert!(store.track_alert_delivery(copy, "flywheel").unwrap());
+    (taker, copy)
+}
+
+fn store_with_copies() -> Store {
+    let (store, _) = store();
+    let mut routing = store.routing.clone();
+    routing.alerts.activation_failed = crate::config::RoleList::of(&["switchyard", "flywheel"]);
+    let store = store.with_routing(routing);
+    store.waiter_opened("switchyard", None).unwrap();
+    store.waiter_opened("flywheel", None).unwrap();
+    store
+}
+
+#[test]
+fn a_closed_first_ticket_leaves_a_copied_alert_that_counts_other_work_open() {
+    let store = store_with_copies();
+    let first = crate::store::testing::ticket(&store, "one", &[]).id;
+    let second = crate::store::testing::ticket(&store, "two", &[]).id;
+    let (taker, copy) = copied_alert(&store, &[first, second]);
+    let batch = store
+        .create_alert_batch("flywheel", 600_000, &[copy])
+        .unwrap();
+    store.close_ticket(first).unwrap();
+    store.sweep_alerts().unwrap();
+    store.current_alert_batch_members(batch).unwrap();
+    assert!(
+        store
+            .alert_of_post(taker)
+            .unwrap()
+            .unwrap()
+            .ended_at
+            .is_none()
+    );
+    assert!(store.topic(taker).unwrap().open);
+    assert!(store.topic(copy).unwrap().open);
+    assert_eq!(store.failing_ended("surveyor").unwrap(), None);
+}
+
+#[test]
+fn a_closed_only_ticket_ends_a_copied_alert() {
+    let store = store_with_copies();
+    let only = crate::store::testing::ticket(&store, "one", &[]).id;
+    let (taker, copy) = copied_alert(&store, &[only]);
+    store.close_ticket(only).unwrap();
+    store.sweep_alerts().unwrap();
+    assert!(
+        store
+            .alert_of_post(taker)
+            .unwrap()
+            .unwrap()
+            .ended_at
+            .is_some()
+    );
+    assert!(!store.topic(copy).unwrap().open);
+}

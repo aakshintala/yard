@@ -458,8 +458,8 @@ fn a_commitment_done_or_dropped_before_the_second_failure_raises_no_alert() {
     }
 }
 
-/// D-1075-1, 3: failures of commitments on one ticket share a key, and
-/// another ticket's is its own.
+/// D-1075-1, 3: failures of commitments on one ticket share a key; another
+/// ticket's joins the role's open alert (console-api.md).
 #[test]
 fn commitments_on_one_ticket_share_a_failed_alert_key() {
     let h = harness("");
@@ -476,7 +476,9 @@ fn commitments_on_one_ticket_share_a_failed_alert_key() {
     assert_eq!(h.failed_keys().len(), 1);
     h.fire(t2);
     h.fail_twice();
-    assert_eq!(h.failed_keys().len(), 2);
+    assert_eq!(h.failed_keys().len(), 1);
+    let alerts = h.alerts();
+    assert!(alerts[0].contains("2 pieces of work"), "{alerts:?}");
 }
 
 /// D-1075-2, 4969: a post the role answers while its retry runs raises no
@@ -539,12 +541,17 @@ fn wake_matches_and_commitments_share_a_key_per_role_and_ticket() {
     h.fire(t1);
     drain();
     assert_eq!(h.failed_keys().len(), 2);
-    // Another ticket is its own key for each role.
+    // Another ticket joins each role's open alert.
     h.fail(4);
     h.store.append_event(t2, "merge.done", &json!({})).unwrap();
     drain();
-    assert_eq!(h.failed_keys().len(), 4);
-    assert_eq!((keys(ROLE, t2), keys("surveyor", t2)), (1, 1));
+    assert_eq!(h.failed_keys().len(), 2);
+    assert_eq!((keys(ROLE, t2), keys("surveyor", t2)), (0, 0));
+    let alerts = h.alerts();
+    assert!(
+        alerts.iter().all(|text| text.contains("2 pieces of work")),
+        "{alerts:?}"
+    );
 }
 
 /// D-1075-1, 2: after the alert ends, two new failures on the same key

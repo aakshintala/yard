@@ -61,7 +61,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
     bar::set_solid(cx.system_reduced_transparency());
-    let k = text_size::kit(cx.system_dark(), device_scale, st.text_size);
+    let dark = theme::dark(st.theme, cx.system_dark());
+    let k = text_size::kit(dark, device_scale, st.text_size);
     let [safe_top, right, bottom, left] = cx.safe_area();
     // An image opened at full size covers the window, on Rune's stack, at any width, with the
     // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
@@ -85,6 +86,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         unsaved: st.unsaved,
         reduced_motion: cx.is_reduced_motion(),
         text_size: st.text_size,
+        theme: st.theme,
         formatting: st.formatting,
         new_thread: st.new_thread,
         boxed: phone_box::Focus {
@@ -276,6 +278,14 @@ fn wide(
             // The list folds by the card it is drawn in, not the window.
             let own = Device {
                 pane: [drawn_width, device.pane[1]],
+                ..main_device
+            };
+            draw(s, k, i > 0, &own)
+        }
+        (Some(s @ Screen::Settings(_)), Some(i)) => {
+            // "Theme" picks its control by the card it is drawn in; no side card shows beside it.
+            let own = Device {
+                pane: [width - left - CARD_GAP, device.pane[1]],
                 ..main_device
             };
             draw(s, k, i > 0, &own)

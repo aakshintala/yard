@@ -357,9 +357,14 @@ pub(super) fn attempt(
     let remaining = header(&response, "x-ratelimit-remaining");
     let wait = rate_limit_wait(clock, &response);
     let header_wait = header_wait(clock, &response);
+    let last_page = header::<String>(&response, "link").and_then(|link| last_page(&link));
     let result = match response.body_mut().read_to_string() {
         Ok(body) => {
-            let answer = Answer { status, body };
+            let answer = Answer {
+                status,
+                body,
+                last_page,
+            };
             // GitHub answers a GraphQL rate limit with 200 and an `errors`
             // list: the headers give the wait, and a minute stands in when
             // they give none.
@@ -383,6 +388,7 @@ pub(super) fn attempt(
             Answer {
                 status,
                 body: format!("the body cannot be read: {error}"),
+                last_page: None,
             },
             None,
         )),
@@ -393,6 +399,17 @@ pub(super) fn attempt(
         remaining,
         result,
     }
+}
+
+/// The page number of the `rel="last"` link of a `link` header.
+fn last_page(link: &str) -> Option<usize> {
+    let last = link.split(',').find(|part| part.contains("rel=\"last\""))?;
+    let (_, query) = last.split_once('<')?.1.split_once('>')?.0.split_once('?')?;
+    query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("page="))?
+        .parse()
+        .ok()
 }
 
 pub(super) fn exchange(
