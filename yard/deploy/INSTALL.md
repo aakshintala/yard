@@ -2,7 +2,13 @@
 
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
+The optional [checked-build fetch helper](UPDATE.md) stages verified CI artifacts
+without changing these manual installs or restarting services. Its current
+fetch-only slice is not an automatic installer.
+
 ## 1. Binaries and briefs
+
+Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64) and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries are statically linked with musl; CI checks that they have no ELF interpreter or shared-library dependencies, so they need no host glibc. The manual install below still builds the picked commit.
 
 Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
