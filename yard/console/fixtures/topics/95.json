@@ -8,6 +8,7 @@
   "continues": null,
   "direct_in": null,
   "direct_role": null,
+  "direct_split": false,
   "from": "switchyard",
   "headline": "A. Pause on battery",
   "id": 95,

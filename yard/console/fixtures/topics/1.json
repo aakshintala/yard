@@ -8,6 +8,7 @@
   "continues": null,
   "direct_in": null,
   "direct_role": null,
+  "direct_split": false,
   "from": "surveyor",
   "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
   "id": 1,
