@@ -59,7 +59,7 @@ jobs:
 
   release-macos:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: macos-14
+    runs-on: macos-latest
     timeout-minutes: 45
     defaults:
       run:
