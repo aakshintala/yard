@@ -180,7 +180,7 @@ The left column. Fixture: `fixtures/nav.json`.
 
 #### A role's state
 
-`direct[].state` counts every job of the role, whatever started it, not only those on its Direct threads. The first rule that holds gives it:
+`direct[].state` and the `state` of `GET /api/roles/{name}` count every job of the role, whatever started it, not only those on its Direct threads. The first rule that holds gives it:
 
 | When | State |
 |---|---|
@@ -191,6 +191,8 @@ The left column. Fixture: `fixtures/nav.json`.
 | Otherwise | `idle` |
 
 Each is a keyed lookup in `activations` for the role (the newest ended one by `activations_role_ended`, the oldest queued one by `activations_role_queued`), so the read's cost does not grow with the jobs that have ended or are queued.
+
+`GET /api/roles/{name}` also says why a `stuck` role is stuck, as `cause`: `failed` or `timeout` when its newest ended job ended that way, else `waited` for the job queued too long. When both hold, the last job's outcome wins over the wait.
 
 ### GET /api/topics
 
@@ -203,6 +205,8 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 `order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. A thread's place is its root id, which is the order the roots were made and the cursor `before` takes; a clock that steps back gives a later root an earlier `at` and does not move it, so no page skips or repeats a thread. `at` is shown and never sorted on. Any other `order` is refused with 400.
 
 `between=roles` gives the threads the owner is not subscribed to that hold at least one post written by a role, other than an `event`. It serves the CLI: [`yard topic list --between roles`](../contracts.md) pages the same store query, in the same order. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. The other filters (`work`, `general`, `needs`, `role`, `ticket`) combine with it and apply before the page is cut, so a page holds 50 of the threads that pass them; `state` and `all` do not apply to it. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and `next_before` is the latest post's id of the page's last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top.
+
+Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`, `all` or `between`, the reply also holds `total`, an integer: every thread the owner shares with that role, open, answered and resolved alike, on every page (D-1424-1). A role's sheet counts its threads with it; the list itself stays 20 to a page. No other query gives `total`, so `fixtures/threads.json`, which no one query returns, has none. The count is kept in `role_thread_totals` by triggers on the topic page keys, so reading it does not grow with the threads.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -448,6 +452,15 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 |---|---|---|---|
 | `name`, `doing`, `since` | | As in the list | As in the list |
 | `waiting` | string[] | What it waits on, as the role wrote it; `[]` until it sets any | role_status.waiting |
+| `state` | `working`, `idle`, `stuck` or null | As `direct[].state` in `GET /api/nav` ("A role's state"); `null` for a role yard does not run as jobs | activations, config |
+| `cause` | `failed`, `timeout`, `waited` or null | Why it is stuck ("A role's state"); `null` unless `state` is `stuck`. The app reads a cause it does not know as plain "Stuck" | activations |
+| `idle_since` | ms or null | When its newest job ended, for an `idle` role that has had one; else `null` | activations.ended_at |
+| `running[]` | array | Its running jobs, the earliest started first; `[]` with none | activations |
+| `running[].subject` | string | What the job is about, in words, at most 140 bytes (below) | |
+| `running[].started_at` | ms | When it started | activations.started_at |
+| `running[].ticket` | string or null | The ticket `subject` names, for the app to link | activations.ticket |
+| `running[].post` | integer or null | The post or thread `subject` names, when it names no ticket; a sweep of one alert gives it beside the ticket | posts.id |
+| `queued` | integer | Its jobs that are queued, counted apart from the running ones | activations |
 | `posts[].id` | integer | Post id | posts.id |
 | `posts[].at` | ms | When posted | posts.at |
 | `posts[].sender` | string | The role | posts.sender |
@@ -485,7 +498,19 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 
 The owner changes lessons and commitments only by a note to the role (`docs/design/roles.md`, section 2).
 
-Posts are today's posts sent by the role, of kinds `decision` and `alert`. The sheet's threads with the owner come from `GET /api/topics?role=<name>`.
+A running job's `subject` (D-1424-1) is what the job has, from these:
+
+| The job is about | `subject` | `ticket`, `post` |
+|---|---|---|
+| a ticket, whatever woke it | its id and title, "t-924 Pull down to refresh" | the ticket, null |
+| a thread | the thread's title | null, its root post |
+| a post | the post's headline line | null, the post |
+| a promise come due | the promise's first line | null, null |
+| a sweep of alerts | "Checking " and what its alerts cover, each once, comma separated: "stopped tickets", "failed jobs", "open findings", "hosts", "GitHub and CI", "token caps". When no alert's cover is known, the first one's headline | when the sweep holds one alert, its ticket and the alert post; else null, null |
+| an improvement run or a status note | "Its improvement work", "Its status note" | null, null |
+| none of these, or blank words | "Its work" | as the row that applied |
+
+Posts are today's posts sent by the role, of kinds `decision` and `alert`. The sheet's threads with the owner, and their `total`, come from `GET /api/topics?state=any&role=<name>`.
 
 ### GET /api/roles/{name}/activations
 

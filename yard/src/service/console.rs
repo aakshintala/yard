@@ -809,7 +809,10 @@ impl Console {
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let config = self.config.get();
                     let names = config.role_names();
-                    self.read("/api/roles/{name}", |store| roles::one(store, &names, name))
+                    let jobs = config.job_roles();
+                    self.read("/api/roles/{name}", |store| {
+                        roles::one(store, &names, &jobs, name)
+                    })
                 } else if let Some(role) = path.strip_prefix("/api/direct/") {
                     let config = self.config.get();
                     let roles = config.role_names();
