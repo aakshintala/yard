@@ -84,10 +84,10 @@ A flake stays a `task`. A repo may gate a `bug` PR on a failing commit, which a 
 | Rule | Detail |
 |---|---|
 | Idempotent | One ticket per repo and issue number (the store's unique index). A second run changes nothing it already imported, so a stopped import is resumed by running it again |
-| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes no ticket, hold, park, decision or note. The roles read this before the real run. The adapter's own call log (contracts.md, Adapters) still records each request it makes, a dry run's too |
+| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes no ticket, hold, park, decision or note. A switch does not need one (section 7). The adapter's own call log (contracts.md, Adapters) still records each request it makes, a dry run's too |
 | The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. A repo's trial (section 6) sets it and its switch removes it; Fiber sets it for its proof-run tickets (section 6) and removes it at the switch too. One key governs both, so the poll cannot make a ticket the import would have left alone. The poll keeps the `only_label` its cursor was read under and starts again from the first issue when the key changes or goes, so an issue the fence passed over is read once it no longer does |
 | `outside` | Set as identities.md section 3 gives it. A ticket is `outside` when its issue's author, or the author of a ruling or the plan comment the import carries, is not in the repo's `team_logins` (`[repos."<owner>/<name>"] team_logins`: the owner's login, the yard Apps' and the roles'). Unset, every author is outside. `yard ticket show` prints it |
-| Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. 143 open issues with comments is a few hundred calls |
+| Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. It reads the comments of closed issues too: Fiber, with 74 open and 2,866 closed, takes about 3,000 calls |
 
 The state at import, from a map in the same config table:
 
@@ -279,10 +279,14 @@ One evening. Every step is a command somebody runs; the order matters.
 | 2 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the choke points section 6 names for a trial's fence. For the first repo's tools the marker is a label defined in the repo, `yard-off`: the repo is off while the label exists, it is one source every host reads, creating it and deleting it are one action each, and a read that fails for any other reason refuses. It goes first, because a scheduled tick of the old tools fills any slot the drain frees | Tooling role |
 | 3 | Drain. Park every running lane with its reason, or let it merge. A park here pushes the lane's branch in the same act: a commit that exists only in a worktree is lost otherwise. About 30 minutes for parks; 4 to 8 hours to let most merge | Scheduler role |
 | 4 | Write the what-it-waits-on file for every parked ticket, first line `for: <role>` (a role's name or `owner`), second line `round: <n>` when fix rounds were used | Scheduler role |
-| 5 | `yard import github <repo> --parks <dir> --dry-run`; the three roles read it and fix labels or files until it is right | Roles |
-| 6 | The real import | Coordinator |
-| 7 | Start the roles on yard: their activations, the dispatcher's launches | Coordinator |
+| 4a | `yard pause`, for all of yard, before anything below. Nothing launches and the issue poll stops, so no ticket is made before the import maps it. The pause is stored and outlives a restart (settings.md, Pause outlives a restart) | Coordinator |
+| 4b | Remove `only_label` from the repo's table and load the config. `yard status` must still show launching paused before the next step | Coordinator |
+| 5 | The import, once: `yard import github <repo> --parks <dir>`. It runs while yard is paused: the pause holds the poll and launches, not this command. Note the newest hourly backup first; it is the way back if the mapping is wrong for the whole repo | Coordinator |
+| 6 | The roles read the tickets it made, in their own sessions because activations are paused too, and correct the wrong ones in yard. A second import does not correct them: it skips every issue that has a ticket (section 3) | Roles |
+| 7 | `yard resume`, once the roles say the tickets are right: the roles' activations and the dispatcher's launches start | Coordinator |
 | 8 | Remove the process labels from every issue, and the `yard` trial label where a trial ran; neither has a meaning after the switch | Coordinator |
+
+There is no full dry run before the import (owner, 2026-12-22): it reads every issue a second time, and with yard paused a wrong ticket is corrected before anything acts on it. `--dry-run` stays in the command, for a repo whose import tables have never been read against real issues. GitHub allows 5,000 requests an hour and Fiber's import makes about 3,000, so a dry run and an import of a repo that size do not fit in one hour.
 
 Preconditions:
 
@@ -411,7 +415,7 @@ Each canary ticket merges under Fiber's unchanged merge rule, with no owner acti
 | Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
 | Pull requests | Opened as drafts, with the `mutants` label, and marked ready when the review rounds are done (below) |
 | Round limit | 4. Rounds 2 and 3 need Fiber's role's grant, which on yard is an unpark with a ruling |
-| Parks | Every park goes to Fiber's role, except host and tool parks, which go to the chief of staff (parks.md section 2; amended: owner 2026-12-19, one role per repo). The workaround that sends yard's own parks to design ends before Fiber is configured |
+| Parks | Every park goes to Fiber's role, except host and tool parks, which go to the chief of staff (parks.md section 2; amended: owner 2026-12-19, one role per repo). The workaround that sends yard's own parks to design ends at the switch; during the proof run design moves a Fiber park it receives to Fiber's role |
 
 ### What is left
 
