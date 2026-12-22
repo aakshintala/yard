@@ -178,6 +178,120 @@ fn only_a_new_tree_or_an_unrecorded_build_cleans_and_dependencies_stay_built() {
     assert_eq!(rlibs(&target), dep_built, "the dependency was rebuilt");
 }
 
+/// t-1381: rustup picks cargo's toolchain from the directory it is run in,
+/// not from `--manifest-path`. A workspace under the worktree with its own pin
+/// (the app) is cleaned by a cargo run inside it: the one the directory yard
+/// was started in picks may be too old to read its dependencies, as the
+/// `cargo` standing in for rustup here is anywhere but beside `pin`. An
+/// inherited `RUSTUP_TOOLCHAIN` (`cargo test` sets one) would override the
+/// pin, so the clean must run without it.
+#[test]
+fn a_clean_runs_cargo_from_the_workspace_it_cleans() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = scratch("own-dir");
+    let (top, target, bin) = (root.join("top"), root.join("target"), root.join("bin"));
+    let app = top.join("app");
+    tree(&app, "app", None);
+    fs::remove_dir_all(app.join(".git")).unwrap();
+    let init = crate::testing::command(crate::testing::git())
+        .args(["init", "-q"])
+        .current_dir(&top)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    fs::write(app.join("pin"), "").unwrap();
+    assert_eq!(run(&app, &target), "app");
+    fs::create_dir_all(&bin).unwrap();
+    let real = crate::testing::find_tool("cargo").unwrap();
+    let shim = bin.join("cargo");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = clean ] && {{ [ ! -f pin ] || [ -n \"$RUSTUP_TOOLCHAIN\" ]; }}; then\n\
+             echo 'error: no matching package named `rune` found' >&2\n\
+             echo 'help: if this error is too confusing you may wish to retry without `--offline`' >&2\n\
+             exit 101\n\
+             fi\n\
+             exec '{}' \"$@\"\n",
+            real.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
+    let mut env = env();
+    env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
+    let prepared = prepare(&top, &top, &target, &env).unwrap();
+    assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
+}
+
+/// t-1381: a clean that fails says what cargo's `error:` line says, not the
+/// hint cargo ends on, however the build's environment colours cargo.
+#[test]
+fn a_failed_clean_gives_cargos_error_line() {
+    let root = scratch("error-line");
+    let (one, target) = (root.join("one"), root.join("target"));
+    tree(&one, "one", None);
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    let manifest = fs::read_to_string(one.join("Cargo.toml")).unwrap();
+    fs::write(
+        one.join("Cargo.toml"),
+        format!("{manifest}[dependencies]\nyard-no-such-crate = \"1\"\n"),
+    )
+    .unwrap();
+    let mut env = env();
+    env.push(("CARGO_TERM_COLOR".to_string(), "always".to_string()));
+    let prepared = prepare(&one, &one, &target, &env).unwrap();
+    let Prepared::Removed(why) = prepared else {
+        panic!("{prepared:?}");
+    };
+    assert!(why.contains("cargo clean in "), "{why}");
+    assert!(
+        why.ends_with(": error: no matching package named `yard-no-such-crate` found"),
+        "{why}"
+    );
+}
+
+/// What the inherited `RUSTUP_TOOLCHAIN` (`cargo test` sets one) built, it
+/// cleans too: a build may run under it, and the pinned cargo's clean can
+/// leave another version's artifacts behind.
+#[test]
+fn a_clean_also_runs_under_the_inherited_toolchain() {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(inherited) = std::env::var("RUSTUP_TOOLCHAIN") else {
+        return;
+    };
+    let root = scratch("inherited");
+    let (src, target, bin) = (root.join("src"), root.join("target"), root.join("bin"));
+    tree(&src, "A", None);
+    fs::create_dir_all(target.join("debug")).unwrap();
+    fs::create_dir_all(&bin).unwrap();
+    let real = crate::testing::find_tool("cargo").unwrap();
+    let (shim, ran) = (bin.join("cargo"), root.join("cleans"));
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\n\
+             [ \"$1\" = clean ] && echo \"${{RUSTUP_TOOLCHAIN:-none}}\" >> '{}'\n\
+             exec '{}' \"$@\"\n",
+            ran.display(),
+            real.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap();
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
+    let mut env = env();
+    env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
+    let prepared = prepare(&src, &src, &target, &env).unwrap();
+    assert!(matches!(prepared, Prepared::Cleaned(_)), "{prepared:?}");
+    let ran = fs::read_to_string(ran).unwrap();
+    assert_eq!(ran, format!("{inherited}\nnone\n"));
+}
+
 /// A directory that is not a git worktree has no tree: nothing is cleaned or
 /// recorded.
 #[test]

@@ -14,6 +14,10 @@
 //! itself (t-1259). The record is removed for the build and written
 //! again by [`built`] only after a build that passed, so a build that failed
 //! or was killed half way leaves no record, and the next build cleans.
+//! Each cargo run here is made in its manifest's directory, so rustup picks
+//! the toolchain the workspace's build uses (t-1381). A clean is run a second
+//! time under the `RUSTUP_TOOLCHAIN` this process inherited, which the build
+//! may run under.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -278,42 +282,72 @@ fn clean_one(
     target: &Path,
     env: &[(String, String)],
 ) -> Result<(), String> {
-    let mut cargo = cargo(env);
-    cargo
-        .env("CARGO_TARGET_DIR", target)
-        .arg("clean")
-        .arg("--offline")
-        .arg("--manifest-path")
-        .arg(root.join("Cargo.toml"));
-    for member in members {
-        cargo.arg("-p").arg(member);
+    let clean = || {
+        let mut cargo = cargo(root, env);
+        cargo
+            .env("CARGO_TARGET_DIR", target)
+            .arg("clean")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"));
+        for member in members {
+            cargo.arg("-p").arg(member);
+        }
+        cargo
+    };
+    // The build may run under the toolchain this process was given, and one
+    // cargo version's clean can leave another's artifacts behind while
+    // exiting 0, so that toolchain cleans too. Its failure is not the
+    // clean's: a cargo that cannot read the workspace cannot have built it.
+    if !env.iter().any(|(name, _)| name == "RUSTUP_TOOLCHAIN")
+        && let Some(inherited) = std::env::var_os("RUSTUP_TOOLCHAIN")
+    {
+        let _ = clean().env("RUSTUP_TOOLCHAIN", inherited).output();
     }
-    let output = cargo
+    let output = clean()
         .output()
         .map_err(|error| format!("running cargo clean: {error}"))?;
     if !output.status.success() {
-        let said = String::from_utf8_lossy(&output.stderr);
-        let last = said.lines().rev().find(|line| !line.trim().is_empty());
         return Err(format!(
             "cargo clean in {} exited {}: {}",
             root.display(),
             output.status.code().unwrap_or(-1),
-            last.unwrap_or("").trim()
+            error_line(&output.stderr)
         ));
     }
     Ok(())
 }
 
-fn cargo(env: &[(String, String)]) -> Command {
+/// cargo run in `dir`, the directory of the manifest it is about, with `env`
+/// added. rustup picks the toolchain from where cargo runs, not from
+/// `--manifest-path`, so the inherited `RUSTUP_TOOLCHAIN`, which would
+/// override the directory's pin, is dropped; one `env` sets is the build's
+/// own and is kept. Uncoloured, for [`error_line`] to read what it says.
+fn cargo(dir: &Path, env: &[(String, String)]) -> Command {
     let mut cargo = Command::new("cargo");
+    cargo.current_dir(dir).env_remove("RUSTUP_TOOLCHAIN");
     for (name, value) in env {
         cargo.env(name, value);
     }
     cargo
+        .env("CARGO_TERM_COLOR", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     cargo
+}
+
+/// What a failed cargo said went wrong: its first `error` line, not the hint
+/// it ends on, or its last line when it printed none.
+fn error_line(stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let mut lines = said.lines().map(str::trim);
+    lines
+        .clone()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines.rfind(|line| !line.is_empty()))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Each cargo workspace among the `Cargo.toml` files git sees under
@@ -355,7 +389,8 @@ fn workspaces(
         if seen.contains(&manifest) {
             continue;
         }
-        let output = cargo(env)
+        let dir = manifest.parent().unwrap_or(build_dir);
+        let output = cargo(dir, env)
             .stdout(Stdio::piped())
             .args([
                 "metadata",
@@ -371,13 +406,11 @@ fn workspaces(
         // A manifest that cannot be read leaves its crates unknown, so none
         // can be cleaned: fail, and the caller starts the build cold.
         if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let last = said.lines().rev().find(|line| !line.trim().is_empty());
             return Err(format!(
                 "cargo metadata of {} exited {}: {}",
                 manifest.display(),
                 output.status.code().unwrap_or(-1),
-                last.unwrap_or("").trim()
+                error_line(&output.stderr)
             ));
         }
         let metadata = serde_json::from_slice::<Value>(&output.stdout)
