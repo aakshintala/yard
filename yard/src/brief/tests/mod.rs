@@ -619,6 +619,7 @@ fn the_preamble_limits_a_reply_to_the_owner_to_three_sentences() {
         "3 sentences or 400 characters for a question or remark",
         "It runs longer only when the owner asks for detail, options or discussion",
         "a decision needs its choices argued",
+        "It leaves out how it was found, what was ruled out and other open work",
         "one closing line may name that work, and the owner asks",
     ] {
         assert!(reply.contains(said), "{said}\n{reply}");
