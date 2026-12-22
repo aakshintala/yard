@@ -3,6 +3,20 @@
 use super::*;
 use crate::store::TopicPage;
 
+/// The role whose every thread with the owner the query lists, which is when
+/// the read gives their `total`: any other filter would make it a different
+/// count.
+fn whole_role(query: &Query) -> Option<&str> {
+    let whole = query.state == State::Any
+        && query.work.is_none()
+        && query.ticket.is_none()
+        && !(query.general || query.needs || query.all);
+    query
+        .role
+        .as_deref()
+        .filter(|role| whole && !role.is_empty())
+}
+
 /// `GET /api/topics`.
 pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     if query.between {
@@ -123,6 +137,9 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
     let mut value = json!({"topics": topics, "next_before": next_before});
     if has_unread {
         value["unread"] = unread.json();
+    }
+    if let Some(role) = whole_role(query) {
+        value["total"] = json!(store.role_thread_total(role)?);
     }
     Ok(value)
 }
