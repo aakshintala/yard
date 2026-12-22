@@ -668,7 +668,7 @@ fn live_claude_holds_each_owner_message_as_its_own_user_message() {
     let text = &done.last.text;
     assert!(text.contains("PELICAN") && text.contains("HERON"), "{text}");
 
-    let record = harness::claude::sessions_dir(&dir, &|name| std::env::var(name).ok())
+    let record = harness::claude::sessions_dir(&dir, &hermetic::opt_in)
         .unwrap()
         .join(format!("{}.jsonl", done.last.session_id.unwrap()));
     let mut held = Vec::new();
