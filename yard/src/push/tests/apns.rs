@@ -501,13 +501,14 @@ fn a_device_token_is_hex_and_the_environment_is_known() {
 #[test]
 fn a_root_owned_0440_credential_is_not_refused_for_its_mode() {
     const NAME: &str = "a_root_owned_0440_credential_is_not_refused_for_its_mode";
+    // hermetic: this test sets it for the child it starts below.
     if std::env::var_os("CREDENTIALS_DIRECTORY").is_some_and(|dir| dir == "/etc") {
         let line = apns::ApnsKey::open(Path::new("/etc/sudoers")).unwrap_err();
         assert!(!line.contains("group or others"), "{line}");
         return;
     }
     let (_, module) = module_path!().split_once("::").unwrap();
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let out = crate::testing::command(std::env::current_exe().unwrap())
         .args(["--exact", &format!("{module}::{NAME}"), "--nocapture"])
         .env("CREDENTIALS_DIRECTORY", "/etc")
         .output()
