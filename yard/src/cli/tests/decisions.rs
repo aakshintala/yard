@@ -741,6 +741,7 @@ fn activation_cost_reports_the_days_helper_tokens() {
             "model-a",
             "Read the diff.",
             None,
+            false,
         )
         .unwrap();
         let helper = crate::activations::wait_helper(

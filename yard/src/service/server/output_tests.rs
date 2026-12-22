@@ -179,6 +179,53 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
         })
     );
     assert_eq!(orders[1].outputs, None);
+    drop(orders);
+    // `--keep` with `--slot` and `--output`: the id alone is the answer, and
+    // the note says that the commitment is recorded.
+    let mut kept = request(true, true);
+    let Command::Job {
+        command: JobCommand::Run { keep, .. },
+    } = &mut kept.command
+    else {
+        unreachable!()
+    };
+    *keep = true;
+    let out = server
+        .job_run("model-a", None, Some(None), None, &kept, &caller)
+        .unwrap();
+    let job = crate::types::JobId(out.text.parse().unwrap());
+    let commitment = store.kept_commitment(job).unwrap().unwrap();
+    assert_eq!(out.notes.len(), 1);
+    assert!(
+        out.notes[0].contains(&format!("C-{} is recorded", commitment.id)),
+        "{:?}",
+        out.notes
+    );
+    // The chief's and the owner's jobs outlive the command already.
+    for identity in ["role:chief", actor::OWNER_IDENTITY] {
+        let mut unbound = store.token_by_hash(&actor::hash(token)).unwrap().unwrap();
+        unbound.activation_id = None;
+        let caller = Caller {
+            actor: actor::Actor::Identity(identity.into()),
+            token: Presented::Valid(Box::new(unbound)),
+        };
+        let err = server
+            .job_run("model-a", None, None, None, &kept, &caller)
+            .unwrap_err();
+        assert!(err.to_string().contains("already outlives"), "{err}");
+    }
+    if let Command::Job {
+        command: JobCommand::Run {
+            slot, output, edit, ..
+        },
+    } = &mut kept.command
+    {
+        (*slot, *output, *edit) = (false, false, true);
+    }
+    let err = server
+        .execute(&kept, &caller, None, &mut || false)
+        .unwrap_err();
+    assert!(err.to_string().contains("--keep conflicts with --edit"));
     let err = server
         .execute(&request(true, false), &caller, None, &mut || false)
         .unwrap_err();

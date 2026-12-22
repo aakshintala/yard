@@ -760,6 +760,7 @@ impl Server {
                         cwd,
                         slot,
                         output,
+                        keep,
                         edit,
                         repo,
                         base,
@@ -770,6 +771,11 @@ impl Server {
                 if *output && !*slot {
                     return Err(CliError::Usage(
                         "yard job run --output needs --slot".to_string(),
+                    ));
+                }
+                if *keep && *edit {
+                    return Err(CliError::Usage(
+                        "yard job run --keep conflicts with --edit".to_string(),
                     ));
                 }
                 if *slot && *edit {

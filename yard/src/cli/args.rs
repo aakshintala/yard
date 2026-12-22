@@ -31,7 +31,30 @@ mod output_tests {
         ));
         let old = serde_json::json!({"run": {"model": "m", "prompt_file": "-"}});
         let command: JobCommand = serde_json::from_value(old).unwrap();
-        assert!(matches!(command, JobCommand::Run { output: false, .. }));
+        assert!(matches!(
+            command,
+            JobCommand::Run {
+                output: false,
+                keep: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn keep_goes_with_a_slot_and_output_and_not_with_edit() {
+        let base = ["yard", "job", "run", "--model", "m", "--prompt-file", "-"];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
+        assert!(parse(&["--keep", "--edit", "--repo", "o/r"]).is_err());
+        for extra in [&["--keep"][..], &["--keep", "--slot", "--output"][..]] {
+            assert!(matches!(
+                parse(extra).unwrap().command,
+                Command::Job {
+                    command: JobCommand::Run { keep: true, .. }
+                }
+            ));
+        }
     }
 }
 
@@ -342,6 +365,11 @@ pub enum JobCommand {
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
     /// nothing else; it is given no credential to push or open a PR.
+    /// With `--keep`, from an activation only, it goes on running when the
+    /// activation ends, until the job timeout, and a commitment on its end
+    /// is recorded: the end starts your role on the same subject again.
+    /// `yard activation stop` stops it. A role has at most `max_parallel`
+    /// of them running.
     #[command(group(clap::ArgGroup::new("job_mode").args(["edit", "slot"])))]
     Run {
         /// The model it runs on, as a model list names it.
@@ -362,6 +390,11 @@ pub enum JobCommand {
         #[arg(long, requires = "slot", conflicts_with = "edit")]
         #[serde(default)]
         output: bool,
+        /// Keep it running when your activation ends; its end starts you on
+        /// the same subject again.
+        #[arg(long, conflicts_with = "edit")]
+        #[serde(default)]
+        keep: bool,
         /// The repo to build or edit.
         #[arg(long, requires = "job_mode")]
         #[serde(default)]

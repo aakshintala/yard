@@ -5,11 +5,16 @@
 //! them. A job the chief or an `owner` token ran outside any activation
 //! (t-1211) has no parent and names its caller in `jobs.caller`; it counts
 //! against the caller's day the same way.
+//!
+//! A kept helper (`yard job run --keep`, roles.md, "An activation
+//! delegates") goes on running when its activation ends. The call that
+//! records it records the commitment on its end; `fact_triggers` fires that.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
-use super::{Store, StoreError, parsed, text};
+use super::commitments::text_of;
+use super::{Commitment, CommitmentState, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::types::{JobId, Timestamp};
 
@@ -38,6 +43,8 @@ pub struct Helper {
     pub reason: Option<String>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
+    /// Started with `--keep`: it goes on running when its activation ends.
+    pub keep: bool,
 }
 
 impl Helper {
@@ -106,7 +113,8 @@ impl Delegated {
 }
 
 const COLUMNS: &str = "jobs.id, jobs.parent, COALESCE(activations.role, jobs.caller), jobs.key, jobs.handle, jobs.model, \
-     jobs.state, jobs.log, jobs.tokens, jobs.reason, jobs.started_at, jobs.ended_at";
+     jobs.state, jobs.log, jobs.tokens, jobs.reason, jobs.started_at, jobs.ended_at, \
+     jobs.keep";
 
 fn helper_from(row: &Row<'_>) -> rusqlite::Result<Helper> {
     Ok(Helper {
@@ -125,6 +133,7 @@ fn helper_from(row: &Row<'_>) -> rusqlite::Result<Helper> {
         reason: row.get(9)?,
         started_at: Timestamp(row.get(10)?),
         ended_at: row.get::<_, Option<i64>>(11)?.map(Timestamp),
+        keep: row.get(12)?,
     })
 }
 
@@ -133,24 +142,92 @@ impl Store {
     /// with, on `model`, before the runner is asked to start it. Refused
     /// outside an activation and for one that is not running.
     pub fn new_helper(&self, model: &str) -> Result<Helper, StoreError> {
+        let tx = self.join()?;
+        let row = self.helper_parent()?;
+        let helper = self.insert_helper(Some(row.id), None, model, false)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(helper)
+    }
+
+    /// [`Store::new_helper`] for a kept helper, with the open commitment
+    /// `job:<id>:ended` that holds the activation's subject, in one
+    /// transaction: the job cannot end before the commitment exists. Refused
+    /// when `max_parallel` kept helpers of the role are running.
+    pub fn new_kept_helper(
+        &self,
+        model: &str,
+        max_parallel: u32,
+    ) -> Result<(Helper, Commitment), StoreError> {
+        let tx = self.join()?;
+        let row = self.helper_parent()?;
+        let subject = row.subject()?;
+        let running = self.running_kept(&row.role)?;
+        if running.len() >= max_parallel as usize {
+            let jobs: Vec<String> = running.iter().map(|id| format!("job {id}")).collect();
+            return Err(StoreError::Activation(format!(
+                "{} has {} kept helpers running, its max_parallel: {}. Wait for one, stop one \
+                 with `yard job kill <id>`, or run this one without --keep",
+                row.role,
+                running.len(),
+                jobs.join(", ")
+            )));
+        }
+        let helper = self.insert_helper(Some(row.id), None, model, true)?;
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO commitments
+                 (role, trigger, ticket, text, state, created_at, created_by, activation,
+                  subject_kind, subject_id)
+             VALUES (?1, ?2, NULL, ?3, ?4, ?5, ?1, ?6, ?7, ?8) RETURNING id",
+            params![
+                row.role,
+                super::fact_triggers::job_ended(helper.id),
+                format!(
+                    "read helper job {0}, kept running for {subject}: `yard job wait {0}`",
+                    helper.id.0
+                ),
+                text_of(CommitmentState::Open)?,
+                self.now().0,
+                row.id,
+                text(&subject.kind)?,
+                subject.written_id(),
+            ],
+            |row| row.get(0),
+        )?;
+        let commitment = self.commitment(id)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok((helper, commitment))
+    }
+
+    /// The running activation whose token this store runs with.
+    fn helper_parent(&self) -> Result<super::Activation, StoreError> {
         let Some((activation, _)) = self.activation.clone() else {
             return Err(StoreError::Activation(
                 "yard job run runs only from an activation, the chief or an owner token"
                     .to_string(),
             ));
         };
-        let tx = self.join()?;
         let row = self.activation(activation)?;
         if row.state != super::ActivationState::Running {
             return Err(StoreError::Activation(format!(
                 "A-{activation} is not running, so it starts no helper job"
             )));
         }
-        let helper = self.insert_helper(Some(activation), None, model)?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
-        Ok(helper)
+        Ok(row)
+    }
+
+    /// The ids of `role`'s kept helpers still running, oldest first.
+    fn running_kept(&self, role: &str) -> Result<Vec<i64>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT jobs.id FROM jobs JOIN activations ON activations.id = jobs.parent
+             WHERE jobs.keep = 1 AND jobs.state IS NULL AND activations.role = ?1
+             ORDER BY jobs.id",
+        )?;
+        let rows = statement.query_map([role], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Record a job `caller` (the chief's role name, or `owner`) runs
@@ -158,7 +235,7 @@ impl Store {
     /// start it (t-1211). Who may be a caller is the service's rule.
     pub fn new_caller_helper(&self, caller: &str, model: &str) -> Result<Helper, StoreError> {
         let tx = self.join()?;
-        let helper = self.insert_helper(None, Some(caller), model)?;
+        let helper = self.insert_helper(None, Some(caller), model, false)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -170,15 +247,24 @@ impl Store {
         parent: Option<i64>,
         caller: Option<&str>,
         model: &str,
+        keep: bool,
     ) -> Result<Helper, StoreError> {
         let at = self.now();
         let prefix = format!("t-0-{}-{}", text(&JobKind::Helper)?, at.0);
         let id: i64 = self.conn.query_row(
-            "INSERT INTO jobs (run_id, parent, caller, kind, key, model, started_at)
+            "INSERT INTO jobs (run_id, parent, caller, kind, key, model, started_at, keep)
              VALUES (NULL, ?1, ?2, ?3, ?4 || '-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM jobs),
-                     ?5, ?6)
+                     ?5, ?6, ?7)
              RETURNING id",
-            params![parent, caller, text(&JobKind::Helper)?, prefix, model, at.0],
+            params![
+                parent,
+                caller,
+                text(&JobKind::Helper)?,
+                prefix,
+                model,
+                at.0,
+                keep
+            ],
             |row| row.get(0),
         )?;
         self.helper(JobId(id))
@@ -223,13 +309,15 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The jobs callers ran outside any activation that are still running,
-    /// oldest first: the tick records each as it ends.
+    /// The running jobs no running activation stands behind, oldest first:
+    /// those callers ran outside any activation, and kept helpers whose
+    /// activation has ended. The tick records each as it ends.
     pub fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
-             WHERE jobs.parent IS NULL AND jobs.caller IS NOT NULL AND jobs.kind = ?1
-               AND jobs.state IS NULL
+             WHERE jobs.kind = ?1 AND jobs.state IS NULL
+               AND ((jobs.parent IS NULL AND jobs.caller IS NOT NULL)
+                    OR (jobs.keep = 1 AND activations.state <> 'running'))
              ORDER BY jobs.id"
         ))?;
         let rows = statement.query_map(params![text(&JobKind::Helper)?], helper_from)?;
@@ -404,7 +492,7 @@ mod tests {
         assert_eq!(store.running_slot_helpers().unwrap(), vec![found.clone()]);
         assert!(store.slot_helpers_to_remove().unwrap().is_empty());
         store
-            .issue_helper_token(activation, &placed.key, "hash-1", Timestamp(i64::MAX))
+            .issue_helper_token(Some(activation), &placed.key, "hash-1", Timestamp(i64::MAX))
             .unwrap();
         assert!(
             store

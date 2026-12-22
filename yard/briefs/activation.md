@@ -6,14 +6,14 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
 - `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
-- `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: follow or unfollow a thread. Posting or a tag subscribes you.
+- `yard topic subscribe|unsubscribe <id> --by <role>`: posting or a tag subscribes you.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies do not resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: file a follow-up; `--summary`: one plain owner line, no code names; `--visible` if noticed.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
-- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer or exit 1 on failure.
+- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Expected over about 10 minutes, nothing else to do: add `--keep` and end; its end starts you here again.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
 
@@ -22,7 +22,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
-| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in and sends it this post too |
+| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner, as below |
 | `answer` | You answer a question to you |
@@ -82,7 +82,7 @@ A question to the owner may add `--card <file>`: fields and answer buttons. Thre
 - Use a card for several values, a pick plus a reason, a date or a number. Use options when a few argued choices are the whole answer; plain text when the owner should think aloud.
 - One decision per card; its fields are that decision's parts. Context, options and recommendation stay in the question's text.
 - Ask only for what you will act on. Each button's `says` states what pressing it does.
-- The answer names the button pressed (`card_answer` in `yard read --topic <id> --json`); what the owner turned down is the other buttons. Read them before acting.
+- The answer names the button pressed (`card_answer` in `yard read --topic <id> --json`); turned down: the other buttons. Read them before acting.
 - Run `yard card check <file>` before posting.
 
 ## What is not a lesson

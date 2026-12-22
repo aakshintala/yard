@@ -1158,6 +1158,10 @@ impl Store {
             ],
         )?;
         self.revoke_activation_tokens(id)?;
+        // A stop stops the kept helpers too, so nothing waits for them.
+        if reason == EndReason::Stopped {
+            self.drop_kept(id)?;
+        }
         let run = crate::session_age::TranscriptSize::of_run(
             ended.last_context,
             ended
@@ -1205,6 +1209,7 @@ impl Store {
                 self.continue_card(&post, &more)?;
             }
             self.end_alert_batch(subject.id.unwrap_or_default())?;
+            self.wake_ended_kept()?;
             let row = self.activation(id)?;
             tx.commit()?;
             return Ok(row);
@@ -1304,6 +1309,10 @@ impl Store {
         // A run's lesson changes with no stand-up, and an objection's
         // exchange (section 4).
         self.standup_activation_ended(&row)?;
+        // A kept helper that ended while it ran was its own to read; unread,
+        // it starts the role again (section 3, "An activation delegates").
+        // After the restart and the follow-up, so it folds into them.
+        self.wake_ended_kept()?;
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
@@ -1501,6 +1510,7 @@ impl Store {
             }
             return Ok(match self.improve_reported(row.id)? {
                 true => EndReason::Settled,
+                false if self.awaits_kept(row, subject)? => EndReason::Waiting,
                 false => EndReason::Unsettled,
             });
         }
@@ -1547,7 +1557,10 @@ impl Store {
                         && post.addressee == row.role
                 } =>
             {
-                return Ok(EndReason::Unsettled);
+                return Ok(match self.awaits_kept(row, subject)? {
+                    true => EndReason::Waiting,
+                    false => EndReason::Unsettled,
+                });
             }
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
@@ -1575,12 +1588,89 @@ impl Store {
             SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
             SubjectKind::Improve | SubjectKind::Status => true,
         };
-        if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {
+        if !settled
+            && (self.awaits_kept(row, subject)?
+                || self.awaits_opened_topic(row)?
+                || self.awaits_its_writes(row)?)
+        {
             return Ok(EndReason::Waiting);
         }
         Ok(match settled {
             true => EndReason::Settled,
             false => EndReason::Unsettled,
+        })
+    }
+
+    /// Whether a kept helper `row` started, or one of its role's for its
+    /// subject, still has its commitment open: its end starts the role again
+    /// (section 3, `waiting`).
+    fn awaits_kept(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM commitments
+                            WHERE state = 'open' AND subject_kind IS NOT NULL AND role = ?2
+                              AND (activation = ?1
+                                   OR (subject_kind = ?3 AND subject_id IS ?4)))",
+            params![row.id, row.role, text(&subject.kind)?, subject.written_id()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether an activation of `role` runs on `subject`.
+    pub(super) fn runs_on(&self, role: &str, subject: Subject) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM activations
+                            WHERE role = ?1 AND state = 'running' AND subject_id IS ?3
+                              AND (subject_kind = ?2
+                                   OR (subject_kind IN ('post', 'topic')
+                                       AND ?2 IN ('post', 'topic'))))",
+            params![role, text(&subject.kind)?, subject.written_id()],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether the subject of `row`, an ended activation, can take another
+    /// one for its kept helper's end: its ticket is open, its park still
+    /// parked, its thread open and with no live session attached, its
+    /// commitment not closed. An alert sweep, a stand-up, a self-improvement
+    /// run and a status note are over with their activation.
+    pub(super) fn takes_activation(
+        &self,
+        row: &Activation,
+        subject: Subject,
+    ) -> Result<bool, StoreError> {
+        if self.activating(&row.role).is_none() || row.standup.is_some() {
+            return Ok(false);
+        }
+        if let Some(ticket) = row.ticket
+            && self.ticket(ticket)?.state == TicketState::Closed
+        {
+            return Ok(false);
+        }
+        if self.subject_attached(&row.role, subject, row.ticket)? {
+            return Ok(false);
+        }
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match subject.kind {
+            SubjectKind::Topic | SubjectKind::Post => {
+                let root = self.post(id)?.topic.unwrap_or(id);
+                match self.refuse_settled(root) {
+                    Ok(()) => true,
+                    Err(StoreError::Settled(_)) => false,
+                    Err(err) => return Err(err),
+                }
+            }
+            SubjectKind::Park => match row.ticket {
+                Some(ticket) => self.park_still_parked(ticket, id)?,
+                None => false,
+            },
+            SubjectKind::Due if subject.wake.is_none() => matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Open | CommitmentState::Fired
+            ),
+            SubjectKind::Due => true,
+            SubjectKind::Alerts | SubjectKind::Improve | SubjectKind::Status => false,
         })
     }
 
@@ -1630,7 +1720,8 @@ impl Store {
                                           AND r.name NOT IN (?2, 'all'))))
                  UNION ALL
                  SELECT created_at AS at, NULL AS post FROM commitments
-                 WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3))",
+                 WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3)
+                   AND (subject_kind IS NULL OR state = 'open'))",
             params![row.id, row.role, ticket],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;

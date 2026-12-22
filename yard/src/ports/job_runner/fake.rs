@@ -93,6 +93,8 @@ pub struct FakeJobRunner {
     confirmed: std::cell::Cell<Option<u32>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
+    /// The jobs held whatever `held` says, by handle.
+    held_jobs: RefCell<std::collections::HashSet<String>>,
     /// How many more waits give "not finished" before the job's end shows.
     slow_waits: std::cell::Cell<u32>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
@@ -187,6 +189,7 @@ impl FakeJobRunner {
             confirmed: std::cell::Cell::new(None),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
+            held_jobs: RefCell::default(),
             slow_waits: std::cell::Cell::new(0),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
@@ -228,6 +231,15 @@ impl FakeJobRunner {
 
     pub fn hold(&self, held: bool) {
         self.held.set(held);
+    }
+
+    /// Hold the job `handle` running, or let it end, apart from the others.
+    pub fn hold_job(&self, handle: &str, held: bool) {
+        let mut jobs = self.held_jobs.borrow_mut();
+        match held {
+            true => jobs.insert(handle.to_string()),
+            false => jobs.remove(handle),
+        };
     }
 
     /// Say how many compactions every job's transcript shows a later turn
@@ -830,7 +842,7 @@ impl JobRunner for FakeJobRunner {
             self.slow_waits.set(self.slow_waits.get() - 1);
             return Ok(None);
         }
-        match self.held.get() {
+        match self.held.get() || self.held_jobs.borrow().contains(&job.0) {
             true => Ok(None),
             false => self.wait(job).map(Some),
         }
