@@ -41,7 +41,7 @@ refuses the config, and the message names it.
 | `binaries` | The folder that holds `yard` and `yardd` |
 | `briefs` | The folder that holds the briefs. Its `*.md` files are replaced as a set: one the build does not have is removed |
 | `services` | The systemd units, with `.service`, or launchd labels, in the order they start. They stop in reverse |
-| `store`, `socket` | yardd's host only, both or neither: the paths of the store and of yardd's socket. `services` must then name `yardd.service`. Refused on macOS |
+| `store`, `socket` | yardd's host only, both or neither: the paths of the store and of yardd's socket. `services` must then name `yardd.service`. The socket must be `yard`'s. Refused on macOS |
 | `migrate_minutes` | Optional, default 15: the limit on copying and migrating the store, together |
 
 Paths are absolute, with no `.`, `..` or link in them. The binaries and the
@@ -115,9 +115,9 @@ leaves the installed files, the store and all services untouched.
   process, for 60 seconds. If one does not, the old build goes back.
 - On yardd's host the store is copied while yardd is stopped, and the new yardd
   must say on its socket, within two minutes, that it is the new build. The time
-  it spends migrating the store does not count towards the two minutes. If it
-  does not answer, the old build and the store's copy go back. If it does, the
-  result is `answering` and the helper keeps running until a `keep` or an `undo`
+  it spends migrating the store does not count towards the two minutes. The services
+  listed after yardd start once it has answered. If it does not answer, the old
+  build and the store's copy go back. If it does, the result is `answering` and the helper keeps running until a `keep` or an `undo`
   is written to `request/request.json`. After 15 minutes with neither it undoes
   the install by itself. An undo loses what yardd recorded since `from`.
 - `keep` and `undo` are refused when nothing waits for them.
@@ -133,11 +133,11 @@ host, going back to one with `previous` therefore ends as `restored`.
 
 | `outcome` | Means |
 |---|---|
-| `working` | An install or a `previous` has begun, or its undo failed and must be run again (`reason` says so) |
+| `working` | An install or a `previous` has begun, or the old build is back and its services are starting, or the undo failed and must be run again (`reason` says which) |
 | `fetched` | The build is in `builds/` |
 | `answering` | The new yardd runs and waits for `keep` or `undo` |
 | `installed` | The build asked for runs, and is final |
-| `restored` | The old build is back, with its store; `reason` says why |
+| `restored` | The old build is back, with its store, and its services were started (after `--boot`, the host starts them); `reason` says why |
 | `refused` | Nothing changed; `reason` says why |
 
 The result carries the id of the request that ended the work: the `keep` or the
@@ -160,8 +160,8 @@ a service runs. On a Mac, where nothing orders it before the services, run it
 without `--boot`.
 
 An undo that fails is tried three times. If the helper then exits with `the undo
-did not finish`, mend what stops it (a full disk, a unit that will not start) and
-run it again.
+did not finish`, mend what stops it (a full disk, a unit that will not start, a `yard --direct`
+command that has the store open) and run it again. `reason` names it when it can.
 
 For whoever writes the unit (t-1358): one run lasts over 15 minutes on yardd's
 host, so it can have no start time limit.

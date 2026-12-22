@@ -90,7 +90,8 @@ class Host:
         self.yardd = yardd
         if yardd:
             (root / "data").mkdir()
-            self.settings.update(store=str(root / "data/yard.db"), socket="/unused")
+            self.settings.update(store=str(root / "data/yard.db"),
+                                 socket=str(root / "run/yardd.sock"))
             for name, text in OLD_STORE.items():
                 (root / "data" / name).write_text(text)
             (root / "data/yard.db").chmod(0o640)
@@ -149,8 +150,8 @@ class Host:
                     self.wrong.append(f"an old yardd started on {self.store()}")
                 state = json.loads((self.root / "state.json").read_text())
                 if state.get("operation", {}) and state["operation"]["replaced"] and \
-                        self.result()["outcome"] != "restored":
-                    self.wrong.append("an old yardd started before the result said restored")
+                        self.result()["outcome"] != "working":
+                    self.wrong.append("an old yardd started on a result other than working")
                 return
             if (self.root / "data/migrating").exists():
                 self.wrong.append("yardd started beside a leftover marker")
@@ -167,7 +168,7 @@ class Host:
         # A crash loop: another process at each look.
         return next(self.pids) if (name, commit) in self.broken else pid
 
-    def ask(self, path):
+    def ask(self, path, uid):
         if YARDD not in self.up or self.up[YARDD][1] in self.mute:
             return None
         return self.up[YARDD][1][:12]
@@ -377,6 +378,101 @@ class YarddHostTests(Case):
         self.assertEqual(result["reason"], "migrating the store passed migrate_minutes")
         self.assertAlmostEqual(host.clock.now - began, 300, delta=5)
 
+    def test_a_migration_nobody_saw_is_charged_to_its_limit(self):
+        def slow_later_service(host):
+            """The runner starts slowly while yardd migrates for 6 minutes."""
+            real = host.start
+            marker = host.root / "data/migrating"
+
+            def migrate():
+                marker.touch()
+                done.append(host.clock.now + 360)
+
+            def look():
+                if done and host.clock.now >= done[0] and marker.exists():
+                    marker.unlink()
+                    host.mute.clear()
+
+            def start(name):
+                real(name)
+                if name == RUNNER:
+                    host.clock.sleep(400)
+            done = []
+            host.mute.add(NEW)
+            host.marker, host.start, host.clock.on_sleep = migrate, start, look
+
+        def over_before_the_first_look(host):
+            host.marker = lambda: host.clock.sleep(301)
+
+        def over_between_two_looks(host):
+            """The marker is seen, and the answer comes 301 seconds later."""
+            marker = host.root / "data/migrating"
+            host.mute.add(NEW)
+            host.marker = marker.touch
+
+            def look():
+                if marker.exists():
+                    marker.unlink()
+                    host.mute.clear()
+                    host.clock.now += 301
+            host.clock.on_sleep = look
+        for hidden in (slow_later_service, over_before_the_first_look, over_between_two_looks):
+            with self.subTest(hidden=hidden.__name__):
+                host = self.host()
+                host.settings["migrate_minutes"] = 5
+                hidden(host)
+                host.request(action="install", commit=NEW)
+                self.assertEqual(self.whole_after(host, OLD, "restored")["reason"],
+                                 "migrating the store passed migrate_minutes")
+
+    def test_a_slow_start_after_the_answer_is_no_migration(self):
+        host = self.host()
+        host.settings["migrate_minutes"] = 1
+        real = host.start
+
+        def start(name):
+            real(name)
+            if name == RUNNER:
+                host.clock.sleep(100)
+        host.start = start
+        host.request(action="install", commit=NEW)
+        host.when_answering(action="keep")
+        self.whole_after(host, NEW, "installed")
+
+    def test_the_store_is_not_restored_under_a_command_that_has_it_open(self):
+        host = self.host()
+        host.request(action="install", commit=NEW, id="deploy-1")
+        host.when_answering(action="undo")
+        migrated = dict.fromkeys([*OLD_STORE, "yard.db-shm"], "migrated")
+        with open(host.root / "data/yard.db.lock") as held:
+            look = host.clock.on_sleep
+
+            def open_store():
+                if (host.state().get("operation") or {}).get("step") == "answering":
+                    fcntl.flock(held, fcntl.LOCK_SH)
+                look()
+            host.clock.on_sleep = open_store
+            with self.assertRaisesRegex(update.Refused, "run the helper again"):
+                host.run()
+            self.assertEqual(host.store(), migrated)
+        self.assertEqual((host.installed(), host.up), (NEW, {}))
+        result = host.result()
+        self.assertEqual((result["id"], result["outcome"], result["reason"], result["running"]),
+                         ("undo-1", "working",
+                          "the undo failed (the store is in use); run the helper again", NEW))
+        self.whole_after(host, OLD, "restored")
+
+    def test_a_linked_socket_is_refused_before_anything_stops(self):
+        host = self.host()
+        (host.root / "run").mkdir()
+        (host.root / "run/yardd.sock").symlink_to(host.root / "other.sock")
+        host.request(action="install", commit=NEW)
+        result = host.run()
+        self.assertEqual((result["outcome"], result["reason"]),
+                         ("refused",
+                          "helper config key 'socket' names a link, or no socket of yard's"))
+        self.assertEqual((host.installed(), host.log), (OLD, []))
+
     def test_a_marker_left_by_a_stopped_yardd_pauses_nothing(self):
         host = self.host()
         host.mute.add(NEW)
@@ -495,6 +591,10 @@ class LaneHostTests(Case):
             host.run()
         self.assertEqual(host.state()["operation"]["step"], "restarting")
         self.assertIn(RUNNER, host.up)
+        result = host.result()
+        self.assertEqual((result["outcome"], result["reason"], result["running"]),
+                         ("working", "the undo failed (a service did not start); "
+                          "run the helper again", OLD))
         host.refuses.clear()
         host.run()
         self.whole(host, OLD, "restored")
@@ -616,6 +716,10 @@ class InterruptionTests(Case):
             prepare(host)
             killed = self.killed_at(host, point)
             host.clock.on_sleep = lambda: None
+            with self.subTest(point=point):
+                if host.result()["outcome"] == "restored":
+                    self.assertEqual({name: up[1] for name, up in host.up.items()},
+                                     {name: OLD for name in host.names})
             if boot:
                 host.up.clear()
                 host.log.clear()
@@ -755,12 +859,62 @@ class ServicesTests(unittest.TestCase):
                 services.start("name")
 
 
+@unittest.skipUnless(hasattr(os, "O_PATH"), "yardd's host is Linux")
 class AskTests(unittest.TestCase):
+    def setUp(self):
+        # The temp folder's parents are not yard's. The walk itself is real.
+        patcher = mock.patch.object(update, "owned", lambda *arguments, **options: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_link_in_the_socket_path_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = os.path.realpath(temp)
+            os.mkdir(temp + "/real")
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(temp + "/real/s")
+                server.listen()
+                server.setblocking(False)
+                os.symlink("s", temp + "/real/link")
+                os.symlink("real", temp + "/parent")
+                for path in ("/real/link", "/parent/s"):
+                    with self.subTest(path=path), \
+                         self.assertRaisesRegex(update.Refused, "'socket'.* a link"):
+                        update.ask_build(temp + path, os.getuid())
+                with self.assertRaises(update.Refused):
+                    update.ask_build(temp + "/real/s", os.getuid() + 1)
+                with self.assertRaises(BlockingIOError):
+                    server.accept()
+
+    def test_a_path_replaced_after_the_check_is_not_connected_to(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = os.path.realpath(temp) + "/s"
+            with socket.socket(socket.AF_UNIX) as checked, \
+                 socket.socket(socket.AF_UNIX) as other:
+                checked.bind(path)
+                checked.listen()
+                checked.setblocking(False)
+                other.bind(path + "-other")
+                other.listen()
+                other.setblocking(False)
+                real = update.open_socket
+
+                def replaced(*arguments):
+                    fd = real(*arguments)
+                    os.unlink(path)
+                    os.symlink(path + "-other", path)
+                    return fd
+                with mock.patch.object(update, "open_socket", replaced):
+                    self.assertIsNone(update.ask_build(path, os.getuid()))
+                checked.accept()[0].close()
+                with self.assertRaises(BlockingIOError):
+                    other.accept()
+
     def test_the_line_yardd_answers(self):
         """The same bytes as `BUILD_QUERY` in src/service/server.rs."""
         with tempfile.TemporaryDirectory() as temp:
-            path = temp + "/s"
-            self.assertIsNone(update.ask_build(path))
+            path = os.path.realpath(temp) + "/s"
+            self.assertIsNone(update.ask_build(path, os.getuid()))
             with socket.socket(socket.AF_UNIX) as server:
                 server.bind(path)
                 server.listen()
@@ -774,7 +928,7 @@ class AskTests(unittest.TestCase):
                             peer.sendall(answer)
                 thread = threading.Thread(target=serve)
                 thread.start()
-                self.assertEqual([update.ask_build(path) for _ in range(3)],
+                self.assertEqual([update.ask_build(path, os.getuid()) for _ in range(3)],
                                  ["aaaaaaaaaaaa", None, None])
                 thread.join()
                 self.assertEqual(got, [b'{"build":true}\n'] * 3)

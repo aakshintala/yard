@@ -40,6 +40,7 @@ ANSWER_SECONDS = 2 * 60
 CONFIRM_SECONDS = 15 * 60
 UP_SECONDS = 30
 STABLE_SECONDS = 60
+RESTORE_LOCK_SECONDS = 60
 YARDD = "yardd.service"
 BINARIES = ("yard", "yardd")
 BRIEF = r"[a-z0-9_-]+\.md"
@@ -93,7 +94,7 @@ def directory(name, parent=None, uid=0):
 def absolute_directory(path, uid=0):
     """Check every component, not just the final directory. No symlinks.
 
-    `uid` is a tuple for the store's folder alone, which belongs to yard."""
+    `uid` is a tuple for the store's and the socket's folders, which belong to yard."""
     require(path.startswith("/"), "directory must be absolute")
     fd = directory("/")
     try:
@@ -378,14 +379,38 @@ def recent(build, commit, uid, now):
     return 0 <= now - metadata["fetched_at"] <= DAY
 
 
-def ask_build(path):
+def open_socket(path, uid):
+    """An O_PATH descriptor of yardd's socket itself, or None when there is none.
+    Its folder is yard's or root's; a link anywhere in the path is refused."""
+    path = PurePosixPath(path)
+    try:
+        with opened(absolute_directory(str(path.parent), (0, uid))) as parent:
+            fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+    except FileNotFoundError:
+        return None
+    except (OSError, Refused):
+        raise Refused("the folder of helper config key 'socket' is a link, or "
+                      "writable by others than yard") from None
+    info = os.fstat(fd)
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != uid:
+        os.close(fd)
+        raise Refused("helper config key 'socket' names a link, or no socket of yard's")
+    return fd
+
+
+def ask_build(path, uid):
     """The build the yardd on this socket runs, or None when it does not answer."""
     end = time.monotonic() + 2
     data = b""
+    fd = open_socket(path, uid)
+    if fd is None:
+        return None
     try:
-        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        with opened(fd), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
             peer.settimeout(2)
-            peer.connect(path)
+            # The very socket checked above, whatever the path names by now.
+            # Only yardd's host asks, and that is Linux.
+            peer.connect(f"/proc/self/fd/{fd}")
             peer.sendall(b'{"build":true}\n')
             while b"\n" not in data and len(data) < 4096 and time.monotonic() < end:
                 chunk = peer.recv(4096)
@@ -754,10 +779,9 @@ class Helper:
     def restore_store(self, kept):
         parent, name = self.store()
         with opened(parent), opened(directory("store-copy", self.root, self.uid)) as source:
-            lock = None
-            # A command that will not let go only has the replaced file open.
-            with contextlib.suppress(Refused):
-                lock = self.lock_store(parent, name, 10)
+            # Never beside a `--direct` command that has the store open: its writes
+            # would be lost, or go into the restored store's log.
+            lock = self.lock_store(parent, name, RESTORE_LOCK_SECONDS)
             try:
                 owner = (self.settings["request_uid"], kept["gid"])
                 # The new store's log must not be read into the old store, so it
@@ -799,12 +823,12 @@ class Helper:
             for name in reversed(self.settings["services"]):
                 self.services.stop(name)
 
-    def start_services(self):
+    def start_services(self, names=None):
         if self.boot:
             return
         failed = None
         # One that fails must not keep the others down.
-        for name in self.settings["services"]:
+        for name in self.settings["services"] if names is None else names:
             try:
                 self.services.start(name)
             except FAILURES as error:
@@ -812,19 +836,38 @@ class Helper:
         if failed:
             raise Refused("a service did not start") from None
 
-    def wait_answer(self, commit, migrate_left):
+    def start_yardd(self, commit, migrate_left):
+        """Start the services in order, and wait for yardd's answer before those
+        after it: their starts could hide how long it migrated."""
+        names = self.settings["services"]
+        place = names.index(YARDD)
+        self.start_services(names[:place])
+        began = self.clock.monotonic()
+        self.start_services([YARDD])
+        self.wait_answer(commit, migrate_left, began)
+        self.start_services(names[place + 1:])
+
+    def wait_answer(self, commit, migrate_left, last):
+        """`last` is when yardd's start began. The time between two looks is a
+        migration's when the marker stood at either, and also when nobody could
+        see: up to the first look, and before the answer."""
         waited = 0
-        last = self.clock.monotonic()
-        while self.ask(self.settings["socket"]) != commit[:12]:
-            self.clock.sleep(1)
+        marked = True
+        while True:
+            answered = self.ask(self.settings["socket"],
+                                self.settings["request_uid"]) == commit[:12]
+            before, marked = marked, not answered and self.migrating()
             now = self.clock.monotonic()
-            if self.migrating():
+            if answered or before or marked:
                 migrate_left -= now - last
                 require(migrate_left > 0, "migrating the store passed migrate_minutes")
             else:
                 waited += now - last
                 require(waited < ANSWER_SECONDS, "yardd did not answer in two minutes")
+            if answered:
+                return
             last = now
+            self.clock.sleep(1)
 
     def wait_stable(self):
         began = self.clock.monotonic()
@@ -867,6 +910,11 @@ class Helper:
             return False
         require(builds or self.state["previous"] == commit,
                 "that is not the build before this one")
+        if self.yardd_host:
+            # Refuse a linked socket now, not after yardd was stopped for it.
+            fd = open_socket(self.settings["socket"], self.settings["request_uid"])
+            if fd is not None:
+                os.close(fd)
         self.state["operation"] = {
             "request": value, "step": "saving", "old": old,
             "slot": 1 if self.state["slot"] == 0 else 0,
@@ -909,14 +957,12 @@ class Helper:
             if self.yardd_host:
                 self.step("starting", **{"from": int(self.clock.time())})
                 self.drop_marker()
-            else:
-                self.step("starting")
-            self.start_services()
-            if self.yardd_host:
-                self.wait_answer(value["commit"], migrate_left)
+                self.start_yardd(value["commit"], migrate_left)
                 self.step("answering", answered=int(self.clock.time()))
                 self.result(value, "answering", "", value["commit"], operation)
             else:
+                self.step("starting")
+                self.start_services()
                 self.wait_stable()
         except FAILURES as error:
             self.undo(value, why(error, f"failed at step {operation['step']}"))
@@ -997,12 +1043,14 @@ class Helper:
                     self.put_back()
                 self.finish_undo()
                 return
-            except FAILURES:
+            except FAILURES as error:
                 if left == 0:
-                    if operation["step"] == "undoing":
-                        self.result(operation["final"], "working",
-                                    "the undo failed; run the helper again",
-                                    operation["request"]["commit"], operation)
+                    back = operation["step"] == "restarting"
+                    self.result(operation["final"], "working",
+                                f"the undo failed ({why(error, 'a step failed')}); "
+                                "run the helper again",
+                                operation["old"] if back else operation["request"]["commit"],
+                                operation)
                     raise Refused("the undo did not finish; run the helper again") from None
                 self.clock.sleep(5)
 
@@ -1024,12 +1072,16 @@ class Helper:
 
     def finish_undo(self):
         operation = self.state["operation"]
-        # Before the start: the old yardd reads it, and without it would go on
-        # with the deploy that its restored store still says is running.
+        # Not `restored` until the services started. An old yardd that reads
+        # `working` only answers, and reads again; it does not go on with the
+        # deploy that its restored store still says is running.
+        if operation["touched"] and not self.boot:
+            self.result(operation["final"], "working",
+                        "the old build is back; its services are starting",
+                        operation["old"], operation)
+            self.start_services()
         self.result(operation["final"], "restored", operation["reason"],
                     operation["old"], operation)
-        if operation["touched"]:
-            self.start_services()
         self.state["installed"] = operation["old"]
         self.close_operation()
 

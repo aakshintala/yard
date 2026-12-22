@@ -247,17 +247,21 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.github.calls, [])
 
     def test_a_build_too_old_to_install_is_fetched_again(self):
+        now = 1_000_000
+        clock = mock.patch.object(update.time, "time", lambda: now)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.run_helper()
         build = self.root / "builds" / COMMIT
-        for age, outcome in ((60, "refused"), (update.DAY + 60, "fetched")):
+        for age, outcome, fetched in ((60, "refused", 1_000_000),
+                                      (update.DAY, "refused", 1_000_000),
+                                      (update.DAY + 1, "fetched", 1_000_000 + update.DAY + 1)):
             with self.subTest(age=age):
-                metadata = json.loads((build / "verified.json").read_text())
-                metadata["fetched_at"] = int(update.time.time()) - age
-                (build / "verified.json").write_text(json.dumps(metadata))
+                now = 1_000_000 + age
                 (self.root / "result.json").unlink()
                 self.assertEqual(self.run_helper()["outcome"], outcome)
-        fetched = json.loads((build / "verified.json").read_text())["fetched_at"]
-        self.assertLess(update.time.time() - fetched, 60)
+                self.assertEqual(json.loads((build / "verified.json").read_text())["fetched_at"],
+                                 fetched)
         self.assertEqual([path.name for path in (self.root / "builds").iterdir()], [COMMIT])
 
     def test_symlink_request_is_not_read_or_followed(self):
