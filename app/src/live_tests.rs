@@ -11,6 +11,7 @@
 //! That target directory is `target/yard-live`. The QA driver (`src/qa.rs`) starts its `yardd` with
 //! the same [`Live`].
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -89,11 +90,16 @@ static STORES: AtomicUsize = AtomicUsize::new(0);
 impl Live {
     /// Starts `yardd` on a store of its own. `name` says who asked; it only reaches the panic.
     pub(crate) fn start(name: &str) -> Live {
+        Live::start_with(name, &built().yardd)
+    }
+
+    /// As [`Live::start`], with `yardd` as the program to run in place of the built one.
+    fn start_with(name: &str, yardd: &Path) -> Live {
         // The port is free when chosen, and another process may take it before `yardd` binds it:
         // `yardd` then exits, and the whole start is tried again on a new port and a new store.
         let mut last = String::new();
         for _ in 0..5 {
-            match Live::try_start() {
+            match Live::try_start(yardd) {
                 Ok(live) => return live,
                 Err(stderr) => last = stderr,
             }
@@ -102,7 +108,7 @@ impl Live {
     }
 
     /// One start: the live `yardd`, or yardd's stderr when it exited before it answered.
-    fn try_start() -> Result<Live, String> {
+    fn try_start(yardd: &Path) -> Result<Live, String> {
         let built = built();
         // The folder holds the pid and a count, never the caller's name: `yardd`'s socket is
         // `<dir>/yardd.sock`, and macOS takes at most 103 bytes of a path (t-1375).
@@ -121,7 +127,7 @@ impl Live {
         let role = lines.next().unwrap();
         // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
         let stderr_path = dir.join("yardd.err");
-        let daemon = Command::new(&built.yardd)
+        let daemon = Command::new(yardd)
             .arg("--config")
             .arg(dir.join("yard.toml"))
             .env_clear()
@@ -557,4 +563,33 @@ fn two_stores_in_one_process_have_different_folders() {
     let first = Live::start("twice");
     let second = Live::start("twice");
     assert_ne!(first.dir, second.dir);
+}
+
+/// A `yardd` that exits before it answers fails each start, and the panic shows the stderr of the
+/// last start (t-1375).
+#[test]
+fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
+    let stub = std::env::temp_dir().join(format!("yard-live-stub-{}", std::process::id()));
+    std::fs::write(
+        &stub,
+        "#!/bin/sh\necho 'stub yardd refused its socket: marker-7d1c' >&2\nexit 1\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let failed = std::panic::catch_unwind(|| Live::start_with("stub", &stub));
+    let _ = std::fs::remove_file(&stub);
+    let payload = failed.err().expect("a yardd that exits must fail the start");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("yardd did not start in 5 tries"),
+        "the panic: {message}"
+    );
+    assert!(
+        message.contains("marker-7d1c"),
+        "yardd's stderr is not in the panic: {message}"
+    );
 }
