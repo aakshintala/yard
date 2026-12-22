@@ -2,6 +2,7 @@
 //! read only after the page's metadata filters have selected a root.
 
 use super::*;
+use rusqlite::OptionalExtension;
 
 /// Metadata filters applied before loading any topic payload. The console
 /// still applies its exact predicates, fetching another chunk when needed.
@@ -135,9 +136,83 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
+    fn topic_page_keyed(&self, page: &TopicPage<'_>) -> Result<Vec<(i64, i64)>, StoreError> {
+        if page.general && page.work.is_some() {
+            return Ok(Vec::new());
+        }
+        let member = page.role.unwrap_or("");
+        let mut places = vec![String::new()];
+        if let Some(work) = page.work {
+            let id: Option<i64> = self
+                .conn
+                .query_row("SELECT id FROM works WHERE slug = ?1", [work], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let Some(id) = id else { return Ok(Vec::new()) };
+            places = vec![format!("w:{id}")];
+        } else if page.general {
+            places = vec!["g".into()];
+            let mut stmt = self.conn.prepare("WITH RECURSIVE p(place) AS (SELECT MIN(place) FROM topic_page_keys WHERE member = ?1 AND place >= 'd:' AND place < 'd;' UNION ALL SELECT (SELECT MIN(place) FROM topic_page_keys WHERE member = ?1 AND place > p.place AND place < 'd;') FROM p WHERE place IS NOT NULL) SELECT place FROM p WHERE place IS NOT NULL")?;
+            for place in stmt.query_map([member], |row| row.get::<_, String>(0))? {
+                let place = place?;
+                if !page.roles.contains(&place[2..].as_ref()) {
+                    places.push(place);
+                }
+            }
+        }
+        let key = if page.started {
+            "root"
+        } else if page.closed {
+            "closed_id"
+        } else {
+            "last_id"
+        };
+        let sql = format!(
+            "SELECT root, {key} FROM topic_page_keys WHERE member = ?1 AND place = ?2 AND mine = ?3 AND {key} < ?4 {} ORDER BY {key} DESC LIMIT ?5",
+            if page.closed {
+                "AND closed_id IS NOT NULL"
+            } else {
+                ""
+            }
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = Vec::new();
+        for place in places {
+            for mine in if page.mine && page.work.is_none() {
+                &[1_i64][..]
+            } else {
+                &[0_i64, 1][..]
+            } {
+                rows.extend(
+                    stmt.query_map(
+                        params![
+                            member,
+                            place,
+                            mine,
+                            page.before.unwrap_or(i64::MAX),
+                            page.limit as i64
+                        ],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )?
+                    .collect::<Result<Vec<(i64, i64)>, _>>()?,
+                );
+            }
+        }
+        rows.sort_unstable_by_key(|(_, key)| std::cmp::Reverse(*key));
+        rows.truncate(page.limit);
+        Ok(rows)
+    }
+
     /// Roots below a strict post-id cursor, newest first. All row and
     /// channel filters that can exclude historical roots run in SQL.
     pub(crate) fn topic_page(&self, page: &TopicPage<'_>) -> Result<Vec<(i64, i64)>, StoreError> {
+        if page.ticket == Some(None) {
+            return Ok(Vec::new());
+        }
+        if page.ticket.is_none() {
+            return self.topic_page_keyed(page);
+        }
         let key = if page.started {
             "l.root"
         } else if page.closed {
@@ -146,7 +221,7 @@ impl Store {
             "l.last_id"
         };
         let mut sql = format!(
-            "SELECT l.root, {key} FROM topic_last l JOIN posts r ON r.id = l.root WHERE {key} < ?"
+            "SELECT l.root, {key} FROM posts r INDEXED BY topic_roots_ticket CROSS JOIN topic_last l ON l.root = r.id WHERE r.topic IS NULL AND {key} < ?"
         );
         let mut args: Vec<rusqlite::types::Value> = vec![page.before.unwrap_or(i64::MAX).into()];
         if page.closed {
@@ -342,9 +417,21 @@ mod tests {
         let a = post(&store, PostKind::Question, None);
         check(&store);
         let b = post(&store, PostKind::Post, None);
-        store.conn.execute("INSERT INTO subscriptions (topic, name, since) VALUES (?1, 'extra', 1)", [b]).unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO subscriptions (topic, name, since) VALUES (?1, 'extra', 1)",
+                [b],
+            )
+            .unwrap();
         check(&store);
-        store.conn.execute("DELETE FROM subscriptions WHERE topic = ?1 AND name = 'extra'", [b]).unwrap();
+        store
+            .conn
+            .execute(
+                "DELETE FROM subscriptions WHERE topic = ?1 AND name = 'extra'",
+                [b],
+            )
+            .unwrap();
         check(&store);
         let reply = post(&store, PostKind::Post, Some(a));
         check(&store);
