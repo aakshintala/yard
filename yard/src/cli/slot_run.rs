@@ -16,7 +16,9 @@
 //! The wait before the command starts is capped (D-646-1): past
 //! `--max-wait`, else `CARGO_SLOT_MAX_WAIT`, else [`MAX_WAIT_SECS`], it gives
 //! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
-//! harness's tool timeout never kills a build that only waited.
+//! harness's tool timeout never kills a build that only waited. A yardd that
+//! gives no answer to the take or the claim, as when it restarts, is asked
+//! again until the cap; an error yardd answers ends the run at once.
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -82,6 +84,10 @@ pub fn run(
 /// How long past the cap a take may go unanswered before `yard slot run`
 /// stops waiting on yardd for it.
 const ANSWER_GRACE: Duration = Duration::from_millis(300);
+
+/// How long `yard slot run` waits before it takes again from a yardd that
+/// gave no answer.
+const UNREACHABLE_PAUSE: Duration = Duration::from_secs(2);
 
 /// [`run`] with the clock it reads the cap by.
 fn run_with(
@@ -157,10 +163,26 @@ fn run_with(
         let within = left().map(|left| left + ANSWER_GRACE);
         let answer = match ask(take, String::new(), within) {
             Ok(output) => output.value,
-            Err(_) if left() == Some(Duration::ZERO) => {
+            Err(CliError::Unreachable(_) | CliError::TimedOut(_))
+                if left() == Some(Duration::ZERO) =>
+            {
                 let why = "yardd did not answer in time";
                 eprintln!("{}", no_slot_line(max_wait, why));
                 return Ok(no_slot("yardd"));
+            }
+            // No answer of yardd's, as when it restarts: taken again. A slot
+            // granted in an answer that was lost is never claimed, and goes
+            // back at its claim deadline.
+            Err(CliError::Unreachable(why)) => {
+                if said.as_ref() != Some(&why) {
+                    eprintln!("yard: waiting for yardd to answer: {why}");
+                    said = Some(why);
+                }
+                // Never past the cap: the next ask is the one that ends it.
+                std::thread::sleep(
+                    left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
+                );
+                continue;
             }
             Err(error) => return Err(error),
         };
@@ -752,9 +774,10 @@ const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 
 /// The guard's claim: up to three tries, one second apart, as [`retried`]
 /// does, except that an answer saying the host is past its CPU ceiling
-/// ([`CPU_HELD`]) keeps the slot held and is asked again every `pause`
-/// until the host is back within it, `gone` says the caller left, or
-/// `out_of_time`, given the reason, says the caller's cap has passed.
+/// ([`CPU_HELD`]), and no answer at all ([`CliError::Unreachable`]), are
+/// asked again every `pause` until yardd takes the claim, `gone` says the
+/// caller left, or `out_of_time`, given the reason, says the caller's cap has
+/// passed.
 fn claim_waiting(
     pause: Duration,
     gone: &dyn Fn() -> bool,
@@ -768,12 +791,19 @@ fn claim_waiting(
             // A claim that goes through after the cap is given back, not run.
             Ok(()) if out_of_time("the claim came after the cap") => return Claimed::OutOfTime,
             Ok(()) => return Claimed::Taken,
-            Err(error) if error.to_string().contains(CPU_HELD) => {
+            Err(error)
+                if matches!(error, CliError::Unreachable(_))
+                    || error.to_string().contains(CPU_HELD) =>
+            {
                 if gone() {
                     return Claimed::Refused;
                 }
                 let text = error.to_string();
-                if out_of_time(text.find(CPU_HELD).map_or(&text[..], |at| &text[at..])) {
+                let why = match error {
+                    CliError::Unreachable(_) => "yardd did not answer the claim",
+                    _ => text.find(CPU_HELD).map_or(&text[..], |at| &text[at..]),
+                };
+                if out_of_time(why) {
                     return Claimed::OutOfTime;
                 }
                 // Never past the cap: the next ask is the one that ends it.
@@ -1131,9 +1161,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                             answer
                                 .recv_timeout(left + ANSWER_GRACE)
                                 .unwrap_or_else(|_| {
-                                    Err(CliError::Service(format!(
-                                        "{CPU_HELD}: yardd did not answer the claim in time"
-                                    )))
+                                    Err(CliError::Unreachable(
+                                        "yardd did not answer the claim in time".to_string(),
+                                    ))
                                 })
                         }
                     },
@@ -1396,6 +1426,8 @@ fn watch_caller(gone: mpsc::Sender<()>) {
 mod bound;
 pub(super) use bound::run as run_bounded;
 mod copy;
+#[cfg(test)]
+mod unreachable_tests;
 use copy::SlotCopy;
 
 #[cfg(test)]
@@ -1554,6 +1586,48 @@ mod tests {
             no_slot_line(1, "both slots are held"),
             "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"
         );
+    }
+
+    /// t-1350: a proxy's 502 page while yardd restarts is no answer of
+    /// yardd's, so the take is asked again until the cap ends it with 75.
+    #[test]
+    fn a_proxy_502_page_is_asked_again_until_the_cap() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = std::io::BufReader::new(stream.unwrap());
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let page = "<html>502 Bad Gateway</html>";
+                let answer = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{page}",
+                    page.len()
+                );
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let mut ask = |command: Command, stdin: String, within: Option<Duration>| {
+            let request = crate::service::server::Request {
+                command,
+                stdin,
+                token: Some("t".to_string()),
+            };
+            crate::service::server::ask_url_within(&url, &request, within)
+        };
+        let output = run("job", &["true".to_string()], 1, None, &mut ask)
+            .expect("the run ends at its cap, not at the first 502");
+        assert_eq!(output.code, 75);
     }
 
     /// A timeout on full slots must be recorded with yardd for this job,
@@ -1731,7 +1805,7 @@ mod tests {
         let mut ask = |_: Command, _: String, within: Option<Duration>| {
             bound.set(within);
             at.set(Duration::from_secs(5));
-            Err(CliError::Service("timed out".to_string()))
+            Err(CliError::TimedOut("timed out".to_string()))
         };
         let output = run_with(
             "job",
