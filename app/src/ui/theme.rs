@@ -560,8 +560,8 @@ mod choice_tests {
     use crate::fixtures::Fake;
     use crate::ui::settings::tests::reach;
     use crate::ui_tests::{
-        KEPT, PHONE, click, device_for, element, headless, home_settled, kept, on_screen, press,
-        rect, runtime, settings_open, texts, until,
+        KEPT, MAC, PHONE, click, device_for, element, headless, home_settled, kept, on_screen,
+        press, rect, runtime, settings_open, texts, until,
     };
 
     /// Settings on the iPhone, read, its "Theme" row on screen.
@@ -762,5 +762,30 @@ mod choice_tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn on_the_mac_the_choices_fit_the_card_not_the_window() {
+        let mut prefs = kept(KEPT);
+        prefs.set("text-size", &200u32).unwrap();
+        let mut rt = runtime(&Arc::new(Fake::console()), prefs, MAC);
+        rt.update(|st, _| crate::ui::home::refresh(st));
+        until(&mut rt, home_settled);
+        click(&mut rt, "side-settings");
+        until(
+            &mut rt,
+            |st| matches!(st.top(), crate::ui::Screen::Settings(s) if s.read.is_some()),
+        );
+        rt.set_system_text_scale(3.0);
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        reach(&mut rt, "theme-choice");
+        // The three words do not fit in thirds of the card, though they would in the window's.
+        let [system, light, dark] =
+            ["theme-system", "theme-light", "theme-dark"].map(|key| rect(&rt, key));
+        assert!(
+            light[1] >= system[1] + system[3] && dark[1] >= light[1] + light[3],
+            "not stacked: {system:?} {light:?} {dark:?}"
+        );
     }
 }
