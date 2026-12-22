@@ -647,6 +647,10 @@ pub struct Order {
     /// launch"). `None` for every other job: a lane or a job never ratifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode_settings: Option<String>,
+    /// An activation's owner messages
+    /// ([`super::ActivationJob::owner_messages`]), given after the prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_messages: Vec<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.

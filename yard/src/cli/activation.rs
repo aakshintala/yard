@@ -498,7 +498,11 @@ pub(super) fn activation_command(
         let part = crate::standup::part(&text, &ask, standup, id).map_err(CliError::Usage)?;
         crate::standup::into_brief(&mut brief, part);
     }
-    let text = brief.text();
+    // The owner's posts as a session is given them, after yard's text.
+    let mut text = brief.owners.close(brief.text());
+    for message in brief.owners.texts() {
+        text += &format!("\n{message}\n");
+    }
     let value = json!({
         "brief": text,
         "brief_bytes": text.len(),

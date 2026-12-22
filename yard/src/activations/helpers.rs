@@ -397,6 +397,7 @@ fn launch_with_token(
             compact_window_tokens: 0,
             // Nor does it ratify: no auto-mode rules.
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         build_only: false,
         failed_first: Vec::new(),

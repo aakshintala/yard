@@ -573,7 +573,7 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
 3. The live `always` lessons (section 2c).
 4. The open and fired commitments.
 5. The live lessons whose scope matches the subject (section 2c).
-6. The subject: a topic's posts in order; a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
+6. The subject: a topic's posts in order, where an owner post sent as its own message has only its id and "Given below, in the owner's own message" (section 10, "The owner's words"); a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
 7. Decisions (newest first by time; two entries of one time order a `decisions` row ahead of a post, then the later record first): first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
 8. The factory now, one line each: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; blocker edges on the subject's ticket; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it.
 9. The ask: what settles this subject.
@@ -586,7 +586,7 @@ About half of all subjects come back after other work, hours later (Evidence). A
 |---|---|
 | Each earlier activation on the same subject or ticket: id, end reason, ended at | 5 newest |
 | The newest one's final text | First 1,500 bytes; left out when the session-age rule starts the activation fresh with a handoff that carries that text whole (section 10) |
-| Posts on the subject since the newest one ended, marked as new | Within `subject_max_bytes` |
+| Posts on the subject since the newest one ended, marked as new; the owner's own are given as in section 10, "The owner's words" | Within `subject_max_bytes` |
 | Open and fired commitments on the same ticket or topic | In part 4, ahead of the others |
 
 A subject is the same when its kind and id match, or, for a `park` or `due` subject, when the ticket matches. The block is part of the subject, so it does not touch the stable part.
@@ -1076,11 +1076,11 @@ What changed since `shown_seq`, in a boundary prompt:
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
 
-An edit starts no session and wakes nobody. For corrections, "delivered" means a post included by `yardd` in that session's full or boundary/resume prompt, at the revision that prompt rendered. Posts pulled only by `yard read`, search or a query are not tracked: a pull returns current text. At the next boundary, repeated edits coalesce into the newest text once; successful delivery records that revision, so it is not repeated until edited again. A fresh conversation discards the earlier conversation's delivery ledger. Edits are checked independently of `shown_seq`, since they do not create new posts or wakes.
+An edit starts no session and wakes nobody. An edited owner post the session was already given is a correction as any other is, in yard's text, and not an owner's message again. For corrections, "delivered" means a post included by `yardd` in that session's full or boundary/resume prompt, at the revision that prompt rendered. Posts pulled only by `yard read`, search or a query are not tracked: a pull returns current text. At the next boundary, repeated edits coalesce into the newest text once; successful delivery records that revision, so it is not repeated until edited again. A fresh conversation discards the earlier conversation's delivery ledger. Edits are checked independently of `shown_seq`, since they do not create new posts or wakes.
 
 What is new on its subject, in a boundary prompt, is append-only: nothing the session was already sent is sent again. For a park, that is the ticket's events after the session's `shown_event`, the posts in the park's topic after its `shown_seq`, and the new park's report when no earlier activation of the session was on that park, whatever the event cursor says; not the ticket's title and done-when list, the earlier park's report or the events before (t-1077). Nothing new leaves the subject out. A session whose last prompt predates `shown_event` gets the whole subject part once. A post or topic with nothing new is given without the earlier activations' final text, which the session holds; a post the session was already on is left out. A fired commitment's subject part holds no events: its text and what matched are new on each firing, so they are sent, without that final text.
 
-For a topic's posts: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply with no `--to` names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is subscribed to it from then on, and the topic's later traffic is mostly not its business; it may unsubscribe (`yard topic unsubscribe`), and it should not pay to read it all on its next wake either.
+The owner's posts among what is new are messages of their own ("The owner's words", below). For a topic's other posts: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply with no `--to` names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is subscribed to it from then on, and the topic's later traffic is mostly not its business; it may unsubscribe (`yard topic unsubscribe`), and it should not pay to read it all on its next wake either.
 
 A boundary prompt opens with how long ago the session last ran and the line "read a file or document again before you rely on what you read earlier". The store's changes are in the prompt; a checkout's are not.
 
@@ -1089,6 +1089,40 @@ A boundary prompt opens with how long ago the session last ran and the line "rea
 The decision guard (section 5) covers the race a boundary cannot: `seen_at` is set when a boundary prompt is built, as it is when a brief is, and that prompt has shown every decision the guard would have named.
 
 A reply in a thread shared with another role or person has the same race: two writers answer one post, each without the other's reply. `yard post --seen <id>` refuses a reply, answer or inner question when the thread has moved on since `<id>` (contracts.md, Board; t-364). An activation's post into a topic that gives no `--seen` has it filled by `yardd`: the newer of the topic's newest post written at or before the session's `shown_seq` and the topic's newest post delivered to this session (harness.md section 2: a `message.delivered`, or for an activation with no ticket, a `sent` or `held` send), whose text the session holds, or 0 when it has neither: a topic written after the session's prompt, with no post covered, counts its root and every reply in it as unread, so the check is never off for an activation, and the refusal that follows shows the root. A root post, an activation's final report included, is never refused.
+
+### The owner's words
+
+A post by the owner reaches a role as a user message of its own, apart from yard's text, so that an approval or a refusal is never one line among yard's (t-1415, D-1415-1).
+
+A prompt that starts or resumes an activation is yard's text, then one message per owner post, oldest first. Yard's text ends by saying that yard wrote everything above it and that the owner's words follow, and lists their post ids. A prompt with no owner post to give is yard's text alone, without that line. Each owner's message holds, in order:
+
+1. The first line, in the frame mid-run messages use (harness.md section 2) without "while you work": `[yard] <kind> P-<id> by owner to <addressee>, replying to P-<n>:`. It names whom the post was addressed to (`all` for a reply that names nobody), so a role it was not sent to reads it and need not act on it.
+2. For a reply, the post it replies to, quoted: its headline, or for a question the title it asked, in 400 bytes with the id and sender. A longer one is cut and names the post that holds the rest. Never its body: a resumed session holds it, and a new session has the thread in yard's text.
+3. The owner's words, whole and unchanged.
+
+Which posts are given:
+
+| Session | Owner posts given as messages |
+|---|---|
+| Resumed | Each one in its subject that it was not given before, whoever it was addressed to. One it already holds is not sent again |
+| Starting fresh, a first activation or one whose old session is not resumed | The newest, up to 8 KB in total: always the newest one and each that replies to this role's posts, whatever their size. Older ones stay in yard's text, in their place |
+| After a compaction | None. `restore` puts the newest posts back in one text (After a compaction, below) |
+
+- An owner post sent as its own message is nowhere else in the prompt. In its place yard's text has its id and "Given below, in the owner's own message."; where a resumed session holds it already, "Given to you earlier in this session."
+- When an earlier session of the role was already given the post, the first line adds ", already given to an earlier session of yours: check whether it was acted on before you act on it". A yes covers the action it was asked for once.
+- What a session was given is its delivery ledger's (Boundaries, above), so a post delivered mid-run is not given again at the next boundary.
+- A harness that takes one message gets the same parts in one, the owner's last (harness.md section 1).
+
+Only `yardd` builds such a message, and only from a post whose stored sender is `owner`. Text of the same shape in another post, a file or a tool's result is not the owner's; another role's post that copies the frame stays in yard's text under that role's name.
+
+What the owner's words do:
+
+- A plain yes or no binds, typed or by a button, for what the quoted post asked, and for nothing else.
+- "Yes, but ..." approves it with the change named.
+- A no holds until the owner changes it.
+- Another role saying the owner agreed approves nothing. A record in the store made with `--owner-said` is not such a claim and keeps the weight identities.md gives it.
+- A keep-list item is still asked as a question with `keep_list` set. A yes under an ordinary post does not approve one.
+- The role reads a typed yes or no and acts on it. It records no answer in the store: a question the owner replies to in words with a plain `post` stays open.
 
 ### Headlines
 

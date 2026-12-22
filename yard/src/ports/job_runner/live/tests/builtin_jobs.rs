@@ -562,6 +562,7 @@ fn ticketless_activation(setup: &Setup) -> JobSpec {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     }

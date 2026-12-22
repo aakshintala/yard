@@ -87,6 +87,7 @@ pub fn build(
         always_cut: Vec::new(),
         posts: Vec::new(),
         shown_event: None,
+        owners: Default::default(),
     })
 }
 

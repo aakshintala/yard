@@ -110,8 +110,10 @@ pub fn resume_prompt(
     Ok(resume_prompt_shown(store, name, role, brief, subject, last)?.0)
 }
 
-/// [`resume_prompt`] and the newest ticket event its subject lists, if it
-/// lists any: what the session has now been shown of the ticket's events.
+/// [`resume_prompt`], the newest ticket event its subject lists, if it
+/// lists any (what the session has now been shown of the ticket's events),
+/// and the owner's posts it leaves to messages of their own: every one on
+/// the subject the session was not given before.
 pub fn resume_prompt_shown(
     store: &Store,
     name: &str,
@@ -119,7 +121,7 @@ pub fn resume_prompt_shown(
     brief: &Brief,
     subject: Subject,
     last: &Resuming,
-) -> Result<(String, Option<i64>), BriefError> {
+) -> Result<(String, Option<i64>, Owners), BriefError> {
     let part = |name: &str| {
         brief
             .parts
@@ -160,6 +162,13 @@ pub fn resume_prompt_shown(
     let all_delivered = new_posts.is_empty() && !written_posts.is_empty();
     let delivered_posts: std::collections::BTreeSet<i64> =
         written_posts.difference(&new_posts).copied().collect();
+    let owners = Owners::resumed(
+        store,
+        name,
+        subject,
+        last.session,
+        &beside_post(store, subject, &new_posts, &delivered_posts)?,
+    )?;
     // A park's subject is append-only on a resume (roles.md section 10,
     // Boundaries): what the session was shown is not sent again.
     let on_park = match (subject.kind, subject.id, last.shown_event) {
@@ -184,6 +193,7 @@ pub fn resume_prompt_shown(
                 &new_posts,
                 &delivered_posts,
                 true,
+                &owners,
             )?;
             text += &posts.unwrap_or_default();
         }
@@ -195,6 +205,7 @@ pub fn resume_prompt_shown(
             &new_posts,
             &delivered_posts,
             false,
+            &owners,
         )? {
             Some(posts) => text += &posts,
             None if all_delivered => {}
@@ -208,15 +219,20 @@ pub fn resume_prompt_shown(
             ) =>
             {
                 let about = about(store, subject)?;
-                text += &hold(subject_part(store, name, role, subject, &about, None)?.0).text;
+                text +=
+                    &hold(subject_part(store, name, role, subject, &about, None, &owners)?.0).text;
             }
-            None => {
-                text += part("Subject");
-                // The whole subject part lists the ticket's newest events.
-                if subject.kind == SubjectKind::Park {
-                    shown_event = brief.shown_event;
-                }
+            // The whole subject part lists the ticket's newest events. It
+            // is built again: the brief's names other owner posts as below.
+            None if subject.kind == SubjectKind::Park => {
+                let about = about(store, subject)?;
+                let earlier = Some(None);
+                let (park, shown) =
+                    subject_part(store, name, role, subject, &about, earlier, &owners)?;
+                text += &hold(park).text;
+                shown_event = shown;
             }
+            None => text += part("Subject"),
         },
     }
     let about = about(store, subject)?;
@@ -275,12 +291,64 @@ pub fn resume_prompt_shown(
             _ => None,
         })
         .collect();
-    text += &hold(decisions(store, role, &about, Some(&new_decisions))?).text;
-    text += &changed_lessons(store, name, role, subject, part("Subject"), &written)?;
+    text += &hold(decisions(
+        store,
+        role,
+        &about,
+        Some(&new_decisions),
+        &owners,
+    )?)
+    .text;
+    let rendered = part("Subject").to_string() + &brief.owners.texts().join("\n");
+    text += &changed_lessons(store, name, role, subject, &rendered, &written)?;
     for part_name in ["The factory now", "The ask"] {
         text += part(part_name);
     }
-    Ok((text, shown_event))
+    Ok((text, shown_event, owners))
+}
+
+/// The root of the thread `subject`'s posts are in, if it has one.
+fn thread_of(store: &Store, subject: Subject) -> Result<Option<i64>, BriefError> {
+    Ok(match (subject.kind, subject.id) {
+        (SubjectKind::Topic, Some(id)) => Some(id),
+        // A park's topic is where its posts are.
+        (SubjectKind::Park, Some(id)) => store.park_topic(&park_event(store, id)?)?,
+        // A post may be in a topic, a root itself, or a standalone notice.
+        (SubjectKind::Post, Some(id)) => {
+            let post = store.post(id)?;
+            match post.topic {
+                Some(root) => Some(root),
+                None => store.is_root(&post)?.then_some(post.id),
+            }
+        }
+        _ => None,
+    })
+}
+
+/// The new posts of a post subject's thread, once the session was delivered
+/// one of them: [`new_on_topic`] gives them then. Empty otherwise.
+fn beside_post(
+    store: &Store,
+    subject: Subject,
+    new_posts: &std::collections::BTreeSet<i64>,
+    delivered: &std::collections::BTreeSet<i64>,
+) -> Result<std::collections::BTreeSet<i64>, BriefError> {
+    let none = std::collections::BTreeSet::new();
+    if subject.kind != SubjectKind::Post || delivered.is_empty() {
+        return Ok(none);
+    }
+    let Some(root) = thread_of(store, subject)? else {
+        return Ok(none);
+    };
+    let topic = store.topic(root)?;
+    let ids: std::collections::BTreeSet<i64> = std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .map(|post| post.id)
+        .collect();
+    Ok(match ids.is_disjoint(delivered) {
+        true => none,
+        false => ids.intersection(new_posts).copied().collect(),
+    })
 }
 
 /// What is new on a topic subject since the session's cursor: each post in
@@ -290,7 +358,9 @@ pub fn resume_prompt_shown(
 /// `subject_max_bytes`. None for a subject that is not a topic, or when
 /// nothing is new: the caller shows the subject part then. `always` gives a
 /// park's or a post's new posts even when none of its topic was delivered,
-/// for a caller that shows no subject part.
+/// for a caller that shows no subject part. A post `owners` gives as a
+/// message of its own has its head here, and no words.
+#[allow(clippy::too_many_arguments)] // one caller, which holds each already
 fn new_on_topic(
     store: &Store,
     name: &str,
@@ -299,24 +369,10 @@ fn new_on_topic(
     new_posts: &std::collections::BTreeSet<i64>,
     delivered: &std::collections::BTreeSet<i64>,
     always: bool,
+    owners: &Owners,
 ) -> Result<Option<String>, BriefError> {
-    let id = match (subject.kind, subject.id) {
-        (SubjectKind::Topic, Some(id)) => id,
-        // A park's topic is where its posts are.
-        (SubjectKind::Park, Some(id)) => match store.park_topic(&park_event(store, id)?)? {
-            Some(root) => root,
-            None => return Ok(None),
-        },
-        // A post may be in a topic, a root itself, or a standalone notice.
-        (SubjectKind::Post, Some(id)) => {
-            let post = store.post(id)?;
-            match post.topic {
-                Some(root) => root,
-                None if store.is_root(&post)? => post.id,
-                None => return Ok(None),
-            }
-        }
-        _ => return Ok(None),
+    let Some(id) = thread_of(store, subject)? else {
+        return Ok(None);
     };
     let topic = store.topic(id)?;
     let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();
@@ -349,14 +405,16 @@ fn new_on_topic(
     let mut whole_entries: Vec<String> = Vec::new();
     let entries: Vec<String> = posts
         .iter()
-        .filter(|post| new_posts.contains(&post.id) && post.sender != name)
+        .filter(|post| new_posts.contains(&post.id) || owners.is_below(post.id))
+        .filter(|post| post.sender != name)
         .filter_map(|post| {
-            let whole = post.addressee == name
+            let whole = owners.stand_in(post.id).is_some()
+                || post.addressee == name
                 || post.tags.iter().any(|tag| tag == name)
                 || post.reply_to.is_some_and(|to| own.contains(&to))
                 || pair == Some(post.sender.as_str());
             if whole {
-                whole_entries.push(post_entry(post, None));
+                whole_entries.push(post_entry(post, None, owners));
                 None
             } else {
                 Some(format!(

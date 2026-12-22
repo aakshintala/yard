@@ -449,6 +449,42 @@ impl Store {
         })
     }
 
+    /// Record the posts activation `activation` of `session` was sent while it
+    /// ran: its conversation holds them. One already recorded keeps the
+    /// revision it was given at.
+    pub fn record_sent_posts(&self, session: i64, activation: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO session_posts (session, post, revision)
+             SELECT ?1, p.id, p.revision FROM sends s JOIN posts p ON s.item = 'P-' || p.id
+             WHERE s.activation = ?2 AND s.state IN ('sent', 'held')",
+            [session, activation],
+        )?;
+        Ok(())
+    }
+
+    /// The posts the conversation of `session` was given.
+    pub fn posts_given(&self, session: i64) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT post FROM session_posts WHERE session = ?1")?;
+        let rows = statement.query_map([session], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Whether any session of `role` was given post `post`, in a prompt or
+    /// while it ran.
+    pub fn post_given_to_role(&self, role: &str, post: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_posts p JOIN sessions s ON s.id = p.session
+                           WHERE p.post = ?2 AND s.role = ?1)
+                 OR EXISTS(SELECT 1 FROM sends d JOIN activations a ON a.id = d.activation
+                           WHERE d.item = 'P-' || ?2 AND a.role = ?1
+                             AND d.state IN ('sent', 'held'))",
+            params![role, post],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Latest text of each delivered post edited since that delivery.
     /// Multiple edits coalesce; merely reading this list acknowledges nothing.
     pub fn edited_session_posts(&self, session: i64) -> Result<Vec<super::Post>, StoreError> {

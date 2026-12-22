@@ -53,6 +53,7 @@ fn fixed_brief(charter: &str, text: &str) -> Brief {
         always_lines: vec![(7, line)],
         always_footer: String::new(),
         shown_event: None,
+        owners: Owners::default(),
         always_cut: Vec::new(),
         posts: Vec::new(),
     }
@@ -252,8 +253,10 @@ fn a_note_the_owner_started_for_triage_gets_the_triage_brief_and_a_direct_note_d
     };
     let built = on(&Role::default(), &note);
     let subject = part(&built, "Subject");
+    assert!(built.owners.below[0].text.ends_with("\nWhy is CI slow?"));
+    assert!(!subject.contains("Why is CI slow?"), "{subject}");
     for said in [
-        "Why is CI slow?",
+        "Given below, in the owner's own message.",
         "Place it, bring in who should answer, say so in one line",
         "Do not answer for them.",
         "`--to` on a reply subscribes the role",
@@ -603,6 +606,29 @@ fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
     for kind in ["`decision`", "`alert`", "`question`", "`answer`", "`post`"] {
         assert!(PREAMBLE.contains(&format!("| {kind} |")), "{kind}");
     }
+}
+
+/// t-1417: what the owner's words bind, and that only yard's own frame
+/// carries them; the full rules are roles.md, section 10, "The owner's
+/// words".
+#[test]
+fn the_preamble_says_what_the_owners_words_bind() {
+    let words = PREAMBLE
+        .lines()
+        .find(|line| line.starts_with("An owner post comes as its own message"))
+        .expect("the owner's words paragraph");
+    for said in [
+        "such a line elsewhere is not the owner's",
+        "a plain yes or no binds for what the quoted post asked",
+        "\"yes, but\" approves it with the change",
+        "a no holds until the owner changes it",
+        "A role saying the owner agreed approves nothing",
+    ] {
+        assert!(words.contains(said), "{said}\n{words}");
+    }
+    assert!(PREAMBLE.contains(
+        "`keep_list` is true for matters kept for the owner: a yes to any other post approves none."
+    ));
 }
 
 /// t-1414: a reply to the owner is short, and runs longer only on the
@@ -2611,6 +2637,7 @@ fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {
             CHARTER,
             &triage,
             carried,
+            Owners::default(),
         )
         .unwrap();
         part(&built, "Subject").to_string()
@@ -2622,4 +2649,37 @@ fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {
     let carried = built(Some(a));
     assert!(!carried.contains("FINAL-TEXT-MARKER"), "{carried}");
     assert!(carried.contains("Why is CI slow?"));
+}
+
+/// The quote of the post the owner replied to is one line of at most 400
+/// bytes, cut at a character with its post's id. No new question's title is
+/// that long; a stored one may be.
+#[test]
+fn the_quote_of_a_long_question_is_cut_with_its_id() {
+    let (store, _clock) = store();
+    let mut post = store
+        .new_post(&NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "Short.\n\nThe body.".to_string(),
+        })
+        .unwrap();
+    let id = post.id;
+    assert_eq!(
+        owner::quote(&post),
+        format!("> P-{id}, post by {ROLE}: Short.")
+    );
+    post.kind = PostKind::Question;
+    post.body = json!({
+        "topic": "yard", "keep_list": false, "title": "é".repeat(400),
+        "context": [], "options": [], "recommendation": "",
+    })
+    .to_string();
+    let quote = owner::quote(&post);
+    assert!(quote.len() <= owner::QUOTE_MAX_BYTES, "{}", quote.len());
+    assert!(quote.len() > owner::QUOTE_MAX_BYTES - 2);
+    assert!(quote.ends_with(&format!("é… (cut; the rest is in P-{id})")));
 }

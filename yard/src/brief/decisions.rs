@@ -333,6 +333,7 @@ pub(super) fn decisions(
     role: &Role,
     about: &About,
     new: Option<&std::collections::BTreeSet<(u8, i64)>>,
+    owners: &Owners,
 ) -> Result<Part, BriefError> {
     let name = match new {
         Some(_) => "Decisions since you last ran",
@@ -343,6 +344,14 @@ pub(super) fn decisions(
     let line = |text: &str| match new {
         Some(_) => format!("{text}\n"),
         None => format!("{}\n", cut(text, DECISION_ENTRY_MAX - 1)),
+    };
+    // A decision given as the owner's own message is named here, not repeated.
+    let once = |post: Option<i64>, text: &str| match post.and_then(|id| owners.below_line(id)) {
+        Some(stand_in) => {
+            let head = text.split_once(": ").map_or(text, |(head, _)| head);
+            line(&format!("{head}: {stand_in}"))
+        }
+        None => line(text),
     };
     let fresh = |rank: &(u8, i64)| new.is_none_or(|new| new.contains(rank));
     // Each ticket whose decisions qualify, with how many: the subject first,
@@ -365,7 +374,10 @@ pub(super) fn decisions(
             .iter()
             .take(SAME_TICKET_CAP)
             .chain(joined.iter().take(JOINED_CAP));
-        entries.extend(shown.map(|e| (Some(e.ticket), line(&e.text))));
+        entries.extend(shown.map(|e| {
+            let post = (e.rank.0 == 0).then_some(e.rank.1);
+            (Some(e.ticket), once(post, &e.text))
+        }));
     }
     let mut repo = match &about.repo {
         Some(repo) => store.live_repo_decisions(repo)?,
@@ -374,7 +386,7 @@ pub(super) fn decisions(
     repo.retain(|decision| fresh(&(0, decision.post.id)));
     entries.extend(
         repo.iter()
-            .map(|decision| (None, line(&repo_entry(decision)))),
+            .map(|decision| (None, once(Some(decision.post.id), &repo_entry(decision)))),
     );
     let repo_total = repo.len();
     let repo_arg = about.repo.clone().unwrap_or_default();
