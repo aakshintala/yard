@@ -24,8 +24,14 @@
 //! left running, lost without a rerun, or run twice. The in-process restart
 //! cases left in `src/worker/tests/restarts.rs` test what needs no pass.
 //!
+//! `deploy.rs` starts a yardd in the middle of a deploy, on the same kit: it
+//! must start no work and write nothing to GitHub until the updater's result
+//! confirms the deploy (worker.md section 9a, t-1387).
+//!
 //! Edit it for: a case for a state a restart must survive.
 
+#[path = "restarts/deploy.rs"]
+mod deploy;
 #[path = "support/freer.rs"]
 mod freer_support;
 #[path = "restarts/github.rs"]
