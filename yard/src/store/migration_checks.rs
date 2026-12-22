@@ -488,6 +488,18 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
     (
+        // Post history accepts only the post.edited event name.
+        "post_events",
+        "INSERT INTO post_events (post, name, payload, at)
+             VALUES ((SELECT MIN(id) FROM posts), 'post.edited', '{}', 1);",
+    ),
+    (
+        // A delivered revision must be positive.
+        "session_posts",
+        "INSERT INTO session_posts (session, post, revision)
+             VALUES ((SELECT MIN(id) FROM sessions), (SELECT MIN(id) FROM posts), 1);",
+    ),
+    (
         // A sweep time is aligned to a ten-minute boundary.
         "alert_batches",
         "INSERT INTO alert_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",

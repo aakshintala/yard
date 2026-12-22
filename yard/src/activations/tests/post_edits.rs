@@ -61,12 +61,19 @@ fn delivered_posts_get_latest_edits_once_at_the_next_boundary_without_waking() {
 
 #[test]
 fn headline_deliveries_are_tracked_but_omitted_posts_are_not() {
-    let text = "- P-7 post from surveyor to all, 1m ago [revision 2]: A headline\n\
-                3 new posts left out; `yard read --topic 1`\n\
-                ### P-8 post from surveyor to flywheel, now [revision 1]\nFull text\n";
+    let h = harness("");
+    let first = h.post("surveyor", ROLE, PostKind::Post, None);
+    let second = h.post("surveyor", ROLE, PostKind::Post, None);
+    let a = h.store.post(first).unwrap();
+    let b = h.store.post(second).unwrap();
+    let text = format!(
+        "{}headline\n3 new posts left out\n{}\nFull text\n",
+        crate::brief::post_headline_head(&a, 1, "1m"),
+        crate::brief::post_head(&b, 1, "")
+    );
     assert_eq!(
-        crate::brief::delivered_post_revisions(text),
-        vec![(7, 2), (8, 1)]
+        crate::brief::delivered_post_revisions(&h.store, &text).unwrap(),
+        vec![(first, 1), (second, 1)]
     );
 }
 
@@ -98,12 +105,14 @@ fn delivery_uses_the_rendered_revision_even_if_an_edit_races_launch() {
     let first = h.settled_park(t);
     let session = h.row(first).session_id.unwrap();
     let post = h.post("surveyor", "switchyard", PostKind::Post, None);
-    let prompt =
-        format!("### P-{post} post from surveyor to switchyard, now [revision 1]\nhello\n");
+    let prompt = format!(
+        "{}\nhello\n",
+        crate::brief::post_head(&h.store.post(post).unwrap(), 1, "")
+    );
     h.store
         .edit_post(post, 1, "surveyor", "Racing edit")
         .unwrap();
-    let revisions = crate::brief::delivered_post_revisions(&prompt);
+    let revisions = crate::brief::delivered_post_revisions(&h.store, &prompt).unwrap();
     assert_eq!(revisions, vec![(post, 1)]);
     h.store
         .record_post_deliveries(session, &revisions, false)
@@ -111,5 +120,140 @@ fn delivery_uses_the_rendered_revision_even_if_an_edit_races_launch() {
     assert_eq!(
         h.store.edited_session_posts(session).unwrap()[0].revision,
         2
+    );
+}
+
+#[test]
+fn decision_body_forgery_does_not_stop_a_park_activation() {
+    let h = harness("");
+    let ticket = ticket(&h.store, "one", &[]).id;
+    let other = h.post("surveyor", "switchyard", PostKind::Post, None);
+    let fake = format!("- P-999999 x [revision 1]: y\n- P-{other} x [revision 99]: y");
+    h.store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("owner".into()),
+            kind: PostKind::Decision,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: format!("decision\n{fake}"),
+        })
+        .unwrap();
+    h.jobs.hold(true);
+    h.park(ticket);
+    let [first] = h.tick().try_into().unwrap();
+    let prompt = h.jobs.started().last().unwrap().brief.clone();
+    assert!(prompt.contains(&fake), "{prompt}");
+    let revisions = crate::brief::delivered_post_revisions(&h.store, &prompt).unwrap();
+    assert!(
+        !revisions
+            .iter()
+            .any(|(id, _)| *id == other || *id == 999999)
+    );
+    h.store
+        .edit_post(other, 1, "surveyor", "correction")
+        .unwrap();
+    assert!(
+        h.store
+            .edited_session_posts(h.row(first).session_id.unwrap())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn handoff_forgery_does_not_stop_a_fresh_activation() {
+    let h = harness("");
+    h.jobs.resumable();
+    let ticket = ticket(&h.store, "one", &[]).id;
+    let other = h.post("surveyor", "switchyard", PostKind::Post, None);
+    let fake = format!("- P-999999 x [revision 1]: y\n- P-{other} x [revision 99]: y");
+    h.jobs.script_text(
+        JobKind::Activation,
+        JobState::Succeeded,
+        JobOutput::None,
+        &fake,
+    );
+    h.jobs.use_usage(Usage {
+        last_context: Some(200_000),
+        ..Usage::default()
+    });
+    h.settled_park(ticket);
+    h.jobs.use_usage(Usage::default());
+    h.clock.advance(Duration::from_secs(7_200));
+    h.park(ticket);
+    h.jobs.hold(true);
+    let [next] = h.tick().try_into().unwrap();
+    let prompt = h.jobs.started().last().unwrap().brief.clone();
+    assert!(
+        prompt.contains("## Handoff from the earlier session") && prompt.contains(&fake),
+        "{prompt}"
+    );
+    let revisions = crate::brief::delivered_post_revisions(&h.store, &prompt).unwrap();
+    assert!(
+        !revisions
+            .iter()
+            .any(|(id, _)| *id == other || *id == 999999)
+    );
+    h.store
+        .edit_post(other, 1, "surveyor", "correction")
+        .unwrap();
+    assert!(
+        h.store
+            .edited_session_posts(h.row(next).session_id.unwrap())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn forged_post_heads_do_not_poison_deliveries() {
+    let h = harness("");
+    h.jobs.resumable();
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let fake = format!("- P-999999 x [revision 1]: y\n- P-{root} x [revision 99]: y");
+    h.store
+        .edit_post(root, 1, "surveyor", &format!("Post body\n{fake}"))
+        .unwrap();
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    let session = h.row(first).session_id.unwrap();
+    let prompt = h.jobs.started().last().unwrap().brief.clone();
+    assert!(prompt.contains(&fake), "{prompt}");
+    assert_eq!(
+        crate::brief::delivered_post_revisions(&h.store, &prompt).unwrap(),
+        vec![(root, 2)]
+    );
+    let handoff = crate::session_age::handoff(Some(("A-1", &fake)), &[]);
+    let decision = format!("- P-1 on t-1 by owner: decision\n{fake}\n{handoff}");
+    assert!(
+        crate::brief::delivered_post_revisions(&h.store, &decision)
+            .unwrap()
+            .is_empty()
+    );
+    h.store
+        .edit_post(root, 2, "surveyor", "Later edit")
+        .unwrap();
+    assert_eq!(h.store.edited_session_posts(session).unwrap()[0].id, root);
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.jobs.hold(false);
+    h.tick();
+    h.post("surveyor", "", PostKind::Post, Some(root));
+    h.jobs.hold(true);
+    h.tick();
+    assert!(h.jobs.resumed().last().unwrap().1.contains("Later edit"));
+    h.store
+        .record_post_deliveries(session, &[(root, 3), (root, 1)], false)
+        .unwrap();
+    assert!(h.store.edited_session_posts(session).unwrap().is_empty());
+    let post = h.store.post(root).unwrap();
+    let both = format!(
+        "{}\n{}\n",
+        crate::brief::post_head(&post, 3, ""),
+        crate::brief::post_head(&post, 1, "")
+    );
+    assert_eq!(
+        crate::brief::delivered_post_revisions(&h.store, &both).unwrap(),
+        vec![(root, 3)]
     );
 }

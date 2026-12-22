@@ -226,7 +226,11 @@ pub fn resume_prompt_shown(
     if !edited.is_empty() {
         text += &heading("Edited posts");
         for post in &edited {
-            text += &post_entry(post, None).replacen(" [revision ", " (edited) [revision ", 1);
+            text += &format!(
+                "{}\n{}\n\n",
+                post_head(post, post.revision, " (edited)"),
+                plain(post.brief_body().trim_end())
+            );
         }
     }
     let corrections = store.corrections(last.session, last.shown_seq)?;
@@ -356,13 +360,12 @@ fn new_on_topic(
                 None
             } else {
                 Some(format!(
-                    "- P-{} {} from {} to {}, {} ago [revision {}]: {}\n",
-                    post.id,
-                    post.kind.word(),
-                    post.sender,
-                    post.addressee,
-                    crate::store::age_words(now.0 - post.at.0),
-                    post.revision,
+                    "{}{}\n",
+                    post_headline_head(
+                        post,
+                        post.revision,
+                        &crate::store::age_words(now.0 - post.at.0)
+                    ),
                     crate::cli::escape(&first_bytes(post.brief_body().trim(), HEADLINE_TEXT_MAX))
                 ))
             }

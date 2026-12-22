@@ -984,7 +984,8 @@ fn start(
             (
                 handle,
                 crate::brief::shown_posts(&prompt),
-                crate::brief::delivered_post_revisions(&prompt),
+                crate::brief::delivered_post_revisions(store, &prompt)
+                    .map_err(|error| error.to_string())?,
                 event,
                 one_line,
             )
@@ -992,7 +993,8 @@ fn start(
         None => (
             jobs.start(&key, &spec).map_err(|error| error.to_string())?,
             brief.posts.clone(),
-            crate::brief::delivered_post_revisions(&spec.brief),
+            crate::brief::delivered_post_revisions(store, &spec.brief)
+                .map_err(|error| error.to_string())?,
             brief.shown_event,
             None,
         ),

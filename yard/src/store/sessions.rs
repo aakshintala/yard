@@ -441,7 +441,7 @@ impl Store {
             for &(post, revision) in posts {
                 self.conn.execute(
                     "INSERT INTO session_posts (session, post, revision) VALUES (?1, ?2, ?3)
-                     ON CONFLICT(session, post) DO UPDATE SET revision = excluded.revision",
+                     ON CONFLICT(session, post) DO UPDATE SET revision = MAX(revision, excluded.revision)",
                     params![session, post, revision],
                 )?;
             }

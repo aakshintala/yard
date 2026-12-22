@@ -870,21 +870,37 @@ pub(crate) fn when(at: Timestamp) -> String {
     crate::store::format_at(at)
 }
 
-fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
-    let new = match new_since {
-        Some(since) if post.at > since => " (new)",
-        _ => "",
-    };
-    let head = format!(
-        "### P-{} {} from {} to {}, {}{new} [revision {}]\n",
+pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
+    format!(
+        "### P-{} {} from {} to {}, {}{mark} [revision {revision}]",
         post.id,
         post.kind.word(),
         post.sender,
         post.addressee,
         when(post.at),
-        post.revision
-    );
-    format!("{head}{}\n\n", plain(post.brief_body().trim_end()))
+    )
+}
+
+fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
+    let new = match new_since {
+        Some(since) if post.at > since => " (new)",
+        _ => "",
+    };
+    format!(
+        "{}\n{}\n\n",
+        post_head(post, post.revision, new),
+        plain(post.brief_body().trim_end())
+    )
+}
+
+pub(crate) fn post_headline_head(post: &Post, revision: i64, age: &str) -> String {
+    format!(
+        "- P-{} {} from {} to {}, {age} ago [revision {revision}]: ",
+        post.id,
+        post.kind.word(),
+        post.sender,
+        post.addressee
+    )
 }
 
 /// An entry ending in a blank line, cut to `max` bytes when it is longer.
