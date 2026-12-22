@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 
 use super::tickets::repo_name;
-use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
+use crate::conductor::{Event, Facts, STOP_AT};
 use crate::store::{
     DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, Topic,
     Work, resolves,
@@ -24,6 +24,8 @@ mod direct;
 pub mod dm;
 #[cfg(test)]
 mod equivalence_tests;
+#[cfg(test)]
+mod history_cost_tests;
 pub mod inbox;
 mod list;
 mod nav;
@@ -403,46 +405,27 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
 /// says is starting, as the conductor counts it, so a ticket stopped before
 /// its round shows too.
 fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let mut alerts = Vec::new();
-    for id in store.round_alert_tickets()? {
-        let ticket = store.ticket(id)?;
-        let rows = store.events(ticket.id)?;
-        let events: Vec<Event> = rows
-            .iter()
-            .map(|row| {
-                Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                    name: row.name.clone(),
-                    payload: row.payload.clone(),
-                })
-            })
-            .collect();
-        let rounds = place(Shape::from(&ticket), &Facts::fold(&events), None).rounds;
-        let Some(last) = rows.last() else { continue };
-        if !rounds.alert {
-            continue;
-        }
-        let round = rounds.round;
-        let text = match rounds.stop {
+    let alerts = store.round_alerts()?.into_iter().map(|alert| {
+        let (ticket, round) = (alert.ticket, alert.round);
+        let text = match alert.stop {
             true => format!(
-                "{} is stopped before review round {round} until a role acknowledges.",
-                ticket.id
+                "{ticket} is stopped before review round {round} until a role acknowledges."
             ),
             false if round < STOP_AT => format!(
-                "{} is starting review round {round}; round {STOP_AT} waits for a role to acknowledge.",
-                ticket.id
+                "{ticket} is starting review round {round}; round {STOP_AT} waits for a role to acknowledge."
             ),
-            false => format!("{} is starting review round {round}.", ticket.id),
+            false => format!("{ticket} is starting review round {round}."),
         };
-        alerts.push(json!({
-            "at": last.at.0,
+        json!({
+            "at": alert.at.0,
             "kind": "alert",
             "state": "open",
             "text": text,
-            "ticket": ticket.id.to_string(),
+            "ticket": ticket.to_string(),
             "topic": null,
-        }));
-    }
-    Ok(alerts)
+        })
+    });
+    Ok(alerts.collect())
 }
 
 /// Threads to a page in started order: `order=started`, and Direct.

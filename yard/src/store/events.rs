@@ -81,6 +81,7 @@ impl Store {
         };
         self.note_ticket_action(ticket, name)?;
         self.after_append(&row, after)?;
+        self.note_round_alert(ticket)?;
         self.want_merged_tools(ticket, name, &row.payload)?;
         self.fire_on_event(&row)?;
         if let Some(tx) = tx {

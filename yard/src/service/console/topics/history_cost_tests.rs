@@ -1,0 +1,243 @@
+//! Console read costs (t-1324): search, a ticket's threads and the round
+//! alerts, each against ten times the history, on the badge reads' seed with
+//! its long open thread.
+
+use serde_json::Value;
+
+use super::cost_tests::{ROLES, post, store};
+use super::inbox::inbox;
+use super::needs_you;
+use crate::conductor::Event;
+use crate::ports::git::Worktree;
+use crate::store::testing::{count_work, ticket};
+use crate::store::{NewPost, OWNER, PostKind, ReviewKind, Store, YARDD};
+use crate::types::{CommitSha, FindingId, JobId, PrNumber, ReviewId, TicketId};
+
+/// A post with `body`, by `sender`: a new thread to `to`, or a reply.
+fn say(store: &Store, sender: &str, to: &str, reply_to: Option<i64>, body: &str) -> i64 {
+    let new = NewPost {
+        sender: sender.to_string(),
+        addressee: reply_to.is_none().then(|| to.to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to,
+        body: body.to_string(),
+    };
+    store.new_post(&new).unwrap().id
+}
+
+/// `big` is at most 20% more work than `small`, in statements and, with
+/// `steps`, in SQL steps.
+fn bounded(name: &str, small: (usize, usize), big: (usize, usize), steps: bool) {
+    assert!(big.0 * 5 <= small.0 * 6, "{name}: {small:?} versus {big:?}");
+    assert!(
+        !steps || big.1 * 5 <= small.1.max(1) * 6,
+        "{name}: {small:?} versus {big:?}"
+    );
+}
+
+/// A search for `zebra` over more than a page of current matches, with
+/// `closed` of each kind of old history holding `old`: a message with its
+/// reply in a role's standing topic, a resolved thread and a closed ticket.
+/// The reply's work and how many results it shows.
+fn search(closed: usize, old: &str) -> ((usize, usize), Value) {
+    let mut store = store(closed);
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    for n in 0..closed {
+        let note = post(&store, OWNER, "flywheel", None);
+        say(&store, OWNER, "", Some(note), &format!("{old} note {n}"));
+        say(
+            &store,
+            "flywheel",
+            "",
+            Some(note),
+            &format!("{old} reply {n}"),
+        );
+        let root = say(&store, OWNER, "switchyard", None, &format!("{old} {n}"));
+        store.resolve_topic(root, YARDD, None).unwrap();
+        let id = ticket(&store, &format!("{old} ticket {n}"), &[]).id;
+        store.close_ticket(id).unwrap();
+    }
+    for n in 0..25 {
+        say(&store, OWNER, "switchyard", None, &format!("zebra {n}"));
+    }
+    let note = say(&store, OWNER, "", Some(standing), "A zebra in Direct.");
+    say(&store, "flywheel", "", Some(note), "Seen the zebra.");
+    ticket(&store, "zebra ticket", &[]);
+    let counted = count_work(&mut store);
+    let reply = super::search::answer(&store, &ROLES, "q=zebra")
+        .unwrap()
+        .unwrap();
+    (counted.taken(), reply)
+}
+
+fn shown(reply: &Value) -> usize {
+    reply["results"].as_array().unwrap().len()
+}
+
+#[test]
+fn search_cost_ignores_closed_history_that_does_not_match() {
+    let ((small, first), (big, last)) = (search(40, "quiet"), search(400, "quiet"));
+    assert_eq!((shown(&first), shown(&last)), (20, 20));
+    bounded("search", small, big, true);
+}
+
+#[test]
+fn search_statements_ignore_closed_history_that_matches() {
+    let ((small, first), (big, last)) = (search(40, "zebra"), search(400, "zebra"));
+    assert_eq!((shown(&first), shown(&last)), (20, 20));
+    bounded("search", small, big, false);
+}
+
+#[test]
+fn ticket_threads_cost_ignores_closed_history() {
+    fn work(closed: usize) -> ((usize, usize), usize) {
+        let mut store = store(closed);
+        let id = ticket(&store, "named", &[]).id;
+        // Tickets whose ids start with this one's.
+        for n in 0..closed {
+            let body = format!("About {id}{n:03}.");
+            let root = say(&store, OWNER, "switchyard", None, &body);
+            store.resolve_topic(root, YARDD, None).unwrap();
+        }
+        for n in 0..3 {
+            say(
+                &store,
+                OWNER,
+                "switchyard",
+                None,
+                &format!("About {id}: {n}."),
+            );
+        }
+        let counted = count_work(&mut store);
+        let threads = crate::service::console::tickets::threads(&store, id).unwrap();
+        (counted.taken(), threads.len())
+    }
+    let ((small, first), (big, last)) = (work(40), work(400));
+    assert_eq!((first, last), (3, 3));
+    bounded("ticket threads", small, big, true);
+}
+
+fn append(store: &Store, id: TicketId, event: &Event) {
+    let (name, payload) = event.to_record().unwrap();
+    store.append_event(id, &name, &payload).unwrap();
+}
+
+/// Claimed, built, reviewed and fixed three times, so round 4 is starting.
+fn to_round_four(store: &Store, id: TicketId) {
+    let commit = |n: u32| CommitSha(n.to_string().repeat(40));
+    let checked = |n| {
+        [
+            Event::Checked {
+                job: JobId(2),
+                commit: commit(n),
+                receipt: None,
+            },
+            Event::Pushed { commit: commit(n) },
+            Event::CiPassed { commit: commit(n) },
+        ]
+    };
+    let review = |kind, findings| Event::Reviewed {
+        node: None,
+        job: JobId(3),
+        review: ReviewId(1),
+        commit: commit(0),
+        findings,
+        kind,
+        causes: Vec::new(),
+    };
+    let mut events = vec![
+        Event::Claimed {
+            holder: crate::service::holder("box"),
+            worktree: Worktree {
+                path: "wt".into(),
+                branch: "lane".to_string(),
+            },
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        Event::Built {
+            job: JobId(1),
+            commit: commit(0),
+            node: None,
+        },
+        Event::PrOpened { pr: PrNumber(5) },
+    ];
+    events.extend(checked(0));
+    events.push(review(ReviewKind::Code, vec![FindingId(1)]));
+    events.push(review(ReviewKind::Behaviour, Vec::new()));
+    for round in 1..=3 {
+        events.push(Event::Fixed {
+            job: JobId(4),
+            commit: commit(round),
+            round,
+            report: None,
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            claims: Vec::new(),
+            evidence_notes: Vec::new(),
+            node: None,
+        });
+        events.extend(checked(round));
+        events.push(Event::Verified {
+            unquoted: Vec::new(),
+            node: None,
+            warning: None,
+            reading: None,
+            job: JobId(5),
+            commit: commit(round),
+            open: vec![FindingId(i64::from(round) + 1)],
+            surveyor: Vec::new(),
+            causes: Default::default(),
+            failed: Vec::new(),
+            refused: Vec::new(),
+        });
+    }
+    for event in &events {
+        append(store, id, event);
+    }
+}
+
+#[test]
+fn round_alert_cost_ignores_ticket_history() {
+    type Read = fn(&Store) -> Value;
+    fn work(closed: usize, read: Read) -> ((usize, usize), Value) {
+        let mut store = store(closed);
+        for n in 0..closed {
+            let id = ticket(&store, &format!("old {n}"), &[]).id;
+            to_round_four(&store, id);
+            store.close_ticket(id).unwrap();
+        }
+        let alerting = ticket(&store, "alerting", &[]).id;
+        let quiet = ticket(&store, "quiet", &[]).id;
+        to_round_four(&store, alerting);
+        // The open tickets' own history grows with the closed.
+        for n in 0..closed {
+            for id in [alerting, quiet] {
+                // Each differs, so the run does not park for no progress.
+                let noted = serde_json::json!({ "n": n });
+                store.append_event(id, "history.noted", &noted).unwrap();
+            }
+        }
+        let counted = count_work(&mut store);
+        let reply = read(&store);
+        (counted.taken(), reply["alerts"].clone())
+    }
+    let reads: [(&str, Read); 2] = [
+        ("needs-you", |store| needs_you(store).unwrap()),
+        ("inbox", |store| inbox(store, &ROLES).unwrap()),
+    ];
+    for (name, read) in reads {
+        let ((small, first), (big, last)) = (work(40, read), work(400, read));
+        if name == "needs-you" {
+            assert_eq!(first.as_array().map(Vec::len), Some(1), "{first}");
+            assert_eq!(last.as_array().map(Vec::len), Some(1), "{last}");
+        }
+        bounded(name, small, big, true);
+    }
+}

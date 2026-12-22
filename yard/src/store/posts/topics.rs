@@ -461,10 +461,16 @@ impl Store {
     /// tickets"), oldest first. `t-45` in a post does not name `t-451`.
     pub fn topics_naming(&self, ticket: TicketId) -> Result<Vec<i64>, StoreError> {
         let name = ticket.to_string();
+        // `post_names` has `t-45` as the word `yardt45`.
         let rows: Vec<(i64, String)> = self
             .conn
-            .prepare("SELECT id, body FROM posts WHERE instr(body, ?1) > 0 ORDER BY id")?
-            .query_map([&name], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .prepare(
+                "SELECT p.id, p.body FROM post_names JOIN posts p ON p.id = post_names.rowid
+                 WHERE post_names MATCH ?1",
+            )?
+            .query_map([format!("\"yardt{}\"", ticket.0)], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
             .collect::<Result<_, _>>()?;
         let mut roots: Vec<i64> = Vec::new();
         for (id, body) in rows {
@@ -752,6 +758,22 @@ impl Store {
             None if self.is_root(&post)? => Ok(post),
             None => Err(StoreError::NotInTopic(id)),
         }
+    }
+
+    /// The replies of the thread under top-level message `top` of standing
+    /// topic `standing`, oldest first.
+    pub(super) fn thread_replies(&self, standing: i64, top: i64) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "WITH RECURSIVE down(under) AS (
+                 SELECT id FROM posts WHERE id = ?2 AND kind <> 'closed'
+                 UNION ALL
+                 SELECT c.id FROM down CROSS JOIN posts c ON c.reply_to = down.under
+                 WHERE +c.topic = ?1 AND c.kind <> 'closed')
+             SELECT {COLUMNS} FROM down CROSS JOIN posts ON posts.id = down.under
+             WHERE down.under <> ?2 ORDER BY posts.id"
+        ))?;
+        let rows = statement.query_map([standing, top], row_post)?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub(in crate::store) fn topic_replies(&self, root: i64) -> Result<Vec<Post>, StoreError> {

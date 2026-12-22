@@ -16,7 +16,6 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 pub use dm_threads::DmMarks;
-pub(super) use dm_threads::thread_tops;
 
 use super::{Store, StoreError, parsed};
 use crate::ports::github::redact::Known;
