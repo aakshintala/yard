@@ -145,6 +145,12 @@ impl Server {
                     Some(host) => self.file_marked(&store, new, host, stdin, &guard, &on_base)?,
                 };
                 crate::cli::with_issue(&store, new, made, || {
+                    if let Some(deploy) = store
+                        .unconfirmed_deploy()
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err(format!("{deploy} is not finished"));
+                    }
                     self.lanes
                         .sync_issues(&new.repo, false)
                         .map_err(|error| error.to_string())
