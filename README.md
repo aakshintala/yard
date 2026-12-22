@@ -57,6 +57,7 @@ A job is one agent session doing one step; a build is one compile and test run.
 - [Roles](yard/docs/design/roles.md): the long-running agents, their charters and their memory.
 - [Models](yard/docs/design/models.md) and [harnesses](yard/docs/design/harness.md): how a job's model is picked and how its session runs.
 - [Console](yard/docs/design/console-api.md) and [app](yard/docs/design/app.md): the user's screens.
+- [App QA run brief](app/qa/brief.md) and [flows](app/qa/flows.md): how the daily app QA helper captures finding screenshots and hands them back for filing.
 - Repo-wide checks: `sh yard/scripts/repo-checks.sh`, from the repo root, runs in seconds the checks of the files as a whole: migration versions, the stream leak scan, the deploy units, the briefs' phrases, the GitHub fixtures, the hermetic-test lint (`yard/lint`) and that no dev-dependency changes a shared package's features (`cargo tree`). CI's `check` job runs it on every PR, it is yard's `merge_check`, and it belongs at the head of the local check; its header lists the checks.
 - [Eval](yard/docs/design/eval.md) and [bench](yard/docs/design/bench.md): how yard is measured.
 

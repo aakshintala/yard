@@ -104,8 +104,8 @@ impl Store {
     /// Claim a ticket for `lease`. Atomic: of two callers, one gets the claim
     /// and the other gets [`StoreError::AlreadyClaimed`]. It fails while any
     /// live claim exists, the caller's own included; a claim whose lease has
-    /// run out is dead and is replaced. A closed or blocked ticket cannot be
-    /// claimed.
+    /// run out is dead and is replaced. A closed ticket, or a blocked ticket
+    /// without a pushed head, cannot be claimed.
     pub fn claim(
         &self,
         ticket: TicketId,
@@ -147,7 +147,7 @@ impl Store {
             // commits waits for it (identities.md section 3).
             self.refuse_marked(&row, holder, false)?;
             let by = self.open_blockers(ticket)?;
-            if !by.is_empty() {
+            if !by.is_empty() && !self.blocker_allows_pass(ticket)? {
                 return Err(StoreError::Blocked { ticket, by });
             }
             // Only closing a ticket goes past a hold: a held ticket is not
@@ -199,6 +199,14 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(claim)
+    }
+
+    /// A recorded pushed head lets passes continue past an open blocker.
+    pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .any(|event| event.name == "push.done" || event.name == "head.adopted"))
     }
 
     /// The holder of the ticket's live claim, when it has one.

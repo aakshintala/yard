@@ -182,9 +182,14 @@ fn a_job_lost_with_its_files_while_yardd_is_down_is_not_run_again() {
     job.kill_supervisor();
     rig.yard.start();
     rig.wait_registered();
-    // Its dir says it was lost: no pass runs it again here, and its wait is
-    // what ends it.
-    assert_eq!(job.exit(), None);
+    // Restart recovery stops and ends the lost job without running it again.
+    let ended = rig.yard.wait_for(
+        Duration::from_secs(60),
+        || rig.jobs_of(job.ticket)[0].state.is_some(),
+        || {},
+    );
+    assert!(ended, "the lost job was never ended\n{}", rig.yard.log());
+    assert_eq!(job.exit().as_deref(), Some("stopped"));
     assert_eq!(job.runs(), 1);
     let jobs = rig.jobs_of(job.ticket);
     assert_eq!(jobs.len(), 1, "a second job started: {jobs:?}");
