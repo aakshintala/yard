@@ -38,9 +38,11 @@ use crate::types::TicketId;
 mod checks;
 mod client;
 mod commands;
+mod failure;
 mod status;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
+pub use failure::{Failure, FailureCode};
 pub use status::{gh_token, settings, status};
 
 pub(super) use checks::deploying_text;
@@ -96,7 +98,7 @@ impl std::fmt::Debug for Request {
 #[serde(rename_all = "snake_case")]
 pub enum Response {
     Ok(Output),
-    Error(String),
+    Error(Failure),
 }
 
 /// Asks which build runs, answered `{"build": "<12 hex>"}` (null for a build
@@ -138,9 +140,9 @@ impl Server {
                 let reason = format!("{MAX_CONNECTIONS} connections are open; answered busy");
                 server.shared.drops.note(UNIX, &reason);
                 // A short line into a fresh socket's buffer does not block.
-                let busy = Response::Error(format!(
-                    "yardd has {MAX_CONNECTIONS} connections open; try again"
-                ));
+                let busy = Response::Error(
+                    format!("yardd has {MAX_CONNECTIONS} connections open; try again").into(),
+                );
                 let _ = serde_json::to_writer(&mut stream, &busy);
                 let _ = stream.write_all(b"\n");
                 continue;
@@ -163,7 +165,7 @@ impl Server {
         let mut peer = UNIX.to_string();
         let unread = |reason: String| {
             self.shared.drops.note(UNIX, &reason);
-            Response::Error(reason)
+            Response::Error(reason.into())
         };
         let response = match read {
             Ok(line) if line.trim_end() == BUILD_QUERY => {
@@ -265,9 +267,9 @@ impl Server {
             Ok(None) => {
                 let reason = "refused: its bearer token is not a live lane or worker token";
                 self.shared.drops.note(from_ip(from), reason);
-                return (false, Response::Error("unauthorized".to_string()));
+                return (false, Response::Error("unauthorized".into()));
             }
-            Err(error) => return (true, Response::Error(error.to_string())),
+            Err(error) => return (true, Response::Error(error.to_string().into())),
         };
         let word = command_word(&request.command);
         eprintln!(
@@ -331,7 +333,7 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 if let Some(deploy) = store.unconfirmed_deploy()? {
                     deploying = true;
-                    return Err(CliError::Service(deploying_text(&deploy)));
+                    return Err(CliError::Deploying(deploying_text(&deploy)));
                 }
             }
             // The record names the actor, never a name the caller typed.
@@ -370,7 +372,7 @@ impl Server {
         match result {
             Ok(output) => Response::Ok(output),
             Err(error) => {
-                let error = error.to_string();
+                let error = Failure::from(&error);
                 if let Some(activation) = activation.filter(|_| !deploying) {
                     let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
@@ -422,7 +424,7 @@ impl Server {
                 *peak_mem_mb,
             ) {
                 Ok(output) => Response::Ok(output),
-                Err(error) => Response::Error(error.to_string()),
+                Err(error) => Response::Error((&error).into()),
             },
         )
     }

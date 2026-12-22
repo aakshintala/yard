@@ -25,7 +25,7 @@ fn answer(world: &World, args: &[&str]) -> Result<Output, String> {
     };
     match world.server().answer(&request) {
         Response::Ok(output) => Ok(output),
-        Response::Error(error) => Err(error),
+        Response::Error(error) => Err(error.text),
     }
 }
 

@@ -392,7 +392,7 @@ fn job_wait_is_refused_to_a_role_token_outside_an_activation() {
     assert!(refused.contains("activation's own token"), "{refused}");
     // With the activation's token it gets past that check.
     let other = match ask_as(&world, &wait, role_uid(), Some("yard_activation_1")) {
-        Response::Error(error) => error,
+        Response::Error(error) => error.text,
         Response::Ok(output) => format!("{output:?}"),
     };
     assert!(!other.contains("activation's own token"), "{other}");

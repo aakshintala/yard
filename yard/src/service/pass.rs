@@ -692,7 +692,9 @@ pub(super) fn hold_review_jobs(
 /// What yardd does for each host before it serves: a host whose jobs run in a
 /// worker is awaited until its worker registers; any other host has its
 /// unfinished jobs reserved or ended by [`reserve_unfinished`]. `local_jobs`
-/// gives the runner for the local hosts, and is called only for one.
+/// gives the runner for the local hosts, and is called only for one. While a
+/// deploy is not confirmed a local host is awaited too, until
+/// [`reserve_confirmed`].
 pub fn reserve_at_start<J>(
     config: &Config,
     store: &Store,
@@ -703,31 +705,61 @@ where
     J: std::ops::Deref,
     J::Target: JobRunner + Sized,
 {
+    let deferred = store.unconfirmed_deploy()?.is_some();
     for host in config.hosts.keys() {
-        match config.remote(host) {
+        match config.remote(host) || deferred {
             true => {
                 shared.lock().awaiting.insert(host.clone());
                 // Slots made before this hold every take too, until the
                 // worker registers and its holds are restored (t-1230).
                 shared.slots(host).set_restoring(true);
             }
-            false => {
-                let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees)
-                    .inspect_err(|error| eprintln!("yardd: listing the slot guards: {error}"))
-                    .ok();
-                reserve_unfinished(
-                    store,
-                    config,
-                    host,
-                    shared,
-                    &*local_jobs()?,
-                    None,
-                    guards.as_deref(),
-                )?
-            }
+            false => reserve_local(config, store, shared, host, &*local_jobs()?)?,
         }
     }
     Ok(())
+}
+
+/// Reserve or end the unfinished jobs of `host`, which runs them as yardd's
+/// own children.
+fn reserve_local(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    jobs: &dyn JobRunner,
+) -> Result<(), ServiceError> {
+    let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees)
+        .inspect_err(|error| eprintln!("yardd: listing the slot guards: {error}"))
+        .ok();
+    reserve_unfinished(store, config, host, shared, jobs, None, guards.as_deref())
+}
+
+/// Do for each local host still awaited what [`reserve_at_start`] left while
+/// a deploy was not confirmed, and let passes launch there. `false`, with
+/// nothing done, while the deploy still is not (docs/design/worker.md,
+/// section 9a).
+pub(super) fn reserve_confirmed<J>(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    local_jobs: &dyn Fn() -> Result<J, ServiceError>,
+) -> Result<bool, ServiceError>
+where
+    J: std::ops::Deref,
+    J::Target: JobRunner + Sized,
+{
+    if store.unconfirmed_deploy()?.is_some() {
+        return Ok(false);
+    }
+    for host in config.hosts.keys().filter(|host| !config.remote(host)) {
+        if !shared.lock().awaiting.contains(host) {
+            continue;
+        }
+        reserve_local(config, store, shared, host, &*local_jobs()?)?;
+        shared.lock().awaiting.remove(host);
+    }
+    Ok(true)
 }
 
 /// What a job's record gave once yardd stopped it: nothing known when the

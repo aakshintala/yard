@@ -11,14 +11,18 @@ use std::sync::Arc;
 
 use yard::config::Config;
 use yard::ports::clock::SystemClock;
-use yard::store::{ActivationState, DeployStep, NewPost, PostKind, Store};
+use yard::store::{ActivationState, DeployStep, NewPost, PostKind, Store, TicketState};
+use yard::types::IssueNumber;
 
 use super::github;
 use super::hermetic;
 use super::pass::{Held, Model, Pass};
 
+/// The exit code of a command refused because a deploy is not confirmed.
+const DEPLOYING: i32 = 30;
+
 /// How far yardd's ticks, one a second, must go on while it is unconfirmed.
-const TICKED_MS: i64 = 6_000;
+pub const TICKED_MS: i64 = 6_000;
 
 /// What every role shares.
 const ROLES: &str = r#"
@@ -34,10 +38,10 @@ max_tokens_per_day = 1000000
 improve_every_hours = 0
 "#;
 
-/// A rig, not started, whose yardd runs the role `flywheel`.
-fn with_role(name: &str) -> Pass {
-    let mut pass = Pass::new(name, Held::Nothing, Model::default());
-    pass.open();
+/// A rig, not started, whose yardd runs the role `flywheel` and whose `held`
+/// job waits at the gate.
+pub fn with_role(name: &str, held: Held) -> Pass {
+    let mut pass = Pass::new(name, held, Model::default());
     let root = pass.rig.yard.root.path().to_path_buf();
     let rules = r#"{"autoMode":{"environment":["RULES-ENV"],"allow":["RULES-ALLOW"]}}"#;
     fs::create_dir_all(root.join("roles.d")).unwrap();
@@ -58,14 +62,14 @@ fn with_role(name: &str) -> Pass {
 
 /// The requests that changed something on GitHub: every one but a read and
 /// the exchange of an App's key for its token.
-fn writes(pass: &Pass) -> Vec<String> {
+pub fn writes(pass: &Pass) -> Vec<String> {
     let mut seen = pass.github.seen();
     seen.retain(|line| !line.starts_with("GET ") && !line.contains("/access_tokens "));
     seen
 }
 
 /// `yard <args>` against the running yardd, as admin.
-fn yard(pass: &Pass, args: &[&str]) -> Output {
+pub fn yard(pass: &Pass, args: &[&str]) -> Output {
     hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .arg("--config")
         .arg(pass.rig.yard.root.join("yard.toml"))
@@ -75,7 +79,7 @@ fn yard(pass: &Pass, args: &[&str]) -> Output {
 }
 
 /// When yardd last ticked, in ms; 0 before its first tick.
-fn ticked(pass: &Pass) -> i64 {
+pub fn ticked(pass: &Pass) -> i64 {
     rusqlite::Connection::open(&pass.rig.yard.config.database)
         .unwrap()
         .query_row(
@@ -86,9 +90,23 @@ fn ticked(pass: &Pass) -> i64 {
         .unwrap()
 }
 
+/// The updater's result for the request `id`: `action` ended as `outcome`.
+pub fn answered(id: &str, action: &str, outcome: &str) -> String {
+    format!(
+        r#"{{"id":"{id}","action":"{action}","commit":null,"outcome":"{outcome}","reason":"","running":"abc123","from":1,"to":2}}"#
+    )
+}
+
+/// Let yardd tick on for a while.
+pub fn tick_on(pass: &Pass) {
+    let from = ticked(pass).max(pass.rig.yard.store().now().0);
+    pass.wait("yardd to tick on", || ticked(pass) >= from + TICKED_MS);
+}
+
 #[test]
 fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
-    let mut pass = with_role("deploy");
+    let mut pass = with_role("deploy", Held::Nothing);
+    pass.open();
     let ticket = pass.ticket();
     // The configured store queues the activation a post makes due. It is
     // closed before yardd starts, which must be its only writer.
@@ -145,13 +163,12 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     for refused in [&["restart", "workers"][..], &["run", &ticket.to_string()]] {
         let answer = yard(&pass, refused);
         let said = String::from_utf8_lossy(&answer.stderr).into_owned();
-        assert!(!answer.status.success(), "{refused:?}: {answer:?}");
+        assert_eq!(answer.status.code(), Some(DEPLOYING), "{refused:?}: {said}");
         assert!(said.contains(&deploy.name()), "{refused:?}: {said}");
     }
 
     // With its worker connected it ticks on, and starts and writes nothing.
-    let from = ticked(&pass).max(store.now().0);
-    pass.wait("yardd to tick on", || ticked(&pass) >= from + TICKED_MS);
+    tick_on(&pass);
     let report = || pass.report(ticket);
     assert!(pass.rig.jobs_of(ticket).is_empty(), "{}", report());
     assert_eq!(pass.names(ticket), events, "{}", report());
@@ -170,10 +187,7 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
     assert!(store.live_tokens().unwrap().is_empty());
 
     // The updater kept the build: the ticket merges and the role runs.
-    let installed = format!(
-        r#"{{"id":"{keep}","action":"keep","commit":null,"outcome":"installed","reason":"","running":"abc123","from":1,"to":2}}"#
-    );
-    fs::write(&result, installed).unwrap();
+    fs::write(&result, answered(&keep, "keep", "installed")).unwrap();
     assert_eq!(pass.settle(ticket), "merged", "{}", report());
     assert_eq!(pass.github.pulls().len(), 1);
     assert!(!writes(&pass).is_empty());
@@ -182,4 +196,41 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
             .iter()
             .any(|state| *state != ActivationState::Queued)
     });
+}
+
+/// D-1353-1, point 1: a close is recorded at once, and what it leads to on
+/// GitHub waits for the deploy.
+#[test]
+fn a_ticket_closed_in_a_deploy_has_its_issue_closed_only_once_it_is_kept() {
+    let mut pass = Pass::new("deploy-close", Held::Nothing, Model::default());
+    let (title, body) = ("Build the widget", "It should hold three items.");
+    let issue = pass.github.file_issue(title, body);
+    let ticket = pass.ticket_with(Some(IssueNumber(issue)));
+    let store = pass.rig.yard.store();
+    let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
+    let keep = store.deploy_request(deploy.id).unwrap().unwrap();
+
+    let result = pass.rig.yard.root.join("result.json");
+    pass.rig
+        .yard
+        .start_with(&[("YARD_TEST_UPDATE_RESULT", &result)]);
+    pass.rig.start_runner();
+    pass.rig.start_worker();
+    pass.rig.wait_registered();
+
+    let id = ticket.to_string();
+    let close = ["ticket", "close", &id, "--note", "Not wanted."];
+    let closed = yard(&pass, &close);
+    assert!(closed.status.success(), "{closed:?}\n{}", pass.logs());
+    let state = || store.ticket(ticket).unwrap().state;
+    assert_eq!(state(), TicketState::Closed);
+
+    tick_on(&pass);
+    assert!(pass.github.issue_open(issue), "{}", pass.report(ticket));
+    assert_eq!(writes(&pass), Vec::<String>::new());
+
+    fs::write(&result, answered(&keep, "keep", "installed")).unwrap();
+    pass.wait("the issue to close", || !pass.github.issue_open(issue));
+    assert_eq!(state(), TicketState::Closed);
 }

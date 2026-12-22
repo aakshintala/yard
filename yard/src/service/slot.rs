@@ -2068,6 +2068,37 @@ mod tests {
         assert_eq!(jobs.stopped(), [key]);
     }
 
+    /// While a deploy is not confirmed a restored store would not know that
+    /// yardd ended a local job, so none is ended and none launches until it is
+    /// (docs/design/worker.md, section 9a).
+    #[test]
+    fn a_start_in_a_deploy_ends_a_local_job_only_once_it_is_confirmed() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, key) = lane(&store, &host);
+        let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        store
+            .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+            .unwrap();
+        let shared = Shared::new(1);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let ended = || store.jobs(id).unwrap()[0].ended_at.is_some();
+
+        crate::service::reserve_at_start(&config, &store, &shared, &|| Ok(&jobs)).unwrap();
+        let reserve =
+            || crate::service::pass::reserve_confirmed(&config, &store, &shared, &|| Ok(&jobs));
+        assert!(!reserve().unwrap());
+        assert!(!ended());
+        assert_eq!(jobs.stopped(), Vec::<String>::new());
+        assert!(shared.lock().awaiting.contains(&host));
+
+        store.confirm_deploy(deploy.id).unwrap();
+        assert!(reserve().unwrap());
+        assert!(ended(), "{key}");
+        assert!(!shared.lock().awaiting.contains(&host));
+    }
+
     /// t-922: a slot run's command that still runs across a restart keeps
     /// its slot. A take before the worker registers waits, and one after is
     /// given another free slot, never the running command's.

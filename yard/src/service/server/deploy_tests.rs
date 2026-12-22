@@ -97,11 +97,11 @@ fn world(name: &str) -> World {
 
 impl World {
     /// Send `args` as admin.
-    fn send(&self, args: &[&str]) -> Result<Output, String> {
+    fn send(&self, args: &[&str]) -> Result<Output, Failure> {
         self.send_as(actor::Actor::Admin, args)
     }
 
-    fn send_as(&self, actor: actor::Actor, args: &[&str]) -> Result<Output, String> {
+    fn send_as(&self, actor: actor::Actor, args: &[&str]) -> Result<Output, Failure> {
         let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args))
             .unwrap()
             .command;
@@ -129,7 +129,7 @@ fn a_command_that_does_more_than_write_the_store_is_refused_and_records_nothing(
     let world = world("refused");
     let issue = ["token", "issue", "--identity", "worker:lane-host"];
     let audited = world.store.audit_rows().unwrap();
-    let refused: [&[&str]; 9] = [
+    let refused: [&[&str]; 10] = [
         &issue,
         &["token", "rotate"],
         &["token", "revoke", "--all"],
@@ -139,6 +139,7 @@ fn a_command_that_does_more_than_write_the_store_is_refused_and_records_nothing(
         &["job", "retool", "1", "--why", "a fix"],
         &["role", "remove", "surveyor"],
         &["lane", "stop", "t-1", "--why", "enough"],
+        &["push", "rotate"],
     ];
     // Admin starts no helper job: the owner's token does.
     let owner = actor::Actor::Identity(actor::OWNER_IDENTITY.into());
@@ -153,9 +154,13 @@ fn a_command_that_does_more_than_write_the_store_is_refused_and_records_nothing(
             error.contains(&world.deploy.name()) && error.contains("nothing was done"),
             "{args:?}: {error}"
         );
+        assert_eq!(error.code, Some(FailureCode::Deploying), "{args:?}");
     }
     assert_eq!(world.store.audit_rows().unwrap(), audited);
     assert!(world.store.live_tokens().unwrap().is_empty());
+    // Any other refusal has no code, during a deploy too.
+    let real = world.send(&["ticket", "show", "t-999"]).unwrap_err();
+    assert_eq!(real.code, None, "{real}");
 
     world.store.confirm_deploy(world.deploy.id).unwrap();
     world.send(&issue).unwrap();
@@ -207,6 +212,7 @@ fn a_command_that_orders_a_runner_or_a_worker_waits_for_the_confirmation() {
             error.contains(&world.deploy.name()) && error.contains("nothing was done"),
             "{args:?}: {error}"
         );
+        assert_eq!(error.code, Some(FailureCode::Deploying), "{args:?}");
     }
     assert!(world.lanes.jobs.lock().unwrap().is_empty());
     assert_eq!(store.helper(helper.id).unwrap().state, None);

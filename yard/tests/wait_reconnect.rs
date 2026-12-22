@@ -191,10 +191,7 @@ fn a_refusal_or_a_reply_that_is_not_json_ends_the_wait_at_once() {
         let peer = std::thread::spawn(move || {
             let (mut stream, _) = accept(&listener);
             match reply {
-                None => answer(
-                    stream,
-                    &Response::Error("unknown role surveyor".to_string()),
-                ),
+                None => answer(stream, &Response::Error("unknown role surveyor".into())),
                 Some(bytes) => stream.write_all(bytes).unwrap(),
             }
             drop(listener);

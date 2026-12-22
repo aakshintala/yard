@@ -517,6 +517,8 @@ impl Dispatcher {
             }
             return Ok(Vec::new());
         }
+        // The jobs a worker listed in that time are handled now.
+        self.shared.workers.close_deferred();
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config
