@@ -77,6 +77,32 @@ fn release_workflow_guard_tests_pass() {
     );
 }
 
+/// The update helper's installer, units and plists, on both platforms, with
+/// fake system commands and a temporary folder for `/` (t-1358).
+#[test]
+fn update_helper_setup_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy",
+            "-p",
+            "test_yard_update_setup.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The macOS release uses the supported arm64 runner image.
 #[test]
 fn release_macos_uses_macos_latest() {
@@ -99,6 +125,11 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-review-runner.service",
     "deploy/launchd/dev.yard.runner.plist",
     "deploy/launchd/dev.yard.worker.plist",
+    "deploy/launchd/dev.yard.update.plist",
+    "deploy/systemd/yard-update-gate.conf",
+    "deploy/systemd/yard-update-boot.service",
+    "deploy/systemd/yard-update.path",
+    "deploy/systemd/yard-update.service",
     "briefs/activation.md",
     "briefs/build.md",
     "briefs/fix.md",
@@ -322,6 +353,22 @@ fn seeds() -> Vec<Seed> {
             "<string>/etc/yard/worker.toml</string>",
             "<string>/tmp/worker.toml</string>",
             None,
+        ),
+        // The services ask the update helper's gate, and nothing they start
+        // starts the boot repair (D-1358-1).
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.worker.plist",
+            "yard-update --gate",
+            "yard-update",
+            None,
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yard-update-gate.conf",
+            "After=yard-update-boot.service",
+            "After=yard-update-boot.service\nRequires=yard-update-boot.service",
+            Some("Requires=yard-update-boot"),
         ),
         // the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided
         seed("briefs", "briefs/verify.md", "`spec_gap`", "spec gap", None),

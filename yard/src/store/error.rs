@@ -38,6 +38,11 @@ pub enum StoreError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error("the migration marker {} could not be written or removed: {source}", path.display())]
+    MigrationMarker {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error(
         "the database {} has a migration pending: open it with yardd or the yard CLI first, which keep a copy",
         .0.display()

@@ -2,23 +2,78 @@
 //! order at open, folding the records a squash replaced, and the copy of the
 //! database written before a migration changes it. Also the steps of a
 //! migration that are not SQL: what it does in Rust, in its transaction,
-//! after its SQL file has run.
+//! after its SQL file has run. And the marker file `yardd` keeps beside the
+//! store while its start migrates it.
 //!
 //! Edit it for: A migration whose data change SQL cannot say: add an arm to
 //! [`data_step`] named by the migration. A change to how migrations are
 //! applied, refused or backed up. The schema itself lives in `migrations/`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use rusqlite::{Connection, Transaction, TransactionBehavior};
+use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
     MIGRATIONS, Store, StoreError, baseline, blocks, commitments, gzip_copy,
-    pre_migration_copy_time,
+    pre_migration_copy_time, wal,
 };
+use crate::config::Config;
+use crate::ports::clock::Clock;
 use crate::types::Timestamp;
 
+/// The marker's name, beside the store file. The deploy helper looks for this
+/// exact name and is never updated with `yardd`.
+const MARKER: &str = "migrating";
+
+/// Whether opening the store at `path` would migrate it. Read-only, and before
+/// any writable open, which would switch a store in rollback-journal mode to
+/// WAL for good.
+pub(super) fn pending_at(path: &Path) -> Result<bool, StoreError> {
+    if !path.metadata().is_ok_and(|meta| meta.len() > 0) {
+        return Ok(false);
+    }
+    let peek = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    peek.busy_timeout(wal::BUSY_WAIT)?;
+    migration_pending(&peek, MIGRATIONS, &baseline::squashes())
+}
+
+/// Run `open` with the marker beside `database` when a migration is pending,
+/// and leave no marker, not even an earlier start's, however it ends.
+pub(super) fn marking<T>(
+    database: &Path,
+    open: impl FnOnce() -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let marker: PathBuf = database.with_file_name(MARKER);
+    let failed = |source| StoreError::MigrationMarker {
+        path: marker.clone(),
+        source,
+    };
+    if pending_at(database)? {
+        std::fs::File::create(&marker).map_err(failed)?;
+    }
+    let opened = open();
+    let removed = match std::fs::remove_file(&marker) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(failed(error)),
+        _ => Ok(()),
+    };
+    let opened = opened?;
+    removed?;
+    Ok(opened)
+}
+
 impl Store {
+    /// [`Store::open_configured`] as `yardd` starts: while it runs a pending
+    /// migration, the file `migrating` stands beside the store, so that the
+    /// deploy helper waits for the migration and not for a `yardd` that hangs
+    /// (`docs/design/worker.md`, section 9a). Called before the socket opens.
+    pub fn open_marking_migration(
+        config: &Config,
+        clock: Arc<dyn Clock>,
+    ) -> Result<Store, StoreError> {
+        marking(&config.database, || Store::open_configured(config, clock))
+    }
+
     pub(super) fn migrate(&self) -> Result<(), StoreError> {
         self.migrate_with(MIGRATIONS)
     }
