@@ -221,7 +221,7 @@ fn role_resolved_alert_refusal_names_only_available_commands() {
     use crate::store::alerts::{AlertKind, Raise};
     use crate::store::cards::Card;
 
-    let h = harness(&format!("[alerts]\nactivation_failed = \"{ROLE}\"\n"));
+    let mut h = harness(&format!("[alerts]\nactivation_failed = \"{ROLE}\"\n"));
     h.store.waiter_opened(ROLE, None).unwrap();
     let alert = h
         .store
@@ -254,7 +254,7 @@ fn role_resolved_alert_refusal_names_only_available_commands() {
         .unwrap_err()
         .to_string();
     assert!(
-        refused.contains(&format!("yard resolve {alert}")),
+        refused.contains(&format!("yard resolve {alert} --by {ROLE}")),
         "{refused}"
     );
     assert!(
@@ -267,10 +267,62 @@ fn role_resolved_alert_refusal_names_only_available_commands() {
         .unwrap_err()
         .to_string();
     assert!(!refused.contains("yard alert hand"), "{refused}");
-    h.store
-        .resolve_topic(alert, ROLE, Some("dealt with"))
-        .unwrap();
+    assert!(
+        refused.contains(&format!("yard resolve {alert} --by {ROLE}")),
+        "{refused}"
+    );
+    cli(&mut h, None, &["resolve", &alert.to_string(), "--by", ROLE]).unwrap();
     h.declare(id, Declare::Settled, "done").unwrap();
+}
+
+#[test]
+fn nonrecipients_are_not_offered_commands_that_cannot_settle_the_alert() {
+    for recipient in ["surveyor", "owner"] {
+        let h = harness("");
+        h.jobs.hold(true);
+        let alert = h.post("yardd", recipient, PostKind::Alert, None);
+        h.store
+            .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+            .unwrap();
+        let [id] = h.tick().try_into().unwrap();
+        let refused = h
+            .declare(id, Declare::Settled, "done")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!("addressed to {recipient}")),
+            "{refused}"
+        );
+        assert!(
+            !refused.contains("yard resolve") && !refused.contains("yard post --reply-to"),
+            "{refused}"
+        );
+        assert!(h.store.resolve_topic(alert, ROLE, None).is_err());
+    }
+    let h = harness("[alerts]\nchurn = \"surveyor\"\n");
+    let t = ticket(&h.store, "one", &[]).id;
+    let name = format!("churn:{t}");
+    h.store.condition_open(&name, None).unwrap();
+    assert!(h.store.condition_alert(&name, 0, None).unwrap());
+    let alert = h.alerts_to("surveyor").pop().unwrap().id;
+    assert!(h.store.track_alert_delivery(alert, "surveyor").unwrap());
+    h.jobs.hold(true);
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    let refused = h
+        .declare(id, Declare::Settled, "done")
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("addressed to surveyor"), "{refused}");
+    assert!(
+        !refused.contains("yard post --reply-to") && !refused.contains("yard resolve"),
+        "{refused}"
+    );
+    h.post(ROLE, "", PostKind::Post, Some(alert));
+    assert!(!h.store.alert_delivery_answered(alert).unwrap());
+    assert!(h.declare(id, Declare::Settled, "done").is_err());
 }
 
 /// `yard topic pass` is refused on an open alert, as `--settled` is, and

@@ -1544,9 +1544,15 @@ impl Store {
                 return Ok(None);
             }
             let root_post = self.post(root)?;
+            if root_post.addressee != row.role {
+                return Ok(Some(format!(
+                    "the alert #{root} is still open: it is addressed to {}, not {}; ask its recipient to deal with it",
+                    root_post.addressee, row.role
+                )));
+            }
             match self.check_alert_close(&root_post, &row.role) {
                 Err(StoreError::Board(_)) => {
-                    if root_post.addressee == row.role && self.alert_delivery_answered(root)? {
+                    if self.alert_delivery_answered(root)? {
                         return Ok(None);
                     }
                     return Ok(Some(format!(
@@ -1559,10 +1565,14 @@ impl Store {
             let hand = alert.as_ref().is_some_and(|alert| alert.owner.is_none());
             return Ok(Some(if hand {
                 format!(
-                    "the alert #{root} is still open: close it with yard resolve {root}, or hand it on with yard alert hand {root} --why <why>"
+                    "the alert #{root} is still open: close it with yard resolve {root} --by {}, or hand it on with yard alert hand {root} --why <why>",
+                    row.role
                 )
             } else {
-                format!("the alert #{root} is still open: close it with yard resolve {root}")
+                format!(
+                    "the alert #{root} is still open: close it with yard resolve {root} --by {}",
+                    row.role
+                )
             }));
         }
         Ok(match subject.kind {
