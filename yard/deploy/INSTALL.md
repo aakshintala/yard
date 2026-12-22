@@ -887,6 +887,8 @@ sudo systemctl start yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
+Then put the same commit's `yard` on each lane host (section 11 for a Mac) and restart its runner and worker: yardd refuses a worker of any other build, and a build from before `yard deploy start` cannot be moved in any other way (`docs/design/worker.md`, section 9a, "The first build with this").
+
 ### Moving an install off `yardd`'s user
 
 An install from before lanes left `yardd`'s user has no `yard-clients` group, a config readable by group `yard`, and a store `yardd` made 0644. Until this move, every check and job ran as `yard`: it could read the store and the keys and act as admin, so any token issued so far may be in a lane's hands. This is the one upgrade that stops every lane (`docs/design/identities.md`, section 6, step 5). Do it in this order:

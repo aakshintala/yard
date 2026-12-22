@@ -1,7 +1,7 @@
 //! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
 //! its step, the request yardd last asked its host's updater for, the caps
 //! from before the drain, whether the new build is confirmed, and whether the
-//! chief was told of it. Every place that must not act while it is not confirmed
+//! chief was told of it and of each host left out. Every place that must not act while it is not confirmed
 //! asks [`Store::unconfirmed_deploy`].
 
 use std::collections::BTreeMap;
@@ -155,20 +155,38 @@ impl Store {
             .map(|(deploy, _)| deploy))
     }
 
-    /// Tell `to` in `body` of a host left out for its build. The body names
-    /// the host, which the post redactor's host mask would hide.
-    pub fn alert_host_left_out(&self, to: &str, body: String) -> Result<(), StoreError> {
-        self.keep_hosts.set(true);
-        let _reset = super::conditions::ResetFlag(&self.keep_hosts);
-        self.new_post(&NewPost {
-            sender: YARDD.to_string(),
-            addressee: Some(to.to_string()),
-            kind: PostKind::Alert,
-            ticket: None,
-            reply_to: None,
-            body,
-        })?;
-        Ok(())
+    /// Tell `to` in `body` that `host` is left out for its build, since the
+    /// order `request` ended there with `outcome`. `false`, and nothing
+    /// posted, when they were told of that before: the record commits with
+    /// the post, so once holds over restarts. The body names the host, which
+    /// the post redactor's host mask would hide.
+    pub fn alert_host_left_out(
+        &self,
+        to: &str,
+        (request, host, outcome): (&str, &str, &str),
+        body: String,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            let new = self.conn.execute(
+                "INSERT INTO deploy_hosts_told (request, host, outcome, told_at)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+                params![request, host, outcome, self.now().0],
+            )? == 1;
+            if !new {
+                return Ok(false);
+            }
+            self.keep_hosts.set(true);
+            let _reset = super::conditions::ResetFlag(&self.keep_hosts);
+            self.new_post(&NewPost {
+                sender: YARDD.to_string(),
+                addressee: Some(to.to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body,
+            })?;
+            Ok(true)
+        })
     }
 
     /// The newest deploy that is `wanted`, with the outcome it ended with.

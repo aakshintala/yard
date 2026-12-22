@@ -146,6 +146,11 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
         commit: NEW.to_string(),
         token: None,
     };
+    // yardd as it starts again, over the same store.
+    let restarted = |last: &Answer| {
+        let helpers = self::helpers(&fake, NEW);
+        helpers.refusing(&config, &store, &tokens, "lane-host", Some(last))
+    };
     let named = (Some(order.clone()), None);
     assert_eq!(refusing(None), named);
     let earlier = Answer {
@@ -166,6 +171,7 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
         assert_eq!(again.as_ref(), Some(&order));
         assert!(says.unwrap().contains("no helper runs"));
     }
+    assert_eq!(restarted(&unanswered).0, Some(order));
     assert_eq!(told(&store, OWNER).len(), 1);
 
     // One that ended it, with the worker still of another build, is not.
@@ -178,6 +184,7 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
         let (again, says) = refusing(Some(&last));
         assert_eq!(again, None, "{outcome}");
         assert!(says.unwrap().contains(reason), "{outcome}");
+        assert!(restarted(&last).1.unwrap().contains(reason), "{outcome}");
     }
     assert_eq!(told(&store, OWNER).len(), 3);
 }

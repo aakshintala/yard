@@ -10,7 +10,6 @@
 //! Edit it for: What yardd asks of a helper. The files a helper reads and
 //! writes are `update_helper`'s.
 
-use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::json;
@@ -36,8 +35,6 @@ struct Inner {
     own: Helper,
     /// The build this yardd is of ([`running_build`]).
     build: Option<String>,
-    /// What the chief was last told of each host, so once is enough.
-    told: HashMap<String, String>,
     /// The token a test's fetches carry; none asks GitHub for one.
     #[cfg(test)]
     token: Option<String>,
@@ -49,7 +46,6 @@ impl Default for Helpers {
             inner: Mutex::new(Inner {
                 own: Helper::default(),
                 build: running_build().map(str::to_string),
-                told: HashMap::new(),
                 #[cfg(test)]
                 token: None,
             }),
@@ -255,8 +251,8 @@ impl Helpers {
             Standing::Unanswered(why) => (Some(why), true),
             Standing::Ended(why) => (Some(why), false),
         };
-        if let Some(why) = &why {
-            self.tell(config, store, host, &order, why, again);
+        if let (Some(why), Some(last)) = (&why, last) {
+            tell(config, store, host, &order, (&last.outcome, why), again);
         }
         // An install's build was fetched before the deploy began.
         if again && order.action != OrderKind::Install {
@@ -268,36 +264,31 @@ impl Helpers {
         let says = why.map(|why| format!("its update helper did not install yardd's build: {why}"));
         (again.then_some(order), says)
     }
+}
 
-    fn tell(
-        &self,
-        config: &Config,
-        store: &Store,
-        host: &str,
-        order: &UpdateOrder,
-        why: &str,
-        again: bool,
-    ) {
-        let line = format!("{}: {why}", order.id);
-        if self.lock().told.get(host) == Some(&line) {
-            return;
-        }
-        let next = match again {
-            true => "yardd asks again each time its worker connects.",
-            false => "yardd does not ask again.",
-        };
-        let body = format!(
-            "{host} takes no jobs: it is not on yardd's build\n\n\
-             Its update helper's reason: {why}\n\n{next}\n\n\
-             yardd asked it for build {} ({}).",
-            order.commit, order.id
-        );
-        match store.alert_host_left_out(config.chief().unwrap_or(OWNER), body) {
-            Ok(()) => {
-                self.lock().told.insert(host.to_string(), line);
-            }
-            Err(error) => eprintln!("yardd: the chief is not told of {host}: {error}"),
-        }
+/// Tell the chief, or the owner with none, that `order` ended on `host` with
+/// `outcome` and why; the store keeps it to once.
+fn tell(
+    config: &Config,
+    store: &Store,
+    host: &str,
+    order: &UpdateOrder,
+    (outcome, why): (&str, &str),
+    again: bool,
+) {
+    let next = match again {
+        true => "yardd asks again each time its worker connects.",
+        false => "yardd does not ask again.",
+    };
+    let body = format!(
+        "{host} takes no jobs: it is not on yardd's build\n\n\
+         Its update helper's reason: {why}\n\n{next}\n\n\
+         yardd asked it for build {} ({}).",
+        order.commit, order.id
+    );
+    let to = config.chief().unwrap_or(OWNER);
+    if let Err(error) = store.alert_host_left_out(to, (&order.id, host, outcome), body) {
+        eprintln!("yardd: the chief is not told of {host}: {error}");
     }
 }
 

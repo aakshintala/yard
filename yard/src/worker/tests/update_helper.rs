@@ -18,6 +18,7 @@ struct Yardd {
     store: Store,
     addr: String,
     own: FakeHelper,
+    text: String,
     dir: TempDir,
 }
 
@@ -68,6 +69,7 @@ fn yardd(name: &str, build: &str, own: Host) -> Yardd {
         store,
         addr,
         own,
+        text,
         dir,
     }
 }
@@ -316,6 +318,16 @@ fn a_host_whose_fallback_is_refused_stays_out_and_the_chief_hears_once() {
             wanted.push(request("install", &format!("{id}-install")));
         }
         assert_eq!(second.fake.taken(), wanted, "nothing is asked twice");
+
+        // yardd starts again, over the same store, and the host is still out.
+        let helpers = crate::service::deploy::Helpers::default();
+        helpers.set(yardd.own.helper.clone(), &OLD[..12], "ghs_x");
+        let config = Config::parse(&yardd.text, &yardd.dir).unwrap();
+        let last = second.fake.helper.answer().unwrap();
+        let tokens = Default::default();
+        let (order, says) = helpers.refusing(&config, &yardd.store, &tokens, HOSTS[1], Some(&last));
+        assert_eq!(order, None);
+        assert!(says.unwrap().contains(&why));
         let told = yardd.told();
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].contains(HOSTS[1]), "{}", told[0]);
@@ -359,4 +371,54 @@ fn the_review_worker_asks_no_helper() {
     let answer = worker.update_call(1, &order);
     assert!(matches!(answer, Message::Error { .. }), "{answer:?}");
     assert_eq!(fake.taken(), []);
+}
+
+/// The `register` and `refused` of build 06549e074, the last before the
+/// `update` call: such a worker is moved by hand (docs/design/worker.md, 9a,
+/// "The first build with this").
+#[test]
+fn a_worker_from_before_the_update_call_is_never_connected_to_be_sent_one() {
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Before {
+        Refused { reason: String },
+    }
+    let yardd = yardd("update-before", OLD, Host::on(NEW, Some(OLD)));
+    let id = yardd.rolled_back();
+    let mut stream = TcpStream::connect(&yardd.addr).unwrap();
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
+    let register = serde_json::json!({
+        "type": "register", "host": HOSTS[0], "token": RIGHT,
+        "version": "0.1.0+06549e074d0b", "build": "06549e074d0b",
+        "clones": "/c", "worktrees": "/w", "pinned": false,
+        "scope": {}, "guards": [], "jobs": [],
+    });
+    writeln!(stream, "{register}").unwrap();
+    let mut line = String::new();
+    let mut reader = BufReader::new(stream);
+    reader.read_line(&mut line).unwrap();
+
+    // It reads the refusal, past the order it does not know, and logs what
+    // to do; yardd then closes the link.
+    assert!(line.contains(&id), "{line}");
+    let Before::Refused { reason } = serde_json::from_str(&line).unwrap();
+    assert!(reason.contains("upgrade the worker"), "{reason}");
+    line.clear();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0, "{line}");
+
+    // So no `update` call can reach it: only yardd's own build is connected.
+    let order = UpdateOrder {
+        id,
+        action: OrderKind::Fetch,
+        commit: OLD.to_string(),
+        token: None,
+    };
+    let sent = yardd
+        .shared
+        .helpers
+        .ask_host(&yardd.shared.workers, HOSTS[0], &order);
+    assert!(
+        matches!(sent, Err(crate::ports::PortError::HostDown { .. })),
+        "{sent:?}"
+    );
 }
