@@ -52,7 +52,7 @@ channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
 - "needs you" 397 367 55 12 bg=#c0a0a0 ink=#604000
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 387 252 67 bg=#e0e0e0 ink=#202020
 - "2 replies" 355 460 44 12 bg=#c0c0c0 ink=#404040
-- "Last reply 13:00" 427 460 82 12 bg=#e0e0e0 ink=#202020
+- "Last reply 13:00" 427 460 82 12 bg=#e0e0e0 ink=#606060
 - "Reply" 324 528 29 12 bg=#c0c0c0 ink=#c0c0c0
 mark-owner "" 317 490 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 498 8 12 bg=#a0a0a0 ink=#202020
