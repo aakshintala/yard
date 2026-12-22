@@ -3,14 +3,16 @@
 //! host's through its worker, and the build it names when it refuses a
 //! worker for its build.
 //!
-//! Holds: those requests, the choice of the build to name, and the chief's
-//! post on a host whose helper could not bring it there. Nothing here starts
+//! Holds: those requests, how each lane host's install in the running deploy
+//! ended, the choice of the build to name, and the chief's post on a host
+//! whose helper could not bring it there. Nothing here starts
 //! a deploy or moves one on: `run` does.
 //!
 //! Edit it for: What yardd asks of a helper. The files a helper reads and
 //! writes are `update_helper`'s.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::json;
 
@@ -20,6 +22,7 @@ use crate::ports::PortError;
 use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::remote::Workers;
+use crate::service::Shared;
 use crate::service::deploy_pick::{repo_of, running_build};
 use crate::store::{DeployStep, OWNER, Store, StoreError, YARDD};
 use crate::update_helper::{Action, Answer, Helper, OrderKind, UNANSWERED, UpdateOrder};
@@ -35,6 +38,10 @@ struct Inner {
     own: Helper,
     /// The build this yardd is of ([`running_build`]).
     build: Option<String>,
+    /// How an order's install ended on each lane host, by the order's id and
+    /// the host; `None` while its helper is asked. A restarted yardd asks
+    /// again, and each helper answers at once if it has ended.
+    installs: BTreeMap<(String, String), Option<Answer>>,
     /// The token a test's fetches carry; none asks GitHub for one.
     #[cfg(test)]
     token: Option<String>,
@@ -46,6 +53,7 @@ impl Default for Helpers {
             inner: Mutex::new(Inner {
                 own: own_helper(),
                 build: running_build().map(str::to_string),
+                installs: BTreeMap::new(),
                 #[cfg(test)]
                 token: None,
             }),
@@ -155,6 +163,57 @@ impl Helpers {
             }
             other => Err(wrong(format!("expected a reply: {other:?}"))),
         }
+    }
+
+    /// Have a thread ask the helper of the lane host `host` how the running
+    /// deploy's install ended there, unless one does or it is known. It may
+    /// wait minutes, since the helper first watches the services it started.
+    /// One that got no answer is asked again by the next call.
+    pub(super) fn ask_install(
+        shared: &Arc<Shared>,
+        config: &Config,
+        store: &Store,
+        host: &str,
+    ) -> Result<(), StoreError> {
+        if shared.workers.get(host).is_none() {
+            return Ok(());
+        }
+        let Some(order) = shared.helpers.wanted(config, store, host)? else {
+            return Ok(());
+        };
+        let key = (order.id.clone(), host.to_string());
+        {
+            let mut inner = shared.helpers.lock();
+            // What an earlier deploy's hosts said is of no use now.
+            inner.installs.retain(|(id, _), _| *id == order.id);
+            if inner.installs.contains_key(&key) {
+                return Ok(());
+            }
+            inner.installs.insert(key.clone(), None);
+        }
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let (id, host) = &key;
+            let asked = shared.helpers.ask_host(&shared.workers, host, &order);
+            let mut inner = shared.helpers.lock();
+            match asked {
+                Ok(last) => {
+                    inner.installs.insert(key, Some(last));
+                }
+                Err(error) => {
+                    eprintln!("yardd: {id}: no answer yet from {host}'s update helper: {error}");
+                    inner.installs.remove(&key);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// How the install of the order `id` ended on the lane host `host`, once
+    /// its helper has said.
+    pub(super) fn install_on(&self, id: &str, host: &str) -> Option<Answer> {
+        let key = (id.to_string(), host.to_string());
+        self.lock().installs.get(&key).cloned().flatten()
     }
 
     /// A read-only GitHub token for a helper's fetch.

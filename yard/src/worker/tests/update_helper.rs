@@ -134,6 +134,22 @@ impl Yardd {
         }
     }
 
+    /// The worker that `lane`'s helper started on yardd's build, serving
+    /// beside the one it replaces, which still waits for the helper's answer.
+    pub(super) fn started_worker(&self, name: &str, lane: &Lane) -> (Arc<Worker>, TempDir) {
+        let dir = temp_dir(name);
+        let mut config = worker_config(&dir, &self.addr, RIGHT);
+        config.host = name.to_string();
+        config.helper = lane.fake.helper.clone();
+        let mut worker = Worker::new(config).unwrap();
+        worker.backoff_min = Duration::from_millis(10);
+        worker.backoff_max = Duration::from_millis(50);
+        let worker = Arc::new(worker);
+        let serving = worker.clone();
+        std::thread::spawn(move || drop(serving.run()));
+        (worker, dir)
+    }
+
     pub(super) fn connected(&self, host: &str) -> bool {
         self.shared.workers.get(host).is_some()
     }

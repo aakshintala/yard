@@ -11,7 +11,7 @@ use crate::config::Live;
 use crate::ports::clock::{Clock, fake::FakeClock};
 use crate::service::deploy::{Engine, Watch, apply_all};
 use crate::store::{Caps, Deploy, DeployEnding, DeployStep};
-use crate::update_helper::testing::Host;
+use crate::update_helper::testing::{Host, RUNNER_FAILED, Services};
 
 /// What `yard caps` set on every host before the deploy.
 const CAPS: Caps = Caps {
@@ -365,6 +365,94 @@ fn a_host_that_does_not_come_back_has_the_deploy_undone_on_every_host() {
         told.iter().any(|post| post.contains("was rolled back")),
         "{told:?}"
     );
+}
+
+#[test]
+fn a_connected_worker_whose_helper_puts_the_old_build_back_undoes_the_deploy() {
+    let mut world = world("deploy-watched", None);
+    let lanes = world.lanes();
+    let services = |now| lanes[1].fake.host.lock().unwrap().services = now;
+    services(Services::Watched);
+    let deploy = world.begin(&[]);
+    world.drive("the second host's helper to watch the new build", |world| {
+        world.step() == Some(DeployStep::Workers) && lanes[1].installed() == NEW
+    });
+    let (new_worker, _dir) = world.yardd.started_worker(HOSTS[1], &lanes[1]);
+    world.drive("both workers on the new build", |world| {
+        HOSTS.iter().all(|host| world.yardd.connected(host))
+    });
+    // Both are connected, but one helper has not said that its host is good.
+    // The turns take longer than the first host's answer.
+    for _ in 0..20 {
+        world.turn();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let waiting = world.store.deploy().unwrap().unwrap();
+    assert_eq!(waiting.step, DeployStep::Workers);
+    assert_eq!(waiting.ending, None);
+
+    // The runner fails: the helper stops the new worker and goes back.
+    new_worker.restart.store(true, Ordering::SeqCst);
+    services(Services::RunnerFailed);
+    wait_until("the helper to put the old build back", || {
+        lanes[1].fake.helper.answer().is_ok_and(|last| {
+            last.outcome == "restored" && last.reason.as_deref() == Some(RUNNER_FAILED)
+        })
+    });
+    if let Some(connection) = world.yardd.shared.workers.get(HOSTS[1]) {
+        connection.close();
+    }
+    world.clock.advance(Duration::from_secs(4 * 60 + 59));
+    world.turn();
+    assert_eq!(world.store.deploy().unwrap().unwrap().ending, None);
+    world.clock.advance(Duration::from_secs(1));
+    world.drive_to_end();
+
+    assert_eq!(world.outcome().as_deref(), Some("rolled back"));
+    world.wait_for(&HOSTS);
+    let id = |n: u32| format!("{}-{n}", deploy.name());
+    let own = [
+        request("fetch", &id(1)),
+        request("install", &id(2)),
+        request("undo", &id(3)),
+    ];
+    assert_eq!(world.yardd.own.taken(), own);
+    assert_eq!(world.yardd.own.host.lock().unwrap().installed, OLD);
+    for lane in &lanes {
+        assert_eq!(lane.installed(), OLD);
+        assert_eq!(lane.fake.taken()[..2], own[..2]);
+    }
+    world.assert_caps_are_back();
+}
+
+#[test]
+fn the_drain_waits_for_a_job_being_started_and_not_for_a_queued_one() {
+    let mut world = world("deploy-starting", None);
+    let _lanes = world.lanes();
+    let ticket = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let run = world.store.start_run(ticket, OWN_HOST).unwrap();
+    let [starting, queued] =
+        [JobKind::Build, JobKind::Fix].map(|kind| world.store.new_job(run, ticket, kind).unwrap());
+    let slots = world.yardd.shared.slots(OWN_HOST);
+    let ask = crate::service::gate::JobAsk {
+        ticket: Some(ticket),
+        repo: "yard".to_string(),
+        fix: false,
+    };
+    slots.reserve_job(&starting.key, None, ask);
+    world.begin(&[]);
+    world.drive("the drain", |world| world.step() == Some(DeployStep::Drain));
+    for _ in 0..3 {
+        world.turn();
+    }
+    assert_eq!(world.step(), Some(DeployStep::Drain));
+    assert_eq!(world.yardd.own.taken().len(), 1);
+
+    slots.free_key(&starting.key);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    let left = world.store.unfinished_jobs_on(OWN_HOST).unwrap();
+    assert!(left.iter().any(|job| job.key == queued.key));
 }
 
 #[test]

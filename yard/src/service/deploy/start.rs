@@ -302,7 +302,7 @@ fn waits_on(
             let limit = until(back_by(deploy));
             not_back(config, shared, deploy)
                 .iter()
-                .map(|host| format!("{host} to come back on the new build, {limit}"))
+                .map(|waited| format!("{waited}, {limit}"))
                 .collect()
         }
         (DeployStep::Workers, Some(DeployEnding::Undo)) => {

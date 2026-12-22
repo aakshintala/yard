@@ -20,8 +20,9 @@ use crate::dispatcher::apply_caps;
 use crate::ports::PortError;
 use crate::ports::clock::Clock;
 use crate::service::Shared;
+use crate::service::deploy::Helpers;
 use crate::store::{
-    Caps, Deploy, DeployEnding, DeployStep, OWNER, Store, StoreError, UnfinishedJob,
+    Caps, Deploy, DeployEnding, DeployStep, OWNER, REVIEW_WORKER, Store, StoreError, UnfinishedJob,
 };
 use crate::types::Timestamp;
 use crate::update_helper::{ALREADY_STAGED, Action, Answer, OrderKind, UpdateOrder};
@@ -302,7 +303,8 @@ impl Engine {
     }
 
     /// Keep the build once every host is back on it, or undo it everywhere
-    /// when one is not in time.
+    /// when one is not in time. Each host's helper is asked how its install
+    /// ended on a thread of its own, so the limit holds while one works.
     fn workers(&self, store: &Store, config: &Config, deploy: &Deploy) -> Result<(), StoreError> {
         let Some(last) = self
             .answer_of(deploy)
@@ -312,13 +314,16 @@ impl Engine {
         };
         let mut deploy = deploy.clone();
         if deploy.ending.is_none() {
+            for host in others(config, &deploy) {
+                Helpers::ask_install(&self.shared, config, store, &host)?;
+            }
             let missing = not_back(config, &self.shared, &deploy);
             let ending = if missing.is_empty() {
                 DeployEnding::Keep
             } else if self.clock.now() >= back_by(&deploy) {
                 // The restored store has no record of this, so the log has.
                 eprintln!(
-                    "yardd: {} is undone on every host: not back on the new build: {}",
+                    "yardd: {} is undone on every host: it still waited for {}",
                     deploy.name(),
                     missing.join(", ")
                 );
@@ -439,22 +444,56 @@ fn in_deploy(config: &Config, deploy: &Deploy) -> Vec<String> {
         .collect()
 }
 
-/// The hosts of `deploy` whose worker is not connected. yardd serves no
-/// worker of another build than its own, so each that is runs yardd's.
+/// What the workers step of `deploy` waits for, a line for each host not back
+/// yet. A host is back once its worker is connected, which yardd allows only
+/// on its own build, and its helper says the install ended well: the helper
+/// puts the old build back when the worker or the runner does not stay up.
+/// yardd's own host has only its worker to wait for here, since its helper's
+/// answer is what began the step.
 pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec<String> {
-    let mut hosts = in_deploy(config, deploy);
-    hosts.retain(|host| shared.workers.get(host).is_none());
-    hosts
+    let request = deploy.request_id();
+    in_deploy(config, deploy)
+        .into_iter()
+        .filter_map(|host| {
+            if shared.workers.get(&host).is_none() {
+                return Some(format!("{host} to come back on the new build"));
+            }
+            if host == config.service.host {
+                return None;
+            }
+            match shared.helpers.install_on(&request, &host) {
+                Some(last) if last.outcome == "installed" => None,
+                Some(last) => Some(format!(
+                    "{host} to install the new build, which its update helper ended as `{}`: {}",
+                    last.outcome,
+                    last.why()
+                )),
+                None => Some(format!(
+                    "the update helper on {host} to say that the new build is installed"
+                )),
+            }
+        })
+        .collect()
 }
 
 /// The jobs the drain waits on, each with its host: those started and not
-/// ended. One on a host left out that is not connected cannot be waited on.
+/// ended. A job counts from when it holds its slot, because its handle is
+/// recorded only some time after its start; a queued one has neither. One on
+/// a host left out that is not connected cannot be waited on.
 pub(super) fn running_jobs(
     store: &Store,
     config: &Config,
     shared: &Shared,
     deploy: &Deploy,
 ) -> Result<Vec<(String, UnfinishedJob)>, StoreError> {
+    // A check or a review may hold its slot on another host than its run's.
+    let slots: Vec<_> = config
+        .hosts
+        .keys()
+        .map(String::as_str)
+        .chain([REVIEW_WORKER])
+        .map(|host| shared.slots(host))
+        .collect();
     let mut jobs = Vec::new();
     for host in config.hosts.keys() {
         if deploy.without.contains(host) && shared.workers.get(host).is_none() {
@@ -464,7 +503,9 @@ pub(super) fn running_jobs(
         jobs.extend(
             running
                 .into_iter()
-                .filter(|job| job.handle.is_some())
+                .filter(|job| {
+                    job.handle.is_some() || slots.iter().any(|slots| slots.holds(&job.key))
+                })
                 .map(|job| (host.clone(), job)),
         );
     }
