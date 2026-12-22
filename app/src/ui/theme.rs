@@ -128,8 +128,8 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::ui::settings::tests::reach;
     use crate::ui_tests::{
-        KEPT, PHONE, click, element, home_settled, kept, on_screen, press, rect, runtime,
-        settings_open, texts, until,
+        KEPT, PHONE, click, device_for, element, headless, home_settled, kept, on_screen, press,
+        rect, runtime, settings_open, texts, until,
     };
 
     /// Settings on the iPhone, read, its "Theme" row on screen.
@@ -212,6 +212,7 @@ mod tests {
         ] {
             click(&mut settings(prefs()), key);
             assert_eq!(super::kept(&prefs()), theme);
+            opens_in(prefs(), dark);
             assert_eq!(
                 settings_dark(prefs(), !dark),
                 dark,
@@ -219,6 +220,26 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The first frame of a fresh start, on a device the other way round, is drawn `dark` or
+    /// not. Rune's headless runtime does not take the status bar an app launches with.
+    #[track_caller]
+    fn opens_in(prefs: Prefs, dark: bool) {
+        let fake = Arc::new(Fake::console());
+        let app = crate::ui::app(fake as _, prefs, device_for(PHONE));
+        let mut rt = headless(app, PHONE);
+        rt.set_system_dark(!dark);
+        rt.frame(0.0);
+        let inks: Vec<_> = on_screen(&rt)
+            .into_iter()
+            .filter_map(|e| e.text_color)
+            .collect();
+        let [chosen, other] = [dark, !dark].map(|dark| Kit::neutral(dark).c.text_base);
+        assert!(
+            inks.contains(&chosen) && !inks.contains(&other),
+            "dark={dark} on the first frame: {inks:?}"
+        );
     }
 
     /// Settings of a fresh start on a device that is dark or not, as drawn.
