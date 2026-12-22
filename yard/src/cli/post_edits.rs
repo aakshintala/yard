@@ -7,7 +7,8 @@ use super::*;
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PostEditArgs {
-    /// The post to edit.
+    /// The post to edit, `P-<n>` or `<n>`.
+    #[arg(value_parser = super::lessons::parse_post)]
     pub post: i64,
     /// The revision you read. A conflict returns the current text and revision.
     #[arg(long)]
