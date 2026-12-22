@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rune::{Key, Runtime};
+use rune::{Key, Runtime, SelectionCopyBudget, SelectionCopyStep};
 use serde_json::{Value, json};
 
 use super::*;
@@ -346,7 +346,12 @@ fn csv_and_plain_text_are_not_wrapped_and_scroll_sideways() {
 
 #[test]
 fn the_text_can_be_selected() {
-    for (kind, said) in [("text", "plenty of words to select"), ("markdown", "plenty of words to select")] {
+    for (kind, said) in [
+        ("text", "plenty of words to select"),
+        ("markdown", "plenty of words to select"),
+        // Drawn as a code block, which is its own text in Rune's Markdown.
+        ("json", "[\"plenty of words to select\"]"),
+    ] {
         let fake = Arc::new(Fake::console());
         serve_text(&fake, 70, said);
         let mut rt = open_file(&fake, WIDE, From::Post, &file(70, "words", kind, 30));
@@ -368,6 +373,14 @@ fn the_text_can_be_selected() {
         rt.update(|_, tx| selected = tx.text_selection().map(|s| s.text.clone()));
         let selected = selected.unwrap_or_else(|| panic!("{kind}: nothing selected"));
         assert!(!selected.is_empty() && said.starts_with(&selected), "{kind}: {selected:?}");
+        // What Copy puts on the clipboard.
+        let mut job = rt.begin_selection_copy().expect(kind);
+        let SelectionCopyStep::Complete(copied) =
+            rt.step_selection_copy(&mut job, SelectionCopyBudget::default())
+        else {
+            panic!("{kind}: not copied in one step");
+        };
+        assert_eq!(copied.text(), selected, "{kind}");
     }
 }
 
