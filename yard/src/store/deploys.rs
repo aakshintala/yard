@@ -1,0 +1,314 @@
+//! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
+//! its step, the request yardd last asked its host's updater for, the caps
+//! from before the drain, and whether the new build is confirmed. Every place
+//! that must not act while it is not asks [`Store::unconfirmed_deploy`].
+
+use std::collections::BTreeMap;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use super::{Store, StoreError};
+use crate::types::Timestamp;
+
+/// A step of a deploy, recorded before it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DeployStep {
+    /// Every host fetches the commit.
+    Fetch,
+    /// The caps go to 0 and running jobs end.
+    Drain,
+    /// yardd's own host installs the build.
+    Yardd,
+    /// Every other host installs it.
+    Workers,
+    /// The caps from before the drain go back.
+    Caps,
+}
+
+impl DeployStep {
+    /// The step's name in the store and in what a person reads.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeployStep::Fetch => "fetch",
+            DeployStep::Drain => "drain",
+            DeployStep::Yardd => "yardd",
+            DeployStep::Workers => "workers",
+            DeployStep::Caps => "caps",
+        }
+    }
+
+    fn parse(name: &str) -> Option<DeployStep> {
+        [
+            DeployStep::Fetch,
+            DeployStep::Drain,
+            DeployStep::Yardd,
+            DeployStep::Workers,
+            DeployStep::Caps,
+        ]
+        .into_iter()
+        .find(|step| step.as_str() == name)
+    }
+}
+
+/// A host's caps as `yard caps` had set them; `None` is one it had not, so
+/// the config's holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCaps {
+    pub lanes: Option<u32>,
+    pub builds: Option<u32>,
+    pub jobs: Option<u32>,
+}
+
+/// One deploy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Deploy {
+    pub id: i64,
+    pub commit: String,
+    pub step: DeployStep,
+    /// The counter of the last request asked of the updater, 0 for none.
+    pub request: i64,
+    /// Each host's caps before the drain.
+    pub caps: BTreeMap<String, HostCaps>,
+    pub started_at: Timestamp,
+    /// When the updater's result file said the build is kept.
+    pub confirmed_at: Option<Timestamp>,
+}
+
+impl Deploy {
+    /// The deploy's name, which starts the id of each of its requests.
+    pub fn name(&self) -> String {
+        name(self.id)
+    }
+
+    /// The id of the last request asked of the updater.
+    pub fn request_id(&self) -> String {
+        format!("{}-{}", self.name(), self.request)
+    }
+}
+
+fn name(id: i64) -> String {
+    format!("deploy-{id}")
+}
+
+/// The id of the deploy that is not confirmed yet, if one is.
+pub(super) fn unconfirmed(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row(
+        "SELECT id FROM deploys
+         WHERE ended_at IS NULL AND confirmed_at IS NULL AND step IN ('yardd', 'workers')",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
+impl Store {
+    /// Record a deploy of `commit` at its first step, with the caps `hosts`
+    /// have now: `None`, and nothing recorded, while another deploy runs.
+    pub fn begin_deploy(
+        &self,
+        commit: &str,
+        hosts: &[String],
+    ) -> Result<Option<Deploy>, StoreError> {
+        self.atomically(|| {
+            if self.deploy()?.is_some() {
+                return Ok(None);
+            }
+            let mut caps = BTreeMap::new();
+            for host in hosts {
+                let set = self.caps(host)?;
+                caps.insert(
+                    host.clone(),
+                    HostCaps {
+                        lanes: set.map(|caps| caps.lanes),
+                        builds: set.map(|caps| caps.builds),
+                        jobs: self.job_cap(host)?,
+                    },
+                );
+            }
+            self.conn.execute(
+                "INSERT INTO deploys (commit_sha, step, caps, started_at) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    commit,
+                    DeployStep::Fetch.as_str(),
+                    serde_json::to_string(&caps)?,
+                    self.now().0
+                ],
+            )?;
+            self.deploy()
+        })
+    }
+
+    /// The deploy that runs now, if one does.
+    pub fn deploy(&self) -> Result<Option<Deploy>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at
+                 FROM deploys WHERE ended_at IS NULL",
+                [],
+                |row| {
+                    let text = |index, why: String| {
+                        rusqlite::Error::FromSqlConversionFailure(
+                            index,
+                            rusqlite::types::Type::Text,
+                            why.into(),
+                        )
+                    };
+                    let step: String = row.get(2)?;
+                    let caps: String = row.get(4)?;
+                    Ok(Deploy {
+                        id: row.get(0)?,
+                        commit: row.get(1)?,
+                        step: DeployStep::parse(&step)
+                            .ok_or_else(|| text(2, format!("no deploy step {step}")))?,
+                        request: row.get(3)?,
+                        caps: serde_json::from_str(&caps)
+                            .map_err(|error| text(4, error.to_string()))?,
+                        started_at: Timestamp(row.get(5)?),
+                        confirmed_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Record that running deploy `id` starts `step`. `false`, and nothing
+    /// recorded, when it does not run.
+    pub fn deploy_step(&self, id: i64, step: DeployStep) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE deploys SET step = ?2 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, step.as_str()],
+        )? == 1)
+    }
+
+    /// Record that running deploy `id` asks its host's updater for one more
+    /// thing, before it asks, and give the request's id. `None`, and nothing
+    /// recorded, when the deploy does not run.
+    pub fn deploy_request(&self, id: i64) -> Result<Option<String>, StoreError> {
+        self.atomically(|| {
+            self.conn.execute(
+                "UPDATE deploys SET request = request + 1 WHERE id = ?1 AND ended_at IS NULL",
+                [id],
+            )?;
+            Ok(self
+                .deploy()?
+                .filter(|deploy| deploy.id == id)
+                .map(|deploy| deploy.request_id()))
+        })
+    }
+
+    /// The name of the deploy whose new build is not confirmed: until it is,
+    /// yardd only answers. It starts no job, activation or pass, writes
+    /// nothing to GitHub, and issues, rotates and revokes no token.
+    pub fn unconfirmed_deploy(&self) -> Result<Option<String>, StoreError> {
+        Ok(unconfirmed(&self.conn)?.map(name))
+    }
+
+    /// Record that deploy `id`'s new build is kept, and revoke each token
+    /// whose replacement was first used while it was not
+    /// ([`Store::token_used`]). `false`, and nothing changed, when `id` is
+    /// not the unconfirmed deploy.
+    pub fn confirm_deploy(&self, id: i64) -> Result<bool, StoreError> {
+        self.atomically(|| {
+            if unconfirmed(&self.conn)? != Some(id) {
+                return Ok(false);
+            }
+            self.conn.execute(
+                "UPDATE deploys SET confirmed_at = ?2 WHERE id = ?1",
+                params![id, self.now().0],
+            )?;
+            self.finish_rotations()?;
+            Ok(true)
+        })
+    }
+
+    /// Record that running deploy `id` ended with `outcome`. `false`, and
+    /// nothing recorded, when it does not run.
+    pub fn end_deploy(&self, id: i64, outcome: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "UPDATE deploys SET ended_at = ?2, outcome = ?3 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, self.now().0, outcome],
+        )? == 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Caps;
+    use crate::store::testing::store;
+
+    #[test]
+    fn a_deploy_keeps_its_step_request_and_the_caps_from_before_the_drain() {
+        let (store, _) = store();
+        assert_eq!(store.deploy().unwrap(), None);
+        let before = Caps {
+            lanes: 4,
+            builds: 2,
+        };
+        store.set_caps("mac", before).unwrap();
+        store.set_job_cap("mac", 9).unwrap();
+        let hosts = ["mac".to_string(), "box".to_string()];
+        let begun = store.begin_deploy("abc123", &hosts).unwrap().unwrap();
+        assert_eq!((begun.step, begun.request), (DeployStep::Fetch, 0));
+        assert_eq!(store.begin_deploy("def456", &hosts).unwrap(), None);
+
+        assert!(store.deploy_step(begun.id, DeployStep::Drain).unwrap());
+        let drained = Caps {
+            lanes: 4,
+            builds: 0,
+        };
+        store.set_caps("mac", drained).unwrap();
+        store.set_job_cap("mac", 0).unwrap();
+        let request = store.deploy_request(begun.id).unwrap().unwrap();
+
+        let deploy = store.deploy().unwrap().unwrap();
+        assert_eq!(deploy.commit, "abc123");
+        assert_eq!(deploy.step, DeployStep::Drain);
+        assert_eq!(deploy.request_id(), request);
+        assert_eq!(request, format!("deploy-{}-1", begun.id));
+        let mac = HostCaps {
+            lanes: Some(4),
+            builds: Some(2),
+            jobs: Some(9),
+        };
+        assert_eq!(deploy.caps["mac"], mac);
+        assert_eq!(deploy.caps["box"], HostCaps::default());
+
+        assert!(store.end_deploy(begun.id, "done").unwrap());
+        assert_eq!(store.deploy().unwrap(), None);
+        assert!(!store.deploy_step(begun.id, DeployStep::Caps).unwrap());
+        assert_eq!(store.deploy_request(begun.id).unwrap(), None);
+        let next = store.begin_deploy("def456", &hosts).unwrap().unwrap();
+        assert!(next.id > begun.id);
+    }
+
+    #[test]
+    fn a_deploy_is_unconfirmed_from_the_yardd_step_until_confirmed_or_ended() {
+        let (store, _) = store();
+        assert_eq!(store.unconfirmed_deploy().unwrap(), None);
+        let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        for (step, held) in [
+            (DeployStep::Fetch, false),
+            (DeployStep::Drain, false),
+            (DeployStep::Yardd, true),
+            (DeployStep::Workers, true),
+        ] {
+            store.deploy_step(deploy.id, step).unwrap();
+            let name = held.then(|| deploy.name());
+            assert_eq!(store.unconfirmed_deploy().unwrap(), name, "{step:?}");
+        }
+        assert!(!store.confirm_deploy(deploy.id + 1).unwrap());
+        assert!(store.confirm_deploy(deploy.id).unwrap());
+        assert!(!store.confirm_deploy(deploy.id).unwrap());
+        assert_eq!(store.unconfirmed_deploy().unwrap(), None);
+        store.end_deploy(deploy.id, "done").unwrap();
+
+        let next = store.begin_deploy("def456", &[]).unwrap().unwrap();
+        store.deploy_step(next.id, DeployStep::Yardd).unwrap();
+        assert_eq!(store.unconfirmed_deploy().unwrap(), Some(next.name()));
+        store.end_deploy(next.id, "rolled back").unwrap();
+        assert_eq!(store.unconfirmed_deploy().unwrap(), None);
+    }
+}
