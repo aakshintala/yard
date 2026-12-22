@@ -152,10 +152,10 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     assert!(log.contains("args: -- --exact widgets::b\n"), "{log}");
 }
 
-/// A rerun that fails a test the first run did not name leaves it failed
-/// beside the first run's own: the base run and the repair deal with both.
+/// A rerun that fails a test the first run did not name, beside one it did,
+/// names only the first run's own, which its log shows (t-1386).
 #[test]
-fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
+fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_the_old_one_alone() {
     let setup = Setup::new("check-rerun-new");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -183,7 +183,7 @@ fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
         panic!("expected a check");
     };
     assert!(flaky.is_empty(), "{flaky:?}");
-    assert_eq!(failed, ["widgets::a", "widgets::b"]);
+    assert_eq!(failed, ["widgets::a"]);
 }
 
 /// A rerun that stops at an earlier failing command, whose log only names
@@ -367,4 +367,47 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
+}
+
+/// A host check's rerun runs its whole command. A test the check's own log
+/// shows `SLOW` and then `PASS`, which fails only in that rerun, is not named
+/// beside the one the log says failed (t-1386).
+#[test]
+fn a_test_the_check_log_says_passed_is_not_named_when_only_the_rerun_fails_it() {
+    let setup = Setup::new("check-rerun-slow-pass");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "unused".to_string();
+    config.check_tests = Some("unused --".to_string());
+    let command = setup.script(
+        "host-check.sh",
+        "fail() { echo \"        FAIL [   1.000s] app $1\"; echo \"test $1 ... FAILED\"; }\n\
+         slow() { echo \"        SLOW [> 60.000s] app $1\"; }\n\
+         if [ ! -e .ran ]; then touch .ran\n\
+         slow live_tests::b; echo '        PASS [  80.000s] app live_tests::b'\n\
+         fail qa::tests::a; exit 100; fi\n\
+         slow live_tests::b; fail live_tests::b; fail qa::tests::a; exit 100\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        command: Some(crate::ports::job_runner::CheckCommand::new(&command)),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let log = fs::read_to_string(setup.root.join(format!("state/{key}/stdout"))).unwrap();
+    assert!(log.contains("PASS [  80.000s] app live_tests::b"), "{log}");
+    assert!(!log.contains("test live_tests::b ... FAILED"), "{log}");
+    let JobOutput::Check { failed, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(failed, ["qa::tests::a"]);
 }

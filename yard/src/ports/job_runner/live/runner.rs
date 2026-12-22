@@ -889,10 +889,11 @@ impl LiveJobRunner {
     /// no test does a rerun that exited 0 name none (the conductor records
     /// that as the check's own flake). A
     /// rerun that ended some way other than passing or failing (lost, timed
-    /// out, stopped) leaves them all failed. A test the rerun names failed
-    /// that the first run did not goes on beside the first run's unresolved
-    /// ones. When every test is flaky yet the rerun failed, what the rerun
-    /// itself names failed goes on.
+    /// out, stopped) leaves them all failed. A test only the rerun names
+    /// failed is not added to the first run's unresolved ones: the result's
+    /// log is the first run's, which does not say it failed (t-1386). When no
+    /// first-run test is left yet the rerun failed, what the rerun itself
+    /// names failed goes on.
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
@@ -912,17 +913,10 @@ impl LiveJobRunner {
         if passed {
             return Ok((still, flaky));
         }
-        let named = self.check_failed(&rerun)?;
         if still.is_empty() {
-            return Ok((named, flaky));
+            return Ok((self.check_failed(&rerun)?, flaky));
         }
-        // A test the rerun names that the first run did not is a failure
-        // too: it goes on beside the first run's unresolved ones.
-        let fresh: Vec<String> = named
-            .into_iter()
-            .filter(|test| !still.contains(test))
-            .collect();
-        Ok((still.into_iter().chain(fresh).collect(), flaky))
+        Ok((still, flaky))
     }
 
     /// Split `tests`, the failed tests of a check, by what its rerun under
