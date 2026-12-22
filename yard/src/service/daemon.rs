@@ -19,6 +19,9 @@ use tokens::LaneTokens;
 
 use super::*;
 
+/// How often the local hosts' reserver asks whether the deploy has ended.
+const CONFIRM_POLL: Duration = Duration::from_secs(1);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error(transparent)]
@@ -439,6 +442,39 @@ pub fn started(
     Ok(shared)
 }
 
+/// Start the thread that reserves the local hosts' jobs once the deploy that
+/// kept [`reserve_at_start`] from it ends; none is started when no local host
+/// waits on one.
+fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
+    let waits = config
+        .hosts
+        .keys()
+        .any(|host| !config.remote(host) && shared.lock().awaiting.contains(host));
+    if !waits {
+        return;
+    }
+    let (config, yard, shared) = (config.clone(), yard.to_path_buf(), shared.clone());
+    std::thread::spawn(move || {
+        loop {
+            let done = Store::open_configured(&config, Arc::new(SystemClock))
+                .map_err(ServiceError::from)
+                .and_then(|store| {
+                    super::pass::reserve_confirmed(&config, &store, &shared, &|| {
+                        let live = live_ports(&config, &yard, None, &TokenCache::default())?;
+                        Ok(Box::new(live.jobs))
+                    })
+                });
+            match done {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => eprintln!("yardd: reserving the local jobs: {error}"),
+            }
+            std::thread::sleep(CONFIRM_POLL);
+        }
+        shared.wake.raise();
+    });
+}
+
 /// Run `yardd` until it is killed: bind the socket, start the dispatcher
 /// and serve the CLI. Work in flight survives a kill, since each pass
 /// derives its position afresh.
@@ -495,6 +531,7 @@ pub fn main() -> Result<(), ServiceError> {
         Ok(Box::new(live.jobs))
     })?;
     drop(store);
+    start_reserver(&config, &yard, &shared);
     // The one config in force, which every component reads at each use and
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);

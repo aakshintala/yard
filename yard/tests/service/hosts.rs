@@ -236,7 +236,7 @@ pub(super) fn refused(world: &World, args: &[&str]) -> String {
         token: None,
     };
     match world.server().answer(&request) {
-        Response::Error(error) => error,
+        Response::Error(error) => error.text,
         Response::Ok(output) => panic!("{args:?} was not refused: {}", output.text),
     }
 }

@@ -141,7 +141,7 @@ fn page(request: &Request, items: Vec<Value>) -> Value {
     )
 }
 
-fn file(state: &mut State, body: &Value) -> Answer {
+pub fn file(state: &mut State, body: &Value) -> Answer {
     let number = state.number();
     let labels: Vec<String> = body["labels"]
         .as_array()

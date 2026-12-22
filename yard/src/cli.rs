@@ -104,6 +104,10 @@ pub const EXIT_WAIT: u8 = 10;
 pub const EXIT_PARK: u8 = 20;
 /// `yard wait` whose `--timeout` ran out while `yardd` could not be reached.
 pub const EXIT_UNREACHABLE: u8 = 3;
+/// A command `yardd` refused because a deploy is not confirmed: nothing was
+/// done, and it can be sent again once the deploy ends
+/// (docs/design/worker.md, section 9a).
+pub const EXIT_DEPLOYING: u8 = 30;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -658,6 +662,10 @@ pub enum CliError {
     NoHost(String),
     #[error("{0}")]
     Service(String),
+    /// Refused because a deploy is not confirmed: the command changed
+    /// nothing. The text names the deploy.
+    #[error("{0}")]
+    Deploying(String),
     /// `yardd` gave no answer: the connection was refused, broke, or closed
     /// with nothing said, as when it restarts.
     #[error("{0}")]
@@ -681,10 +689,12 @@ pub enum CliError {
 
 impl CliError {
     /// The exit code: 1, but [`EXIT_UNREACHABLE`] for a wait that never
-    /// reached `yardd` by its timeout.
+    /// reached `yardd` by its timeout, and [`EXIT_DEPLOYING`] for a command
+    /// refused only until a deploy ends.
     pub fn code(&self) -> u8 {
         match self {
             CliError::WaitUnreachable(_) => EXIT_UNREACHABLE,
+            CliError::Deploying(_) => EXIT_DEPLOYING,
             _ => 1,
         }
     }

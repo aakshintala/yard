@@ -71,6 +71,10 @@ pub struct Connection {
     gate: Mutex<()>,
     /// Whether the worker's token is still live; `None` checks nothing.
     token_live: Mutex<Option<TokenLive>>,
+    /// Whether the worker registered while a deploy was not confirmed, so
+    /// nothing was done for the jobs it listed: [`Workers::close_deferred`]
+    /// closes the connection once the deploy ends.
+    deferred: AtomicBool,
 }
 
 /// Whether a connection's token is still live (identities.md, amendment
@@ -126,6 +130,7 @@ impl Connection {
             asked: Mutex::new(HashMap::new()),
             gate: Mutex::new(()),
             token_live: Mutex::new(None),
+            deferred: AtomicBool::new(false),
         }
     }
 
@@ -262,6 +267,11 @@ impl Connection {
 
     pub fn alive(&self) -> bool {
         self.alive.load(Ordering::SeqCst)
+    }
+
+    /// Leave what the `register` listed for the registration after this one.
+    pub fn defer(&self) {
+        self.deferred.store(true, Ordering::SeqCst);
     }
 
     /// Whether a `finished` about `key` was taken in.
@@ -791,6 +801,27 @@ impl Workers {
 
     pub fn get(&self, host: &str) -> Option<Arc<Connection>> {
         self.lock().get(host).filter(|c| c.alive()).cloned()
+    }
+
+    /// Close each connection whose worker registered while a deploy was not
+    /// confirmed: the worker registers again within seconds, listing its jobs
+    /// as they are then, and is taken as at any start of yardd
+    /// (docs/design/worker.md, section 9a). Called once no deploy is
+    /// unconfirmed.
+    pub fn close_deferred(&self) {
+        let deferred: Vec<Arc<Connection>> = self
+            .lock()
+            .values()
+            .filter(|c| c.alive() && c.deferred.load(Ordering::SeqCst))
+            .cloned()
+            .collect();
+        for connection in deferred {
+            eprintln!(
+                "yardd: closing {}'s connection: the deploy it registered in has ended",
+                connection.host
+            );
+            connection.close();
+        }
     }
 
     /// Hold `connection` as its host's; `false` when another live one is.
