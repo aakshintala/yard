@@ -144,6 +144,24 @@ impl Watched {
 /// hour its stall reaches the coordinator's route, once, and its next event
 /// clears it.
 #[test]
+fn externally_closed_pr_does_not_stall_but_reopened_quiet_pr_does() {
+    use crate::ports::github::PrState;
+    let (mut watched, _dir) = Watched::new("watch-external-close");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    super::super::watch::reconcile_ticket_prs(&watched.store, |_, _| Some(PrState::Closed))
+        .unwrap();
+    watched.tick_after(46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    super::super::watch::reconcile_ticket_prs(&watched.store, |_, _| Some(PrState::Open)).unwrap();
+    watched.tick_after(2);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+#[test]
 fn a_ticket_with_its_pr_open_and_no_event_for_45_minutes_is_alerted_once() {
     let (mut watched, _dir) = Watched::new("watch-stall");
     let id = ticket(&watched.store, "a", &[]).id;
