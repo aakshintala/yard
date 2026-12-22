@@ -518,15 +518,16 @@ impl Store {
             return Ok(false);
         }
         let events = self.events(ticket)?;
-        let boundary = events.iter().rposition(|event| {
-            matches!(
-                event.name.as_str(),
-                "close.requested" | "merge.done" | "ticket.reopened"
-            )
-        });
+        let run_start = events
+            .iter()
+            .rposition(|event| event.name == "ticket.reopened")
+            .map_or(0, |at| at + 1);
+        let boundary = events[run_start..]
+            .iter()
+            .position(|event| matches!(event.name.as_str(), "close.requested" | "merge.done"));
         let sighted = events
             .iter()
-            .skip(boundary.map_or(0, |at| at + 1))
+            .skip(run_start + boundary.map_or(0, |at| at + 1))
             .rfind(|event| event.name == FLAKE_SIGHTED && event.payload["lacks_fix"] != true);
         let Some(sighted) = sighted else {
             return Ok(false);

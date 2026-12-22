@@ -1415,6 +1415,36 @@ mod tests {
     }
 
     #[test]
+    fn close_start_is_not_moved_by_a_later_merge_or_request() {
+        for merge_first in [true, false] {
+            let (store, _) = store();
+            let (old, _) = filed_flake(&store);
+            let on = ticket(&store, "failing", &[]).id;
+            let merge = ("merge.done", json!({"pr": 42}));
+            let request = (
+                "close.requested",
+                json!({"reason": "fixed", "by": "surveyor"}),
+            );
+            let (first, second) = if merge_first {
+                (merge, request)
+            } else {
+                (request, merge)
+            };
+            store.append_event(old, first.0, &first.1).unwrap();
+            store
+                .append_event(old, "flake.sighted", &json!({"test": "a", "on": on}))
+                .unwrap();
+            store.append_event(old, second.0, &second.1).unwrap();
+            store.close_ticket(old).unwrap();
+            assert_eq!(
+                store.ticket(old).unwrap().state,
+                TicketState::Open,
+                "merge_first={merge_first}"
+            );
+        }
+    }
+
+    #[test]
     fn a_sighting_before_reopening_does_not_reopen_a_later_close() {
         let (store, _) = store();
         let (old, _) = filed_flake(&store);
