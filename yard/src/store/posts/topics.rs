@@ -363,6 +363,9 @@ impl Store {
             self.check_seen(by, Some(root.id), seen, None)?;
         }
         let text = text.map(str::trim).filter(|text| !text.is_empty());
+        if !yardd && by != OWNER && text.is_none() {
+            self.check_reason_given(&root)?;
+        }
         let body = match (yardd, text) {
             (true, Some(text)) => text.to_string(),
             (true, None) => "Resolved".to_string(),

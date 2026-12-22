@@ -474,6 +474,7 @@
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [
     "design",

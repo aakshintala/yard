@@ -81,6 +81,7 @@ screens! {
     System: system,
     Thread: thread,
     Ticket: ticket,
+    TextFile: text_file,
     TextSize: text_size,
     TicketSheet: ticket_sheet,
     Tickets: tickets,
@@ -284,6 +285,10 @@ pub struct State {
     going: HashMap<(String, u64), u64>,
     /// Bumped by each reply sent.
     sends: u64,
+    /// The threads, by origin and id, whose edit has a Save out (`thread::edit`).
+    saving: HashSet<(String, u64)>,
+    /// The history of an edited post, while its dialog is open.
+    history: Option<thread::history::History>,
     /// Signs in: the device's passkey, or a fake under test.
     pub(crate) passkey: Arc<dyn Passkey>,
     /// Where the session's token is kept: the Keychain, or memory under test.
@@ -462,6 +467,8 @@ impl State {
             spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
             sends: 0,
+            saving: HashSet::new(),
+            history: None,
             acts: post_actions::Acts::new(),
         }
     }

@@ -266,7 +266,7 @@ fn start_helper(
             store
                 .place_helper(helper.id, &place.repo, &place.host)
                 .map_err(|error| failed(error.to_string()))?;
-            let (worktree, jobs) = (place.ready)(slot_checkout(helper.id)).map_err(&failed)?;
+            let (worktree, jobs) = (place.ready)(slot_checkout(helper.id)).map_err(failed)?;
             let token = crate::service::actor::generate(crate::service::actor::Kind::Helper)
                 .map_err(|_| failed("no random bytes for its token".to_string()))?;
             let expires = crate::types::Timestamp(store.now().0 + timeout_ms as i64);

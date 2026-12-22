@@ -10,7 +10,7 @@ use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
 use super::entry::entry_with;
-use super::{find, hm, home, keep, mark_of};
+use super::{Channel, find, hm, home, keep, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{DmThread, Page, Row};
@@ -217,6 +217,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         owes: Vec::new(),
         root_text: p.text.clone(),
         root_more: false,
+        root_edited: p.edited,
         root_files: p.files.clone(),
         repliers: t.repliers.clone(),
         unread: t.unread > 0,
@@ -233,10 +234,11 @@ pub(super) fn message(
     fold: Option<&DmThread>,
     standing: u64,
     newest: bool,
-    origin: &str,
-    nav: Option<&Nav>,
+    c: &Channel,
     k: &Kit,
+    phone: bool,
 ) -> El {
+    let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let out = match fold {
         Some(t) => {
             // The entry keeps the message's Markdown and links, as the message alone has them.
@@ -248,9 +250,9 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, Some(root)))
+            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, Some(root)))
         }
-        None => alone(p, standing, origin, nav, k),
+        None => alone(p, standing, origin, nav, k, phone),
     };
     if !newest {
         return out;
@@ -264,7 +266,14 @@ pub(super) fn message(
 }
 
 /// A message with no thread.
-fn alone(p: &Post, standing: u64, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+fn alone(
+    p: &Post,
+    standing: u64,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+    phone: bool,
+) -> El {
     let at = At {
         thread: standing,
         post: p.id,
@@ -288,6 +297,9 @@ fn alone(p: &Post, standing: u64, origin: &str, nav: Option<&Nav>, k: &Kit) -> E
         .gap(4.0)
         .child(head)
         .child(markdown(p, at, nav, k));
+    if p.edited {
+        body = body.child(crate::ui::thread::history::mark(p.id, p.id, k, phone));
+    }
     if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
         body = body.child(files);
     }

@@ -970,13 +970,15 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     last = Some(d);
                 }
                 rows = rows.child(match item {
-                    direct::Item::Thread(r) => entry(r, c.whole.get(&r.id), &c.origin, nav, k),
+                    direct::Item::Thread(r) => {
+                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone)
+                    }
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
                         let fold = c.threads.iter().find(|t| t.root == p.id);
                         // Messages are read only from a standing topic, so it is set.
                         let standing = c.standing.unwrap_or_default();
-                        direct::message(p, fold, standing, newest, &c.origin, nav, k)
+                        direct::message(p, fold, standing, newest, c, k, device.phone)
                     }
                 });
             }
@@ -1067,6 +1069,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         field,
         send,
         sending,
+        attach: true,
     };
     out.children(chips)
         .child(mac_box::view(parts, device, k).key("compose"))

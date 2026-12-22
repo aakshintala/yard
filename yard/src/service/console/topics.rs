@@ -953,6 +953,7 @@ fn thread_summary_with(
         "last_from": last.sender,
         "root_text": root_text,
         "root_more": root_more,
+        "root_edited": topic.root.edited && !thread.hides(&topic.root),
         "repliers": repliers,
         "unread": thread.unread(),
         "reactions": reactions_of(store, topic.root.id)?,
