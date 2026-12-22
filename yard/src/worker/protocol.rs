@@ -100,8 +100,13 @@ pub enum JobDirState {
 
 /// The job files `yardd` copies, named as they are in its copy of the job
 /// dir. `base/stdout` is the worker's `<key>-base/stdout`, the check's base
-/// run. A name outside this list is refused on both sides.
-pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
+/// run. [`RERUN_LOG`] is listed only when it is the job's log. A name outside
+/// this list is refused on both sides.
+pub const FILES: [&str; 5] = ["text", "stdout", "stderr", "base/stdout", RERUN_LOG];
+
+/// The worker's `<key>-rerun/stdout`: the log of a failed check whose failed
+/// tests are its rerun's (t-1386).
+pub const RERUN_LOG: &str = "rerun/stdout";
 
 /// The reply to `cargo`: the user the runner runs as, and what
 /// `cargo --version` did in each repo's clone.
@@ -150,8 +155,8 @@ pub struct Ended {
     /// The supervisor's `exit` file: `0`, `exit <n>`, `signal`, `timeout`,
     /// `cleanup`, `stopped` or `lost`.
     pub exit: String,
-    /// The name, one of [`FILES`], of the job's log: `stdout` for a check,
-    /// `text` for a model job, `stderr` for a failed launch.
+    /// The name, one of [`FILES`], of the job's log: `stdout` for a check
+    /// ([`RERUN_LOG`] when its failed tests are its rerun's), `text` for a model job, `stderr` for a failed launch.
     pub log: String,
     pub tokens: Option<u64>,
     /// Absent from a worker that predates it.
