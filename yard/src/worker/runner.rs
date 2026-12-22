@@ -31,10 +31,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::protocol::{
-    CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
+    CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile,
 };
 use super::protocol::{Message, RERUN_LOG, TestCall};
-use super::tools::{self, Tools};
 use super::{
     WorkerConfig, failed, files_key, job_file, key_kind, key_ticket, read, ticket_lock,
     write_tombstone,
@@ -45,8 +44,8 @@ use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::builtin;
 use crate::ports::job_runner::live::outputs::safe_output_name;
 use crate::ports::job_runner::live::{
-    BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX,
-    ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
+    BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, RERUN_SUFFIX, ReviewOrder,
+    Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
 use crate::ports::job_runner::{
@@ -57,6 +56,10 @@ use crate::types::TicketId;
 mod cargo;
 mod edit;
 mod remove;
+mod tools;
+
+pub use tools::TOOLS_GONE;
+pub(crate) use tools::link_version;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
@@ -68,11 +71,6 @@ const TOKEN_RETRY: Duration = Duration::from_secs(1);
 /// What a deploy note names as unpinned for a model job on a host whose
 /// `worker.toml` has no `[skills]`: no harness has a per-job skills dir.
 pub const NO_SKILLS_TABLE: &str = "every harness (worker.toml has no [skills])";
-
-/// What a launch's error starts its reason with when the tools version the
-/// job must run with is not on the host: the worker installs it again and
-/// retries, or fails naming it.
-pub const TOOLS_GONE: &str = "tools version gone: ";
 
 /// How recent a check's `exit` must be for a check with no `base-wait` file
 /// to be taken as still waited on when the runner starts.
@@ -874,114 +872,6 @@ impl Runner {
         Some((review.nonce?, review.commit.0))
     }
 
-    /// The tools a job under `key` runs with, whose version must be on the
-    /// host: a job dir that exists keeps the version its link names; a new
-    /// resume takes the version of the job it resumes; any other new job the
-    /// version `current` names. None when `yardd` has no `[tools]` (the
-    /// order's `pin_tools`), when the host keeps no tools or holds no version
-    /// yet, or for the resume of an unpinned job. A version that is not on
-    /// the host fails with [`TOOLS_GONE`], so the worker installs it again or
-    /// the job fails naming it.
-    fn pick_tools(&self, key: &str, order: &Order) -> Result<Option<OrderTools>, PortError> {
-        let dir = self.config.state.join(key);
-        let Some(root) = self.config.tools.as_ref().filter(|_| order.pin_tools) else {
-            return Ok(None);
-        };
-        let tools = Tools::new(root);
-        let version = if dir.exists() {
-            link_version(&dir)
-        } else {
-            match order.resume.as_deref() {
-                Some(from) => link_version(&self.config.state.join(from)),
-                // A host set to pin that has no `current` (it was removed
-                // after the worker registered holding one) waits for a
-                // deploy: a job started here would run unpinned.
-                None => Some(tools.current().map(|at| at.version).ok_or_else(|| {
-                    PortError::NoTools {
-                        host: self.config.host.clone(),
-                    }
-                })?),
-            }
-        };
-        if let Some(version) = &version
-            && !tools.has(version)
-        {
-            return Err(failed(format!("launch {key}: {TOOLS_GONE}{version}")));
-        }
-        Ok(version.map(|version| OrderTools {
-            dir: tools.dir(&version),
-            skills: self
-                .config
-                .skills
-                .values()
-                .filter(|name| !name.is_empty())
-                .cloned()
-                .collect(),
-        }))
-    }
-
-    /// The tools the job under `key` runs with, as its link names them.
-    pub(crate) fn job_tools(&self, key: &str) -> Option<JobTools> {
-        let dir = self.config.state.join(key);
-        let version = link_version(&dir)?;
-        let mut unpinned: Vec<String> = self
-            .config
-            .skills
-            .iter()
-            .filter(|(_, name)| name.is_empty())
-            .map(|(harness, _)| harness.clone())
-            .collect();
-        // The harness the job's order names, when it names one: one the
-        // table does not list, or lists with no variable, reads its live
-        // skills dir.
-        let named = fs::read_to_string(dir.join(ORDER))
-            .ok()
-            .and_then(|text| serde_json::from_str::<Order>(&text).ok())
-            .and_then(|order| order.harness)
-            .map(|harness| harness.name);
-        if let Some(name) = named
-            && !self.config.skills.is_empty()
-            && !self.config.skills.contains_key(&name)
-            && !unpinned.contains(&name)
-        {
-            unpinned.push(name);
-        }
-        // A host with no `[skills]` maps no harness's skills dir, so a model
-        // job there reads its harness's live one: said, not left silent. A
-        // check has no harness.
-        let model_job = fs::read_to_string(dir.join("kind"))
-            .is_ok_and(|kind| !kind.trim().is_empty() && kind.trim() != JobKind::Check.to_string());
-        if model_job && self.config.skills.is_empty() {
-            unpinned.push(NO_SKILLS_TABLE.to_string());
-        }
-        Some(JobTools { version, unpinned })
-    }
-
-    /// The tree of the tools repo `repo` at `sha`, read from this runner's
-    /// clone, for a worker that cannot read the clone itself.
-    pub(crate) fn tools_tree(
-        &self,
-        repo: &str,
-        sha: &str,
-        github_token: Option<crate::ports::job_runner::LaneToken>,
-    ) -> Result<Answer, PortError> {
-        let parts: Vec<&str> = repo.split('/').collect();
-        let named = parts.len() == 2 && parts.iter().all(|p| tools::valid_name(p) && *p != "..");
-        if !named || !sha.chars().all(|c| c.is_ascii_hexdigit()) || sha.is_empty() {
-            return Err(failed(format!(
-                "tools tree: {repo}@{sha} is not a repo and commit"
-            )));
-        }
-        // The one token of the call, for the fetch alone: the runner holds
-        // no `yard` token of the worker's.
-        let mut git = self.config.host_git(None);
-        git.github_token = github_token.map(|token| token.0);
-        let tree = tools::tree_of(&git, &self.config.clones, repo, sha).map_err(failed)?;
-        serde_json::to_value(tree)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
-    }
-
     /// Under the ticket's lock, end the job under `key` as failed, with
     /// `note` in the log its failure is read from. A job that has ended is
     /// left as it ended, once its token file is gone: a removal that fails
@@ -1022,68 +912,6 @@ impl Runner {
             Ok(())
         })??;
         Ok(Answer::Value(serde_json::Value::Null))
-    }
-
-    /// `tools_of`: the tools the job under `key` runs with, read under the
-    /// ticket's lock. A `retool` moves the link under that lock, so this
-    /// read comes before a move still queued on it, which then finds its
-    /// connection dropped and refuses, or after the move.
-    pub(crate) fn tools_of(&self, key: &str) -> Result<Answer, PortError> {
-        check_key(key)?;
-        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
-        let tools = self.locked(ticket, || self.job_tools(key))?;
-        serde_json::to_value(tools)
-            .map(Answer::Value)
-            .map_err(|e| failed(e.to_string()))
-    }
-
-    /// Under the ticket's lock, unless by then the connection that carried
-    /// it has dropped, point the job under `key` at the installed version
-    /// `to`: its link is replaced in one rename, so the job finds one
-    /// version or the other at every moment. Answers `{from, to}`.
-    ///
-    /// A retool whose connection dropped is one whose `yardd` may already
-    /// have read the link with `tools_of` on a new connection and settled
-    /// the written move as not made; moving the link after that would leave
-    /// the job's record naming a version it does not run.
-    pub(crate) fn retool_if(
-        &self,
-        key: &str,
-        to: Option<&str>,
-        open: impl FnOnce() -> bool,
-    ) -> Result<Answer, PortError> {
-        check_key(key)?;
-        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
-        let root = self
-            .config
-            .tools
-            .as_ref()
-            .ok_or_else(|| failed("this host keeps no tools versions".to_string()))?;
-        let tools = Tools::new(root);
-        let to = match to {
-            Some(to) => to.to_string(),
-            None => tools
-                .current()
-                .map(|at| at.version)
-                .ok_or_else(|| failed("this host has no current tools version".to_string()))?,
-        };
-        if !tools.has(&to) {
-            return Err(failed(format!("tools version {to} is not installed")));
-        }
-        let dir = self.config.state.join(key);
-        let from = self.locked(ticket, || {
-            if !open() {
-                return Err(failed(format!(
-                    "retool {key}: the connection that sent it has dropped"
-                )));
-            }
-            let from = link_version(&dir)
-                .ok_or_else(|| failed(format!("job {key} is not pinned to a tools version")))?;
-            tools::replace_link(&tools.dir(&to), &dir.join(TOOLS_LINK))
-                .map_err(|e| failed(format!("retool {key}: {e}")))?;
-            Ok::<_, PortError>(from)
-        })??;
-        Ok(Answer::Value(serde_json::json!({"from": from, "to": to})))
     }
 
     /// Wait on every job that is running, pending or lost and that no thread of
@@ -1953,12 +1781,6 @@ pub(crate) fn dir_state_at(dir: &Path, now: SystemTime) -> JobDirState {
 /// Whether the job dir `dir` has an `exit` and still holds a token file.
 fn token_held(dir: &Path) -> bool {
     dir.join("exit").exists() && fs::symlink_metadata(dir.join(builtin::TOKEN_FILE)).is_ok()
-}
-
-/// The tools version the job dir `dir`'s link names.
-pub(crate) fn link_version(dir: &Path) -> Option<String> {
-    let target = fs::read_link(dir.join(TOOLS_LINK)).ok()?;
-    Some(target.file_name()?.to_str()?.to_string())
 }
 
 /// Whether the peer of `stream` is a user other than this process's own.
