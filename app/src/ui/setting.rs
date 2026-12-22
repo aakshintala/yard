@@ -319,7 +319,7 @@ fn menu_trigger(label: String, key: &str, disabled: bool, k: &Kit) -> El {
 /// The control the setting's `input` names.
 fn control(s: &Setting, k: &Kit) -> El {
     let number = |mode: InputMode| {
-        TextInput::new(&s.value)
+        TextInput::new(&s.value).selection_color(crate::ui::theme::selection(k))
             .label("Value")
             .width(None)
             .invalid(s.refused.is_some())
@@ -596,7 +596,7 @@ pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
     if let Some(r) = &s.refused {
         body = body.child(text(r.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap().key("setting-refused"));
     }
-    let why = TextInput::new(&s.why)
+    let why = TextInput::new(&s.why).selection_color(crate::ui::theme::selection(k))
         .label("Why")
         .placeholder("Why are you changing it?")
         .width(None)

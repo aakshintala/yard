@@ -33,6 +33,12 @@ fn open_overlap(rows: &[EventRow]) -> Option<OpenOverlap> {
     }
 }
 
+/// Whether a ticket's record leaves an overlap wait open, whatever its stored
+/// wait says now (t-1383).
+pub(crate) fn overlap_open(rows: &[EventRow]) -> bool {
+    open_overlap(rows).is_some()
+}
+
 /// The wait a ticket behind `ahead` takes, at `step`.
 fn overlap_wait(step: Step, ahead: TicketId, files: &[String]) -> Halt {
     Halt::Wait(step, overlap_on(ahead, files))

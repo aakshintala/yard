@@ -59,6 +59,7 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
+        self.continue_slot_wait(step, spec)?;
         let kind = spec.kind;
         // A job whose result this runner cannot give is not started: the
         // ticket stays at this step for `yardd` (D-474-1).
@@ -520,6 +521,11 @@ impl Conductor<'_> {
         let spent = (result.tokens, usage);
         self.store
             .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+        if blocked.kind == BlockedKind::Environment
+            && let Some(wait) = self.blocked_on_slots(step, spec.ticket, job, &result.log)?
+        {
+            return Ok(wait);
+        }
         let reason = match blocked.kind {
             BlockedKind::Environment => ParkReason::Environment,
             BlockedKind::Denied => ParkReason::Denied,

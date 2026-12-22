@@ -250,6 +250,43 @@ fn a_ticket_moves_to_a_free_host_after_the_wait() {
     );
 }
 
+/// An active build-slot wait belongs to the timed-out job's host and
+/// worktree, even if a lane-cap row has replaced its displayed wait.
+#[test]
+fn an_active_build_slot_wait_is_not_relocated_by_a_lane_wait() {
+    let mut rig = rig("move-slot-wait", |_| {});
+    let id = rig.waiting();
+    let from = rig.from.clone();
+    let who = holder(&from);
+    let held = crate::store::Held {
+        ticket: id,
+        holder: &who,
+        lease: Duration::from_secs(3600),
+    };
+    rig.store
+        .record_slot_wait(id, "timed-out-job", "full")
+        .unwrap();
+    rig.store.begin_slot_wait(held).unwrap();
+    rig.advance(WAIT);
+    rig.tick();
+    assert!(
+        rig.moves(id).is_empty(),
+        "an active slot wait must retain its host"
+    );
+    assert!(rig.ran_on(id).is_empty());
+    assert!(rig.store.held_by(&who).unwrap().contains(&id));
+    let open = rig.store.open_wait(id).unwrap().unwrap();
+    assert_eq!(open.reason, "lane_cap");
+    assert_eq!(open.cause.as_deref(), Some("placed"));
+
+    // Completed waits keep their consecutive count but no longer pin a
+    // ticket against ordinary lane-wait moves.
+    rig.store.resume_slot_wait(held).unwrap();
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1);
+    assert_eq!(rig.ran_on(id), [rig.to.clone()]);
+}
+
 /// Before the wait is long enough, the ticket stays.
 #[test]
 fn no_move_before_the_wait() {
