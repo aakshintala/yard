@@ -340,6 +340,12 @@ pub struct Post {
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
     pub thread: Option<u64>,
+    /// Which text of the post this is: 1, and one more for each edit.
+    #[serde(default)]
+    pub revision: u64,
+    /// Its text was edited: `GET /api/posts/{id}/history` holds what it said before.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 impl Post {

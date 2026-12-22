@@ -190,6 +190,8 @@ pub struct Parts<'a> {
     pub field: El,
     pub send: El,
     pub sending: bool,
+    /// Whether + is on: not while the box edits a post, whose files stay as they are.
+    pub attach: bool,
 }
 
 /// The tallest the field grows, as a share of the window's height (app.md, The box on the Mac).
@@ -232,6 +234,7 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         field,
         send,
         sending,
+        attach,
     } = parts;
     let p = prefix(to);
     let mut out = col()
@@ -271,7 +274,7 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         .w_full()
         .flex_wrap()
         .items_end()
-        .child(attach::button(to, sending, k))
+        .child(attach::button(to, sending || !attach, k))
         .child(
             glyph(&AA, "Show formatting")
                 .help("Show formatting")
@@ -377,6 +380,13 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Target::Reply(id) = to
         && thread::mention::key(st, id, ev)
+    {
+        return true;
+    }
+    // Escape cancels an edit, once the role list above has taken its own.
+    if ev.key == Key::Escape
+        && let Target::Reply(id) = to
+        && thread::edit::escape(st, id)
     {
         return true;
     }

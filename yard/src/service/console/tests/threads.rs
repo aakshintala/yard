@@ -958,6 +958,17 @@ fn rows_carry_the_root_text_and_repliers_and_order_started_pages_by_before() {
         (&short["root_text"], &short["root_more"], &short["repliers"]),
         (&json!("Short 3."), &json!(false), &json!([]))
     );
+    assert_eq!(short["root_edited"], false);
+    world
+        .store
+        .edit_post(ids_made[3], 1, "owner", "Short, edited.")
+        .unwrap();
+    let edited = json_of(&world, "/api/topics?work=eval&state=any&order=started");
+    let row = &edited["topics"][0];
+    assert_eq!(
+        (&row["root_text"], &row["root_edited"]),
+        (&json!("Short, edited."), &json!(true))
+    );
     assert_eq!(
         status(&owner_get(&world, "/api/topics?order=newest")),
         "400"

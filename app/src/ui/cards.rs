@@ -1087,7 +1087,9 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
             foot = foot.child(el().grow(1.0)).child(
                 Button::new("Send answer")
                     .disabled(t.sending || t.checking())
-                    .on_press(move |st: &mut State| super::thread::send_answer(st, id))
+                    .on_press(move |st: &mut State, tx: &mut Tx| {
+                        super::thread::send_answer(st, id, tx)
+                    })
                     .build(k)
                     .key(format!("send-answer-{}", p.id)),
             );

@@ -146,12 +146,17 @@ fn swipe_right(rt: &mut Runtime<State>, key: &str, from: f32) {
 /// Thread `id`, an ordinary one (three members, so not a direct thread): its root `id + 1` and its
 /// reply `id + 2`, saying `root` and `reply`.
 fn ordinary(fake: &Fake, id: u64, root: &str, reply: &str) {
+    ordinary_by(fake, id, "owner", root, reply);
+}
+
+/// [`ordinary`], with the root `by` another than the owner.
+fn ordinary_by(fake: &Fake, id: u64, by: &str, root: &str, reply: &str) {
     fake.serve(
         &format!("/api/topics/{id}"),
         json!({"id": id, "title": "Code", "state": "open",
         "members": ["design", "owner", "coordinator"],
         "posts": [
-            {"id": id + 1, "at": 1_796_209_800_000_i64, "sender": "owner", "kind": "note", "text": root},
+            {"id": id + 1, "at": 1_796_209_800_000_i64, "sender": by, "kind": "note", "text": root},
             {"id": id + 2, "at": 1_796_209_860_000_i64, "sender": "design", "kind": "reply", "text": reply},
         ]})
         .to_string(),
@@ -526,8 +531,9 @@ fn on_the_iphone_a_long_press_shows_the_reaction_pill_above_the_menu() {
         menu_y >= pill_y + pill_h && menu_y + menu_h <= PHONE.1,
         "menu at {menu_y}"
     );
-    // A short root sits high with room under it, and the menu opens there.
-    ordinary(&fake, 700, "Root", "Answer");
+    // A short root sits high with room under it, and the menu opens there. It is not the
+    // owner's, so the menu has no Edit row.
+    ordinary_by(&fake, 700, "coordinator", "Root", "Answer");
     let mut rt = opened(&fake, PHONE, 700);
     long_press(&mut rt, "acts-701");
     let [_, post_y, _, post_h] = rect(&rt, "acts-701-row");

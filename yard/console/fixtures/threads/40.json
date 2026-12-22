@@ -164,6 +164,7 @@
   "repliers": [],
   "replies": 1,
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "root_text": "Schedule the maintenance window this week?",
   "sightings_7d": null,
