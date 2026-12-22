@@ -625,6 +625,25 @@ fn the_rendered_preamble_says_a_reply_in_a_shared_thread_carries_seen() {
     }
 }
 
+/// t-1379: the rendered preamble says how to give plain `gh` a token.
+#[test]
+fn the_rendered_preamble_says_how_to_give_gh_a_token() {
+    let (store, _) = store();
+    let note = write(&store, PostKind::Post, None, "Look.");
+    let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
+    let preamble = part(&brief, "How an activation works");
+    for said in [
+        "`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
+        "1-hour token",
+        "for repos naming the role",
+        "(chief: all; identities.md §5)",
+        "Never print or write it to a post, log or file.",
+        "No git token.",
+    ] {
+        assert!(preamble.contains(said), "{said}\n{preamble}");
+    }
+}
+
 /// Where a role's thread goes (console-api.md, Amendment 2026-12-08
 /// (22), "Channels are not tied to tickets"): the thread it is in; else
 /// the channel whose subject fits; else a new channel, not General.

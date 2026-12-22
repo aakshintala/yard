@@ -613,6 +613,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
                 .cause(placed_word(*placed)),
         },
         Wait::HostDown(down) | Wait::Marked(down) => Waiting::new(Reason::Host).on(down.clone()),
+        Wait::BuildSlot(host) => Waiting::new(Reason::BuildSlot)
+            .on(host.clone())
+            .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),

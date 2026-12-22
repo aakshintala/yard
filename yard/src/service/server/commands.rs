@@ -520,6 +520,9 @@ impl Server {
                 super::super::slot::take_wait(*wait_ms),
                 gone,
             ),
+            SlotCommand::Waited { job, cause } => {
+                super::super::slot::waited(&store, lane, job, cause)
+            }
             SlotCommand::Claim { key, pid } => {
                 super::super::slot::claim(&self.config.get(), &store, &self.shared, lane, key, *pid)
             }

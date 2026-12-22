@@ -19,8 +19,8 @@ fn pulling_inbox_starts_homes_read() {
     let before = fake.asked().len();
     crate::ui_tests::pull_down(&mut rt);
     for _ in 0..10 {
-        if fake.blocked() > 0 { break; }
         rt.frame(1.0 / 60.0);
+        if fake.blocked() > 0 { break; }
     }
     assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
     assert!(fake.asked().len() > before, "the gesture starts Home's combined read before its timer");

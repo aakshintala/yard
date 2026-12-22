@@ -33,7 +33,7 @@ use base64::engine::general_purpose::STANDARD;
 use super::protocol::{
     CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
 };
-use super::protocol::{Message, TestCall};
+use super::protocol::{Message, RERUN_LOG, TestCall};
 use super::tools::{self, Tools};
 use super::{
     WorkerConfig, failed, files_key, job_file, key_kind, key_ticket, read, ticket_lock,
@@ -1230,14 +1230,20 @@ impl Runner {
             return Ok(None);
         };
         let result = runner.result(&handle)?;
-        let log = Path::new(&result.log)
-            .file_name()
-            .and_then(|name| name.to_str());
-        let log = log
-            .filter(|name| FILES.contains(name))
-            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?
-            .to_string();
-        Ok(Some(self.ended_with(key, state, &log, result)))
+        let log = self
+            .log_name(key, &result.log)
+            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?;
+        Ok(Some(self.ended_with(key, state, log, result)))
+    }
+
+    /// Which of [`FILES`] the log at `path`, of the job under `key`, is.
+    fn log_name(&self, key: &str, path: &str) -> Option<&'static str> {
+        let path = Path::new(path);
+        if job_file(&self.config.state, key, RERUN_LOG).as_deref() == Some(path) {
+            return Some(RERUN_LOG);
+        }
+        let name = path.file_name()?.to_str()?;
+        FILES.into_iter().find(|file| *file == name)
     }
 
     /// Whether `key` is a check whose own shell has ended: its `exit` is
@@ -1254,7 +1260,7 @@ impl Runner {
 
     /// The end of a check whose shell ended but whose wait then failed with
     /// `error`, as its rerun or base run could not be started or waited on:
-    /// it failed. The error is added to its `stdout`, and its `base-wait`
+    /// it failed. The error is added to its log, and its `base-wait`
     /// file goes, so the worker no longer lists it as running. Its result
     /// is what the runner can still read, else an empty one.
     fn failed_after_exit(&self, key: &str, error: &PortError) -> Ended {
@@ -1265,25 +1271,6 @@ impl Runner {
             .state
             .join(files_key(&self.config.state, key))
             .join("stdout");
-        // Once: asked again by `result`, the line is not added twice.
-        let noted = self.config.state.join(files_key(&self.config.state, key));
-        let noted = noted.join("wait-failed");
-        if fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&noted)
-            .is_ok()
-            && let Ok(mut log) = fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(&stdout)
-        {
-            let _ = writeln!(
-                log,
-                "\nyard: the check ended, but waiting on it after failed: {error}"
-            );
-        }
-        let _ = fs::remove_file(dir.join(BASE_WAIT));
         let result = self
             .live(key)
             .result(&JobHandle(key.to_string()))
@@ -1295,7 +1282,27 @@ impl Runner {
                 errors: None,
                 cut: false,
             });
-        self.ended_with(key, JobState::Failed, "stdout", result)
+        let log_name = self.log_name(key, &result.log).unwrap_or("stdout");
+        // Once: asked again by `result`, the line is not added twice.
+        let noted = self.config.state.join(files_key(&self.config.state, key));
+        let noted = noted.join("wait-failed");
+        if fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&noted)
+            .is_ok()
+            && let Ok(mut log) = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&result.log)
+        {
+            let _ = writeln!(
+                log,
+                "\nyard: the check ended, but waiting on it after failed: {error}"
+            );
+        }
+        let _ = fs::remove_file(dir.join(BASE_WAIT));
+        self.ended_with(key, JobState::Failed, log_name, result)
     }
 
     /// The `ended` of `key` in `state`, with `log` and `result`, and its
@@ -1306,6 +1313,7 @@ impl Runner {
             fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default();
         let files = FILES
             .iter()
+            .filter(|name| **name != RERUN_LOG || log == RERUN_LOG)
             .filter_map(|name| {
                 let path = job_file(&self.config.state, key, name)?;
                 let meta = fs::metadata(path).ok().filter(|meta| meta.is_file())?;

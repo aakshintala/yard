@@ -32,6 +32,8 @@
 
 #[path = "restarts/deploy.rs"]
 mod deploy;
+#[path = "support/freer.rs"]
+mod freer_support;
 #[path = "restarts/github.rs"]
 mod github;
 #[path = "restarts/harness.rs"]
@@ -136,6 +138,139 @@ fn started(yard: &Yard, lane: &harness::Lane) -> harness::Build {
         yard.log()
     );
     build
+}
+
+/// A real guard hands off when the local yardd disappears, and its freer
+/// stops once the socket's directory has gone too.
+#[test]
+fn a_guards_freer_does_not_outlive_the_socket_directory() {
+    use std::io::{BufRead, Write};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct SocketServer(Arc<AtomicBool>, Option<std::thread::JoinHandle<()>>);
+    impl Drop for SocketServer {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+            if let Some(thread) = self.1.take() {
+                thread.join().unwrap();
+            }
+        }
+    }
+    let yard = Yard::new("freer-socket", 1, |text| {
+        text.replace("socket = \"yardd.sock\"", "socket = \"socket/yardd.sock\"")
+    });
+    std::fs::create_dir(yard.root.join("socket")).unwrap();
+    let lane = yard.lane();
+    let listener =
+        std::os::unix::net::UnixListener::bind(yard.root.join("socket/yardd.sock")).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let key = format!("{}.slot.1-1", lane.job);
+    let thread = std::thread::spawn(move || {
+        let mut first = true;
+        while !stopping.load(Ordering::SeqCst) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let mut request = String::new();
+                    std::io::BufReader::new(&stream)
+                        .read_line(&mut request)
+                        .unwrap();
+                    let value = if first {
+                        first = false;
+                        serde_json::json!({"key": key, "slot": 1, "repo": "example/widgets", "job_build_dir": "worktree", "timeout_secs": 0})
+                    } else {
+                        serde_json::json!({})
+                    };
+                    let answer = yard::service::server::Response::Ok(yard::cli::Output {
+                        value,
+                        text: String::new(),
+                        code: 0,
+                        raw: false,
+                        notes: Vec::new(),
+                    });
+                    writeln!(stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(error) => panic!("socket accept: {error}"),
+            }
+        }
+    });
+    let server = SocketServer(stop, Some(thread));
+    let mut build = yard.build_with_socket(&lane, true);
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(60),
+            || build.started() && build.acked.exists(),
+            || ()
+        ),
+        "build did not start: {}",
+        build.stderr()
+    );
+    drop(server);
+    build.release();
+    assert_eq!(build.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(10),
+            || !build.child.freer_pids().is_empty(),
+            || ()
+        ),
+        "no freer was recorded"
+    );
+    let pids = build.child.freer_pids();
+    assert!(
+        pids.iter().all(|&pid| freer_support::alive(pid)),
+        "freer did not survive the outage: {pids:?}"
+    );
+    std::fs::remove_dir_all(yard.root.join("socket")).unwrap();
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(25),
+            || pids.iter().all(|&pid| !freer_support::alive(pid)),
+            || ()
+        ),
+        "freer outlived its socket directory: {pids:?}"
+    );
+}
+
+/// A URL has no local directory to check, so dropping the owner must stop
+/// the guard's detached freer itself.
+#[test]
+fn dropping_a_build_stops_its_url_freer() {
+    let mut yard = Yard::new("freer-url", 1, |text| text);
+    yard.start();
+    let lane = yard.lane();
+    let mut build = started(&yard, &lane);
+    yard.kill();
+    build.release();
+    assert_eq!(build.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(10),
+            || !build.child.freer_pids().is_empty(),
+            || ()
+        ),
+        "no freer was recorded"
+    );
+    let pids = build.child.freer_pids();
+    assert!(
+        pids.iter().all(|&pid| freer_support::alive(pid)),
+        "freer did not survive the outage: {pids:?}"
+    );
+    drop(build);
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(10),
+            || pids.iter().all(|&pid| !freer_support::alive(pid)),
+            || ()
+        ),
+        "freer survived its owner: {pids:?}"
+    );
 }
 
 /// After a restart, a second build gets the host's only slot within
