@@ -263,6 +263,11 @@ pub struct State {
     /// The Apps whose key yardd found at startup: `agents`, `reviewer`.
     /// `yard doctor` reads them from the status.
     pub keys: Vec<String>,
+    /// Why push to the app is off, as `push::apns::off` gave it at startup,
+    /// and whether the key file was refused (D-1422-1). `yard doctor` reads
+    /// it from the status. Not stored.
+    #[serde(skip)]
+    pub push_off: Option<(String, bool)>,
     /// Tickets whose `host:<name>:harness` wait ended on a tick, and whose
     /// pass has not started since: their admission checks the lane cap as a
     /// ticket's start does. Memory only.

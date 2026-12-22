@@ -261,13 +261,19 @@ pub fn worker_checks(worker: &crate::worker::WorkerConfig) -> Vec<Check> {
 /// `PATH`.
 pub fn all_checks(config: &Config) -> Vec<Check> {
     let mut checks = start_checks(config);
-    let loaded = || yardd_keys(config);
+    let status = yardd_status(config);
+    let loaded = || yardd_keys(&status);
     for (name, app) in [
         ("agents", &config.github.agents),
         ("reviewer", &config.github.reviewer),
     ] {
         checks.push(key_check(name, app, &loaded));
     }
+    let key_set = config
+        .console
+        .as_ref()
+        .is_some_and(|console| console.apns_key_file.is_some());
+    checks.push(push_check(key_set, &status));
     let signed = config.console.as_ref().is_some_and(|c| c.signed_writes);
     checks.push(Check::new(
         format!("[console] signed_writes = {signed}"),
@@ -987,8 +993,8 @@ fn key_check(
     }
 }
 
-/// The App keys the running `yardd` loaded, from its status.
-fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
+/// The status the running `yardd` answers, or why there is none.
+fn yardd_status(config: &Config) -> Result<serde_json::Value, String> {
     let request = crate::service::server::Request {
         command: crate::cli::Command::Status(crate::cli::StatusArgs {
             role: None,
@@ -1000,10 +1006,68 @@ fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
         stdin: String::new(),
         token: None,
     };
-    let output = crate::service::server::ask(&config.service.socket, &request)
-        .map_err(|_| "yardd is not answering".to_string())?;
-    serde_json::from_value(output.value["keys"].clone())
+    crate::service::server::ask(&config.service.socket, &request)
+        .map(|output| output.value)
+        .map_err(|_| "yardd is not answering".to_string())
+}
+
+/// The App keys the running `yardd` loaded, from its status.
+fn yardd_keys(status: &Result<serde_json::Value, String>) -> Result<Vec<String>, String> {
+    let status = status.as_ref().map_err(Clone::clone)?;
+    serde_json::from_value(status["keys"].clone())
         .map_err(|error| format!("yardd's status names no keys: {error}"))
+}
+
+/// What the running `yardd` says of push to the app: why it is off, and
+/// whether its key file was refused (D-1422-1).
+struct PushAnswer {
+    off: Option<String>,
+    key_refused: bool,
+}
+
+/// The push answer in the status. An older `yardd` does not give one, and
+/// that is an error: the check cannot see.
+fn yardd_push(status: &Result<serde_json::Value, String>) -> Result<PushAnswer, String> {
+    let status = status.as_ref().map_err(Clone::clone)?;
+    let push = &status["push"];
+    let unsaid = || "yardd's status does not say whether push to the app is off".to_string();
+    let off = match &push["off"] {
+        serde_json::Value::Null => None,
+        serde_json::Value::String(line) => Some(line.clone()),
+        _ => return Err(unsaid()),
+    };
+    let key_refused = push["key_refused"].as_bool().ok_or_else(unsaid)?;
+    Ok(PushAnswer { off, key_refused })
+}
+
+/// The check of the push key. Unset, push is off and the check passes. Set
+/// and refused by the running `yardd`, the check fails with yardd's reason;
+/// set and loaded, it passes. With `yardd` down, or an older one that does
+/// not say, it passes and says it cannot check.
+fn push_check(key_set: bool, status: &Result<serde_json::Value, String>) -> Check {
+    let name = "[console] apns_key_file";
+    if !key_set {
+        return Check {
+            note: Some("push to the app is off: [console] apns_key_file is not set".to_string()),
+            ..Check::new(name, Ok(()))
+        };
+    }
+    match yardd_push(status) {
+        Ok(PushAnswer {
+            key_refused: true,
+            off: Some(line),
+        }) => Check::new(name, Err(line)),
+        Ok(answer) => Check {
+            note: answer
+                .off
+                .map(|line| format!("push to the app is off: {line}")),
+            ..Check::new(name, Ok(()))
+        },
+        Err(why) => Check {
+            note: Some(format!("cannot check: {why}")),
+            ..Check::new(name, Ok(()))
+        },
+    }
 }
 
 fn key_file(path: &Path) -> Result<(), String> {

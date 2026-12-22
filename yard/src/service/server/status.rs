@@ -645,6 +645,10 @@ pub fn status(
         "hosts": hosts,
         "unplaced": unplaced,
         "keys": state.keys,
+        "push": {
+            "off": state.push_off.as_ref().map(|(line, _)| line),
+            "key_refused": state.push_off.as_ref().is_some_and(|(_, refused)| *refused),
+        },
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
         "dispatch_stops": dispatch_stops,

@@ -1343,3 +1343,37 @@ fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
     assert!(opened.contains("worker token directory"), "{opened}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The push key is checked against the running `yardd` (D-1422-1): a key it
+/// refused fails with yardd's reason; a loaded one passes; with yardd down, or
+/// an older one that does not say, it passes and says it cannot check; with
+/// `[console] apns_key_file` unset, push is off and it passes.
+#[test]
+fn the_push_key_fails_when_yardd_refused_it() {
+    let reason = "Push to the app is off: [console] apns_key_file can be read by its group or \
+                  others: make it readable by yardd alone (chmod 600)";
+    let answer = |off: serde_json::Value, refused: bool| {
+        Ok(serde_json::json!({"keys": [], "push": {"off": off, "key_refused": refused}}))
+    };
+    let refused = push_check(true, &answer(serde_json::json!(reason), true));
+    assert_eq!(refused.problem.as_deref(), Some(reason));
+    let loaded = push_check(true, &answer(serde_json::Value::Null, false));
+    assert!(
+        loaded.problem.is_none() && loaded.note.is_none(),
+        "{loaded:?}"
+    );
+    let other = push_check(true, &answer(serde_json::json!("set apns_key_id"), false));
+    assert!(other.problem.is_none(), "{other:?}");
+    let down = push_check(true, &Err("yardd is not answering".to_string()));
+    assert!(down.problem.is_none());
+    assert_eq!(
+        down.note.as_deref(),
+        Some("cannot check: yardd is not answering")
+    );
+    let older = push_check(true, &Ok(serde_json::json!({"keys": []})));
+    assert!(older.problem.is_none());
+    assert!(older.note.unwrap().starts_with("cannot check"));
+    let unset = push_check(false, &answer(serde_json::json!(reason), true));
+    assert!(unset.problem.is_none());
+    assert!(unset.note.unwrap().contains("is not set"));
+}

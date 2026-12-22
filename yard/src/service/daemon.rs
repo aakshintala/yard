@@ -432,6 +432,7 @@ pub fn started(
     }));
     shared.read_local_gauges();
     shared.lock().keys = keys;
+    shared.lock().push_off = crate::push::apns::off(config);
     shared.lock().restore_pause(store)?;
     // No wait of an earlier run is still open.
     store.waiters_reset()?;

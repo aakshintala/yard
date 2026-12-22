@@ -362,7 +362,7 @@ How `yardd` encrypts (D-311-1, t-1122):
 
 A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
 
-The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made (40).
+The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System (a root-owned credential directly in `$CREDENTIALS_DIRECTORY` with no access for others and no group write is the exception, identities.md section 5, t-1422); the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made (40).
 
 While any of the four is unset, or the key file is refused, nothing is sent to an app device. The Notifications sheet reads "Push to the app is off: set <names> in [console]", naming each unset setting, in place of the app's device list, or the line System shows for a refused key file (`GET /api/push`, `app_off`). The key's path, its contents and any token never show.
 
