@@ -137,6 +137,19 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
   - On iPhone, screens stack and one shows at a time: another place shows with no thread over it, and Back from it goes to Home, not to the thread left. Kept threads and Back between places are the wide window's.
 - The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you` with `pending_answers`. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
 
+### Theme
+
+The app draws light or dark as the person chooses, on iPhone and the Mac, set in Settings, What you see, "Theme".
+
+| Item | Rule |
+|---|---|
+| The choices | "System", "Light" and "Dark". "System" is the choice until one is made, and follows the device's setting, a change while the app is open included |
+| The Settings row | "Theme", above "Text size", with a three-part control on the row itself: one tap changes it, and it opens no other screen. When the text is too large for the label and the control side by side, the control wraps under the label; when a word would be cut in a third of the line, the three choices stand one over the other. The keyboard reaches it and moves the choice with the arrows, and VoiceOver reads the label, the three choices and which is chosen |
+| What it changes | At once, every screen, sheet, menu and popover, the role pictures and code colours with them, and what the system draws for the app where Rune can set it: the Mac's title bar and the menus over the window, and the iPhone's status bar |
+| What still follows the device on iPhone | The keyboard, the system's sheets, pickers, alerts and menus, and the launch screen. The pinned Rune has no per-window interface style (`overrideUserInterfaceStyle`) or keyboard appearance (`keyboardAppearance`), and its iOS host applies a color scheme only at launch, holding it for the app's life, which would stop "System" following the device |
+| Where it is kept | On the device, as the text size is, and kept between launches. It is not sent to `yardd`, so the phone and the Mac each keep their own. A stored value that does not read is "System" |
+| At launch | The app opens in the chosen theme: no frame is drawn in the other one first |
+
 ### Text size
 
 The app has its own text size, on iPhone and the Mac, set in Settings, What you see, "Text size", and on the Mac by the menu's Larger text, Smaller text and Actual size.
