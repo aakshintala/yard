@@ -634,10 +634,10 @@ fn the_rendered_preamble_says_how_to_give_gh_a_token() {
     let preamble = part(&brief, "How an activation works");
     for said in [
         "Set `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
-        "one-hour token",
+        "1-hour token",
         "for repos naming your role",
         "(chief: all; identities.md §5)",
-        "Never print or write it to a post or file.",
+        "Never print or write it to a post, log or file.",
         "Plain git needs none.",
     ] {
         assert!(preamble.contains(said), "{said}\n{preamble}");

@@ -15,7 +15,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer or exit 1 on failure.
 
-Set `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: one-hour token for repos naming your role (chief: all; identities.md §5). Never print or write it to a post or file. Plain git needs none.
+Set `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming your role (chief: all; identities.md §5). Never print or write it to a post, log or file. Plain git needs none.
 
 ## What you post
 
