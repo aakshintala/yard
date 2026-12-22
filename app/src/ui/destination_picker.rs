@@ -223,6 +223,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &mut Cx<State>, layer: &mut Vec<El>
     let field = TextField::new(p.field, &st.destination.filter)
         .hide_label()
         .placeholder("Filter")
+        .selection_color(crate::ui::theme::selection(k))
         .on_edit(|st: &mut State| &mut st.destination.filter)
         .build(k)
         .key(FIELD);
