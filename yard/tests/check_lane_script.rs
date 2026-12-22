@@ -77,7 +77,11 @@ fn run_with_probes(
     let dir = hermetic::TempDir::new("check-lane", name);
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    tool(&bin, "id", "case $1 in -u) echo 0 ;; -G) echo 450 ;; esac; exit 0");
+    tool(
+        &bin,
+        "id",
+        "case $1 in -u) echo 0 ;; -G) echo 450 ;; esac; exit 0",
+    );
     tool(&bin, "dscl", dscl_body);
     lane_perl(&bin);
     tool(
@@ -353,7 +357,11 @@ fn no_job_alone_makes_a_healthy_host_exit_1() {
     std::fs::write(&script_path, script).unwrap();
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    tool(&bin, "id", "case $1 in -u) echo 0 ;; -G) echo 450 ;; esac; exit 0");
+    tool(
+        &bin,
+        "id",
+        "case $1 in -u) echo 0 ;; -G) echo 450 ;; esac; exit 0",
+    );
     tool(
         &bin,
         "dscl",
