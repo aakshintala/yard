@@ -1159,6 +1159,11 @@ fn direct(nav: &Nav, k: &Kit) -> El {
     out
 }
 
+/// What stands before a channel's name, by its `kind`: `work` or `stream`.
+pub(super) fn sign(kind: &str) -> &'static str {
+    if kind == "work" { "◇" } else { "≈" }
+}
+
 /// General, then pieces of work, then streams, each by latest post; hidden ones are left out. On the
 /// phone (`more` is `Some`) those that need the owner or hold an unread post come first, then the
 /// rest by latest post, and six are shown before "More channels" (console-api.md, The phone).
@@ -1180,7 +1185,7 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
             .filter(|w| w.kind == kind && !w.hidden)
             .collect();
         works.sort_by_key(|w| std::cmp::Reverse(w.last_at));
-        let sign = if kind == "work" { "◇" } else { "≈" };
+        let sign = sign(kind);
         rows.extend(works.into_iter().map(|w| {
             let channel = Channel::Work(w.slug.clone());
             (

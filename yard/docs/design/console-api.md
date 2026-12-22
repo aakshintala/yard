@@ -1543,7 +1543,7 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Sections | Pinned, then Tickets, then "From threads, newest first". Tickets lists each ticket on the shelf that is not pinned, open first, as a live card: its title, id, state and lane or time. The last section holds the files and links that are not pinned. An empty section is not drawn |
 | A row | The kind's glyph, the title, the kind in grey, and under it who added it and when; a pinned row adds "Pinned by <name>". In the app an image opens full size, returning to the same shelf or thread and scroll position; a Markdown, plain text, CSV or JSON file of at most 1 MB opens on a screen of its own, returning the same way; another file opens the browser viewer. A removed or missing file says so and does not open. Yard links open in the app as in a post; ordinary web links open in the browser. With an older server that omits `file`, files open in the browser as before. A ticket row opens the ticket's side card |
 | Pin | Any item can be pinned or unpinned from its ⋯, by anyone. Pinned items sit in Pinned, oldest pin first |
-| Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one, and links in code are not offered. A ticket can be on many shelves; its page lists them under "On the shelf" |
+| Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one ("Which link?"), and links in code are not offered. Both questions are asked in the destination picker. A ticket can be on many shelves; its page lists them under "On the shelf" |
 | Remove | "Remove from shelf" in an item's ⋯. Removing a file leaves it on its post |
 | Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. Below 900px it is the first line of the channel's ⋯ sheet and opens the shelf as a full sheet |
 
@@ -1591,7 +1591,22 @@ Sheets are for move, pause, resume when it warns, unpark and park-move.
 | Copy link | Copies the address of the post. Opening that address opens the thread scrolled to the post, which is marked for 2 seconds. `#<post id>` in a body keeps linking |
 | On iPhone | A swipe right on a post or an entry replies, as Reply in thread does. A swipe that starts inside a block that scrolls sideways (a wide table, a code line) scrolls it and does not reply; the system's back swipe from the screen's edge is unchanged. A long press on a post or an entry lifts it, as iMessage's tapback does: a small rounded reaction pill ("+1", 👍, 👀, Add reaction) just above it and a compact menu just under it: Reply, Forward, Copy text, Copy link, Share… A tap outside closes both (app.md, Thread and post controls) |
 | Share… | Opens the system's share sheet (`navigator.share` in the page) with the selected text or the whole post as a quote, then "— <Name>, in <place>". No link: the address works only for the owner. With no share sheet, it copies the same text and says "Copied" |
-| Forward | Opens a picker of channels and roles. Choosing one opens a new thread there with the post quoted and "Forwarded from <Name> in <place>" linking the original, in the box, for the owner to add to and send |
+| Forward | Opens the destination picker on channels and roles, titled "Forward to". Choosing one opens a new thread there with the post quoted and "Forwarded from <Name> in <place>" linking the original, in the box, for the owner to add to and send |
+
+### The destination picker
+
+The app has one picker for where a thing goes. It draws "Forward to" (A post's actions), and "Put on shelf" and "Which link?" (The channel's shelf) (D-1372-1).
+
+| Item | Rule |
+|---|---|
+| Panel | Raised, as every dialog in the app is: a surface lighter than the page in dark and told apart from it in light, with a hairline edge and a soft shadow, in the theme's colours |
+| Order | The title and the close button, a hairline across the panel's full width, the filter field, the list. Only the list scrolls |
+| Rows | Buttons, left-aligned, with hover, press and focus states. A channel or a role has the mark and name it has in the left column. A link's row is its title and address |
+| Groups | "Channels" and "Direct", muted headings as in the left column. With one group there is no heading |
+| Filter | Any part of the name matches, ignoring case and a leading `#`; "Which link?" matches the title and the address. A group with no match loses its heading, and no match at all shows "Nothing matches" |
+| Keys | The field has the focus when the picker opens. Up and Down move the marked row, Return picks it, or the first match when none is marked, and Escape closes |
+| On iPhone | The field does not take the focus on opening, so the keyboard does not cover the list. With the keyboard up the list fits above it and scrolls |
+| Height | The panel keeps its height as the list gets shorter |
 
 ### Reactions
 

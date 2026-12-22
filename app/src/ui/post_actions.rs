@@ -8,6 +8,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rune::{
     Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col, el, row,
@@ -19,8 +20,9 @@ use rune_kit::{
 };
 
 use super::channel::Place;
+use super::destination_picker::{self, Choice, Picker, Sign};
 use super::thread::Read;
-use super::{Fit, Screen, State, attach, home};
+use super::{Screen, State, attach, home};
 use crate::client::picture::WriteError;
 use crate::client::reactions::{self, Reaction};
 use crate::client::topics;
@@ -69,7 +71,7 @@ pub struct Acts {
     picking: Option<At>,
     search: TextEdit,
     /// The post the Forward picker is open for.
-    forwarding: Option<At>,
+    pub(super) forwarding: Option<At>,
     /// Where the hover bar's More was last laid out: its menu opens under it.
     more_at: [f32; 2],
     /// A thread's ⋯ menu and its dialogs.
@@ -433,7 +435,7 @@ fn bar(at: At, k: &Kit) -> El {
     }
     out.child(
         tool("↪", "Forward", "forward")
-            .on_press(move |st: &mut State| st.acts.forwarding = Some(at)),
+            .on_press(move |st: &mut State, tx: &mut Tx| ask_forward(st, at, tx)),
     )
     .child(
         tool("⋮", "More", "more")
@@ -804,9 +806,6 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     if let Some(at) = st.acts.picking {
         picker(st, at, k, layer);
     }
-    if let Some(at) = st.acts.forwarding {
-        forward_picker(st, at, k, layer);
-    }
 }
 
 /// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
@@ -888,7 +887,7 @@ fn put_on_shelf(st: &mut State, at: At, tx: &mut Tx) {
         if puts.is_empty() {
             attach::notice(st, "No link in this post", tx);
         } else {
-            super::shelf::ask_links(st, puts);
+            super::shelf::ask_links(st, puts, tx);
         }
     });
 }
@@ -1024,12 +1023,12 @@ fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
     }
     m = add(
         m,
-        MenuItem::new("Forward")
-            .key("menu-forward")
-            .on_select(move |st: &mut State| {
+        MenuItem::new("Forward").key("menu-forward").on_select_tx(
+            move |st: &mut State, tx: &mut Tx| {
                 close(st);
-                st.acts.forwarding = Some(at);
-            }),
+                ask_forward(st, at, tx);
+            },
+        ),
     );
     m = add(
         m,
@@ -1174,17 +1173,40 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// Forward: the channels and roles; a pick opens a new thread there with the post quoted and a
-/// line linking it in the box, unsent.
-fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
-    let mut places = vec![(
+/// Opens Forward's picker on the post at `at`.
+fn ask_forward(st: &mut State, at: At, tx: &mut Tx) {
+    st.acts.forwarding = Some(at);
+    destination_picker::reset(st, Some(tx));
+}
+
+/// Forward's picker while it is open: the channels and roles; a pick opens a new thread there
+/// with the post quoted and a line linking it in the box, unsent.
+pub(super) fn destinations(st: &State) -> Option<Picker> {
+    let at = st.acts.forwarding?;
+    let nav = home::nav_now(st);
+    // A row's key names its destination, not its place in the list: the nav is read again while
+    // the picker is open, and the marked row is kept by key.
+    let choice = |key: String, name: String, sign: Sign, place: Place| Choice {
+        key,
+        finds: vec![name.clone()],
+        name,
+        sign,
+        pick: Rc::new(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx)),
+    };
+    let general = Place::Channel(topics::Channel::General, "General".to_owned());
+    let mut channels = vec![choice(
+        "forward-general".to_owned(),
         "General".to_owned(),
-        Place::Channel(topics::Channel::General, "General".to_owned()),
+        Sign::Channel("#"),
+        general,
     )];
-    if let Some(nav) = home::nav_now(st) {
+    let mut direct = Vec::new();
+    if let Some(nav) = nav {
         for w in &nav.works {
-            places.push((
-                format!("#{}", w.slug),
+            channels.push(choice(
+                format!("forward-c-{}", w.slug),
+                w.name.clone(),
+                Sign::Channel(home::sign(&w.kind)),
                 Place::Channel(topics::Channel::Work(w.slug.clone()), w.name.clone()),
             ));
         }
@@ -1193,43 +1215,25 @@ fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         roles.sort();
         roles.dedup();
         for role in roles {
-            places.push((home::name(role), Place::Role(role.clone())));
+            direct.push(choice(
+                format!("forward-r-{role}"),
+                home::name(role),
+                Sign::Role(role.clone()),
+                Place::Role(role.clone()),
+            ));
         }
     }
-    let mut list = rune::col().key("forward-list").w_full().gap(2.0);
-    for (i, (shown, place)) in places.into_iter().enumerate() {
-        let line = home::list_row(format!("forward-{i}"), shown.clone())
-            .on_press(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx))
-            .min_h(if st.width.get() < super::WIDE {
-                44.0
-            } else {
-                0.0
-            })
-            .radius(k.radius.sm)
-            .focusable(true)
-            .focus_ring(2.0, 2.0, k.c.border_focus)
-            .child(
-                text(shown)
-                    .font(k.ty.ui)
-                    .color(k.c.text_base)
-                    .grow(1.0)
-                    .fit(k),
-            );
-        list = list.child(k.interactive(line));
+    let mut groups = vec![("Channels", channels)];
+    if !direct.is_empty() {
+        groups.push(("Direct", direct));
     }
-    Dialog::new("forward-picker", "Forward to")
-        .open(true)
-        .width(320.0)
-        .fit()
-        .child(
-            col()
-                .child(list)
-                .scroll(rune::ScrollSpec::default())
-                .w_full()
-                .max_h(360.0),
-        )
-        .on_close(|st: &mut State| st.acts.forwarding = None)
-        .build(k, layer);
+    Some(Picker {
+        title: "Forward to",
+        key: "forward-picker",
+        list: "forward-list",
+        field: "Filter destinations",
+        groups,
+    })
 }
 
 fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
