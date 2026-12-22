@@ -47,6 +47,9 @@ pub struct System {
     pub up_since: Option<i64>,
     #[serde(default)]
     pub deployed: Option<Deployed>,
+    /// A deploy of yard is at its drain step: nothing new starts, and it waits for running jobs.
+    #[serde(default)]
+    pub draining: bool,
     #[serde(default)]
     pub db_bytes: Option<u64>,
     #[serde(default)]

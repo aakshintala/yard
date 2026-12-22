@@ -14,7 +14,8 @@ use crate::ui_tests::{
     runtime_on, texts, until,
 };
 
-fn settled(st: &State) -> bool {
+/// Whether System has both its reads and nothing in flight.
+pub(crate) fn settled(st: &State) -> bool {
     find_ref(st).is_some_and(|s| {
         !matches!(s.read, Read::Loading) && !s.busy() && s.rounds_landed() && !s.acting
     })
@@ -1032,9 +1033,15 @@ fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
     });
     let (_, mut rt) = system(&body, WIDE);
-    for key in ["machine-box-lanes", "machine-box-builds"] {
+    for (key, says) in [
+        (
+            "machine-box-lanes",
+            "3 lanes in use, limit 4, 2 tickets waiting",
+        ),
+        ("machine-box-builds", "1 build in use, limit 2"),
+    ] {
         let name = named(&rt, key).unwrap_or_else(|| panic!("{key} has no name"));
-        assert!(name.contains("lanes") || name.contains("builds"), "{name}");
+        assert_eq!(name, says, "{key}");
         assert_eq!(hovered(&mut rt, key), Some(name), "{key}");
     }
     let name = named(&rt, "fuel-Claude").expect("Fuel's row keeps its name");

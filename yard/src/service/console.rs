@@ -1477,6 +1477,9 @@ impl Console {
         timing::mark("models");
         let roles_running = topics::roles_running(&store)?;
         timing::mark("roles running");
+        let draining = store
+            .deploy()?
+            .is_some_and(|deploy| deploy.step == crate::store::DeployStep::Drain);
         let backup_at = newest_backup(&config.service.backup_dir).map(|at| at.0);
         let db_bytes = store.db_bytes()?;
         timing::mark("backup and size");
@@ -1511,6 +1514,7 @@ impl Console {
             "version": crate::worker::protocol::VERSION,
             "up_since": up_since,
             "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
+            "draining": draining,
             "db_bytes": db_bytes,
             "silent": silent,
             "start_command": config.start_command(),

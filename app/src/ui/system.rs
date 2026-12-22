@@ -353,7 +353,9 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::system::SYSTEM;
     use serde_json::{Value, json};
-    use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, runtime, texts, until};
+    use crate::ui_tests::{
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, runtime, texts, until,
+    };
 
     fn settled(st: &State) -> bool {
         match st.top() {
@@ -422,6 +424,74 @@ mod tests {
 
     fn nested(a: &Frame, b: &Frame) -> bool {
         a.path.starts_with(&format!("{}/", b.path)) || b.path.starts_with(&format!("{}/", a.path))
+    }
+
+    #[test]
+    fn lanes_in_use_above_the_limit_keep_their_dots() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        system["hosts"][0]["lanes"] = json!(0);
+        system["hosts"][0]["lanes_busy"] = json!(7);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        let mut rt = home(&fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let row = all.iter().find(|e| e.key.as_deref() == Some("machine-box-row-lanes")).unwrap();
+        let dots = frames_under(&all, row)
+            .iter()
+            .filter(|f| (f.rect[2] - 8.0).abs() < 0.5 && (f.rect[3] - 8.0).abs() < 0.5)
+            .count();
+        assert_eq!(dots, 7, "the lane dots with 7 in use and a limit of 0");
+    }
+
+    #[test]
+    fn a_limit_of_0_reads_off_only_with_nothing_in_use() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        let host = &mut system["hosts"][0];
+        (host["lanes"], host["lanes_busy"]) = (json!(0), json!(1));
+        (host["builds"], host["builds_busy"]) = (json!(0), json!(0));
+        host["waiting"]["lanes"] = json!(0);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        let mut rt = home(&fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let one = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let off = |row: &str| frames_under(&all, one(row)).iter().any(|f| f.name == "Off");
+        assert!(off("machine-box-row-builds") && !off("machine-box-row-lanes"));
+        let name = |key: &str| one(key).label.as_deref();
+        assert_eq!(name("machine-box-lanes"), Some("1 lane in use, limit 0"));
+        assert_eq!(name("machine-box-builds"), Some("0 builds in use, limit 0"));
+    }
+
+    #[test]
+    fn a_draining_deploy_is_drawn() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        system["draining"] = json!(true);
+        for host in system["hosts"].as_array_mut().unwrap() {
+            for limit in ["lanes", "builds", "jobs"] {
+                host[limit] = json!(0);
+            }
+        }
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        for (size, part, name) in [
+            (PHONE, "system-attention", "system-draining-phone-light-attention"),
+            (PHONE, "system-machines", "system-draining-phone-light-machines"),
+            (WIDE, "system-machines", "system-draining-mac-light-machines"),
+        ] {
+            let mut rt = home(&fake, size);
+            rt.update(|st, _| open(st));
+            until(&mut rt, super::super::system_tests::settled);
+            rt.frame(1.0 / 60.0);
+            rt.update(move |_, tx| tx.scroll_into_view_in("system-list", part));
+            rt.frame(1.0 / 60.0);
+            compare(&mut rt, name);
+        }
     }
 
     #[test]

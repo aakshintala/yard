@@ -698,6 +698,25 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
 /// waiting for a lane, and a subscription that runs out before its reset; each has the
 /// served read's fields, and none `merged_today` or `quota_warn_pct`.
 #[test]
+fn api_system_is_draining_only_at_a_deploys_drain_step() {
+    use crate::store::DeployStep;
+    let world = world("system-draining", Duration::from_secs(5));
+    let draining = || json_of(&world, "/api/system")["draining"].clone();
+    assert_eq!(draining(), json!(false), "with no deploy");
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    for (step, expected) in [
+        (DeployStep::Fetch, false),
+        (DeployStep::Drain, true),
+        (DeployStep::Yardd, false),
+        (DeployStep::Workers, false),
+        (DeployStep::Caps, false),
+    ] {
+        assert!(world.store.deploy_step(deploy.id, step).unwrap());
+        assert_eq!(draining(), json!(expected), "{step:?}");
+    }
+}
+
+#[test]
 fn the_system_fixtures_hold_each_state() {
     let world = world("system-fixtures", Duration::from_secs(5));
     let served = json_of(&world, "/api/system");
