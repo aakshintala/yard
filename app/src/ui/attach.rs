@@ -176,9 +176,14 @@ pub fn notice(st: &mut State, line: impl Into<String>, tx: &mut Tx) {
     tx.wake_at(until);
 }
 
+/// Whether `to`'s box holds an edit, which changes text only and takes no files.
+fn editing(st: &mut State, to: Target) -> bool {
+    matches!(to, Target::Reply(id) if thread::edit::active(st, id))
+}
+
 /// Attaches `picked` to `to`, as many as the limit leaves room for, each copied onto the device.
 pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut Tx) {
-    if picked.is_empty() || busy(st, to) {
+    if picked.is_empty() || busy(st, to) || editing(st, to) {
         return;
     }
     let folder = st.attached.clone();
@@ -263,6 +268,9 @@ pub fn remove(st: &mut State, to: Target, kept: &str) {
 /// What was pasted into `to`'s box: an image is attached as `pasted-<n>.png`, copied files as
 /// themselves. Returns whether the paste was taken; plain text is left to the box.
 pub fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    if editing(st, to) {
+        return content.image().is_some() || !content.files().is_empty();
+    }
     let mut got = Vec::new();
     if let Some(image) = content.image() {
         let n = match pasted_so_far(st, to) {
@@ -310,6 +318,9 @@ pub fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut T
     let Some(to) = to else {
         return notice(st, NO_BOX, tx);
     };
+    if editing(st, to) {
+        return;
+    }
     let room = match slot(st, to) {
         Some((_, list)) => MOST.saturating_sub(list.len()),
         None => return notice(st, NO_BOX, tx),

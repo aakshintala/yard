@@ -6,8 +6,9 @@
 //! zooms it and a drag pans it once zoomed; at the fitted size a vertical drag on the iPhone
 //! carries it with the finger and closes it past [`CLOSE_TRAVEL`] or on a flick; a single tap
 //! does nothing and the scroll wheel does not zoom. Esc closes it, and on the Mac so does a
-//! press on the backdrop. Any other kind is a row: a sign for its kind, its name and its size,
-//! which opens the console's viewer in the system's browser.
+//! press on the backdrop. Any other kind is a row: a sign for its kind, its name and its size.
+//! A press on it opens a short Markdown, text, CSV or JSON file on a screen of its own
+//! (`text_file.rs`), and any other file in the console's viewer in the system's browser.
 //!
 //! Pictures are read and decoded by Rune's `ImageCache`, through the app's own fetcher (signed
 //! in, as every read is): it runs each read once, off the UI thread, and wakes the window when
@@ -463,6 +464,7 @@ fn travel(d: &Drag, zoomed: bool) -> [f32; 2] {
 pub fn open(st: &mut State, origin: String, file: &File) {
     let (w, h) = file.image().unwrap_or((1, 1));
     want_full(st, &origin, file.id);
+    super::places::cover(st);
     super::push(
         st,
         Screen::Image(Image {
@@ -526,11 +528,13 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .fit(k)
             .key("image-name"),
     );
-    // The stage is what the stack leaves under the bar: the bottom bar keeps its room clear
-    // (`bar::CLEAR`) on this screen too, so the picture fits that height at every text size.
+    // The stage is what the stack leaves under the bar: under 900 points the bottom bar keeps its
+    // room clear (`bar::CLEAR`) on this screen too, so the picture fits that height at every text
+    // size. From 900 points the image has no bar (layout.rs, `narrow`), so it takes that height.
+    let clear = if device.pane[0] >= super::WIDE { 0.0 } else { super::bar::CLEAR };
     let size = [
         device.pane[0],
-        (device.pane[1] - bar_h - device.band - super::bar::CLEAR).max(0.0),
+        (device.pane[1] - bar_h - device.band - clear).max(0.0),
     ];
     let (pixels, failed) = full(&i.origin, i.id);
     let body = match pixels {
@@ -657,6 +661,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
             .key(key);
     }
     let url = files::viewer(origin, f.id);
+    let (file, origin) = (f.clone(), origin.to_owned());
     row()
         .key(key)
         .max_w(420.0)
@@ -670,7 +675,13 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         .border(1.0, k.c.border_muted)
         .role("link")
         .label(format!("{}, {}", f.name, attach::size(f.size)))
-        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .on_press(move |st: &mut State, tx: &mut Tx| {
+            if file.reads_in_app() {
+                super::text_file::open(st, origin.clone(), &file);
+            } else {
+                crate::platform::open_url(tx, &url);
+            }
+        })
         .child(
             text(f.kind.to_uppercase())
                 .font(k.ty.text_xsmall)
@@ -751,6 +762,82 @@ mod tests {
         let mut rt = opened(&fake, size, 500);
         image_open(&mut rt);
         rt
+    }
+
+    #[test]
+    fn wide_image_has_no_bottom_bar() {
+        let rt = open_on((900.0, 720.0));
+        assert!(!has(&rt, "home-bar"), "wide image must not show the phone bottom bar");
+    }
+
+    #[test]
+    fn under_900_points_a_full_size_image_keeps_the_bottom_bar() {
+        let rt = open_on((899.0, 720.0));
+        assert!(has(&rt, "home-bar"), "under 900 the bar is drawn over the image's screen");
+    }
+
+    #[test]
+    fn from_900_points_no_image_from_a_rail_thread_a_channel_or_a_shelf_has_the_bottom_bar() {
+        for size in [(900.0, 720.0), (1200.0, 800.0)] {
+            // A thread in the rail, beside its channel.
+            let rt = open_on(size);
+            assert!(!has(&rt, "home-bar"), "rail thread at {size:?}");
+
+            // A channel: a role's page, whose thread holds the image.
+            let fake = Arc::new(Fake::console());
+            crate::ui::channel::files_tests::serve_root_files(&fake, |_| {});
+            fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+            let mut rt = crate::ui::channel::files_tests::coordinator(&fake, size);
+            crate::ui_tests::tap(&mut rt, "file-5");
+            until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
+            until(&mut rt, |_| full_loaded(crate::ui_tests::KEPT, 5));
+            assert!(!has(&rt, "home-bar"), "channel image at {size:?}");
+
+            // The shelf, opened from a channel's header (a work channel, not a role page): an
+            // image pushed over it.
+            let fake = Arc::new(Fake::console());
+            fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+            let mut rt =
+                crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), size);
+            rt.update(|st, _| crate::ui::home::refresh(st));
+            until(&mut rt, crate::ui_tests::home_settled);
+            crate::ui_tests::tap(&mut rt, "channel-identities");
+            until(&mut rt, |st| {
+                st.open().any(|s| matches!(s, Screen::Channel(c) if c.nav.is_some()))
+            });
+            crate::ui_tests::tap(&mut rt, "channel-shelf");
+            rt.frame(1.0 / 60.0);
+            let file: File = serde_json::from_value(serde_json::json!({
+                "id": 5, "name": "a.png", "kind": "png", "size": 300,
+                "width": 600, "height": 800, "removed": false, "missing": false,
+            }))
+            .unwrap();
+            rt.update(move |st, _| super::open(st, crate::ui_tests::KEPT.into(), &file));
+            until(&mut rt, |_| full_loaded(crate::ui_tests::KEPT, 5));
+            assert!(!has(&rt, "home-bar"), "shelf image at {size:?}");
+        }
+    }
+
+    #[test]
+    fn resizing_across_900_points_adds_or_removes_the_bar_and_the_image_keeps_its_place() {
+        let mut rt = open_on((899.0, 720.0));
+        assert!(has(&rt, "home-bar"));
+        let under = rect(&rt, "image-stage")[3];
+        rt.set_viewport((900.0, 720.0), 2.0);
+        frames(&mut rt, 30);
+        assert!(!has(&rt, "home-bar"), "from 900 the bar goes");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.id == 7)),
+            "the image is still the top screen"
+        );
+        assert!(
+            rect(&rt, "image-stage")[3] >= under + crate::ui::bar::CLEAR - 0.5,
+            "the picture takes the bar's height"
+        );
+        rt.set_viewport((899.0, 720.0), 2.0);
+        frames(&mut rt, 30);
+        assert!(has(&rt, "home-bar"), "under 900 the bar is back");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.id == 7)));
     }
 
     fn frames(rt: &mut Runtime<State>, n: usize) {

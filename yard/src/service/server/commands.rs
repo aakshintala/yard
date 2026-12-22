@@ -145,6 +145,12 @@ impl Server {
                     Some(host) => self.file_marked(&store, new, host, stdin, &guard, &on_base)?,
                 };
                 crate::cli::with_issue(&store, new, made, || {
+                    if let Some(deploy) = store
+                        .unconfirmed_deploy()
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err(format!("{deploy} is not finished"));
+                    }
                     self.lanes
                         .sync_issues(&new.repo, false)
                         .map_err(|error| error.to_string())
@@ -514,6 +520,9 @@ impl Server {
                 super::super::slot::take_wait(*wait_ms),
                 gone,
             ),
+            SlotCommand::Waited { job, cause } => {
+                super::super::slot::waited(&store, lane, job, cause)
+            }
             SlotCommand::Claim { key, pid } => {
                 super::super::slot::claim(&self.config.get(), &store, &self.shared, lane, key, *pid)
             }

@@ -278,5 +278,73 @@ fn the_other_filters_combine_with_between_before_the_page_is_cut() {
     assert_eq!(ids(&page(&world, "&role=nobody")), Vec::<i64>::new());
     assert_eq!(ids(&page(&world, "&work=no-such-work")), Vec::<i64>::new());
     assert_eq!(ids(&page(&world, "&ticket=t-9999")), Vec::<i64>::new());
-    assert_eq!(ids(&page(&world, "&general=true")), vec![second, first]);
+    assert_eq!(ids(&page(&world, "&general=1")), vec![second, first]);
+}
+
+#[test]
+fn matching_work_ticket_general_and_needs_filters_return_their_threads() {
+    let world = world("between-matching-filters", Duration::from_secs(10));
+    world
+        .store
+        .open_work(&crate::store::NewWork {
+            slug: "matching-work".into(),
+            name: "Matching work".into(),
+            scope: "Between-role filters".into(),
+            keeper: None,
+            by: "owner".into(),
+        })
+        .unwrap();
+    let work = between(&world, "surveyor", "flywheel");
+    world
+        .store
+        .place_topic(work, Some("matching-work"), "owner")
+        .unwrap();
+    let ticket_id = super::tickets::ticket(&world, "yard", "Matching ticket", "", None);
+    let ticket = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Post,
+            ticket: Some(ticket_id),
+            reply_to: None,
+            body: "A thread about the matching ticket.".into(),
+        })
+        .unwrap()
+        .id;
+    world.store.unsubscribe_topic(ticket, "owner").unwrap();
+    let needs = post(&world, "yardd", "owner", PostKind::Alert, None);
+    world.store.unsubscribe_topic(needs, "owner").unwrap();
+    post(&world, "flywheel", "", PostKind::Post, Some(needs));
+    let general = between(&world, "surveyor", "flywheel");
+
+    // More than a page of newer work threads must not hide the older matches.
+    let mut work_threads = Vec::new();
+    for _ in 0..51 {
+        let root = between(&world, "surveyor", "flywheel");
+        world
+            .store
+            .place_topic(root, Some("matching-work"), "owner")
+            .unwrap();
+        work_threads.push(root);
+    }
+    work_threads.reverse();
+    work_threads.push(work);
+    let first = page(&world, "&work=matching-work");
+    assert_eq!(ids(&first), work_threads[..50]);
+    let before = first["next_before"].as_i64().unwrap();
+    let second = page(&world, &format!("&work=matching-work&before={before}"));
+    assert_eq!(ids(&second), work_threads[50..]);
+    assert_eq!(second["next_before"], Value::Null);
+    assert_eq!(
+        ids(&page(&world, &format!("&ticket={ticket_id}"))),
+        vec![ticket]
+    );
+    assert_eq!(ids(&page(&world, "&needs=1")), vec![needs]);
+    assert_eq!(
+        ids(&page(&world, "&general=1")),
+        vec![general, needs, ticket]
+    );
+    assert_eq!(ids(&page(&world, "&general=1&needs=1")), vec![needs]);
+    assert!(ids(&page(&world, "&work=matching-work&general=1")).is_empty());
 }

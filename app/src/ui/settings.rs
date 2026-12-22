@@ -469,6 +469,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
     let seen = col()
         .w_full()
         .child(heading("What you see", k))
+        .child(super::theme::row(device.theme, k, device.pane[0]))
         .child(
             line(
                 "settings-text-size".into(),

@@ -91,7 +91,8 @@ impl Store {
                    OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))),
              (SELECT p.at FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
               AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1),
-             (SELECT role FROM standing_topics WHERE topic = r.id)
+             COALESCE((SELECT role FROM standing_topics WHERE topic = r.id),
+                      (SELECT role FROM direct_splits WHERE root = r.id AND r.work IS NULL))
              FROM live_roots t CROSS JOIN posts r ON r.id = t.root ORDER BY r.id",
             closed = closed(),
         ))?;

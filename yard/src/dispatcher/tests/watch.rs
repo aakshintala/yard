@@ -585,6 +585,121 @@ fn a_merge_held_ticket_is_not_a_stall() {
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
+/// t-1383: an overlap wait stays open while the ticket's stored wait is
+/// `lane_cap`, its host full: still no stall.
+#[test]
+fn an_open_overlap_on_a_lane_cap_wait_is_not_a_stall() {
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-overlap-lane-cap");
+    let id = green(&mut watched);
+    watched
+        .store
+        .append_event(
+            id,
+            "merge.overlap_wait",
+            &json!({"behind": "t-99", "files": ["src/x"]}),
+        )
+        .unwrap();
+    watched
+        .store
+        .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+        .unwrap();
+    watch_after(&mut watched, 46);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    // The overlap ends: the ticket waits on a lane alone, and stalls after
+    // 45 quiet minutes as before.
+    watched
+        .store
+        .append_event(id, "merge.overlap_done", &json!({"reason": "merged"}))
+        .unwrap();
+    watch_after(&mut watched, 44);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watch_after(&mut watched, 2);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1383: a running job that is quiet past the limit stalls, whether its
+/// ticket's overlap wait is open or ended.
+#[test]
+fn a_quiet_running_job_stalls_during_an_overlap_wait_and_after_it() {
+    use crate::store::{Reason, Waiting};
+    for ended in [false, true] {
+        let (mut watched, _dir) = Watched::new(&format!("watch-overlap-running-{ended}"));
+        let id = green(&mut watched);
+        watched
+            .store
+            .append_event(
+                id,
+                "merge.overlap_wait",
+                &json!({"behind": "t-99", "files": ["src/x"]}),
+            )
+            .unwrap();
+        if ended {
+            watched
+                .store
+                .append_event(id, "merge.overlap_done", &json!({"reason": "merged"}))
+                .unwrap();
+        }
+        watched
+            .store
+            .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+            .unwrap();
+        watched.run_job(id);
+        watch_after(&mut watched, 46);
+        assert!(watched.open().contains(&format!("stall:{id}")), "{ended}");
+    }
+}
+
+/// t-1383 (D-1383-1): on a `lane_cap` wait a merge-only hold silences the
+/// stall only when the merge is the ticket's next step; with CI next the hold
+/// does not explain the quiet.
+#[test]
+fn a_merge_hold_on_a_lane_cap_wait_is_quiet_only_with_the_merge_next() {
+    use crate::store::{Reason, Waiting};
+    for at_merge in [true, false] {
+        let (mut watched, _dir) = Watched::new(&format!("watch-hold-lane-cap-{at_merge}"));
+        let id = ticket(&watched.store, "a", &[]).id;
+        let mut record = vec![
+            (
+                "claim.done",
+                json!({"holder": "run@m1", "worktree": {"path": "worktrees/t-1", "branch": "yard/t-1"}}),
+            ),
+            ("questions.done", json!({"job": 1, "questions": []})),
+            ("build.done", json!({"job": 2, "commit": "c1"})),
+            ("check.done", json!({"job": 3, "commit": "c1"})),
+            ("push.done", json!({"commit": "c1"})),
+            ("open_pr.done", json!({"pr": 1})),
+        ];
+        if at_merge {
+            record.push(("wait_ci.done", json!({"commit": "c1"})));
+            for (job, kind) in [(4, "code"), (5, "behaviour")] {
+                record.push((
+                    "review.done",
+                    json!({"job": job, "review": job, "commit": "c1", "findings": [], "kind": kind}),
+                ));
+            }
+        }
+        for (name, payload) in record {
+            watched.store.append_event(id, name, &payload).unwrap();
+        }
+        watched.tick_after(0);
+        watched
+            .store
+            .set_merge_hold(id, true, "admin", Some("ship order: behind t-99"))
+            .unwrap();
+        watched
+            .store
+            .wait_set(id, &Waiting::new(Reason::LaneCap).cause("unplaced"))
+            .unwrap();
+        watch_after(&mut watched, 46);
+        assert_eq!(
+            watched.open().contains(&format!("stall:{id}")),
+            !at_merge,
+            "{at_merge}"
+        );
+    }
+}
+
 /// t-1227 (P-9609): a green ticket waiting only on a second review's
 /// approval is no stall; after 12 hours the second-review role is reminded
 /// once, the lane and the coordinator never, and an approval resolves it.

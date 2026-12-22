@@ -6,7 +6,10 @@
 //! shows pressed while it is on top; under 900 it opens from the channel's More as a screen of
 //! its own (app.md, The shelf). The writes are session writes (`client::shelf`).
 
-use rune::{El, ScrollSpec, Tx, col, row, text};
+use std::cell::Cell;
+use std::rc::Rc;
+
+use rune::{El, ScrollPos, ScrollSpec, Tx, col, row, text};
 use rune_kit::{ButtonVariant, Dialog, Kit, Menu, MenuItem};
 
 use super::channel::Place;
@@ -28,6 +31,8 @@ pub struct Shelf {
     read: Read,
     /// The newest read asked for: an older one landing after it is dropped.
     seq: u64,
+    /// How far its rows are scrolled, once laid out: an image opened over it returns there.
+    pub(super) scroll: Rc<Cell<Option<f32>>>,
 }
 
 enum Read {
@@ -73,6 +78,7 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
             origin,
             read: Read::Loading,
             seq: 0,
+            scroll: Rc::default(),
         }),
     );
     reread(st, st.next - 1);
@@ -144,6 +150,7 @@ pub(super) fn sync(st: &mut State) -> bool {
 
 pub fn view(s: &Shelf, k: &Kit, back: bool, device: &Device) -> El {
     let in_card = card::on(device);
+    let scroll = Rc::clone(&s.scroll);
     let mut bar = card::bar(device);
     if back && !in_card {
         bar = bar.child(icons::back(k));
@@ -178,6 +185,7 @@ pub fn view(s: &Shelf, k: &Kit, back: bool, device: &Device) -> El {
                 .grow(1.0)
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
+                .on_scroll_offset(move |at: ScrollPos| scroll.set(Some(at.offset[1])))
                 .child(body(s, k)),
             device,
         ))
@@ -268,7 +276,7 @@ fn line(item: &Item, origin: &str, k: &Kit) -> El {
                 .w_full()
                 .gap(6.0)
                 .child(
-                    text(item.title.clone())
+                    text(item.title())
                         .font(k.ty.ui)
                         .color(k.c.text_base)
                         .wrap()
@@ -289,7 +297,7 @@ fn line(item: &Item, origin: &str, k: &Kit) -> El {
         .gap(10.0)
         .center_y()
         .role("button")
-        .label(format!("{}, {word}", item.title))
+        .label(format!("{}, {word}", item.title()))
         .child(icons::mark(glyph, 18.0, k.c.text_muted))
         .child(words)
         .on_press(move |st: &mut State, tx: &mut Tx| open(st, &origin, &pressed, tx));
@@ -314,27 +322,56 @@ fn line(item: &Item, origin: &str, k: &Kit) -> El {
 }
 
 /// Where a row goes.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub(super) enum Dest {
     /// A file's viewer or a link's address, in the browser.
     Url(String),
     Ticket(String),
+    Image(crate::client::files::File, fn(&mut State, String, &crate::client::files::File)),
+    /// A file the app draws itself.
+    Text(crate::client::files::File),
+    Link(String),
 }
 
-/// Where `item` opens: a file in the console's viewer, a link at its address, a ticket as itself.
-pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
-    match item.kind.as_str() {
-        "file" => Some(Dest::Url(files::viewer(origin, item.reference.parse().ok()?))),
-        "ticket" => Some(Dest::Ticket(item.reference.clone())),
-        _ => Some(Dest::Url(item.reference.clone())),
+impl PartialEq for Dest {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Url(a), Self::Url(b)) | (Self::Ticket(a), Self::Ticket(b)) | (Self::Link(a), Self::Link(b)) => a == b,
+            (Self::Image(a, _), Self::Image(b, _)) | (Self::Text(a), Self::Text(b)) => a == b,
+            _ => false,
+        }
     }
 }
 
-/// A row pressed: a file or link opens outside, a ticket as the side card from 900 points and as
-/// its page under.
-fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
+/// Where `item` opens: an image or a short text file on the app's own screens, another file in
+/// the console's viewer, a link at its address, a ticket as itself.
+pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
+    match item.kind.as_str() {
+        "file" => {
+            if let Some(file) = item.file() {
+                if file.removed || file.missing { return None; }
+                if file.image().is_some() {
+                    return Some(Dest::Image(file, super::image::open));
+                }
+                if file.reads_in_app() {
+                    return Some(Dest::Text(file));
+                }
+            }
+            Some(Dest::Url(files::viewer(origin, item.reference.parse().ok()?)))
+        }
+        "ticket" => Some(Dest::Ticket(item.reference.clone())),
+        _ => Some(Dest::Link(item.reference.clone())),
+    }
+}
+
+/// A row pressed: an image or a short text file on a screen of its own, another file or a link
+/// outside, a ticket as the side card from 900 points and as its page under.
+pub(super) fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
     match dest(origin, item) {
         Some(Dest::Url(url)) => crate::platform::open_url(tx, &url),
+        Some(Dest::Link(url)) => super::links::press(st, &url, tx),
+        Some(Dest::Image(file, open)) => open(st, origin.to_owned(), &file),
+        Some(Dest::Text(file)) => super::text_file::open(st, origin.to_owned(), &file),
         Some(Dest::Ticket(id)) if st.width.get() >= super::WIDE => ticket::open_card(st, id),
         Some(Dest::Ticket(id)) => ticket::open(st, id),
         None => {}

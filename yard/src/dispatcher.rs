@@ -21,6 +21,10 @@
 //! open blocker, held or not. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
+//! While a deploy of yard is not confirmed (`docs/design/worker.md`, section
+//! 9a) a tick only reads the updater's result file: nothing below starts and
+//! nothing is written to GitHub.
+//!
 //! A pass that ends in an error is not a park: the ticket runs again after
 //! the wait, and after `limits.pass_errors` errors in a row it parks with
 //! `pass_failed`.
@@ -232,6 +236,8 @@ pub struct Dispatcher {
     /// The check-worktree removals that failed, each `(host, ticket)`, left
     /// out of the sweeps until one finds no other to remove.
     check_sweep_failed: BTreeSet<(String, TicketId)>,
+    /// The updater's answer on a deploy that is not confirmed.
+    update: crate::service::deploy::Watch,
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
@@ -295,6 +301,7 @@ impl Dispatcher {
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
+            update: crate::service::deploy::Watch::new(update_result()),
             started_at,
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -495,6 +502,20 @@ impl Dispatcher {
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
         self.take_config()?;
+        // Until a deploy's build is kept, yardd only answers: work done now
+        // would be forgotten by a store restored from before it.
+        let monotonic = self.clock.monotonic();
+        let chief = self.config.chief();
+        if self
+            .update
+            .check(&self.store, &self.shared.workers, chief, monotonic)?
+            .is_some()
+        {
+            if let Err(error) = self.store.yardd_ticked() {
+                eprintln!("yardd: recording the tick: {error}");
+            }
+            return Ok(Vec::new());
+        }
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config
@@ -622,6 +643,14 @@ impl Dispatcher {
         backup?;
         Ok(launched?)
     }
+}
+
+/// Where the updater writes its result; the restart suite names a file of its
+/// own in `YARD_TEST_UPDATE_RESULT`, since the real one is the host's. Never
+/// set outside tests/restarts.rs.
+fn update_result() -> PathBuf {
+    std::env::var_os("YARD_TEST_UPDATE_RESULT")
+        .map_or_else(|| crate::service::deploy::RESULT_FILE.into(), PathBuf::from)
 }
 
 /// The restart suite's hold (t-934): when `YARD_TEST_HOLD_FIRST_TICK` names a

@@ -414,6 +414,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::NewChannel(_) => "new-channel",
                     Screen::TextSize(_) => "text-size",
                     Screen::NoPost(_) => "no-post",
+                    Screen::TextFile(_) => "text-file",
                     Screen::Tickets(_) => "tickets",
                 });
                 // From 900 points Home is the left column, with General open beside it.

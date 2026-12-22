@@ -394,6 +394,11 @@ impl Store {
             )));
         }
         check_name(by)?;
+        if let Some(role) = self.standing_role(id)? {
+            return Err(StoreError::Board(format!(
+                "this is {role}'s Direct conversation; place one of its messages instead"
+            )));
+        }
         let tx = self.join()?;
         // A thread inside a Direct conversation leaves it first (D-998-1).
         self.split_dm_thread(id, by)?;
@@ -408,6 +413,24 @@ impl Store {
                  may, or any role for a thread in a channel with a keeper",
                 root.id
             )));
+        }
+        // General has no effect on an already unchannelled Direct split.
+        if from.is_none() && to.is_none() && self.split_direct_role(root.id)?.is_some() {
+            let event = self
+                .topic(root.id)?
+                .replies
+                .into_iter()
+                .find(|post| {
+                    post.kind == PostKind::Event
+                        && post
+                            .body
+                            .starts_with("Split out of the Direct conversation by ")
+                })
+                .ok_or_else(|| StoreError::Board("split event missing".into()))?;
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
+            return Ok(event);
         }
         // A thread never placed is in no place yet, so `--general` places it
         // (console-api.md ticket 16, D-125-1).
@@ -434,9 +457,16 @@ impl Store {
         if let Some(to) = &to {
             self.touch_work(to.id)?;
         }
+        let direct = self.split_direct_role(root.id)?;
         let name = |work: &Option<Work>| {
-            work.as_ref()
-                .map_or("General".to_string(), |work| work.name.clone())
+            work.as_ref().map_or_else(
+                || {
+                    direct
+                        .as_ref()
+                        .map_or("General".to_string(), |role| format!("Direct · {role}"))
+                },
+                |work| work.name.clone(),
+            )
         };
         let body = match placed {
             false => format!("{PLACED_PREFIX}{} by {by}", name(&to)),

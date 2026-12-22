@@ -8,10 +8,19 @@
 //! notice, or a post in a park thread of old. A park opens no thread
 //! (t-697), so measuring actions, not posts, is what keeps the rule.
 //!
+//! While a failed-twice alert about the taker is open, its parks raise no
+//! alert: a park that would have gone stale is counted on that alert, and
+//! each clock restarts when the alert ends (t-1369).
+//!
 //! While a question or post to the owner on the park's ticket is open, the
 //! owner holds the next move: no alert, and an alert already open is
 //! resolved. When it is answered or withdrawn the clock restarts from that
 //! moment (t-1229, D-1229-1).
+//!
+//! The alert goes first to the taker's backup, and a park that stands 24
+//! hours reaches the owner whatever a role says: `backup` (t-1370).
+
+mod backup;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -26,8 +35,9 @@ pub fn stale_park_key(topic: i64) -> String {
 }
 
 /// The key of the alert for the park at `topic` whose clock restarted at
-/// `ended` when a wait on the owner ended: a fresh key, so the once-per-key
-/// rule allows one alert for the restarted clock (D-1229-1).
+/// `ended`, when a wait on the owner or the taker's failed-twice alert
+/// ended: a fresh key, so the once-per-key rule allows one alert for the
+/// restarted clock (D-1229-1, t-1369).
 fn stale_park_round_key(topic: i64, ended: Option<i64>) -> String {
     match ended {
         None => stale_park_key(topic),
@@ -64,11 +74,12 @@ struct StaleParkStatus {
 }
 
 impl Store {
-    /// Alert the owner of each park whose taker has not acted on it for
-    /// `stale_hours`, or for `absent_minutes` while the taker has no running
-    /// activation and no connected `yard wait`. A park the owner takes is
-    /// skipped: it is already the owner's (D-149-1). One alert per park
-    /// topic, never repeated. Returns the alerts written.
+    /// Alert the taker's backup, or the owner when it has none there, of each
+    /// park whose taker has not acted on it for `stale_hours`, or for
+    /// `absent_minutes` while the taker has no running activation and no
+    /// connected `yard wait`. A park the owner takes is skipped: it is
+    /// already the owner's (D-149-1). One alert per park topic, never
+    /// repeated. Then the 24-hour alerts. Returns the alerts written.
     ///
     /// First it resolves each open alert whose cause has ended: its park
     /// was unparked, moved or settled, its ticket closed, or its taker acted
@@ -83,6 +94,9 @@ impl Store {
         // a scan per park under the write lock starved every other writer
         // once the parks numbered in the thousands (t-942).
         let parks = self.parks()?;
+        // Before the owner's cards: ending a backup's alert also takes its
+        // card.
+        self.settle_backup_alerts(&parks)?;
         for (key, root) in self.open_cards(STALE_PARK_PREFIX)? {
             let Some(topic) = key
                 .strip_prefix(STALE_PARK_PREFIX)
@@ -91,9 +105,14 @@ impl Store {
             else {
                 continue;
             };
+            if self.card_has_record(&key, root)? {
+                continue;
+            }
             let open = parks.iter().find(|park| park.topic == topic);
             if let Some(park) = open
-                && self.resolve_why(park, root)?.is_none()
+                && self
+                    .resolve_why(park, self.post(root)?.at.0, None)?
+                    .is_none()
             {
                 continue;
             }
@@ -114,17 +133,24 @@ impl Store {
                     .is_some_and(|detail| detail == line || detail.ends_with(&format!("\n{line}")))
                     || body.contains(&key)
             });
-            if alerted {
+            if alerted || self.backup_alerted(&key)? {
                 continue;
             }
             // A park stale by the scan is decided again and written in one
             // transaction that takes the write lock first, reading only that
             // park, so a taker's post, unpark or move cannot land between the
             // reads and the alert.
+            // Read first: a park counted already takes no write lock.
+            if let Some(alert) = self.failing_alert(&park.taker)?
+                && self.alert_counts(alert.id, &park.ticket.to_string())?
+            {
+                continue;
+            }
             let alert =
                 self.joined(|| self.alert_if_stale(park.topic, stale_hours, absent_minutes))?;
             written.extend(alert);
         }
+        written.extend(self.alert_day_old_parks(&parks)?);
         Ok(written)
     }
 
@@ -138,7 +164,7 @@ impl Store {
     fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
         let why = match self.park_at(topic)? {
             None => Some("The park ended.".to_string()),
-            Some(park) => self.resolve_why(&park, root)?,
+            Some(park) => self.resolve_why(&park, self.post(root)?.at.0, None)?,
         };
         if let Some(why) = why {
             self.resolve_card(key, &why)?;
@@ -146,17 +172,20 @@ impl Store {
         Ok(())
     }
 
-    /// Why the stale alert `root` for the open `park` has ended: its ticket
-    /// closed or its taker acted after the alert; `None` while it stands.
-    fn resolve_why(&self, park: &Park, root: i64) -> Result<Option<String>, StoreError> {
+    /// Why the stale alert sent at `alerted` for the open `park` has ended:
+    /// its ticket closed or its taker acted after the alert; `None` while it
+    /// stands. An alert that went to `backup` first ends by an action of the
+    /// taker or the backup as D-1370-1 counts it ([`Store::acted_on_park`]);
+    /// any other, when the taker's clock restarted.
+    fn resolve_why(
+        &self,
+        park: &Park,
+        alerted: i64,
+        backup: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
         if self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
-        let alerted: i64 =
-            self.conn
-                .query_row("SELECT at FROM posts WHERE id = ?1", [root], |row| {
-                    row.get(0)
-                })?;
         // `>=`: an alert is written only once the taker has been quiet for at
         // least a minute, so any action at the alert's own millisecond came
         // after it, and timestamps do not order two writes inside one
@@ -168,11 +197,34 @@ impl Store {
                 cap(&park.taker)
             )));
         }
-        let declared_wait = self.declared_park_wait(park)?;
-        Ok(
-            (self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted)
-                .then(|| format!("{} acted on the park.", cap(&park.taker))),
-        )
+        if let Some(backup) = backup {
+            for role in [park.taker.as_str(), backup] {
+                if self.acted_on_park(park.ticket, role, alerted)? {
+                    return Ok(Some(format!("{} acted on the park.", cap(role))));
+                }
+            }
+            // The owner held the move for a while between two passes.
+            if wait.ended.is_some_and(|ended| ended >= alerted) {
+                return Ok(Some(
+                    "A wait on the owner ended, so the park's clock restarted.".to_string(),
+                ));
+            }
+        } else {
+            let declared_wait = self.declared_park_wait(park)?;
+            if self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted {
+                return Ok(Some(format!("{} acted on the park.", cap(&park.taker))));
+            }
+        }
+        // The clock restarted: the park alerts again after its full limit.
+        Ok(self
+            .failing_ended(&park.taker)?
+            .is_some_and(|ended| ended >= alerted)
+            .then(|| {
+                format!(
+                    "The alert that {} kept failing ended, so the park's clock restarted.",
+                    cap(&park.taker)
+                )
+            }))
     }
 
     /// The alert for the park whose topic is `topic`, if it is still open
@@ -187,6 +239,10 @@ impl Store {
             return Ok(None);
         };
         match self.stale(&park, stale_hours, absent_minutes)? {
+            Some(_) if self.failing_alert(&park.taker)?.is_some() => {
+                self.count_quiet_park(&park)?;
+                Ok(None)
+            }
             Some(status) => self.stale_park_alert(
                 &park,
                 status.there,
@@ -196,6 +252,19 @@ impl Store {
             ),
             None => Ok(None),
         }
+    }
+
+    /// Count `park` on the open failed-twice alert about its taker, once.
+    fn count_quiet_park(&self, park: &Park) -> Result<(), StoreError> {
+        let Some(alert) = self.failing_alert(&park.taker)? else {
+            return Ok(());
+        };
+        let work = park.ticket.to_string();
+        if self.alert_counts(alert.id, &work)? {
+            return Ok(());
+        }
+        let line = format!("Also waiting: the park on {work}, not alerted on its own.");
+        self.add_failed_work(&alert, &work, &line)
     }
 
     /// Whether `park` is stale: not the owner's, its ticket open, no
@@ -226,11 +295,14 @@ impl Store {
             true => i64::from(stale_hours) * 3_600_000,
             false => i64::from(absent_minutes) * 60_000,
         };
-        let quiet_ms = now - self.clock_start(park, &wait, declared_wait.as_ref())?;
+        let started = self.clock_start(park, &wait, declared_wait.as_ref())?;
+        let failing_ended = self.failing_ended(&park.taker)?;
+        let started = failing_ended.map_or(started, |ended| ended.max(started));
+        let quiet_ms = now - started;
         Ok((quiet_ms >= limit_ms).then_some(StaleParkStatus {
             there,
             quiet_ms,
-            ended: wait.ended,
+            ended: wait.ended.max(failing_ended),
             declared_wait,
         }))
     }
@@ -251,8 +323,8 @@ impl Store {
     }
 
     /// When the taker last acted on `park`: the latest of the topic's
-    /// opening, the taker's last post in it, and the taker's last event on
-    /// the ticket since the topic opened.
+    /// opening, the taker's last post in it, and the taker's last event or
+    /// ruling on the ticket since the topic opened.
     fn last_taker_action(&self, park: &Park) -> Result<i64, StoreError> {
         let (opened, posted): (i64, Option<i64>) = self.conn.query_row(
             "SELECT r.at, (SELECT MAX(c.at) FROM posts c WHERE c.topic = r.id AND c.sender = ?2)
@@ -260,13 +332,7 @@ impl Store {
             params![park.topic, park.taker],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let acted = self
-            .events(park.ticket)?
-            .into_iter()
-            .filter(|event| event.at.0 >= opened)
-            .filter(|event| event.payload.get("by").and_then(|by| by.as_str()) == Some(&park.taker))
-            .map(|event| event.at.0)
-            .max();
+        let acted = self.last_record_by(park.ticket, &park.taker, opened)?;
         Ok(posted.into_iter().chain(acted).fold(opened, i64::max))
     }
 
@@ -432,7 +498,12 @@ impl Store {
             means,
             act: Vec::new(),
             controls: Vec::new(),
-            evidence: vec![format!("Reason: {}", park.reason)],
+            evidence: vec![format!(
+                "Reason: {}; {} last declared {}.",
+                park.reason,
+                park.taker,
+                self.last_declared(park)?
+            )],
             detail: Some(format!(
                 "Ticket: {} ({})\n\nThe park's topic is post {}. `yard park move {} --to <role> \
                  --why <text>` hands it on; `yard unpark {}` lets it continue.",
@@ -440,13 +511,7 @@ impl Store {
             )),
             key: None,
         };
-        self.card_once(
-            PostKind::Alert,
-            OWNER,
-            Some(park.ticket),
-            &stale_park_round_key(park.topic, ended),
-            card,
-        )
+        self.raise_stale_park(park, stale_park_round_key(park.topic, ended), card)
     }
 }
 
@@ -456,6 +521,8 @@ mod tests {
 
     use serde_json::json;
 
+    use crate::store::alerts::{AlertKind, Raise};
+    use crate::store::cards::Card;
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, OWNER, PostKind, Store};
     use crate::types::TicketId;
@@ -479,6 +546,98 @@ mod tests {
             .into_iter()
             .map(|post| post.body)
             .collect()
+    }
+
+    /// An open failed-twice alert about flywheel, held by switchyard and
+    /// raised for `work`. Gives its post and its id.
+    fn failing(store: &Store, work: &str) -> (i64, i64) {
+        store.waiter_opened("switchyard", None).unwrap();
+        let post = store
+            .raise_alert(Raise {
+                kind: AlertKind::ActivationFailed,
+                key: "activation-failed flywheel post:1".to_string(),
+                card: Card {
+                    first: "Flywheel failed twice".to_string(),
+                    means: "One post waits.".to_string(),
+                    act: vec!["Look at it.".to_string()],
+                    controls: Vec::new(),
+                    evidence: Vec::new(),
+                    detail: None,
+                    key: None,
+                },
+                ticket: None,
+                subject: None,
+                away: None,
+            })
+            .unwrap()
+            .unwrap()
+            .id;
+        let id = store.alert_of_post(post).unwrap().unwrap().id;
+        store.count_first_work(id, work).unwrap();
+        (post, id)
+    }
+
+    #[test]
+    fn a_failing_takers_parks_are_counted_and_their_clocks_restart_after_it() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        let (alert, id) = failing(&store, "thread 1");
+        parked(&store);
+        parked(&store);
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty());
+        assert!(alerts(&store).is_empty());
+        assert_eq!(store.alert_work_count(id).unwrap(), 3);
+        assert_eq!(store.topic(alert).unwrap().replies.len(), 2);
+        store.end_failing("flywheel").unwrap();
+        assert!(alerts(&store).is_empty(), "the clocks restarted");
+        clock.advance(HOUR * 3 + MINUTE * 59);
+        assert!(alerts(&store).is_empty());
+        clock.advance(MINUTE);
+        assert_eq!(alerts(&store).len(), 2);
+    }
+
+    #[test]
+    fn a_ticket_that_failed_twice_is_not_counted_again_when_its_park_goes_stale() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        let (ticket, _) = parked(&store);
+        let (alert, id) = failing(&store, &ticket.to_string());
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty());
+        assert_eq!(store.alert_work_count(id).unwrap(), 1);
+        assert!(store.topic(alert).unwrap().replies.is_empty());
+        // Another ticket's park, stale at the same time, does join.
+        parked(&store);
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty());
+        assert_eq!(store.alert_work_count(id).unwrap(), 2);
+        assert_eq!(store.topic(alert).unwrap().replies.len(), 1);
+    }
+
+    #[test]
+    fn a_park_alerted_before_its_taker_failed_alerts_again_a_full_limit_after() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        let (_, topic) = parked(&store);
+        clock.advance(HOUR * 4);
+        assert_eq!(alerts(&store).len(), 1);
+        clock.advance(HOUR);
+        failing(&store, "thread 1");
+        clock.advance(HOUR);
+        assert!(alerts(&store).is_empty());
+        store.end_failing("flywheel").unwrap();
+        assert!(alerts(&store).is_empty());
+        assert!(
+            clearing_line(&store, topic).contains("the park's clock restarted"),
+            "the first alert is resolved"
+        );
+        clock.advance(HOUR * 3 + MINUTE * 59);
+        assert!(alerts(&store).is_empty());
+        clock.advance(MINUTE);
+        assert_eq!(alerts(&store).len(), 1);
+        clock.advance(HOUR * 9);
+        assert!(alerts(&store).is_empty(), "once for the restarted clock");
     }
 
     #[test]
@@ -551,6 +710,8 @@ mod tests {
              VALUES ('flywheel', 'park', ?1, ?2, 'ended', ?3, ?3, ?3, 'waiting', 'waiting', 'switchyard', 'awaiting a decision', ?3, 'yardd')",
             rusqlite::params![store.events(id).unwrap().iter().find(|event| event.name == "parked").unwrap().seq.to_string(), id.0, store.now().0],
         ).unwrap();
+        // The backup is there, so the text is about the taker alone.
+        store.waiter_opened("surveyor", None).unwrap();
         clock.advance(MINUTE * 30);
         let written = alerts(&store);
         assert!(
@@ -593,7 +754,11 @@ mod tests {
         clock.advance(MINUTE * 30);
         let written = alerts(&store);
         assert_eq!(written.len(), 1);
-        assert!(written[0].contains("not running"), "{}", written[0]);
+        assert!(
+            written[0].contains("no activation, no `yard wait`"),
+            "{}",
+            written[0]
+        );
     }
 
     #[test]
@@ -605,7 +770,11 @@ mod tests {
         clock.advance(MINUTE);
         let written = alerts(&store);
         assert_eq!(written.len(), 1);
-        assert!(written[0].contains("not running"), "{}", written[0]);
+        assert!(
+            written[0].contains("no activation, no `yard wait`"),
+            "{}",
+            written[0]
+        );
     }
 
     #[test]

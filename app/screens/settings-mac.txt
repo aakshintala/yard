@@ -5,7 +5,7 @@ home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 574 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
@@ -39,8 +39,7 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 - "Reports" 16 727 268 20 empty
-side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 settings "" 300 36 792 676 bg=#e0e0e0 ink=#202020
 - "Settings" 316 52 67 21 bg=#e0e0e0 ink=#202020
@@ -53,29 +52,33 @@ settings-list "" 300 89 792 582 bg=#e0e0e0 ink=#202020
 - "Last used 2 Dec 13:43" 933 175 115 12 bg=#e0e0e0 ink=#606060
 - "Add a device" 316 211 732 20 bg=#e0e0e0 ink=#202020
 - "What you see" 300 241 792 32 bg=#e0e0e0 ink=#808080
-- "Text size" 316 283 695 20 bg=#e0e0e0 ink=#202020
-- "100%" 1019 287 29 12 bg=#e0e0e0 ink=#606060
-- "Notifications" 316 323 732 20 bg=#e0e0e0 ink=#202020
-- "Hidden channels" 316 363 732 20 bg=#e0e0e0 ink=#202020
-settings-picture "" 300 393 792 40 bg=#e0e0e0 ink=#202020 label="Your picture"
-- "Your picture" 316 403 732 20 bg=#e0e0e0 ink=#202020
-- "How Yard runs" 300 433 792 32 bg=#e0e0e0 ink=#808080
-- "Models" 316 475 673 20 bg=#e0e0e0 ink=#202020
-- "5 settings" 997 479 51 12 bg=#e0e0e0 ink=#606060
-- "Limits and timeouts" 316 515 668 20 bg=#e0e0e0 ink=#202020
-- "16 settings" 992 519 56 12 bg=#e0e0e0 ink=#606060
-- "Files" 316 555 603 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 4.7 GB used" 927 559 121 12 bg=#e0e0e0 ink=#606060
-- "Roles" 316 595 732 20 bg=#e0e0e0 ink=#202020
-- "The record" 300 625 792 32 bg=#e0e0e0 ink=#808080
-- "Answers recorded for you" 316 667 717 20 cut by the foot ink=#1a1c1fff
-- "4" 1041 671 7 12 bg=#e0e0e0 ink=#e0e0e0
-- "Backups" 316 707 637 20 bg=#e0e0e0 ink=#e0e0e0
-- "Last 2 Dec 14:00" 961 711 87 12 bg=#e0e0e0 ink=#e0e0e0
-- "Stopping things" 300 737 792 32 empty
-- "Restart a role" 316 779 732 20 empty
-- "Stop a lane" 316 819 732 20 empty
-- "Restart the workers" 316 859 732 20 empty
+- "Theme" 316 287 543 20 bg=#e0e0e0 ink=#202020
+- "System" 879 291 46 13 bg=#e0e0e0 ink=#202020
+- "Light" 956 291 30 13 bg=#e0e0e0 ink=#606060
+- "Dark" 1027 291 29 13 bg=#e0e0e0 ink=#606060
+- "Text size" 316 331 695 20 bg=#e0e0e0 ink=#202020
+- "100%" 1019 335 29 12 bg=#e0e0e0 ink=#606060
+- "Notifications" 316 371 732 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 316 411 732 20 bg=#e0e0e0 ink=#202020
+settings-picture "" 300 441 792 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 316 451 732 20 bg=#e0e0e0 ink=#202020
+- "How Yard runs" 300 481 792 32 bg=#e0e0e0 ink=#808080
+- "Models" 316 523 673 20 bg=#e0e0e0 ink=#202020
+- "5 settings" 997 527 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 316 563 668 20 bg=#e0e0e0 ink=#202020
+- "16 settings" 992 567 56 12 bg=#e0e0e0 ink=#606060
+- "Files" 316 603 603 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 927 607 121 12 bg=#e0e0e0 ink=#606060
+- "Roles" 316 643 732 20 bg=#e0e0e0 ink=#202020
+- "The record" 300 673 792 32 bg=#e0e0e0 ink=#202020
+- "Answers recorded for you" 316 715 717 20 cut by the foot ink=#1a1c1fff
+- "4" 1041 719 7 12 cut by the foot ink=#606369ff
+- "Backups" 316 755 637 20 empty
+- "Last 2 Dec 14:00" 961 759 87 12 empty
+- "Stopping things" 300 785 792 32 empty
+- "Restart a role" 316 827 732 20 empty
+- "Stop a lane" 316 867 732 20 empty
+- "Restart the workers" 316 907 732 20 empty
 settings-foot "" 300 672 792 40 bg=#e0e0e0 ink=#202020
 settings-version "" 316 680 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 328 682 61 20 bg=#e0e0e0 ink=#202020

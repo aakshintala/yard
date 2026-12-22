@@ -43,14 +43,15 @@ fn thread_in(world: &World, work: &str, body: &str) -> i64 {
 /// The owner's reply in thread `topic` carrying a new file `name`; the
 /// file's id.
 fn reply_with_file(world: &World, topic: i64, name: &str) -> i64 {
+    reply_with_bytes(world, topic, name, b"# notes")
+}
+
+fn reply_with_bytes(world: &World, topic: i64, name: &str, bytes: &[u8]) -> i64 {
     let limits = FileLimits {
         floor_bytes: 0,
         ..world.config.file_limits()
     };
-    let file = world
-        .store
-        .add_file(name, b"# notes", "owner", &limits)
-        .unwrap();
+    let file = world.store.add_file(name, bytes, "owner", &limits).unwrap();
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: None,
@@ -73,6 +74,62 @@ fn refs(section: &Value) -> Vec<&str> {
         .iter()
         .map(|item| item["ref"].as_str().unwrap())
         .collect()
+}
+
+#[test]
+fn file_metadata_is_identical_on_all_shelf_reads() {
+    let (world, _phone) = enrolled_with("shelf-files", false);
+    open_work(&world, "kiln", "The kiln");
+    let topics = [
+        (thread_in(&world, "kiln", "Firing"), "/api/works/kiln/shelf"),
+        (thread(&world, "General"), "/api/general/shelf"),
+    ];
+    for (topic, path) in topics {
+        let image = reply_with_bytes(
+            &world,
+            topic,
+            "image.png",
+            &crate::store::picture_samples::png(32, 24),
+        );
+        let text = reply_with_file(&world, topic, "notes.md");
+        let removed = reply_with_file(&world, topic, "removed.md");
+        let missing = reply_with_bytes(&world, topic, "missing.md", b"# missing bytes");
+        world.store.remove_file(removed, "owner").unwrap();
+        let hash = world.store.file(missing).unwrap().unwrap().hash;
+        std::fs::remove_file(world.dir.join("files").join(hash)).unwrap();
+        let channel = json_of(&world, path);
+        let topic_read = json_of(&world, &format!("/api/topics/{topic}"));
+        for (id, name, removed, missing) in [
+            (image, "image.png", false, false),
+            (text, "notes.md", false, false),
+            (removed, "removed.md", true, false),
+            (missing, "missing.md", false, true),
+        ] {
+            let reference = id.to_string();
+            let find = |items: &Value| {
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["ref"] == reference)
+                    .unwrap()["file"]
+                    .clone()
+            };
+            let actual = find(&channel["items"]);
+            assert_eq!(actual, find(&topic_read["shelf"]));
+            assert_eq!(actual["name"], name);
+            assert_eq!(actual["removed"], removed);
+            assert_eq!(actual["missing"], missing);
+            assert!(actual["size"].as_u64().unwrap() > 0);
+            assert!(actual["kind"].is_string());
+            if id == image {
+                assert_eq!(
+                    (actual["width"].as_u64(), actual["height"].as_u64()),
+                    (Some(32), Some(24))
+                );
+            }
+        }
+    }
 }
 
 #[test]

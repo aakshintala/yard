@@ -14,6 +14,7 @@ use crate::ui_tests::{
 };
 
 mod draft;
+mod edit;
 mod files;
 mod images;
 mod read;
@@ -61,8 +62,8 @@ fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     let before = fake.asked().len();
     crate::ui_tests::pull_down(&mut rt);
     for _ in 0..10 {
-        if fake.blocked() > 0 { break; }
         rt.frame(1.0 / 60.0);
+        if fake.blocked() > 0 { break; }
     }
     assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
     assert!(fake.asked().len() > before, "the gesture starts a thread read before its timer");

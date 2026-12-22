@@ -61,12 +61,15 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
     bar::set_solid(cx.system_reduced_transparency());
-    let k = text_size::kit(cx.system_dark(), device_scale, st.text_size);
+    let dark = theme::dark(st.theme, cx.system_dark());
+    let k = text_size::kit(dark, device_scale, st.text_size);
     let [safe_top, right, bottom, left] = cx.safe_area();
     // An image opened at full size covers the window, on Rune's stack, at any width, with the
     // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
     // Every other screen starts below the band that holds them, which drags the window.
     let full = matches!(st.top(), Screen::Image(_));
+    // A text file covers the window too, but starts below the band like any other screen.
+    let covers = full || matches!(st.top(), Screen::TextFile(_));
     let band = controls_band(st, cx);
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
@@ -83,6 +86,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         unsaved: st.unsaved,
         reduced_motion: cx.is_reduced_motion(),
         text_size: st.text_size,
+        theme: st.theme,
         formatting: st.formatting,
         new_thread: st.new_thread,
         boxed: phone_box::Focus {
@@ -93,7 +97,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         ..st.device.clone()
     };
     let (inner, to) = match st.screen(*st.nav.root()) {
-        Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
+        Screen::Home(home) if width >= WIDE && !covers => wide(st, home, width, &k, &device),
         _ => (
             narrow(st, &k, &device, cx.keyboard_inset() > 0.0),
             narrow_target(st),
@@ -137,6 +141,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     new_thread::layer(st, &k, &mut layer);
     shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
+    thread::history::layer(st, &k, cx.window_size().1, &mut layer);
     cards::layer(st, &k, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
@@ -188,7 +193,17 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
     // While iPhone's box is focused, or any field has the keyboard up (app.md, The reply box),
     // the bar is hidden and the stack takes its room; the tree keeps its shape so the box
     // keeps its focus (app.md, The box on iPhone).
-    let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
+    // From 900 points a full-size image has no bottom bar: it takes the height the bar would
+    // keep clear (app.md, Files on a post in the app), and the rule follows the width, so a resize
+    // across 900 adds or removes the bar with the image where it is.
+    // A text file's screen is the same (app.md, Files on a post in the app).
+    let file_wide =
+        device.pane[0] >= WIDE && matches!(st.top(), Screen::Image(_) | Screen::TextFile(_));
+    let bar = if file_wide {
+        None
+    } else {
+        needs::phone_bar(st, k).or_else(|| bar::view(st, k))
+    };
     let hidden = bar.is_some() && (keyboard || phone_box::hides_bar(st));
     match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
@@ -264,6 +279,14 @@ fn wide(
             // The list folds by the card it is drawn in, not the window.
             let own = Device {
                 pane: [drawn_width, device.pane[1]],
+                ..main_device
+            };
+            draw(s, k, i > 0, &own)
+        }
+        (Some(s @ Screen::Settings(_)), Some(i)) => {
+            // "Theme" picks its control by the card it is drawn in; no side card shows beside it.
+            let own = Device {
+                pane: [width - left - CARD_GAP, device.pane[1]],
                 ..main_device
             };
             draw(s, k, i > 0, &own)
