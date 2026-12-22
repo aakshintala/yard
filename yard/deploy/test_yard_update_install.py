@@ -67,6 +67,9 @@ def write(folder, build):
 class Host:
     """What outlives a killed helper: the disk, the services and the time."""
 
+    helper = None               # the start time of the helper's process, while it lives
+    helpers = itertools.count(1)
+
     def __init__(self, root, names, yardd):
         self.root, self.names, self.clock = root, names, Clock()
         self.up = {}
@@ -191,10 +194,12 @@ class Host:
 
     def run(self, boot=False):
         fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        Host.helper = next(self.helpers)
         try:
             update.Helper(fd, self.settings, uid=os.getuid(), services=self,
                           clock=self.clock, ask=self.ask).run(boot=boot)
         finally:
+            Host.helper = None
             os.close(fd)
         return self.result()
 
@@ -225,13 +230,18 @@ class Case(unittest.TestCase):
                    lambda path, uid=0: update.directory(path, None, os.getuid()))
         self.patch(os, "fsync", lambda fd: None)
         self.boot = 1
-        self.patch(update, "boot_id", lambda: f"boot {self.boot}")
+        self.patch(update, "process", self.process)
         self.count = itertools.count()
 
     def patch(self, *arguments):
         patcher = mock.patch.object(*arguments)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def process(self, pid):
+        """The helper's process, the one there is and only while Host.run runs."""
+        update.require(Host.helper is not None, "no such process")
+        return {"boot": self.boot, "pid": pid, "started": Host.helper}
 
     def host(self, yardd=True, names=None):
         root = Path(self.temp.name) / str(next(self.count))
@@ -603,15 +613,36 @@ class LaneHostTests(Case):
         with self.assertRaisesRegex(update.Refused, "run the helper again"):
             host.run()
         self.assertEqual(host.state()["operation"]["step"], "restarting")
-        self.assertIn(RUNNER, host.up)
-        # What runs is left running; nothing more starts, now or after a reboot.
-        with self.assertRaisesRegex(update.Refused, r"the undo failed: a service did not start.*"
-                                    r"run: sudo /usr/local/sbin/yard-update$"):
-            host.start(WORKER)
+        # The runner did start. It is stopped again, and nothing more starts.
+        self.assertIn(("start", RUNNER), host.log)
+        self.assertEqual(host.up, {})
+        self.stays_down(host, r"the undo failed: a service did not start.*"
+                              r"run: sudo /usr/local/sbin/yard-update$")
         result = host.result()
         self.assertEqual((result["outcome"], result["reason"], result["running"]),
                          ("working", "the undo failed (a service did not start); "
                           "run the helper again", OLD))
+        host.refuses.clear()
+        host.run()
+        self.whole(host, OLD, "restored")
+
+
+    def test_a_failed_undo_stops_what_it_can(self):
+        """Also on yardd's host, and when one of them will not stop."""
+        host = self.host()
+        host.mute.add(NEW)
+        host.refuses.add((WORKER, OLD))
+        real = host.stop
+
+        def stop(name):
+            if name == RUNNER and host.build() == OLD and host.state()["operation"].get("failed"):
+                raise update.Refused("a service did not stop")
+            real(name)
+        host.stop = stop
+        host.request(action="install", commit=NEW)
+        with self.assertRaisesRegex(update.Refused, "run the helper again"):
+            host.run()
+        self.assertEqual(list(host.up), [RUNNER])
         host.refuses.clear()
         host.run()
         self.whole(host, OLD, "restored")
@@ -739,9 +770,14 @@ class InterruptionTests(Case):
                                      {name: OLD for name in host.names})
             if boot:
                 self.reboot(host)
-                operation = host.state().get("operation")
-                if operation and operation["step"] != "keeping":
-                    self.stays_down(host, "neither finished nor undone")
+            operation = host.state().get("operation")
+            if operation and operation["step"] != "keeping":
+                # Whatever step it was killed at, a service that ends now, and
+                # is started again by the service manager, stays down.
+                running, host.up = host.up, {}
+                self.stays_down(host, "neither finished nor undone")
+                host.up = running
+            if boot:
                 host.log.clear()
                 host.run(boot=True)
                 self.assertEqual(host.log, [])
@@ -923,14 +959,25 @@ class GateTests(Case):
             {"installed": NEW, "operation": {"step": "keeping", "services": None}}))
         update.gate(str(host.root), uid=os.getuid())
 
-    def test_a_reboot_closes_what_the_helper_had_opened(self):
-        host = self.host()
-        host.up.clear()
-        (host.root / "state.json").write_text(json.dumps(
-            {"installed": OLD, "operation": {"step": "answering", "services": "boot 1"}}))
-        update.gate(str(host.root), uid=os.getuid())
-        self.reboot(host)
-        self.stays_down(host, "it stopped at step answering")
+    def test_the_gate_closes_when_the_helper_that_opened_it_is_gone(self):
+        for step in ("starting", "answering", "restarting"):
+            with self.subTest(step=step):
+                host = self.host()
+                host.up.clear()
+                self.patch(Host, "helper", 1)
+                (host.root / "state.json").write_text(json.dumps(
+                    {"installed": OLD, "operation": {"step": step,
+                                                     "services": self.process(42)}}))
+                update.gate(str(host.root), uid=os.getuid())
+                # Killed, then its pid is another process's, then a reboot.
+                Host.helper = None
+                self.stays_down(host, f"it stopped at step {step}")
+                Host.helper = 2
+                self.stays_down(host, f"it stopped at step {step}")
+                Host.helper = 1
+                update.gate(str(host.root), uid=os.getuid())
+                self.reboot(host)
+                self.stays_down(host, f"it stopped at step {step}")
 
     def test_a_refused_config_answers_the_request_and_stops_no_service(self):
         host = self.host()
@@ -1004,12 +1051,65 @@ class CheckTests(Case):
                 self.assertEqual(len([line for line in wrong if line.startswith(what + ":")]), 1)
         self.assertEqual(len(wrong), 5)
 
+    def test_a_lock_or_result_the_helper_would_refuse_is_named(self):
+        def linked(path):
+            path.rename(path.with_name("elsewhere"))
+            path.symlink_to("elsewhere")
+        for name, text in (("lock", ""), ("result.json", '{"id": "deploy-1"}')):
+            for spoil in (None, linked, lambda path: path.chmod(0o666),
+                          lambda path: (path.unlink(), path.mkdir())):
+                with self.subTest(name=name, spoil=spoil):
+                    host = self.host()
+                    path = host.root / name
+                    path.write_text(text)
+                    self.assertEqual(self.check(host), [])
+                    if spoil:
+                        spoil(path)
+                        wrong = self.check(host)
+                        self.assertEqual([line.split(":")[0] for line in wrong], [name])
+        (host.root / "result.json").rmdir()
+        (host.root / "result.json").write_text("[]")
+        self.assertEqual(self.check(host), ["result.json: is not an object"])
+
     def test_only_the_hosts_own_account_may_ask(self):
         # Root gave request/ to another account than the one the config names.
         host = self.host(yardd=False)
         wrong = self.check(host, request_uid=os.getuid() + 1)
         self.assertTrue(any("is not the uid of yard-worker" in line for line in wrong))
         self.assertTrue(any(line.startswith("request:") for line in wrong))
+
+
+class ProcessTests(unittest.TestCase):
+    """What the gate knows the helper by, on real processes."""
+
+    def test_a_process_is_itself_until_it_is_killed(self):
+        child = update.subprocess.Popen(["sleep", "60"])
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        seen = update.process(child.pid)
+        self.assertEqual(json.loads(json.dumps(seen)), update.process(child.pid))
+        self.assertNotEqual(seen, update.process(os.getpid()))
+        child.kill()
+        # Dead, but not collected: it still has its pid.
+        os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+        with self.assertRaisesRegex(update.Refused, "no such process"):
+            update.process(child.pid)
+        child.wait()
+        with self.assertRaisesRegex(update.Refused, "no such process"):
+            update.process(child.pid)
+
+    def test_a_macs_process_is_read_from_ps(self):
+        def shown(output):
+            done = update.subprocess.CompletedProcess([], 0, output, b"")
+            with mock.patch.object(update.sys, "platform", "darwin"), \
+                 mock.patch.object(update, "boot_id", return_value="boot"), \
+                 mock.patch.object(update.subprocess, "run", return_value=done):
+                return update.process(42)
+        self.assertEqual(shown(b"Ss   Tue Dec  1 07:42:00 2026    \n"),
+                         {"boot": "boot", "pid": 42, "started": "Tue Dec 1 07:42:00 2026"})
+        for output in (b"", b"Z    Tue Dec  1 07:42:00 2026\n"):
+            with self.assertRaises(update.Refused):
+                shown(output)
 
 
 class ServicesTests(unittest.TestCase):

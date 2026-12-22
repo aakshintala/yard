@@ -508,6 +508,41 @@ def boot_id():
     return value
 
 
+def process(pid):
+    """A living process, named so that no other is ever taken for it: a pid is
+    used again, within a boot and after it. Refuses when none has the pid. Any
+    user may ask this of root's processes."""
+    if sys.platform == "darwin":
+        # UTC: the same process must read the same when the clocks change.
+        shown = subprocess.run(["ps", "-o", "state=", "-o", "lstart=", "-p", str(int(pid))],
+                               check=False, capture_output=True, stdin=subprocess.DEVNULL,
+                               timeout=30, cwd="/", env=dict(CLEAN_ENV, TZ="UTC")
+                               ).stdout.decode()
+        state, _, started = " ".join(shown.split()).partition(" ")
+    else:
+        try:
+            with open(f"/proc/{int(pid)}/stat") as source:
+                # The program's name, in brackets, may hold spaces and brackets.
+                fields = source.read().rpartition(")")[2].split()
+        except (FileNotFoundError, ProcessLookupError):
+            fields = []
+        state, started = (fields[0], fields[19]) if len(fields) > 19 else ("", "")
+    # A killed process that its parent has not collected yet still has its pid.
+    require(bool(started) and state[0] not in "ZX", "no such process")
+    return {"boot": boot_id(), "pid": pid, "started": started}
+
+
+def open_lock(root, uid, flags=0):
+    lock = os.open("lock", os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK | flags, 0o600,
+                   dir_fd=root)
+    try:
+        owned(os.fstat(lock), uid)
+    except BaseException:
+        os.close(lock)
+        raise
+    return lock
+
+
 def read_state(root, uid):
     try:
         state = read_file(root, "state.json", uid)
@@ -526,9 +561,10 @@ def gate(path, uid=0):
     """Whether a service may start (D-1358-1); refuses when it may not.
 
     It reads state.json only, so a refused config stops no service, and takes no
-    lock, so the helper can start services through it: the helper writes this
-    boot's id in the operation while it lets them start. On a Mac this runs as
-    the service's own user."""
+    lock, so the helper can start services through it: the helper names its own
+    process in the operation while it lets them start, and they do only as long
+    as that process lives. On a Mac this runs as the service's own user, who
+    could not open the lock to see whether a helper holds it."""
     try:
         with opened(absolute_directory(path)) as root:
             operation = read_state(root, uid)["operation"]
@@ -545,7 +581,7 @@ def gate(path, uid=0):
         return
     left = "it is unfinished"
     with contextlib.suppress(*FAILURES):
-        if operation["services"] == boot_id():
+        if process(operation["services"]["pid"]) == operation["services"]:
             return
     with contextlib.suppress(*FAILURES):
         left = operation.get("failed") or f"it stopped at step {operation['step']}"
@@ -641,9 +677,7 @@ class Helper:
         """One helper at a time. The lock file is in root's directory and only
         root can open it. A lock on the directory itself could be taken, and the
         helper stopped for good, by any user who can read it."""
-        with opened(os.open("lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600,
-                            dir_fd=self.root)) as lock:
-            owned(os.fstat(lock), self.uid)
+        with opened(open_lock(self.root, self.uid, os.O_CREAT)) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             yield
 
@@ -919,6 +953,13 @@ class Helper:
             for name in reversed(self.settings["services"]):
                 self.services.stop(name)
 
+    def stop_all(self):
+        """After a failed undo: one that will not stop must not keep the others up."""
+        if not self.boot:
+            for name in reversed(self.settings["services"]):
+                with contextlib.suppress(*FAILURES):
+                    self.services.stop(name)
+
     def start_services(self, names=None):
         if self.boot:
             return
@@ -1023,7 +1064,7 @@ class Helper:
             "slot": 1 if self.state["slot"] == 0 else 0,
             "replaced": False, "from": None, "to": None,
             # The old build is whole until `stopping`.
-            "services": boot_id()}
+            "services": process(os.getpid())}
         try:
             self.save()
             self.result(value, "working", "", old)
@@ -1060,14 +1101,14 @@ class Helper:
             with opened(self.source(value)) as source:
                 self.put(source, staged=True)
             if self.yardd_host:
-                self.step("starting", services=boot_id(),
+                self.step("starting", services=process(os.getpid()),
                           **{"from": int(self.clock.time())})
                 self.drop_marker()
                 self.start_yardd(value["commit"], migrate_left)
                 self.step("answering", answered=int(self.clock.time()))
                 self.result(value, "answering", "", value["commit"], operation)
             else:
-                self.step("starting", services=boot_id())
+                self.step("starting", services=process(os.getpid()))
                 self.start_services()
                 self.wait_stable()
         except FAILURES as error:
@@ -1151,11 +1192,13 @@ class Helper:
                 return
             except FAILURES as error:
                 if left == 0:
-                    # The services stay down until a later run finishes this, and
-                    # a waiting request must not start one run after another.
+                    # The services stay down until a later run finishes this, also
+                    # those that did start, and a waiting request must not start
+                    # one run after another.
                     with contextlib.suppress(*FAILURES):
                         self.step(operation["step"], services=None,
                                   failed=f"the undo failed: {why(error, 'a step failed')}")
+                    self.stop_all()
                     if not self.boot:
                         self.drop_request()
                     back = operation["step"] == "restarting"
@@ -1192,7 +1235,7 @@ class Helper:
         # `working` only answers, and reads again; it does not go on with the
         # deploy that its restored store still says is running.
         if operation["touched"] and not self.boot:
-            self.step("restarting", services=boot_id())
+            self.step("restarting", services=process(os.getpid()))
             self.result(operation["final"], "working",
                         "the old build is back; its services are starting",
                         operation["old"], operation)
@@ -1259,7 +1302,17 @@ def check(etc, root, uid=0):
     def plain(parent, name):
         open_file(parent, name, uid).close()
 
+    def lock():
+        with contextlib.suppress(FileNotFoundError):
+            os.close(open_lock(root, uid))
+
+    def result():
+        with contextlib.suppress(FileNotFoundError):
+            require(isinstance(read_file(root, "result.json", uid), dict), "is not an object")
+
     look("state.json", lambda: read_state(root, uid))
+    look("lock", lock)
+    look("result.json", result)
     look("builds", lambda: os.close(directory("builds", root, uid)))
     try:
         settings = config(etc)

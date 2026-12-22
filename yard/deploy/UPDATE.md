@@ -177,7 +177,8 @@ reads no request, and refuses while a service runs. On a Mac launchd orders no
 jobs, so the job runs the helper without `--boot`, which stops and starts the
 services itself.
 
-An undo that fails is tried three times. If the helper then exits with `the undo
+An undo that fails is tried three times. After the third the helper stops all the
+configured services, also those that did start. If the helper then exits with `the undo
 did not finish`, mend what stops it (a full disk, a unit that will not start, a `yard --direct`
 command that has the store open) and run it again. `reason` names it when it can.
 
@@ -190,14 +191,15 @@ yardd, the worker and the runner run `yard-update --gate` each time they start
 |---|---|
 | None: nothing was ever installed | starts |
 | No install in progress | starts, also when the helper's run failed, for example on a refused config |
-| An install in progress, not undone | stays down |
+| An install in progress, and the helper doing it runs and is starting the services | starts |
+| An install in progress otherwise, also when its helper was killed | stays down |
 | There, but cannot be read | stays down |
 
 A service that stays down logs what failed and the command that retries it,
 `sudo /usr/local/sbin/yard-update`. That run finishes the undo and starts the
 services; one that finds nothing to undo and no request starts, on Linux, the
 configured services that are down. The gate decides at a start only: it stops no
-service that already runs.
+service that already runs, so after a helper was killed, run it again soon.
 
 ## Release producer and tests
 

@@ -70,8 +70,9 @@ safe() {
     '{ exit !($3 == uid && substr($1, 6, 1) != "w" && substr($1, 9, 1) != "w") }'
 }
 
-# root_dir <path> [make]: check it and every folder above it. With `make`, one
-# that is missing is made; without, that is refused.
+# root_dir <path> [make|later]: check it and every folder above it. With `make`,
+# one that is missing is made; with `later` it may be missing; without, that is
+# refused.
 root_dir() {
   path=$1 make=${2:-} at=""
   rest=${path#/}
@@ -128,8 +129,11 @@ root_dir "${program%/*}" later
 root_dir "$briefs" later
 plain "$program"
 plain "$config"
+# Before anything in it: who can write the folder could put a link in it after
+# the look below.
+root_dir "$state" later
 plain "$state/state.json"
-for name in "$state" "$state/builds" "$state/request"; do
+for name in "$state/builds" "$state/request"; do
   [ ! -L "$R$name" ] || die "$name is a link; the helper follows none"
   [ ! -e "$R$name" ] || [ -d "$R$name" ] || die "$name is not a folder"
 done

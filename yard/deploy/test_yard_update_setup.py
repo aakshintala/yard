@@ -269,6 +269,26 @@ class InstallerTests(unittest.TestCase):
                 (self.root / path).chmod(0o755)
         self.refused("must be root's", YARD_UPDATE_TEST_UID=str(os.getuid() + 1))
 
+    def test_a_state_folder_others_can_write_is_refused_before_a_look_inside(self):
+        """Its writer could swap state.json for a link after any check of it."""
+        self.host("lane").run_script()
+        target = self.temp / "target"
+        target.write_text("")
+        target.chmod(0o600)
+        path = self.state / "state.json"
+        for mode in (0o775, 0o757):
+            for swapped in (False, True):
+                with self.subTest(mode=mode, swapped=swapped):
+                    if swapped:
+                        path.symlink_to(target)
+                    else:
+                        path.write_text("{}")
+                    self.state.chmod(mode)
+                    self.refused("/var/lib/yard-update must be root's")
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
+                    self.state.chmod(0o755)
+                    path.unlink()
+
     def test_the_wrong_host_or_use_is_refused(self):
         self.host("lane")
         self.refused("run it as root", FAKE_UID="1003")
