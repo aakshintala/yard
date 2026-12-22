@@ -579,10 +579,63 @@ fn slot_call(
     }
     argv.extend(["slot".into(), verb.into(), key.into()]);
     argv.extend(extra.iter().map(std::ffi::OsString::from));
-    <super::Cli as clap::Parser>::try_parse_from(&argv)
-        .map_err(|error| CliError::Usage(error.to_string()))
-        .and_then(|cli| super::run(&cli))
-        .map(|_| ())
+    let cli = <super::Cli as clap::Parser>::try_parse_from(&argv)
+        .map_err(|error| CliError::Usage(error.to_string()))?;
+    let result = super::run(&cli).map(|_| ());
+    // Only a local socket has a directory the client can check. A URL can
+    // name a remote yardd, so its local paths say nothing about the server.
+    if verb == "free"
+        && matches!(result, Err(CliError::Unreachable(_)))
+        && std::env::var_os("YARD_URL").is_none_or(|url| url.is_empty())
+        && let Some(path) = cli.config.as_deref()
+        && let Ok(config) = crate::config::Config::load(path)
+        && config.client.url.as_deref().is_none_or(str::is_empty)
+        && let Some(dir) = config.service.socket.parent()
+        && path_missing(dir)
+    {
+        return Err(CliError::Usage(format!(
+            "slot freer: directory missing: {}",
+            dir.display()
+        )));
+    }
+    result
+}
+
+/// Missing, including a path below a file, but not a transient read error.
+fn path_missing(path: &Path) -> bool {
+    match path.try_exists() {
+        Ok(exists) => !exists,
+        Err(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+/// Errors which make a free impossible rather than merely delayed.
+fn permanent_free_error(error: &CliError) -> bool {
+    match error {
+        CliError::Config(crate::config::ConfigError::Read { source, .. }) => {
+            matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        }
+        CliError::Usage(message) => {
+            message.starts_with("slot freer: directory missing:")
+                || message.starts_with("token file ")
+                    && (message.contains("No such file") || message.contains("Not a directory"))
+        }
+        CliError::Service(message) => {
+            let text = message.to_ascii_lowercase();
+            text.contains("already freed")
+                || (text.contains("slot") || text.contains("key"))
+                    && (text.contains("unknown")
+                        || text.contains("not found")
+                        || text.contains("not a slot run's key"))
+        }
+        _ => false,
+    }
 }
 
 /// Run `attempt` up to `tries` times, `pause` apart, until it goes through;
@@ -591,7 +644,10 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     for left in (0..tries).rev() {
         match attempt() {
             Ok(()) => return true,
-            Err(error) if left == 0 => eprintln!("yard slot-guard: {error}"),
+            Err(error) if left == 0 || permanent_free_error(&error) => {
+                eprintln!("yard slot-guard: {error}");
+                return false;
+            }
             Err(_) => std::thread::sleep(pause),
         }
     }
@@ -696,10 +752,89 @@ fn claim_waiting(
     }
 }
 
-/// How often the freer a guard hands off to asks yardd. It goes on until
-/// yardd answers: a slot is never left held for want of a deadline.
+/// A detached freer tries for at most a day. A slot's own deadline and the
+/// gate's `reap_ended` release a hold even if yardd is down longer.
 const FREER_PAUSE: Duration = Duration::from_secs(10);
-const FREER_TRIES: u32 = u32::MAX;
+const FREER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Append the last error to a private, persistent per-user log. The log is
+/// outside a job's temporary directory, which may disappear with the job.
+fn record_freer_error(key: &str, error: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    eprintln!("yard slot-guard: freer {key}: {error}");
+    let Some(home) = std::env::var_os("HOME") else {
+        eprintln!("yard slot-guard: cannot record {key}: HOME is unset: {error}");
+        return;
+    };
+    let dir = PathBuf::from(home).join(".yard");
+    let result = std::fs::create_dir_all(&dir).and_then(|()| {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(dir.join("slot-freer.log"))?;
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"key": key, "error": error, "at_ms": wall_ms()})
+        )
+    });
+    if let Err(problem) = result {
+        eprintln!("yard slot-guard: cannot record {key}: {problem}; last error: {error}");
+    }
+}
+
+/// Retry until success, a permanent error, or `age`; the clock and pause are
+/// supplied separately so the deadline can be tested without waiting a day.
+fn freer_retry(
+    age: Duration,
+    pause: Duration,
+    now: impl Fn() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    mut attempt: impl FnMut() -> Result<(), CliError>,
+) -> Result<(), String> {
+    let start = now();
+    loop {
+        let left = age.saturating_sub(now().saturating_sub(start));
+        if left.is_zero() {
+            return Err("freer age limit reached before a request".to_string());
+        }
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let message = error.to_string();
+                if permanent_free_error(&error) {
+                    return Err(message);
+                }
+                let left = age.saturating_sub(now().saturating_sub(start));
+                if left.is_zero() {
+                    return Err(format!("freer age limit reached; last error: {message}"));
+                }
+                sleep(pause.min(left));
+                if now().saturating_sub(start) >= age {
+                    return Err(format!("freer age limit reached; last error: {message}"));
+                }
+            }
+        }
+    }
+}
+
+/// Wait at most `age` even when the worker is blocked in a request.
+fn wait_for_freer(
+    rx: &Receiver<Result<(), String>>,
+    age: Duration,
+    last: &std::sync::Mutex<Option<String>>,
+) -> Result<(), String> {
+    rx.recv_timeout(age).unwrap_or_else(|_| {
+        let last = last
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+            .unwrap_or_else(|| "yardd did not answer the free".to_string());
+        Err(format!("freer age limit reached; last error: {last}"))
+    })
+}
 
 /// The arguments `yard slot free` takes after the key for a build whose peak
 /// memory was measured.
@@ -746,14 +881,21 @@ fn freer_of(args: &[std::ffi::OsString]) -> Option<(String, &std::ffi::OsStr, Op
 /// outage keeps its figure.
 fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
     let peak = peak_args(peak_mem_mb);
-    free_or_hand_off(
-        || {
-            retried(3, Duration::from_secs(1), || {
-                slot_call(config, "free", key, &peak)
-            })
-        },
-        || start_freer(key, config, peak_mem_mb),
-    );
+    let mut permanent = None;
+    let freed = retried(3, Duration::from_secs(1), || {
+        let result = slot_call(config, "free", key, &peak);
+        if let Err(error) = &result
+            && permanent_free_error(error)
+        {
+            permanent = Some(error.to_string());
+        }
+        result
+    });
+    if let Some(error) = permanent {
+        record_freer_error(key, &error);
+    } else {
+        free_or_hand_off(|| freed, || start_freer(key, config, peak_mem_mb));
+    }
 }
 
 /// Free through `try_free`; when it fails, `hand_off` to the freer.
@@ -774,7 +916,7 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
         .args(freer_args(key, config, peak_mem_mb))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     // SAFETY: setsid takes no arguments and only changes the new child's
     // session; it is async-signal-safe.
     unsafe {
@@ -796,10 +938,44 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     if let Some((key, config, peak)) = freer_of(args) {
         let peak = peak_args(peak);
-        let freed = retried(FREER_TRIES, FREER_PAUSE, || {
-            slot_call(config, "free", &key, &peak)
+        let (tx, rx) = mpsc::sync_channel(1);
+        let last = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let last_ask = last.clone();
+        let (asked_key, asked_config) = (key.clone(), config.to_os_string());
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let freed = freer_retry(
+                FREER_AGE,
+                FREER_PAUSE,
+                || start.elapsed(),
+                std::thread::sleep,
+                || {
+                    let result = slot_call(&asked_config, "free", &asked_key, &peak);
+                    if let Err(error) = &result
+                        && let Ok(mut last) = last_ask.lock()
+                    {
+                        *last = Some(error.to_string());
+                    }
+                    result
+                },
+            );
+            let _ = tx.send(freed);
         });
-        return if freed { 0 } else { 1 };
+        // A single worker may be stuck in a request, but the process itself
+        // exits on time; stuck request threads cannot accumulate.
+        let freed = wait_for_freer(&rx, FREER_AGE, &last);
+        return match freed {
+            Ok(()) => {
+                if let Some(error) = last.lock().ok().and_then(|last| last.clone()) {
+                    record_freer_error(&key, &format!("freed after earlier error: {error}"));
+                }
+                0
+            }
+            Err(error) => {
+                record_freer_error(&key, &error);
+                1
+            }
+        };
     }
     let [key, timeout, config, taken, command @ ..] = args else {
         eprintln!("yard slot-guard: started without its arguments");
@@ -1552,19 +1728,146 @@ mod tests {
     }
 
     #[test]
-    fn the_detached_freer_outlasts_any_outage_of_yardd() {
-        // At its ten-second pause the old day's worth of tries (8640) ended
-        // after a day; the freer's tries must go on far past that.
-        let mut calls = 0u32;
-        let freed = retried(FREER_TRIES, Duration::ZERO, || {
+    fn a_freer_stops_when_its_config_is_missing() {
+        let config = std::path::Path::new(file!()).join("missing.toml");
+        let mut calls = 0;
+        retried(3, Duration::ZERO, || {
             calls += 1;
-            match calls > 100_000 {
-                true => Ok(()),
-                false => Err(CliError::Usage("yardd is out of reach".to_string())),
-            }
+            slot_call(config.as_os_str(), "free", "missing-key", &[])
         });
-        assert!(freed);
-        assert!(calls > 8640);
+        assert_eq!(calls, 1, "a missing config cannot be retried successfully");
+    }
+
+    #[test]
+    fn the_detached_freer_outlasts_an_outage_but_not_its_age_limit() {
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let mut calls = 0;
+        let freed = freer_retry(
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            || elapsed.get(),
+            |pause| elapsed.set(elapsed.get() + pause),
+            || {
+                calls += 1;
+                if calls == 3 {
+                    Ok(())
+                } else {
+                    Err(CliError::Unreachable("yardd is out of reach".into()))
+                }
+            },
+        );
+        assert!(freed.is_ok());
+        assert_eq!(calls, 3);
+        elapsed.set(Duration::ZERO);
+        calls = 0;
+        let error = freer_retry(
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            || elapsed.get(),
+            |pause| elapsed.set(elapsed.get() + pause),
+            || {
+                calls += 1;
+                Err(CliError::Unreachable("yardd is out of reach".into()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, 3);
+        assert_eq!(elapsed.get(), Duration::from_secs(30));
+        assert!(error.contains("yardd is out of reach"));
+    }
+
+    #[test]
+    fn a_freer_gives_up_even_if_yardd_never_answers() {
+        let (_still_open, rx) = mpsc::sync_channel(1);
+        let last = std::sync::Mutex::new(Some("last refusal".to_string()));
+        let error = wait_for_freer(&rx, Duration::from_millis(20), &last).unwrap_err();
+        assert!(error.contains("age limit"), "{error}");
+        assert!(error.contains("last refusal"), "{error}");
+    }
+
+    #[test]
+    fn a_freer_stops_when_yardd_says_the_key_is_unknown_or_freed() {
+        for message in ["unknown slot key", "already freed"] {
+            let mut calls = 0;
+            let error = freer_retry(
+                Duration::from_secs(30),
+                Duration::ZERO,
+                || Duration::ZERO,
+                |_| {},
+                || {
+                    calls += 1;
+                    Err(CliError::Service(message.into()))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1);
+            assert_eq!(error, message);
+        }
+    }
+
+    #[test]
+    fn a_freer_does_not_outlive_yardds_directory() {
+        use std::os::unix::net::UnixListener;
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let root = crate::testing::TempDir::new("freer", "yardd-dir");
+        let server = root.join("server");
+        std::fs::create_dir(&server).unwrap();
+        let socket = server.join("yardd.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let config = root.join("yard.toml");
+        let text = crate::config::testing::text("yard.db")
+            .replace("socket = \"yardd.sock\"", &format!("socket = {:?}", socket));
+        std::fs::write(&config, text).unwrap();
+        let mut child = Child(
+            crate::testing::command(crate::testing::yard_binary())
+                .env("HOME", root.path())
+                .args(["slot-guard", "--free", "test.slot.1"])
+                .arg(&config)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        crate::testing::wait::wait_until("freer reaches yardd", || match listener.accept() {
+            Ok((stream, _)) => {
+                drop(stream);
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+            Err(error) => panic!("accept: {error}"),
+        });
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "the freer did not retry an outage"
+        );
+        drop(listener);
+        std::fs::remove_dir_all(&server).unwrap();
+        crate::testing::wait::wait_until("freer exits after yardd's directory is removed", || {
+            child.0.try_wait().unwrap().is_some()
+        });
+        let log = std::fs::read_to_string(root.join(".yard/slot-freer.log")).unwrap();
+        assert!(log.contains("test.slot.1"), "{log}");
+        assert!(log.contains("directory missing"), "{log}");
+        let mut stderr = String::new();
+        child
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(
+            stderr.contains("test.slot.1") && stderr.contains("directory missing"),
+            "{stderr}"
+        );
     }
 
     #[test]
