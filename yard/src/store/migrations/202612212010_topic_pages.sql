@@ -62,16 +62,8 @@ CREATE TRIGGER topic_page_unread AFTER DELETE ON reads BEGIN
     UPDATE topic_last SET read_id = 0 WHERE root = OLD.topic;
 END;
 
-CREATE INDEX topic_page_closed ON topic_last (closed_id DESC) WHERE closed_id IS NOT NULL;
-CREATE INDEX topic_page_last ON topic_last (last_id DESC);
-CREATE INDEX topic_page_owner_closed ON topic_last (closed_id DESC) WHERE owner_sub = 1 AND closed_id IS NOT NULL;
-CREATE INDEX topic_page_owner_last ON topic_last (last_id DESC) WHERE owner_sub = 1;
-CREATE INDEX topic_page_work_closed ON topic_last (work, closed_id DESC) WHERE closed_id IS NOT NULL;
-CREATE INDEX topic_page_work_last ON topic_last (work, last_id DESC);
 CREATE INDEX topic_page_direct ON topic_last (direct_role, root DESC);
 CREATE INDEX topic_page_work_open ON topic_last (work, root) WHERE closed_id IS NULL;
-CREATE INDEX topic_page_owner_started ON topic_last (root DESC) WHERE owner_sub = 1;
-CREATE INDEX topic_page_work_started ON topic_last (work, root DESC);
 CREATE INDEX topic_page_behind ON topic_last (root) WHERE owner_sub = 1 AND last_id > read_id;
 
 -- Notice eligibility independent of subscription and placement.
@@ -111,8 +103,9 @@ WITH members AS (
  SELECT root, '' AS place FROM topic_last
  UNION ALL SELECT l.root, CASE WHEN l.work IS NOT NULL THEN 'w:' || l.work
     WHEN l.direct_role IS NOT NULL THEN 'd:' || l.direct_role ELSE 'g' END
- FROM topic_last l WHERE NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
-   AND (l.work IS NOT NULL OR l.direct_role IS NOT NULL OR EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root))
+ FROM topic_last l WHERE l.work IS NOT NULL OR
+   (NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
+    AND (l.direct_role IS NOT NULL OR EXISTS (SELECT 1 FROM topic_page_notice_visible n WHERE n.root = l.root)))
 )
 SELECT m.member, p.place, l.owner_sub AS mine, l.root, l.last_id, l.closed_id
 FROM topic_last l JOIN members m ON m.root = l.root JOIN places p ON p.root = l.root;

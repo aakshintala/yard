@@ -168,40 +168,41 @@ impl Store {
         } else {
             "last_id"
         };
-        let sql = format!(
-            "SELECT root, {key} FROM topic_page_keys WHERE member = ?1 AND place = ?2 AND mine = ?3 AND {key} < ?4 {} ORDER BY {key} DESC LIMIT ?5",
+        let stream = format!(
+            "SELECT root, {key} FROM topic_page_keys WHERE member = ? AND place = ? AND mine = ? AND {key} < ? {} ORDER BY {key} DESC LIMIT ?",
             if page.closed {
                 "AND closed_id IS NOT NULL"
             } else {
                 ""
             }
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut rows = Vec::new();
+        let mut streams = Vec::new();
+        let mut args: Vec<rusqlite::types::Value> = Vec::new();
         for place in places {
             for mine in if page.mine && page.work.is_none() {
                 &[1_i64][..]
             } else {
                 &[0_i64, 1][..]
             } {
-                rows.extend(
-                    stmt.query_map(
-                        params![
-                            member,
-                            place,
-                            mine,
-                            page.before.unwrap_or(i64::MAX),
-                            page.limit as i64
-                        ],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )?
-                    .collect::<Result<Vec<(i64, i64)>, _>>()?,
-                );
+                streams.push(format!("SELECT * FROM ({stream})"));
+                args.extend([
+                    member.to_string().into(),
+                    place.clone().into(),
+                    (*mine).into(),
+                    page.before.unwrap_or(i64::MAX).into(),
+                    (page.limit as i64).into(),
+                ]);
             }
         }
-        rows.sort_unstable_by_key(|(_, key)| std::cmp::Reverse(*key));
-        rows.truncate(page.limit);
-        Ok(rows)
+        let sql = format!("{} ORDER BY 2 DESC LIMIT ?", streams.join(" UNION ALL "));
+        args.push((page.limit as i64).into());
+        Ok(self
+            .conn
+            .prepare(&sql)?
+            .query_map(rusqlite::params_from_iter(args), |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Roots below a strict post-id cursor, newest first. All row and
@@ -431,6 +432,28 @@ mod tests {
                 "DELETE FROM subscriptions WHERE topic = ?1 AND name = 'extra'",
                 [b],
             )
+            .unwrap();
+        check(&store);
+        store
+            .open_work(&crate::store::NewWork {
+                slug: "test".into(),
+                name: "Test".into(),
+                scope: "Threads".into(),
+                keeper: None,
+                by: OWNER.into(),
+            })
+            .unwrap();
+        store.place_topic(b, Some("test"), OWNER).unwrap();
+        check(&store);
+        store.place_topic(b, None, OWNER).unwrap();
+        check(&store);
+        store
+            .conn
+            .execute("UPDATE posts SET tags = '[\"role\"]' WHERE id = ?1", [b])
+            .unwrap();
+        store
+            .conn
+            .execute("INSERT INTO triage_notes (post) VALUES (?1)", [b])
             .unwrap();
         check(&store);
         let reply = post(&store, PostKind::Post, Some(a));

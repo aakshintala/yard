@@ -78,8 +78,73 @@ fn list_cost_ignores_closed_history() {
         super::list(&store, &ROLES, &super::Query::parse(query).unwrap()).unwrap();
         counted.taken()
     }
-    for query in ["state=open", "state=closed", "state=any"] {
+    for query in [
+        "state=open",
+        "state=closed",
+        "state=any",
+        "state=closed&needs=1",
+        "state=any&needs=1",
+    ] {
         let (small, big) = (work(40, query), work(400, query));
+        assert!(
+            big.0 * 5 <= small.0 * 6,
+            "{query}: {small:?} versus {big:?}"
+        );
+        assert!(
+            big.1 * 5 <= small.1.max(1) * 6,
+            "{query}: {small:?} versus {big:?}"
+        );
+    }
+}
+
+#[test]
+fn filtered_pages_ignore_closed_history() {
+    fn work(closed: usize) -> Vec<(String, (usize, usize))> {
+        let mut store = store(closed);
+        store
+            .open_work(&crate::store::NewWork {
+                slug: "history".into(),
+                name: "History".into(),
+                scope: "Threads".into(),
+                keeper: None,
+                by: OWNER.into(),
+            })
+            .unwrap();
+        let mut routing = crate::store::testing::routing();
+        routing.roles = vec!["flywheel".into(), "switchyard".into(), "rare".into()];
+        store = store.with_routing(routing);
+        let root = post(&store, OWNER, "flywheel", None);
+        store.subscribe_topic(root, "rare").unwrap();
+        store.place_topic(root, Some("history"), OWNER).unwrap();
+        store.resolve_topic(root, YARDD, None).unwrap();
+        for _ in 0..closed {
+            let notice = said(&store, PostKind::Alert, YARDD, OWNER, None);
+            store.resolve_topic(notice, YARDD, None).unwrap();
+        }
+        let counted = count_work(&mut store);
+        let mut previous = (0, 0);
+        let mut costs = Vec::new();
+        for state in ["closed", "any"] {
+            for filter in [
+                "role=absent",
+                "role=rare",
+                "ticket=t-999999",
+                "general=1",
+                "general=1&order=started",
+                "general=1&all=1",
+                "role=rare&work=history",
+                "role=rare&general=1",
+            ] {
+                let query = format!("state={state}&{filter}");
+                super::list(&store, &ROLES, &super::Query::parse(&query).unwrap()).unwrap();
+                let now = counted.taken();
+                costs.push((query, (now.0 - previous.0, now.1 - previous.1)));
+                previous = now;
+            }
+        }
+        costs
+    }
+    for ((query, small), (_, big)) in work(40).into_iter().zip(work(400)) {
         assert!(
             big.0 * 5 <= small.0 * 6,
             "{query}: {small:?} versus {big:?}"

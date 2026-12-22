@@ -22,6 +22,7 @@ fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
 fn mixed() -> Store {
     let (store, clock) = crate::store::testing::store();
     let mut routing = crate::store::testing::routing();
+    routing.roles = vec!["flywheel".into(), "switchyard".into(), "former".into()];
     for role in ROLES {
         routing.activating.insert(
             role.into(),
@@ -101,6 +102,9 @@ fn mixed() -> Store {
             store.react(root, role, "👍").unwrap();
         }
     }
+    // A Direct role no longer in the console's configured roles belongs to General.
+    let former = post(&store, OWNER, "former", None);
+    store.resolve_topic(former, YARDD, None).unwrap();
     // Ownerless roots, including an ended yardd notice and a live question.
     post(&store, "flywheel", "switchyard", None);
     let notice = store
@@ -147,6 +151,8 @@ fn lists_match_full_scan_with_channel_facts_and_two_pages() {
             "work=release",
             "general=1",
             "general=1&all=1",
+            "role=flywheel&work=release",
+            "role=flywheel&general=1",
         ] {
             for order in ["", "order=started"] {
                 let text = format!("state={state}&{filter}&{order}");

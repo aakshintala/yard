@@ -57,12 +57,13 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
         }
     };
     let mut listed = Vec::new();
-    if query.state == State::Open {
+    if query.state == State::Open || query.needs {
         listed = live
             .into_iter()
             .filter(&keep)
             .filter(|thread| {
-                !query.started || query.before.is_none_or(|before| cursor(thread) < before)
+                !(query.started || query.state != State::Open)
+                    || query.before.is_none_or(|before| cursor(thread) < before)
             })
             .collect();
     } else {
@@ -79,8 +80,8 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
             limit: limit + 1,
         };
         // SQL excludes historical roots by metadata; exact predicates stay
-        // here, including rarer Needs you checks. Continue after a rejected
-        // candidate rather than cutting the page before filtering it.
+        // here. Continue after a rejected candidate rather than cutting the
+        // page before filtering it.
         loop {
             let roots = store.topic_page(&page)?;
             if roots.is_empty() {
