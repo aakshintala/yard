@@ -295,10 +295,6 @@ pub struct Node {
     /// The context size at which the harness compacts the session of this
     /// node's job.
     pub compact_window_tokens: u64,
-    /// A smaller window for the resume that enters the node: a session over
-    /// it is compacted at the start of the node's job. `None`: the node's
-    /// `compact_window_tokens`.
-    pub enter_window_tokens: Option<u64>,
 }
 
 impl Node {
@@ -318,7 +314,6 @@ impl Node {
             models: None,
             reason: None,
             compact_window_tokens: COMPACT_WINDOW_TOKENS,
-            enter_window_tokens: None,
         }
     }
 

@@ -779,6 +779,33 @@ fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
 /// refused it is refused for that reason first, so it lets go, and the
 /// last to go closes the condition with no alert written.
 #[test]
+fn blocked_started_ticket_keeps_its_main_and_release_conditions() {
+    let (config, _dir) = config("started-blocked-holder");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("started", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let blocker = store.new_ticket(&new).unwrap().id;
+    store
+        .append_event(id, "push.done", &serde_json::json!({"head": "abc"}))
+        .unwrap();
+    store.block(id, blocker).unwrap();
+    for name in [format!("main:{repo}"), format!("release:{repo}")] {
+        store.condition_hold(&name, id).unwrap();
+    }
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (dispatcher, _) = on_main(&config, &clock, &main);
+    dispatcher.release_idle_holders().unwrap();
+    assert_eq!(store.conditions_held(id).unwrap().len(), 2);
+}
+
+#[test]
 fn a_ticket_that_gains_a_blocker_or_a_hold_lets_go_of_the_red_main() {
     use crate::store::Hold;
 

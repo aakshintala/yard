@@ -41,6 +41,8 @@
       "reactions": [],
       "reply_to": null,
       "repo": null,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "tags": [],
       "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",

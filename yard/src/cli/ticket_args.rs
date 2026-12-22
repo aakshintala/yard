@@ -453,6 +453,10 @@ pub struct ReadArgs {
     /// One post by id, unfiltered.
     #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
     pub id: Option<i64>,
+    /// Earlier texts of --id, oldest first, with revision, editor and time.
+    #[arg(long, requires = "id", conflicts_with_all = ["for_name", "topic", "work", "ticket", "repo", "by", "owner", "after", "kind", "open_questions", "open_topics", "decisions", "all", "since"])]
+    #[serde(default)]
+    pub history: bool,
     /// The topic this post is in: a line with its root, state and who
     /// owes the next post, then the root and every reply in order, then
     /// `seen: <id>`, the newest post's id, to pass as `--seen`. With

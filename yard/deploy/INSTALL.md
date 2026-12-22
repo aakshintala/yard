@@ -514,11 +514,12 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
 
 3. Xcode. Install the command-line tools, or Xcode for the iOS target that `host_checks` builds, and accept its licence once for every user: `sudo xcodebuild -license accept`. `yard-lane` needs no membership in `_developer`: no lane debugs or signs.
 
-4. The lane user's toolchain, as `yard-lane`. rustup without its profile edits; `app/` and `yard/` pin their toolchains in `rust-toolchain.toml`, and rustup fetches each, with its targets, on first use:
+4. The lane user's toolchain, as `yard-lane`. Install rustup without its profile edits. The app pin in `app/rust-toolchain.toml` is channel `1.99.1`; rustup installs a pinned toolchain on first use, not its non-host targets. Install this pinned toolchain with the iOS target and the app's components. When that pin moves, run the command again with the new version:
 
    ```sh
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
    sudo -u yard-lane -H sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal
+   sudo -u yard-lane -H sh -c '"$HOME/.cargo/bin/rustup" toolchain install 1.99.1 --profile minimal --component clippy,rustfmt --target aarch64-apple-ios'
    sudo -u yard-lane -H tee /var/lib/yard-lane/.zprofile >/dev/null <<'SH'
    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    SH

@@ -631,6 +631,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             host,
             detail,
         } => format!("the host check {check} on {host}: {detail}"),
+        Wait::Blockers(why) => format!("open blockers: {why}"),
         Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),

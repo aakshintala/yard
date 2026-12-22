@@ -433,8 +433,8 @@ fn a_restart_ends_rows_at_the_last_sight_and_the_time_down_is_unseen() {
 }
 
 /// A pause leaves rows alone that a pause does not explain: a parked ticket
-/// keeps its claim and has no row, nor has a blocked one; a running pass's
-/// own row stays, and so does the lack of one for a model job still running.
+/// keeps its claim and has no row; a blocked ticket with a pushed head can wait.
+/// A running pass's own row stays, as does the lack of one for a running job.
 #[test]
 fn a_pause_gives_a_row_only_to_a_ticket_that_waits_on_a_limit() {
     let mut rig = rig("waits-pause-eligible", 8);
@@ -448,6 +448,9 @@ fn a_pause_gives_a_row_only_to_a_ticket_that_waits_on_a_limit() {
         )
         .unwrap();
     let blocked = rig.filler("blocked");
+    rig.store
+        .append_event(blocked, "push.done", &json!({"commit": "abc"}))
+        .unwrap();
     let blocker = ticket(&rig.store, "blocker", &[]).id;
     rig.store.block(blocked, blocker).unwrap();
     let running = rig.filler("running");
@@ -479,9 +482,10 @@ fn a_pause_gives_a_row_only_to_a_ticket_that_waits_on_a_limit() {
     rig.advance(10);
     rig.tick();
 
-    for id in [parked, blocked, jobbed] {
+    for id in [parked, jobbed] {
         assert_eq!(rig.rows(id), [], "{id}");
     }
+    assert_eq!(reasons(&rig.rows(blocked)), ["paused"]);
     let rows = rig.rows(running);
     assert_eq!(reasons(&rows), ["build_slot"], "{rows:?}");
     assert_eq!(rows[0].ended_at, None, "its pass's row is left open");
@@ -572,18 +576,20 @@ fn a_placement_failure_waits_for_the_retry_time_of_the_pass_wait() {
     );
 }
 
-/// A pass that ends in a wait after its ticket was blocked leaves no row:
-/// the block ended it, and the pass does not open another.
+/// A pushed pass already in flight records its CI wait after a blocker is added.
 #[test]
-fn a_pass_that_waits_after_its_ticket_was_blocked_opens_no_row() {
+fn a_pass_that_waits_after_its_ticket_was_blocked_records_its_wait() {
     let mut rig = rig("waits-blocked-in-pass", 1);
     let id = ticket(&rig.store, "a", &[]).id;
+    rig.store
+        .append_event(id, "push.done", &json!({"commit": "abc"}))
+        .unwrap();
     let blocker = ticket(&rig.store, "blocker", &[]).id;
     rig.script(id, vec![ci()]);
     rig.lanes.blocks.lock().unwrap().insert(id, blocker);
     rig.tick();
-    assert!(rig.store.open_wait(id).unwrap().is_none());
-    assert!(rig.rows(id).iter().all(|row| row.ended_at.is_some()));
+    assert_eq!(reasons(&rig.rows(id)), ["ci"]);
+    assert!(rig.store.open_wait(id).unwrap().is_some());
 }
 
 /// A parked ticket whose host has no worker connected is refused as

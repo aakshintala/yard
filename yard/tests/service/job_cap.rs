@@ -826,7 +826,7 @@ fn after_a_restart_a_pending_job_holds_its_job_slot_until_stopped() {
 
 /// worker.md section 5: a job its worker lists `lost` (its supervisor died
 /// with no `exit`) holds no slot after a restart, beside one listed running
-/// that does. It is not ended as not started: its wait ends it `lost`.
+/// that does. Restart recovery stops it and records it lost.
 #[test]
 fn after_a_restart_a_job_listed_lost_holds_no_slot() {
     use yard::worker::protocol::{JobDirState, JobEntry};
@@ -843,7 +843,7 @@ fn after_a_restart_a_job_listed_lost_holds_no_slot() {
     let jobs = world.lanes.jobs.lock().unwrap();
     let listed = [
         JobEntry {
-            key: running_key,
+            key: running_key.clone(),
             state: JobDirState::Running,
             tools: None,
         },
@@ -871,10 +871,12 @@ fn after_a_restart_a_job_listed_lost_holds_no_slot() {
     );
     assert!(!slots.job_tickets().contains(&lost));
     let unfinished = world.store.unfinished_jobs_on("lane-host").unwrap();
-    assert!(
-        unfinished.iter().any(|job| job.key == lost_key),
-        "the lost job is left for its wait to end"
-    );
+    assert!(!unfinished.iter().any(|job| job.key == lost_key));
+    assert!(unfinished.iter().any(|job| job.key == running_key));
+    let jobs = world.store.jobs(lost).unwrap();
+    let lost_job = jobs.iter().find(|job| job.key == lost_key).unwrap();
+    assert_eq!(lost_job.log.as_deref(), Some(yard::store::LOST_UNREAD));
+    assert!(lost_job.ended_at.is_some());
 }
 
 /// One lane, and milestones so a ticket filed later can sort ahead of an

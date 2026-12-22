@@ -124,6 +124,20 @@ impl Conductor<'_> {
 
     /// A wait at merge if the ticket carries a merge hold.
     pub(super) fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
+        let blockers = self.store.open_blockers(ticket)?;
+        if !blockers.is_empty() {
+            return Err(Halt::Wait(
+                Step::Merge,
+                Wait::Blockers(format!(
+                    "waiting for {}",
+                    blockers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            ));
+        }
         match self.store.merge_hold(ticket)? {
             Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
             None => Ok(()),
