@@ -94,8 +94,8 @@ Search is the one exception (D-1324-1): its SQL work may grow with the number of
 - Thread lists and Direct split whole-channel facts from page rows in one read snapshot. Unread counters come from `live_topics`; open and Needs-you rows use that same set with the exact list filters. Closed/any rows seek `topic_page_keys` by subscriber, place and owner subscription, merging ordered streams for General and for both subscription states; ticket-filtered rows seek the root ticket index. The keys, `topic_last.closed_id`, `last_id` and `read_id` are backfilled and kept by post, subscription and read-mark triggers (`202612212011_topic_pages`); channel metadata counts open roots through the partial `(work, root)` index where `closed_id IS NULL`, rather than scanning the channel's closed history. Direct rows seek `(direct_role, root)` and batch their ordinary topic payloads; activity reads running activations once and combines live Direct threads with the closed roots those jobs name. Mark-all-read visits the live set plus subscribed roots with `last_id > read_id`, deduplicated, so closed-but-behind marks still move and a repeat returns zero. Full-scan reference reads remain test-only, with mixed-store equivalence checks for both pages, unread counters, activity and read marks.
 - `events_close` and `closed_unstamped` (`202612210500`, `202612210502`) give the Done page its order and its tail of closed tickets with no closing event.
 - Alerts are read from the posts since the alert window began, by `posts_kind`.
-- `round_alerts` (migration `202612221401_round_alerts`) holds each open ticket's round alert, written where the ticket's events or labels change and refreshed when `yardd` starts, so needs-you and inbox load no event history.
-- `post_names` (migration `202612221402_post_names`) holds a row for each ticket a post in a thread names, under its thread's root. It is written with the post, its edits and a Direct split, by the one Rust parser that decides what names a ticket. A ticket's `threads[]` seeks one root after another in it and reads no replies, so neither more posts naming the ticket in a listed thread nor actions and standalone reports naming it add to the read.
+- `round_alerts` (migration `202612221403_round_alerts`) holds each open ticket's round alert, written where the ticket's events or labels change and refreshed when `yardd` starts, so needs-you and inbox load no event history.
+- `post_names` (migration `202612221404_post_names`) holds a row for each ticket a post in a thread names, under its thread's root. It is written with the post, its edits and a Direct split, by the one Rust parser that decides what names a ticket. A ticket's `threads[]` seeks one root after another in it and reads no replies, so neither more posts naming the ticket in a listed thread nor actions and standalone reports naming it add to the read.
 - Search matches in `board_text`, walks each standing-topic match up `reply_to` to its message thread, and filters, orders and cuts the page in one statement. A thread's latest activity is the time of its `topic_last.last_id` and a ticket's that of its last event by `events_ticket`, so the history of a match off the page is not read to rank it. The exception (D-1324-2): to rank a match inside a standing topic, search walks the replies of that match's own message thread, through the index on `reply_to` (`posts_reply_to`); it never reads the rest of the standing topic. Such threads are short (82 of them on 2026-12-22, 2.5 posts each on average, 10 in the largest), so a table of their latest posts would cost more on every write than the walk does. Look again when a message thread in a standing topic passes 200 posts.
 
 A new read, or a change to one, adds an index or a maintained table when its filter would scan history, and a case to those tests.
@@ -173,10 +173,24 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
 | `direct[].last_at` | ms or null | The newest post in any Direct thread with the role; `null` when the owner has no Direct thread with it. Those rows are listed last | topics |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
-| `direct[].activity` | `working`, `has_it` or null | The role's own state among its Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since`; `null` when it is in neither | activations, post_pickups |
+| `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "picture"}`, for the marks drawn beside a sender; `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
+
+#### A role's state
+
+`direct[].state` counts every job of the role, whatever started it, not only those on its Direct threads. The first rule that holds gives it:
+
+| When | State |
+|---|---|
+| yard does not run the role as jobs: it has no `[roles.<name>]` table, or `activations = false` | null |
+| A job of the role is running, even if another failed since | `working` |
+| The role's newest ended job, by when it ended, ended `failed` or `timeout` | `stuck` |
+| A job has been queued for it for more than 10 minutes | `stuck` |
+| Otherwise | `idle` |
+
+Each is a keyed lookup in `activations` for the role (the newest ended one by `activations_role_ended`, the oldest queued one by `activations_role_queued`), so the read's cost does not grow with the jobs that have ended or are queued.
 
 ### GET /api/topics
 
@@ -1416,7 +1430,7 @@ There is no home page. The console and the app open to the place the owner last 
 | The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Inbox with its count; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, System, Reports; and at the foot the Settings gear. Tickets, System and Reports are yard's own places, as an app's screens: another app on the same primitives brings its own |
 | The health dot | Beside "Yard": good while yard runs, the paused mark while paused, bad while `yardd` is not answering. Paused and down also show the word. It opens System. The System row shows the same dot and word while yard is paused or down, and nothing while it runs |
 | A channel's row | Bold while a thread the owner is subscribed to holds an unread post. Its count is the threads in it that need the owner |
-| A role's row under Direct | Follows the channel rule: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero |
+| A role's row under Direct | Follows the channel rule: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero. Its mark or picture carries the dot of `direct[].state` (app.md, "A role's state under Direct") |
 | A new channel | "+" beside the "Channels" heading, named "New channel", drawn while the heading or a channel row is hovered or the button has focus, and always in the focus order. It opens a sheet for the name and the scope, which sends `POST /api/works`. Direct has no "+" |
 | A card | Each content pane is a card on the base: a hairline border, corners of 14px, and a header row 52px tall holding the pane's title at 17px, one quiet line after it, and its controls at the right. A line is drawn under the header only while the content is scrolled. Nothing floats over content |
 | Two cards | A channel beside its thread, and Tickets beside one ticket. The second card is 560px wide at first and at least 460px |
@@ -1447,7 +1461,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | The bar | Home, Inbox with its count, Tickets and Search: what is used from every screen. Each is an icon over its label and at least 44px tall. The current tab has a tinted pill behind it. Home carries the health dot while yard is paused or down. The bar shows on every screen under 900px: home, a channel, a role's page, a thread, search, System and Settings. From 900px it is never drawn over a full-size image or a text file open on its own screen (app.md, Files on a post in the app), which takes the height the bar would keep clear. Its bottom edge sits max(10px, the bottom safe-area inset − 10px) above the screen's foot, so it is close to the home indicator but clear of the screen's rounded corners. On a screen with no inset, such as one held sideways or a narrow browser window, that is 10px |
 | The top inset | The top controls sit the top safe-area inset below the screen's top edge, applied once |
 | Home | "Yard", large and left-aligned, with the health dot and its word after it. There is no bar above it and no search row. Once "Yard" has scrolled under the top, a floating pill on the left shows Yard's mark and "Yard"; it does nothing when tapped. Then Channels, Direct, and a "Yard" list of Tickets with the open count, System with the dot and its word, and Reports |
-| Home's rows | Each row is one line. "Direct" has a row per role holding its mark and name. A row holds no description and no activity line |
+| Home's rows | Each row is one line. "Direct" has a row per role holding its mark or picture, with the dot of its state, and its name. A row holds no description and no activity line |
 | Home's channels | "+" beside the heading, always drawn, opens the new-channel sheet. Channels that need the owner or hold an unread post come first, then the rest by latest activity. Six are shown, then "More channels", which opens the rest and reads "Fewer channels" |
 | A new thread | On home, a round 52px button, "+", named "New thread", floating above the bar at the right. In a channel and on a role's page the box starts one. No other screen offers it |
 | Settings | A gear at the top right of home, named "Settings" |
@@ -1548,7 +1562,7 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Sections | Pinned, then Tickets, then "From threads, newest first". Tickets lists each ticket on the shelf that is not pinned, open first, as a live card: its title, id, state and lane or time. The last section holds the files and links that are not pinned. An empty section is not drawn |
 | A row | The kind's glyph, the title, the kind in grey, and under it who added it and when; a pinned row adds "Pinned by <name>". In the app an image opens full size, returning to the same shelf or thread and scroll position; a Markdown, plain text, CSV or JSON file of at most 1 MB opens on a screen of its own, returning the same way; another file opens the browser viewer. A removed or missing file says so and does not open. Yard links open in the app as in a post; ordinary web links open in the browser. With an older server that omits `file`, files open in the browser as before. A ticket row opens the ticket's side card |
 | Pin | Any item can be pinned or unpinned from its ⋯, by anyone. Pinned items sit in Pinned, oldest pin first |
-| Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one, and links in code are not offered. A ticket can be on many shelves; its page lists them under "On the shelf" |
+| Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one ("Which link?"), and links in code are not offered. Both questions are asked in the destination picker. A ticket can be on many shelves; its page lists them under "On the shelf" |
 | Remove | "Remove from shelf" in an item's ⋯. Removing a file leaves it on its post |
 | Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. Below 900px it is the first line of the channel's ⋯ sheet and opens the shelf as a full sheet |
 
@@ -1596,7 +1610,22 @@ Sheets are for move, pause, resume when it warns, unpark and park-move.
 | Copy link | Copies the address of the post. Opening that address opens the thread scrolled to the post, which is marked for 2 seconds. `#<post id>` in a body keeps linking |
 | On iPhone | A swipe right on a post or an entry replies, as Reply in thread does. A swipe that starts inside a block that scrolls sideways (a wide table, a code line) scrolls it and does not reply; the system's back swipe from the screen's edge is unchanged. A long press on a post or an entry lifts it, as iMessage's tapback does: a small rounded reaction pill ("+1", 👍, 👀, Add reaction) just above it and a compact menu just under it: Reply, Forward, Copy text, Copy link, Share… A tap outside closes both (app.md, Thread and post controls) |
 | Share… | Opens the system's share sheet (`navigator.share` in the page) with the selected text or the whole post as a quote, then "— <Name>, in <place>". No link: the address works only for the owner. With no share sheet, it copies the same text and says "Copied" |
-| Forward | Opens a picker of channels and roles. Choosing one opens a new thread there with the post quoted and "Forwarded from <Name> in <place>" linking the original, in the box, for the owner to add to and send |
+| Forward | Opens the destination picker on channels and roles, titled "Forward to". Choosing one opens a new thread there with the post quoted and "Forwarded from <Name> in <place>" linking the original, in the box, for the owner to add to and send |
+
+### The destination picker
+
+The app has one picker for where a thing goes. It draws "Forward to" (A post's actions), and "Put on shelf" and "Which link?" (The channel's shelf) (D-1372-1).
+
+| Item | Rule |
+|---|---|
+| Panel | Raised, as every dialog in the app is: a surface lighter than the page in dark and told apart from it in light, with a hairline edge and a soft shadow, in the theme's colours |
+| Order | The title and the close button, a hairline across the panel's full width, the filter field, the list. Only the list scrolls |
+| Rows | Buttons, left-aligned, with hover, press and focus states. A channel or a role has the mark and name it has in the left column. A link's row is its title and address |
+| Groups | "Channels" and "Direct", muted headings as in the left column. With one group there is no heading |
+| Filter | Any part of the name matches, ignoring case and a leading `#`; "Which link?" matches the title and the address. A group with no match loses its heading, and no match at all shows "Nothing matches" |
+| Keys | The field has the focus when the picker opens. Up and Down move the marked row, Return picks it, or the first match when none is marked, and Escape closes |
+| On iPhone | The field does not take the focus on opening, so the keyboard does not cover the list. With the keyboard up the list fits above it and scrolls |
+| Height | The panel keeps its height as the list gets shorter |
 
 ### Reactions
 

@@ -290,7 +290,7 @@ pub use review_trust::{
     may_write_review_record, record_actor,
 };
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
-pub use roles::RoleStatus;
+pub use roles::{RoleState, RoleStatus};
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
@@ -959,6 +959,22 @@ pub(crate) mod testing {
                 |row| row.get(0),
             )
             .unwrap()
+    }
+
+    /// `count` activations of `role` queued at `at`, each its own row.
+    pub(crate) fn queued_activations(store: &Store, role: &str, count: usize, at: i64) {
+        for _ in 0..count {
+            let id = ended_activation(store, role, (at, at), [None; 5], "h");
+            store
+                .conn
+                .execute(
+                    "UPDATE activations SET state = 'queued', end_reason = NULL,
+                         started_at = NULL, ended_at = NULL
+                     WHERE id = ?1",
+                    rusqlite::params![id],
+                )
+                .unwrap();
+        }
     }
 
     /// A running activation of `role` on a ticketless post subject.

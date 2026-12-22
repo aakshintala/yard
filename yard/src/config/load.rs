@@ -362,6 +362,16 @@ impl Config {
             .collect()
     }
 
+    /// The roles yard runs as jobs, as the console says it (D-1376-1): a
+    /// `[roles.<name>]` table with `activations` on.
+    pub fn job_roles(&self) -> Vec<&str> {
+        let tables = self.roles.iter().flatten();
+        tables
+            .filter(|(_, role)| role.activations)
+            .map(|(name, _)| name.as_str())
+            .collect()
+    }
+
     /// The roles with a `[roles.<name>]` table, `activations` on and no
     /// `max_tokens_per_day`: a role's tag of one is refused, and a role's
     /// post to one starts no activation.

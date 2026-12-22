@@ -1,8 +1,6 @@
 //! Navigation's metadata-only fold. Badge reads hold one small row at a
 //! time, and counters per channel and configured role, not board history.
 
-use std::cmp::Reverse;
-
 use serde_json::{Value, json};
 
 use crate::store::{OWNER, PostKind, Store, StoreError};
@@ -14,7 +12,6 @@ struct Counts {
     unread: usize,
     waiting: bool,
     last_at: Option<i64>,
-    activity: Option<(u8, i64)>,
 }
 
 impl Counts {
@@ -30,7 +27,13 @@ impl Counts {
 }
 
 /// `GET /api/nav`: queries only metadata and folds it as SQLite yields it.
-pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
+/// `jobs` are the roles yard runs as jobs: the others have no state.
+pub fn nav(
+    store: &Store,
+    roles: &[&str],
+    jobs: &[&str],
+    paused: bool,
+) -> Result<Value, StoreError> {
     let works = store.works()?;
     let mut channels: Vec<Counts> = works.iter().map(|_| Counts::default()).collect();
     let mut direct: Vec<Counts> = roles.iter().map(|_| Counts::default()).collect();
@@ -64,35 +67,6 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 topic.waiting,
                 topic.last_at,
             );
-            if topic.open {
-                let mut entry = store.nav_activity(topic.root, roles[index])?;
-                // Old park notices could open Direct threads. Their running
-                // jobs have park subjects, not topic or post subjects. Only
-                // running activations and this ticket's events are read here.
-                if topic.kind == PostKind::Park {
-                    for job in store.running_activations()? {
-                        if job.role != roles[index] {
-                            continue;
-                        }
-                        if let Some(("park", seq)) = job.subject.split_once(':')
-                            && let Ok(seq) = seq.parse()
-                            && super::park_root(store, seq)? == Some(topic.root)
-                        {
-                            let since = job.started_at.unwrap_or(job.queued_at).0;
-                            if entry.is_none_or(|held| held.0 != 0 || since < held.1) {
-                                entry = Some((0, since));
-                            }
-                        }
-                    }
-                }
-                if let Some(entry) = entry
-                    && counts
-                        .activity
-                        .is_none_or(|held| (entry.0, Reverse(entry.1)) < (held.0, Reverse(held.1)))
-                {
-                    counts.activity = Some(entry);
-                }
-            }
         }
         let ended_notice = topic.only_yardd
             && !topic.open_alert
@@ -149,11 +123,17 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             }))
         })
         .collect::<Result<_, _>>()?;
-    let direct: Vec<Value> = roles.iter().zip(direct).map(|(role, counts)| -> Result<Value, StoreError> { Ok(json!({
-        "role": role, "needs_you": counts.owed, "last_at": store.direct_last(role)?,
-        "reading": false, "unread": counts.unread, "mark": marks[*role].mark,
-        "activity": counts.activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
-    })) }).collect::<Result<_, _>>()?;
+    let direct: Vec<Value> = roles
+        .iter()
+        .zip(direct)
+        .map(|(role, counts)| -> Result<Value, StoreError> {
+            Ok(json!({
+                "role": role, "needs_you": counts.owed, "last_at": store.direct_last(role)?,
+                "reading": false, "unread": counts.unread, "mark": marks[*role].mark,
+                "state": jobs.contains(role).then(|| store.role_state(role)).transpose()?,
+            }))
+        })
+        .collect::<Result<_, _>>()?;
     let general_last = store.general_last(roles)?;
     let state = if alert || !store.open_conditions()?.is_empty() {
         "trouble"

@@ -354,7 +354,7 @@ pub(super) fn data_step(
             baseline::set_generation(tx, baseline::squashes().len())?;
             blocks::start_record(tx, now)
         }
-        "202612221402_post_names" => posts::index_stored(tx),
+        "202612221404_post_names" => posts::index_stored(tx),
         _ => Ok(()),
     }
 }

@@ -26,9 +26,13 @@ needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 4"
 - "≈" 16 365 22 20 bg=#c0c0c0 ink=#606060
 - "Flaky tests" 48 365 236 20 bg=#c0c0c0 ink=#202020
 - "Direct" 0 393 300 32 bg=#c0c0c0 ink=#606060
+working-coordinator "" 30 447 11 11 bg=#c0c0c0 ink=#006020
 - "Coordinator" 48 434 236 20 bg=#c0c0c0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#c0c0c0 ink=#206020
 - "Surveyor" 48 472 236 20 bg=#c0c0c0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#c0c0c0 ink=#006020
 - "Flywheel" 48 510 236 20 bg=#c0c0c0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#c0c0c0 ink=#006040
 - "Switchyard" 48 548 236 20 bg=#c0c0c0 ink=#202020
 - "Design" 48 586 236 20 bg=#c0c0c0 ink=#202020
 - "Yard" 0 615 300 32 bg=#c0c0c0 ink=#606060
@@ -52,7 +56,7 @@ channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
 - "needs you" 397 367 55 12 bg=#c0a0a0 ink=#604000
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 387 252 67 bg=#e0e0e0 ink=#202020
 - "2 replies" 355 460 44 12 bg=#c0c0c0 ink=#404040
-- "Last reply 13:00" 427 460 82 12 bg=#e0e0e0 ink=#202020
+- "Last reply 13:00" 427 460 82 12 bg=#e0e0e0 ink=#606060
 - "Reply" 324 528 29 12 bg=#c0c0c0 ink=#c0c0c0
 mark-owner "" 317 490 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 498 8 12 bg=#a0a0a0 ink=#202020
@@ -60,7 +64,7 @@ mark-owner "" 317 490 28 28 bg=#a0a0a0 ink=#202020
 - "12:30" 387 494 28 12 bg=#c0c0c0 ink=#606060
 - "Nothing has merged since noon. What's stuck?" 355 514 252 45 bg=#e0e0e0 ink=#202020
 - "1 reply" 367 565 34 12 bg=#c0c0c0 ink=#202020
-- "Last reply 12:48" 429 565 83 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:48" 429 565 83 12 bg=#e0e0e0 ink=#404060
 new-replies "" 338 101 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 350 103 111 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 493 103 81 20 bg=#c0c0c0 ink=#202020
@@ -88,15 +92,23 @@ mark-owner "" 648 90 28 28 bg=#a0a0a0 ink=#202020
 - "About two hours." 686 582 490 22 bg=#c0c0c0 ink=#202020
 reply "" 650 675 524 51 bg=#c0c0c0 ink=#606060
 send "" 1118 726 44 44 bg=#808080 ink=#c0c0c0 label="Send"
-- "Forward to" 456 211 270 16 bg=#e0e0e0 ink=#202020
-- "General" 456 253 288 20 bg=#e0e0e0 ink=#202020
-- "#eval" 456 291 288 20 bg=#e0e0e0 ink=#202020
-- "#identities" 456 329 288 20 bg=#e0e0e0 ink=#202020
-- "#fiber-cutover" 456 367 288 20 bg=#e0e0e0 ink=#202020
-- "#release-notes" 456 405 288 20 bg=#e0e0e0 ink=#202020
-- "#flaky-tests" 456 443 288 20 bg=#e0e0e0 ink=#202020
-- "Coordinator" 456 481 288 20 bg=#e0e0e0 ink=#202020
-- "Design" 456 519 288 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 456 557 288 20 bg=#e0e0e0 ink=#202020
-- "Surveyor" 456 595 288 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 456 633 288 20 bg=#c0c0c0 ink=#202020
+- "Forward to" 456 183 270 16 bg=#e0e0e0 ink=#202020
+- "Channels" 440 266 320 32 bg=#e0e0e0 ink=#808080
+- "#" 456 313 22 20 bg=#e0e0e0 ink=#808080
+- "General" 488 313 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 353 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 488 353 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 393 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 488 393 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 433 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 488 433 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 473 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 488 473 256 20 bg=#e0e0e0 ink=#202020
+- "≈" 456 513 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 488 513 256 20 bg=#e0e0e0 ink=#202020
+- "Direct" 440 544 320 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 488 591 256 20 bg=#e0e0e0 ink=#202020
+- "Design" 488 631 256 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 488 671 256 20 bg=#c0c0c0 ink=#606060
+- "Surveyor" 488 711 256 20 bg=#c0c0c0 ink=#808080
+- "Switchyard" 488 751 256 20 bg=#c0c0c0 ink=#202020

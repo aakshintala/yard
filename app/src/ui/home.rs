@@ -1090,53 +1090,36 @@ pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| super::open_place(st, Screen::Stub(Stub::new(name.clone())))
 }
 
-/// A role's activity, drawn with no words: a spinner while it is `working`, a still dot while it
-/// only `has_it`. Nothing for any other state.
-fn activity(role: &str, state: &str, k: &Kit) -> Option<El> {
-    match state {
-        "working" => Some(
-            el().key(format!("working-{role}"))
-                .a11y_hidden()
-                .child(Spinner::new().size(14.0).color(k.c.text_muted).build(k)),
-        ),
-        "has_it" => Some(
-            el().key(format!("has-it-{role}"))
-                .w(14.0)
-                .h(14.0)
-                .center()
-                .a11y_hidden()
-                .child(el().w(6.0).h(6.0).radius(3.0).fill(k.c.text_muted)),
-        ),
-        _ => None,
-    }
-}
-
-/// "Direct" and a row per role: its mark with the dot of a session running, its name, bold while
-/// a Direct thread with it holds an unread post, the indicator of its activity, and its count of
-/// threads that need the owner (console-api.md, "A role's row under Direct"). Roles with a Direct
-/// thread come first, in the nav's order; those with none come last.
+/// "Direct" and a row per role: its mark or picture with the dot of its state, its name, bold
+/// while a Direct thread with it holds an unread post, and its count of threads that need the
+/// owner (console-api.md, "A role's row under Direct"). Roles with a Direct thread come first,
+/// in the nav's order; those with none come last.
 fn direct(nav: &Nav, k: &Kit) -> El {
     let mut out = col().w_full().child(heading("Direct", k));
     let (with, without): (Vec<_>, Vec<_>) = nav.direct.iter().partition(|d| d.last_at.is_some());
     for d in with.into_iter().chain(without) {
         let shown = name(&d.role);
-        let state = d.activity.as_deref().unwrap_or_default();
+        let state = d.state;
         let label = match state {
-            "working" => format!("{shown} is working"),
-            "has_it" => format!("{shown} has it"),
-            _ => shown.clone(),
+            Some(state) => format!("{shown}, {}", state.word()),
+            None => shown.clone(),
         };
+        let mut face = mark::view(
+            d.mark.as_ref(),
+            nav.picture(&d.role),
+            &d.role,
+            22.0,
+            // A state's dot has the corner the session's dot would.
+            d.reading && state.is_none(),
+            k,
+        );
+        if let Some(state) = state {
+            face = face.child(mark::state_dot(&d.role, state, k));
+        }
         let role = d.role.clone();
         let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
         let mut line = press_row(format!("role-{}", d.role), label, open)
-            .child(mark::view(
-                d.mark.as_ref(),
-                nav.picture(&d.role),
-                &d.role,
-                22.0,
-                d.reading,
-                k,
-            ))
+            .child(face)
             .child(
                 text(shown)
                     .font(if d.unread > 0 {
@@ -1148,15 +1131,17 @@ fn direct(nav: &Nav, k: &Kit) -> El {
                     .grow(1.0)
                     .fit(k),
             );
-        if let Some(a) = activity(&d.role, state, k) {
-            line = line.child(a);
-        }
         if d.needs_you > 0 {
             line = line.child(count(d.needs_you, k));
         }
         out = out.child(line);
     }
     out
+}
+
+/// What stands before a channel's name, by its `kind`: `work` or `stream`.
+pub(super) fn sign(kind: &str) -> &'static str {
+    if kind == "work" { "◇" } else { "≈" }
 }
 
 /// General, then pieces of work, then streams, each by latest post; hidden ones are left out. On the
@@ -1180,7 +1165,7 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
             .filter(|w| w.kind == kind && !w.hidden)
             .collect();
         works.sort_by_key(|w| std::cmp::Reverse(w.last_at));
-        let sign = if kind == "work" { "◇" } else { "≈" };
+        let sign = sign(kind);
         rows.extend(works.into_iter().map(|w| {
             let channel = Channel::Work(w.slug.clone());
             (

@@ -7,7 +7,6 @@ use super::*;
 /// One topic's navigation facts. Only this row is held while visiting the
 /// board; callers fold it into one counter per channel or configured role.
 pub(crate) struct TopicNav {
-    pub root: i64,
     pub kind: PostKind,
     pub sender: String,
     pub work: Option<i64>,
@@ -98,7 +97,6 @@ impl Store {
         ))?;
         let rows = statement.query_map([], |row| {
             Ok(TopicNav {
-                root: row.get(0)?,
                 kind: parsed(row, 1)?,
                 sender: row.get(2)?,
                 work: row.get(3)?,
@@ -138,33 +136,5 @@ impl Store {
         Ok(statement
             .query_map([subscribed_only], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
-    }
-
-    /// A role's activity in one open Direct thread: working wins over a
-    /// pickup. The latest owner's post and membership tests stay in SQL.
-    pub(crate) fn nav_activity(
-        &self,
-        root: i64,
-        role: &str,
-    ) -> Result<Option<(u8, i64)>, StoreError> {
-        use rusqlite::OptionalExtension;
-        Ok(self.conn.query_row(
-            "SELECT state, since FROM (
-               SELECT 0 AS state, MIN(COALESCE(started_at, queued_at)) AS since FROM activations a
-               WHERE a.role = ?2 AND a.state = 'running' AND (
-                 (a.subject_kind = 'topic' AND a.subject_id = CAST(?1 AS TEXT)) OR
-                 (a.subject_kind = 'post' AND EXISTS (SELECT 1 FROM posts p
-                   WHERE p.id = CAST(a.subject_id AS INTEGER) AND (p.id = ?1 OR p.topic = ?1)
-                     AND p.kind NOT IN ('event', 'closed'))))
-               HAVING COUNT(*) > 0
-               UNION ALL
-               SELECT 1, k.at FROM post_pickups k WHERE k.role = ?2
-               AND k.post = (SELECT MAX(id) FROM posts WHERE (id = ?1 OR topic = ?1)
-                             AND sender = 'owner' AND kind NOT IN ('event', 'closed'))
-               AND NOT EXISTS (SELECT 1 FROM posts p WHERE (p.id = ?1 OR p.topic = ?1)
-                               AND p.sender = ?2 AND p.id > k.post AND p.kind NOT IN ('event', 'closed'))
-             ) ORDER BY state LIMIT 1",
-            params![root, role], |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?)
     }
 }

@@ -309,6 +309,8 @@ pub(crate) fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
 pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
+    /// How far under the picker's foot, in points, its shadow still shades a text's background.
+    const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
         "text-file",
         "file-bar",
@@ -613,6 +615,17 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             (at, [rx, ry, rx + rw, ry + rh])
         })
         .collect();
+    let shades: Vec<(usize, [f32; 4])> = all
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            matches!(
+                e.key.as_deref(),
+                Some("forward-picker-dialog" | "shelf-put-dialog")
+            )
+        })
+        .map(|(at, e)| (at, e.rect))
+        .collect();
     // The bar floats over the page: an element drawn before it and reaching into it has the
     // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
     let bar = all
@@ -644,7 +657,10 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         })
         .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
     for (i, e) in all.into_iter().enumerate().filter(|(i, _)| keep[*i]) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
+        let key = e
+            .key
+            .as_deref()
+            .filter(|k| KEYS.contains(k) || is_tick(k) || is_state_dot(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
@@ -661,6 +677,14 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         {
             continue;
         }
+        // The destination picker's shadow falls under its foot. The pixels of a text there are a
+        // gradient, whose most common shade differs with the host's rasteriser.
+        let under_shadow = text.is_some()
+            && shades.iter().any(|&(at, [x0, y0, w0, h0])| {
+                let [x, y, w, h] = e.rect;
+                let foot = y0 + h0;
+                i < at && x < x0 + w0 && x + w > x0 && y < foot + SHADOW && y + h > foot
+            });
         // A text that begins above the screen, or above System's list after it, has scrolled up
         // under the header: the pixels there are the header's glyph tips, which differ with the
         // host's rasteriser. A text of System's list is checked on the part below the list's
@@ -703,10 +727,15 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
-            } else if sliver {
-                // The text's own colour stands for the ink the sliver cannot show.
+            } else if sliver || under_shadow {
+                // The text's own colour stands for the ink that is not sampled.
                 format!(
-                    "cut by the foot ink={}",
+                    "{} ink={}",
+                    if sliver {
+                        "cut by the foot"
+                    } else {
+                        "under the shadow"
+                    },
                     e.text_color.map_or("none".to_owned(), |c| c.hex())
                 )
             } else if let Some(seen) = seen {
@@ -791,6 +820,13 @@ pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<Pa
         );
     }
     crate::access_tests::check(rt, name);
+}
+
+/// The dot of a role's state on its mark or picture under Direct, `<state>-<role>`.
+fn is_state_dot(key: &str) -> bool {
+    ["working-", "idle-", "stuck-"]
+        .iter()
+        .any(|state| key.starts_with(state))
 }
 
 /// Where `now` first differs from `kept`: the line's number and the two lines, or `None` when

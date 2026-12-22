@@ -389,7 +389,9 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
         let (at, id) = (t.at, t.id.clone());
         bar = bar.child(
             super::icons::glyph(&super::icons::SHELF, "Put on shelf")
-                .on_press(move |st: &mut State| super::shelf::ask(st, Put::Ticket(id.clone()), Some(at)))
+                .on_press(move |st: &mut State, tx: &mut rune::Tx| {
+                    super::shelf::ask(st, Put::Ticket(id.clone()), Some(at), tx)
+                })
                 .build(k)
                 .key("ticket-put-shelf"),
         );
