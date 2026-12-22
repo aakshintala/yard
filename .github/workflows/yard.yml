@@ -36,11 +36,19 @@ jobs:
       # The build is glibc, as the tests are, and must run on the oldest host
       # we support: no symbol version above GLIBC_2.35 (this runner's glibc).
       # readelf lists every glibc version each ELF needs; fail closed on the
-      # first one newer than 2.35, naming it, and verify the build stamp.
+      # first one newer than 2.35, naming it, and verify the build stamp. It
+      # also fails when no version is found, or readelf itself fails: GitHub
+      # runs this step with bash -e, so a failed readelf stops it.
       - run: |
           for binary in yard yardd; do
             file="target/x86_64-unknown-linux-gnu/release/$binary"
-            for version in $(readelf -W --version-info "$file" | sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p'); do
+            readelf -W --version-info "$file" > "$RUNNER_TEMP/version-info"
+            versions="$(sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' "$RUNNER_TEMP/version-info")"
+            if [ -z "$versions" ]; then
+              echo "$binary: readelf found no GLIBC version" >&2
+              exit 1
+            fi
+            for version in $versions; do
               if [ "$(printf '%s\n%s\n' "$version" 2.35 | sort -V | tail -n 1)" != 2.35 ]; then
                 echo "$binary needs GLIBC_$version, newer than GLIBC_2.35" >&2
                 exit 1
