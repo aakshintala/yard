@@ -296,7 +296,11 @@ impl Store {
             .into_iter()
             .any(|activation| activation.role == park.taker);
         let now = self.now().0;
-        let there = running || self.connected(&park.taker, None)? || declared_wait.is_some();
+        // A taker that stopped the ticket itself started no run for it, so it
+        // is not judged absent.
+        let own_stop = self.own_stopper(park.ticket)?.as_deref() == Some(park.taker.as_str());
+        let there =
+            own_stop || running || self.connected(&park.taker, None)? || declared_wait.is_some();
         let limit_ms = match there {
             true => i64::from(stale_hours) * 3_600_000,
             false => i64::from(absent_minutes) * 60_000,
@@ -1452,5 +1456,29 @@ mod tests {
             .unwrap();
         clock.advance(HOUR * 5);
         assert!(alerts(&store).is_empty(), "the owner holds the next move");
+    }
+
+    /// Its taker stopped the job itself, so no waiter is not absence: the
+    /// limit is `stale_hours` from the park. Another's stop keeps the
+    /// absent taker's limit.
+    #[test]
+    fn a_takers_own_stop_is_alerted_after_stale_hours_from_the_park() {
+        for (own, limit) in [(true, HOUR * 4), (false, MINUTE * 30)] {
+            let (store, clock) = store();
+            let mut routing = crate::store::ParkRouting::default();
+            routing
+                .parks
+                .insert("stopped".to_string(), "flywheel".to_string());
+            let store = store.with_routing(routing);
+            let id = ticket(&store, "Fix the socket path", &[]).id;
+            let by = if own { "flywheel" } else { "surveyor" };
+            let payload = json!({"step": "build", "reason": "stopped", "seen": "x",
+                "logs": [], "stopped_by": by});
+            store.append_event(id, "parked", &payload).unwrap();
+            clock.advance(limit - MINUTE);
+            assert!(alerts(&store).is_empty(), "stopped by {by}");
+            clock.advance(MINUTE);
+            assert_eq!(alerts(&store).len(), 1, "stopped by {by}");
+        }
     }
 }
