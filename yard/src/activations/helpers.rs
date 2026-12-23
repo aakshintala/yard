@@ -438,6 +438,7 @@ fn launch_with_token(
             token: String::new(),
             // Nor does it compact: its environment carries no window.
             compact_window_tokens: 0,
+            prompt_cache: None,
             // Nor does it ratify: no auto-mode rules.
             auto_mode_settings: None,
             owner_messages: Vec::new(),

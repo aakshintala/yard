@@ -54,6 +54,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
             timeout_ms: 60_000,
             token: String::new(),
             compact_window_tokens: 0,
+            prompt_cache: None,
             auto_mode_settings: None,
             owner_messages: Vec::new(),
             outputs: Some(OutputLimits {

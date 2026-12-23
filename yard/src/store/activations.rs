@@ -27,6 +27,8 @@ mod end;
 pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;
 pub use wake::{Activating, WAKE_ON_FORMS, WakeOn};
+#[cfg(test)]
+mod tests;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -115,6 +117,9 @@ pub struct Activation {
     pub call1_input: Option<i64>,
     pub call1_cache_read: Option<i64>,
     pub call1_cache_write: Option<i64>,
+    /// The prompt cache lifetime it ran with, `5m` or `1h`, on Claude Code
+    /// (roles.md section 1); NULL on another harness.
+    pub prompt_cache: Option<String>,
     pub tokens_out: Option<i64>,
     pub wall_ms: Option<i64>,
     pub cost_usd: Option<f64>,
@@ -174,7 +179,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write";
+     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write, prompt_cache";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -234,6 +239,7 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         call1_input: row.get(48)?,
         call1_cache_read: row.get(49)?,
         call1_cache_write: row.get(50)?,
+        prompt_cache: row.get(51)?,
         tokens_out: row.get(32)?,
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
@@ -288,6 +294,8 @@ pub struct Started {
     /// The session's earlier activation this one follows, resumed or not
     /// (section 3, "Resume").
     pub resumes: Option<i64>,
+    /// The prompt cache lifetime the activation runs with (`Activation`).
+    pub prompt_cache: Option<String>,
 }
 
 /// Whether a queued activation may start now.
@@ -656,7 +664,7 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
-                 lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11
+                 lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11, prompt_cache = ?12
              WHERE id = ?1 AND state = 'queued'",
             params![
                 id,
@@ -670,6 +678,7 @@ impl Store {
                 serde_json::to_string(&started.lessons_applied)?,
                 serde_json::to_string(&started.lessons_left_out)?,
                 started.resumes,
+                started.prompt_cache,
             ],
         )?;
         if changed == 0 {
