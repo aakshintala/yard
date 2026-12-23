@@ -128,7 +128,7 @@ pub fn press(st: &mut State, url: &str, tx: &mut Tx) {
 
 /// Opens a channel or role's page. A thread drawn alone closes first so the place shows, as
 /// the thread bar's place does.
-fn open_place(st: &mut State, place: Place) {
+pub(super) fn open_place(st: &mut State, place: Place) {
     if super::rail_covers(st) {
         super::back(st);
     }

@@ -102,6 +102,7 @@ fn yardd(kind: PostKind, body: &str, detail: Option<&str>) -> Post {
         card: None,
         card_text: None,
         card_answer: None,
+        turn: false,
         revision: 1,
         edited: false,
     }

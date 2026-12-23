@@ -26,7 +26,7 @@ use super::lessons::{Scope, check_lesson_text};
 use super::posts::{OWNER, check_sender};
 use super::{
     Activation, Lesson, LessonKind, NewLesson, NewPost, Post, PostKind, Store, StoreError, Subject,
-    SubjectKind, TEXT_MAX_BYTES, text,
+    SubjectKind, TEXT_MAX_BYTES, Topic, text,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -403,6 +403,41 @@ fn median(values: &mut [f64]) -> Option<f64> {
         _ => Some((values[middle - 1] + values[middle]) / 2.0),
     }
 }
+
+/// A stand-up's thread, as what the owner is shown and told of turns on it.
+#[derive(Debug, Clone, Copy)]
+pub struct StandupState {
+    /// The post recorded as its summary.
+    pub summary: Option<i64>,
+    pub closed: bool,
+}
+
+impl StandupState {
+    /// Whether `post` of `topic`, the stand-up's thread, is one the owner is
+    /// told of: the summary, a post to `owner` (a reply's `--to` is a tag) or
+    /// a reply to one of the owner's. The reports and the roles' discussion
+    /// are not (D-1503-1). [`TELLS_OWNER`] is this rule in SQL.
+    pub fn for_owner(self, topic: &Topic, post: &Post) -> bool {
+        self.summary == Some(post.id)
+            || post.addressee == OWNER
+            || post.tags.iter().any(|name| name == OWNER)
+            || post.reply_to.is_some_and(|id| {
+                std::iter::once(&topic.root)
+                    .chain(&topic.replies)
+                    .any(|held| held.id == id && held.sender == OWNER)
+            })
+    }
+}
+
+/// SQL: whether post `p` of root `r` can be unread to the owner, if it is
+/// not the owner's: no turn message, and in a stand-up's thread only what
+/// [`StandupState::for_owner`] says.
+pub(super) const TELLS_OWNER: &str = "p.turn = 0 AND (
+    NOT EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
+    OR p.id = (SELECT s.summary FROM standups s WHERE s.topic = r.id)
+    OR p.addressee = 'owner'
+    OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = 'owner')
+    OR EXISTS (SELECT 1 FROM posts o WHERE o.id = p.reply_to AND o.sender = 'owner'))";
 
 fn refused(why: impl Into<String>) -> StoreError {
     StoreError::Board(why.into())
@@ -829,6 +864,49 @@ impl Store {
         id.map(|id| self.activation(id)).transpose()
     }
 
+    /// A turn message as its writers store one, for a test: a root to `to`,
+    /// or a reply to `root`.
+    #[cfg(test)]
+    pub(crate) fn turn_message(&self, root: Option<i64>, to: &str) -> Result<Post, StoreError> {
+        self.insert_post(Post {
+            id: 0,
+            at: self.now(),
+            sender: YARDD.to_string(),
+            addressee: to.to_string(),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: root,
+            body: "Your turn, zebra.".to_string(),
+            topic: root,
+            tags: Vec::new(),
+            decision: None,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+            turn: true,
+            revision: 1,
+            edited: false,
+        })
+    }
+
+    /// The stand-up whose thread has root `root`, `None` off a stand-up.
+    pub fn standup_state(&self, root: i64) -> Result<Option<StandupState>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT summary, closed_at IS NOT NULL FROM standups WHERE topic = ?1",
+                [root],
+                |row| {
+                    Ok(StandupState {
+                        summary: row.get(0)?,
+                        closed: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
     /// The stand-up whose topic `root` is, if any.
     pub fn standup_of_topic(&self, root: i64) -> Result<Option<i64>, StoreError> {
         Ok(self
@@ -975,6 +1053,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: true,
             revision: 1,
             edited: false,
         })?;
@@ -1140,6 +1219,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })?;
@@ -1741,6 +1821,7 @@ impl Store {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                turn: false,
                 revision: 1,
                 edited: false,
             })?;

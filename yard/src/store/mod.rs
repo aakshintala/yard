@@ -10,6 +10,7 @@
 mod activation_host;
 mod activations;
 pub mod alerts;
+mod app_reports;
 mod archive;
 mod asked;
 mod backup_copy;
@@ -165,7 +166,7 @@ mod summaries;
 pub use standing::STANDING_RESTORE_LINE;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
-    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
 };
 mod hand_verdicts;
 mod tickets;
@@ -670,6 +671,11 @@ impl Store {
         self.clock.now()
     }
 
+    /// Time on the store's clock that never steps back: for a wait's length.
+    pub fn monotonic(&self) -> Duration {
+        self.clock.monotonic()
+    }
+
     /// Let `duration` pass on the store's clock (a fake one moves on).
     pub fn sleep(&self, duration: Duration) {
         self.clock.sleep(duration);
@@ -832,6 +838,7 @@ pub(crate) mod testing {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                turn: false,
                 revision: 1,
                 edited: false,
             })

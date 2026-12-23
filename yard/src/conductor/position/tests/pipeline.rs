@@ -354,6 +354,7 @@ fn a_failed_command_is_not_the_last_failed_check() {
             tests: vec!["widgets::holds_three".to_string()],
             running: None,
             log: "check log".to_string(),
+            named: true,
         },
         Event::CheckRepaired {
             job: JobId(3),
@@ -489,6 +490,7 @@ fn a_command_without_a_receipt_runs_again_when_reached_again_on_a_head_it_passed
         tests: Vec::new(),
         running: None,
         log: "failed".to_string(),
+        named: false,
     });
     assert_eq!(walked(&pipeline, &events), Step::Command);
     // Its second pass answers the second visit.
@@ -765,6 +767,7 @@ fn a_check_visit_follows_its_own_result_when_a_head_was_checked_twice() {
         tests: Vec::new(),
         running: None,
         log: "failed".to_string(),
+        named: false,
     });
     events.push(Event::Checked {
         job: JobId(6),

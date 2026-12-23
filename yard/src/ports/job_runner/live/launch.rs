@@ -566,7 +566,8 @@ impl LiveJobRunner {
     /// ended some other way gets neither. One that names no test, a build
     /// error for one, or that has no `check_tests` fails with no base run.
     /// Such a check also stops any base run left from before, so none keeps
-    /// running or holds a checkout.
+    /// running or holds a checkout. A failed scan the log names counts as a
+    /// name too, and scans alone get their base run on any branch.
     pub(super) fn wait_check(
         &self,
         key: &str,
@@ -607,6 +608,10 @@ impl LiveJobRunner {
             let (failed, running) = self.check_named(key)?;
             failed.into_iter().chain(running).collect()
         };
+        // A failed scan goes to the base run by name too (t-1531).
+        let scans_only = failed.is_empty();
+        let mut failed = failed;
+        failed.extend(self.check_scans(key)?);
         let no_base = self.config.check_tests.is_none();
         let ran = matches!(end, CheckEnd::Failed | CheckEnd::TimedOut);
         if failed.is_empty() || no_base || !ran {
@@ -616,10 +621,13 @@ impl LiveJobRunner {
         // A branch that lacks main's head is stale whatever failed: the
         // conductor merges main in and checks again before any base verdict,
         // so no base run is made for it (D-241-1).
+        // Scans alone run on the base all the same: they take seconds, and a
+        // repeat on the merge of main is repaired unless main fails it.
         let lane = self.lane(key)?;
-        if self
-            .git_for(key)
-            .lacks_base(&lane, &self.config.base_branch)?
+        if !scans_only
+            && self
+                .git_for(key)
+                .lacks_base(&lane, &self.config.base_branch)?
         {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));
