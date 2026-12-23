@@ -449,6 +449,7 @@ impl Conductor<'_> {
         let failed = Event::CheckFailed {
             job,
             commit: pushed.clone(),
+            named: !tests.is_empty(),
             tests,
             running,
             log: result.log.clone(),

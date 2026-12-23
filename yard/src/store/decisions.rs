@@ -1201,6 +1201,7 @@ mod tests {
                 tests: Vec::new(),
                 running: None,
                 log: "missing target".to_string(),
+                named: false,
             },
             Event::Parked(ParkReport {
                 step: Step::Check,
@@ -1253,6 +1254,7 @@ mod tests {
             tests: vec![],
             running: None,
             log: "failed".into(),
+            named: false,
         });
         append(park(Step::Check));
         assert!(
@@ -1266,6 +1268,7 @@ mod tests {
             tests: vec![],
             running: None,
             log: "failed".into(),
+            named: false,
         });
         append(park(Step::Build));
         assert!(
