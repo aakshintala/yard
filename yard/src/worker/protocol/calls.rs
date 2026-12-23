@@ -180,6 +180,11 @@ pub enum GitCall {
         worktree: Worktree,
         message: String,
     },
+    CommitPatch {
+        worktree: Worktree,
+        patch: String,
+        message: String,
+    },
     CurrentHead {
         worktree: Worktree,
     },
@@ -447,6 +452,7 @@ impl GitCall {
         match self {
             GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
+            | GitCall::CommitPatch { worktree, .. }
             | GitCall::CurrentHead { worktree }
             | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }

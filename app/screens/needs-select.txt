@@ -23,36 +23,40 @@ confirm-D-131-1-no "" 110 258 116 24 bg=#e0e0e0 ink=#808080 label="Not what I sa
 - "2 Dec 05:40" 310 341 64 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 82 400 221 60 bg=#e0e0e0 ink=#202020
 - "Surveyor in Direct" 82 462 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 431 61 12 bg=#e0e0e0 ink=#808080
-select-215 "" 0 482 390 90 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
-- "✓" 22 521 10 12 bg=#2080e0 ink=#e0e0e0
-- "t-38 parked twice on the same step: merge conflict after updating from main." 82 490 221 60 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 552 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 521 61 12 bg=#e0e0e0 ink=#808080
-- "t-61 has waited 3 hours for a lane" 82 580 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 602 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 591 61 12 bg=#e0e0e0 ink=#808080
-select-217 "" 0 622 390 50 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
-- "✓" 22 641 10 12 bg=#2080e0 ink=#e0e0e0
-- "Fiber's main is red" 82 630 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 82 652 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 641 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 688 70 12 bg=#e0e0e0 ink=#808080
-inbox-mark-all-read "" 277 672 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
-- "Mark all read" 289 684 81 20 bg=#e0e0e0 ink=#202020
-unread-50 "" 0 716 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 724 358 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 738 358 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 780 358 12 bg=#e0e0e0 ink=#e0e0e0
-- "General" 16 808 358 12 bg=#e0e0e0 ink=#202020
-- "Moving the merge queue to the box." 16 822 358 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 16 844 358 12 empty
-- "Flywheel" 16 872 358 12 empty
-- "Should every answer ask for Touch ID?" 16 886 358 20 empty
-- "You: Only for the signed writes." 16 908 358 12 empty
-- "Direct" 16 936 358 12 empty
-- "Design" 16 950 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 972 358 12 empty
+owed-about-1 "About t-49: Renamed panes" 82 476 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 438 61 12 bg=#e0e0e0 ink=#808080
+select-215 "" 0 496 390 104 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
+- "✓" 22 542 10 12 bg=#2080e0 ink=#e0e0e0
+- "t-38 parked twice on the same step: merge conflict after updating from main." 82 504 221 60 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 82 566 221 12 bg=#e0e0e0 ink=#606060
+owed-about-215 "About t-38: Split the panes" 82 580 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 542 61 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 82 608 221 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 82 630 221 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 82 644 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 626 61 12 bg=#e0e0e0 ink=#808080
+select-217 "" 0 664 390 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
+- "✓" 22 690 10 12 bg=#2080e0 ink=#e0e0e0
+- "Fiber's main is red" 82 672 221 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 82 694 221 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 82 708 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 690 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 0 744 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 277 728 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 289 740 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 0 772 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 780 358 12 bg=#e0e0e0 ink=#e0e0e0
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 794 358 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 836 358 12 bg=#e0e0e0 ink=#e0e0e0
+- "General" 16 864 358 12 empty
+- "Moving the merge queue to the box." 16 878 358 20 empty
+- "Switchyard: The queue runs on the box from tonight." 16 900 358 12 empty
+- "Flywheel" 16 928 358 12 empty
+- "Should every answer ask for Touch ID?" 16 942 358 20 empty
+- "You: Only for the signed writes." 16 964 358 12 empty
+- "Direct" 16 992 358 12 empty
+- "Design" 16 1006 358 20 empty
+- "Design: Filed t-1166: the Inbox row." 16 1028 358 12 empty
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 282 804 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"

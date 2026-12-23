@@ -11,6 +11,9 @@ use crate::types::{FindingId, JobId};
 /// The most lines a `CHANGED:` or `CHECK:` block shows.
 pub const BLOCK_LINES: usize = 5;
 
+/// How a build's `left_out` line that says why it wrote no test starts.
+pub const WHY_NO_TEST: &str = "Why no test:";
+
 /// What a PR body is made of.
 #[derive(Debug, Default)]
 pub struct Parts<'a> {
@@ -25,6 +28,9 @@ pub struct Parts<'a> {
     /// it left nothing out or weakened no test (`none`).
     pub left_out: Option<Vec<String>>,
     pub weakened: Option<Vec<String>>,
+    /// Why a bug's build made no failing test, from its handoff's
+    /// `Why no test:` line.
+    pub why_no_test: Option<String>,
     /// Each role decision as its list line.
     pub decisions: Vec<String>,
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
@@ -84,6 +90,16 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
         text,
         headless: false,
     };
+    // A repo's own `pr.md` with no place for the reason keeps it under
+    // what was left out.
+    let placed = template.holds("why_no_test");
+    let left_out = || {
+        let mut lines = parts.left_out.clone().unwrap_or_default();
+        if !placed && let Some(why) = &parts.why_no_test {
+            lines.push(format!("{WHY_NO_TEST} {why}"));
+        }
+        block(&Some(lines))
+    };
     template.fill(
         |name| match name {
             "link" => text(parts.link.clone().unwrap_or_default()),
@@ -98,7 +114,8 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             "after" => headed_part("After this"),
             "changed" => text(block(&parts.changed)),
             "check" => text(block(&parts.check)),
-            "left_out" => text(block(&parts.left_out)),
+            "left_out" => text(left_out()),
+            "why_no_test" => text(parts.why_no_test.clone().unwrap_or_default()),
             "weakened" => text(block(&parts.weakened)),
             "done_when" => headed_part("Done when"),
             "decisions" => text(parts.decisions.join("\n")),
@@ -333,6 +350,7 @@ mod tests {
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
+            why_no_test: Some("No test can reach the clock.".to_string()),
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),
@@ -362,6 +380,7 @@ mod tests {
             "## What changed\n\n- The widget holds three.",
             "## How to check\n\n- `cargo test widget`: 3 pass",
             "## Left out\n\n- The four-item case.",
+            "## Why no test\n\nNo test can reach the clock.",
             "## Weakened tests\n\n- `widget_full` asserts less.",
             "## Done when\n\n- [ ] a test",
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
@@ -376,6 +395,23 @@ mod tests {
         assert!(!body.contains("Not in scope"), "{body}");
     }
 
+    #[test]
+    fn a_template_with_no_place_for_why_no_test_keeps_it_under_left_out() {
+        let parts = Parts {
+            why_no_test: Some("No test can reach the clock.".to_string()),
+            ..Parts::default()
+        };
+        let template = PrTemplate::parse("{link}\n\n## Left out\n\n{left_out}\n").unwrap();
+        assert_eq!(
+            render(&template, &parts),
+            "## Left out\n\n- Why no test: No test can reach the clock."
+        );
+        assert_eq!(
+            render(&PrTemplate::default(), &parts),
+            "## Why no test\n\nNo test can reach the clock."
+        );
+    }
+
     fn full_parts() -> Parts<'static> {
         Parts {
             link: Some("Closes #4".to_string()),
@@ -387,6 +423,7 @@ mod tests {
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
+            why_no_test: None,
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),

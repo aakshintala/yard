@@ -94,7 +94,13 @@ fn top_ticket(rt: &mut Runtime<State>) -> Option<String> {
     })
 }
 
-fn click(rt: &mut Runtime<State>, key: &str) {
+/// Opens the tab `name`: "overview", "work", "machines" or "fuel".
+pub(crate) fn tab(rt: &mut Runtime<State>, name: &str) {
+    click(rt, &format!("system-tab-{name}"));
+    rt.frame(1.0 / 60.0);
+}
+
+pub(crate) fn click(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key}: {:?}", texts(rt));
     let target = key.to_owned();
     rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
@@ -146,6 +152,11 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 rt.set_system_dark(dark);
                 rt.frame(1.0 / 60.0);
                 let shade = if dark { "dark" } else { "light" };
+                assert_eq!(
+                    has(&rt, "system-resume"),
+                    name == "paused",
+                    "{name} {on}: Resume only while paused"
+                );
                 for key in [
                     "system-word",
                     "system-more",
@@ -157,13 +168,19 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 }
                 compare(&mut rt, &format!("system-{name}-{on}-{shade}"));
                 if name == "runway" {
+                    assert!(
+                        texts(&rt).iter().any(|t| t.contains("Codex runs out")),
+                        "{on} {shade}: no attention row for Codex: {:?}",
+                        texts(&rt)
+                    );
+                    tab(&mut rt, "fuel");
                     // The runway's bar is drawn for a subscription that lasts and one that runs
                     // out, and for none whose rate is not known.
                     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-fuel"));
                     rt.frame(1.0 / 60.0);
                     assert!(has(&rt, "fuel-Claude-runway") && has(&rt, "fuel-Codex-runway"));
                     assert!(!has(&rt, "fuel-Muse-runway"));
-                    for words in ["lasts, 48% to spare", "Codex runs out"] {
+                    for words in ["lasts, 48% to spare", "runs out Thu"] {
                         assert!(
                             texts(&rt)
                                 .iter()
@@ -173,13 +190,19 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                         );
                     }
                 }
-                // Each section is compared where it is on screen, not off it.
-                for (key, part) in [
-                    ("system-attention", "attention"),
-                    ("system-machines", "machines"),
-                    ("system-work", "work"),
-                    ("system-fuel", "fuel"),
+                // Each tab is compared where its section is on screen.
+                for (key, on_tab, part) in [
+                    ("system-attention", "overview", "attention"),
+                    ("system-machines", "machines", "machines"),
+                    ("system-work", "work", "work"),
+                    ("system-fuel", "fuel", "fuel"),
                 ] {
+                    tab(&mut rt, on_tab);
+                    assert_eq!(
+                        has(&rt, "system-resume"),
+                        name == "paused",
+                        "{name} {on} {on_tab}: Resume on every tab while paused"
+                    );
                     let target = key.to_owned();
                     rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
                     rt.frame(1.0 / 60.0);
@@ -189,17 +212,13 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 }
                 if body == SYSTEM {
                     // Work's other two lists, each drawn while on screen.
+                    tab(&mut rt, "work");
                     for (button, part) in [("work-parked", "parked"), ("work-waiting", "waiting")] {
                         click(&mut rt, button);
                         titles_are_readable(&rt, on, part);
                         compare(&mut rt, &format!("system-{name}-{on}-{shade}-work-{part}"));
                     }
                 }
-                assert_eq!(
-                    has(&rt, "system-resume"),
-                    name == "paused",
-                    "{name} {on}: Resume only while paused"
-                );
                 assert!(!has(&rt, "system-start") && !has(&rt, "system-last-known"));
             }
         }
@@ -483,12 +502,9 @@ fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_l
             .filter(|u| u.contains("/api/system"))
             .count()
     };
-    // The first screen's read is held; its rounds read lands.
+    // The first screen's read is held.
     fake.hold_reads("/api/system");
     rt.update(|st, _| super::system::open(st));
-    until(&mut rt, |st| {
-        find_ref(st).is_some_and(|s| s.rounds_landed())
-    });
     // Left, and the held read answered, with no frame after it: its callback is still to run.
     rt.update(|st, _| crate::ui::back(st));
     for _ in 0..40 {
@@ -512,8 +528,8 @@ fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_l
     // same seq 1 as the first did.
     fake.hold_reads("/api/system");
     rt.update(|st, _| super::system::open(st));
-    // The old read's callback and the new screen's rounds read both land.
-    until(&mut rt, |st| st.ran >= before + 2);
+    // The old read's callback lands.
+    until(&mut rt, |st| st.ran > before);
     assert!(
         read(&mut rt, |st| find_ref(st)
             .is_some_and(|s| matches!(s.read, Read::Loading))),
@@ -538,6 +554,7 @@ fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_l
 #[test]
 fn work_switches_between_running_parked_and_waiting() {
     let (_, mut rt) = system(SYSTEM, WIDE);
+    tab(&mut rt, "work");
     let rows = |rt: &Runtime<State>, lead: &str| {
         crate::ui_tests::on_screen(rt)
             .into_iter()
@@ -581,15 +598,23 @@ fn a_read_that_fails_keeps_the_last_and_draws_yardd_not_answering() {
     assert!(all.iter().any(|t| t.starts_with("Last known at ")));
     assert!(has(&rt, "system-last-known") && has(&rt, "system-start"));
     assert!(!has(&rt, "system-attention"));
-    for heading in ["Machines", "Work", "Fuel"] {
-        assert!(all.iter().any(|t| t.contains(", as of ")), "{heading}");
-    }
-    assert_eq!(
-        all.iter().filter(|t| t.contains(", as of ")).count(),
-        3,
-        "{all:?}"
-    );
     compare(&mut rt, "system-not-answering");
+    for (name, key) in [
+        ("work", "system-work"),
+        ("machines", "system-machines"),
+        ("fuel", "system-fuel"),
+    ] {
+        tab(&mut rt, name);
+        let all = texts(&rt);
+        assert!(has(&rt, key), "{name}: the last values stay");
+        assert_eq!(
+            all.iter().filter(|t| t.contains(", as of ")).count(),
+            1,
+            "{name}: {all:?}"
+        );
+        assert!(has(&rt, "system-start") && has(&rt, "system-last-known"));
+        assert!(!has(&rt, "system-attention"), "{name}");
+    }
 }
 
 /// The start line of the page drawn when the read fails, over `body`.
@@ -917,6 +942,7 @@ fn a_host_with_no_job_cap_and_a_worker_with_no_threads_yet_is_drawn() {
         v["hosts"][0]["worker"]["threads"] = Value::Null;
     });
     let (_, mut rt) = system(&body, WIDE);
+    tab(&mut rt, "machines");
     assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| matches!(
         s.read,
         Read::Ready(_)
@@ -966,13 +992,14 @@ fn a_red_main_keeps_its_role_and_tickets_and_opens_the_ticket() {
 #[test]
 fn a_ticket_row_opens_the_ticket() {
     let (_, mut rt) = system(SYSTEM, WIDE);
+    tab(&mut rt, "work");
     click(&mut rt, "work-parked");
     click(&mut rt, "parked-t-47");
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-47"));
 }
 
 #[test]
-fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
+fn a_fuel_shortage_row_and_a_full_host_row_open_their_tabs() {
     let body = edited(SYSTEM, |v| {
         v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
@@ -982,14 +1009,20 @@ fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
         ("Codex runs out", "system-fuel"),
         ("All 4 lanes on box are taken", "system-machines"),
     ] {
-        // A window too short to hold the page, so each section starts off screen, and tall
-        // enough to hold Machines' two stacked host cards.
+        // A window too short to hold the head over a section.
         let (_, mut rt) = system(&body, (PHONE.0, 520.0));
         let key = attention_row(&rt, says);
-        assert!(!in_window(&rt, section), "{section} starts on screen");
+        assert!(!has(&rt, section), "{section} is on Overview");
         click(&mut rt, &key);
         rt.frame(1.0 / 60.0);
-        assert!(in_window(&rt, section), "{says}: {section} is off screen");
+        assert!(has(&rt, section), "{says}: no {section}");
+        // The tab opens at its top, so the section starts in sight; Machines runs on below it.
+        let [_, top, ..] = rect(&rt, section);
+        let [_, list_top, _, list_h] = rect(&rt, "system-list");
+        assert!(
+            top >= list_top && top < list_top + list_h,
+            "{says}: {section} is off screen"
+        );
     }
 }
 
@@ -1001,7 +1034,8 @@ fn memory_is_watched_within_twice_the_hosts_own_floor() {
             v["hosts"][0]["gauges"]["min_avail_mem_pct"] = floor.into();
             v["hosts"][0]["gauges"]["memory"]["avail_mb"] = 19_200.into();
         });
-        let (_, rt) = system(&body, WIDE);
+        let (_, mut rt) = system(&body, WIDE);
+        tab(&mut rt, "machines");
         let all = crate::ui_tests::on_screen(&rt);
         let at = all
             .iter()
@@ -1042,6 +1076,7 @@ fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
         find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
     });
     rt.frame(1.0 / 60.0);
+    tab(&mut rt, "fuel");
     let before = texts(&rt);
     assert!(before.iter().any(|t| t.contains("runs out")), "{before:?}");
     CLOCK.store(NOW + 3 * DAY, std::sync::atomic::Ordering::SeqCst);
@@ -1055,6 +1090,7 @@ fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
 #[test]
 fn a_parked_row_shows_its_cause_though_the_read_has_no_why() {
     let (_, mut rt) = system(SYSTEM, WIDE);
+    tab(&mut rt, "work");
     click(&mut rt, "work-parked");
     assert!(
         texts(&rt)
@@ -1100,6 +1136,7 @@ fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
     });
     let (_, mut rt) = system(&body, WIDE);
+    tab(&mut rt, "machines");
     for (key, says) in [
         (
             "machine-box-lanes",
@@ -1111,6 +1148,7 @@ fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
         assert_eq!(name, says, "{key}");
         assert_eq!(hovered(&mut rt, key), Some(name), "{key}");
     }
+    tab(&mut rt, "fuel");
     let name = named(&rt, "fuel-Claude").expect("Fuel's row keeps its name");
     let tip = hovered(&mut rt, "fuel-Claude").expect("no burn-rate tooltip");
     assert_eq!(tip, "5.0% a day over the last 24 hours");
@@ -1175,6 +1213,7 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
 /// of the widest text drawn.
 fn machine_cards(size: (f32, f32)) -> (Vec<[f32; 4]>, f32) {
     let (_, mut rt) = system(SYSTEM, size);
+    tab(&mut rt, "machines");
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
     rt.frame(1.0 / 60.0);
     let cards = vec![rect(&rt, "machine-box"), rect(&rt, "machine-mac")];
@@ -1220,6 +1259,7 @@ fn machines_is_a_grid_of_host_cards_as_many_across_as_fit_at_300_points() {
 fn no_waits_moves_no_machine_row_and_changes_no_cards_height() {
     let frames = |body: &str, size| {
         let (_, mut rt) = system(body, size);
+        tab(&mut rt, "machines");
         rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
         rt.frame(1.0 / 60.0);
         let mut out: Vec<(String, [f32; 4])> = rt
@@ -1282,6 +1322,7 @@ fn mac_rows_of(
     fake.serve("/api/system", &body);
     rt.update(|st, _| super::system::refresh(st));
     until(rt, settled);
+    tab(rt, "machines");
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-mac"));
     rt.frame(1.0 / 60.0);
     let [x, y, _, h] = rect(rt, "machine-mac");

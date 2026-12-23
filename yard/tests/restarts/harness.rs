@@ -33,6 +33,11 @@ pub struct Yard {
     /// Every address a start tried, in order.
     pub tried: Vec<String>,
     url: String,
+    /// The worker listener's address and the worker's config, which names it:
+    /// set by [`Yard::worker_at`].
+    worker: Option<(String, PathBuf)>,
+    /// Whether any start of this yardd came up.
+    came_up: bool,
     daemon: Option<Child>,
     /// Where the log of the current start begins, in bytes.
     started_at: u64,
@@ -185,6 +190,8 @@ impl Yard {
             tried: vec![listen.clone()],
             listen,
             url,
+            worker: None,
+            came_up: false,
             daemon: None,
             started_at: 0,
             lanes: std::cell::Cell::new(0),
@@ -212,6 +219,31 @@ impl Yard {
         (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
     }
 
+    /// Say that the config text's `worker_listen` is `address`, and that the
+    /// worker's `config` names it as `yardd`: a first start that fails moves
+    /// both.
+    pub fn worker_at(&mut self, address: String, config: PathBuf) {
+        self.worker = Some((address, config));
+    }
+
+    /// Move the worker listener to a new address, in yardd's config text and
+    /// in the worker's config. The caller writes `yard.toml` after.
+    fn move_worker(&mut self) {
+        let Some((address, config)) = &mut self.worker else {
+            return;
+        };
+        let new = free_address();
+        let (from, to) = (format!("{address:?}"), format!("{new:?}"));
+        self.text = self.text.replace(
+            &format!("worker_listen = {from}"),
+            &format!("worker_listen = {to}"),
+        );
+        let worker = fs::read_to_string(&*config).unwrap();
+        let worker = worker.replace(&format!("yardd = {from}"), &format!("yardd = {to}"));
+        fs::write(&*config, worker).unwrap();
+        *address = new;
+    }
+
     /// yardd's log: its stderr, across every start.
     pub fn log_path(&self) -> PathBuf {
         self.root.join("yardd.log")
@@ -228,6 +260,9 @@ impl Yard {
     /// before yardd binds it. A start whose yardd exits, or whose yardd does
     /// not log that it listens on the address, picks a new address and
     /// starts again, up to 5 tries; then it fails naming the addresses tried.
+    /// Until a start has come up, each new try also moves the worker listener
+    /// ([`Yard::worker_at`]). After that it stays: a running worker knows it.
+    /// So a case starts its worker only after yardd's first start.
     pub fn start_with(&mut self, env: &[(&str, &std::path::Path)]) {
         assert!(self.daemon.is_none(), "yardd already runs");
         let mut last = String::new();
@@ -235,10 +270,16 @@ impl Yard {
             if attempt > 0 {
                 self.listen = free_address();
                 self.tried.push(self.listen.clone());
+                if !self.came_up {
+                    self.move_worker();
+                }
                 (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
             }
             match self.try_start(env) {
-                Ok(()) => return,
+                Ok(()) => {
+                    self.came_up = true;
+                    return;
+                }
                 Err(why) => last = why,
             }
         }

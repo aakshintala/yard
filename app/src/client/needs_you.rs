@@ -36,6 +36,9 @@ pub struct Owed {
     /// (`kind` is `park`). It opens the ticket's page.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     #[serde(default)]
     pub reason: Option<String>,
     #[serde(default)]
