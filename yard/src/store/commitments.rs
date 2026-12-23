@@ -57,6 +57,9 @@ pub enum CommitmentState {
     Fired,
     Done,
     Dropped,
+    /// Closed by yardd when its ticket closed: what it waited for no longer
+    /// needs a run (section 2a).
+    Met,
 }
 
 /// What a commitment waits for.
@@ -485,6 +488,8 @@ pub struct Commitment {
     /// starts the role on, written `<kind>:<id>`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// Added with `--even-if-closed`: its ticket's close fires it.
+    pub even_if_closed: bool,
 }
 
 impl Commitment {
@@ -496,7 +501,7 @@ impl Commitment {
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
-     subject_kind, subject_id";
+     subject_kind, subject_id, even_if_closed";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -527,6 +532,7 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
             (Some(kind), Some(id)) => Some(format!("{kind}:{id}")),
             (kind, _) => kind,
         },
+        even_if_closed: row.get(19)?,
     })
 }
 
@@ -570,6 +576,29 @@ impl Store {
         trigger: &str,
         text: &str,
         cap: u32,
+    ) -> Result<Commitment, StoreError> {
+        self.add_one_shot(role, trigger, text, cap, false)
+    }
+
+    /// [`Store::add_commitment`] for `--even-if-closed`: the close of its
+    /// ticket fires it, whatever it waits for (section 2a).
+    pub fn add_commitment_even_if_closed(
+        &self,
+        role: &str,
+        trigger: &str,
+        text: &str,
+        cap: u32,
+    ) -> Result<Commitment, StoreError> {
+        self.add_one_shot(role, trigger, text, cap, true)
+    }
+
+    fn add_one_shot(
+        &self,
+        role: &str,
+        trigger: &str,
+        text: &str,
+        cap: u32,
+        even_if_closed: bool,
     ) -> Result<Commitment, StoreError> {
         check_sender(role)?;
         let now = self.now();
@@ -631,8 +660,9 @@ impl Store {
         self.check_cap(role, cap)?;
         let id: i64 = tx.query_row(
             "INSERT INTO commitments
-             (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8) RETURNING id",
+             (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation,
+              even_if_closed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9) RETURNING id",
             params![
                 role,
                 written,
@@ -641,7 +671,8 @@ impl Store {
                 text,
                 text_of(CommitmentState::Open)?,
                 now.0,
-                self.activation_of(role)
+                self.activation_of(role),
+                even_if_closed
             ],
             |row| row.get(0),
         )?;
@@ -1038,9 +1069,12 @@ impl Store {
         Ok(posts)
     }
 
-    /// Fire every open commitment on a ticket that is closing, except those
-    /// waiting on `closed` when `keep_closed`: the after-merge step's
-    /// `after_merge.done` fires those. For the caller's transaction.
+    /// Settle every open commitment on a ticket that is closing (section
+    /// 2a). One waiting on `closed`, `merged` or `live`, or added with
+    /// `--even-if-closed`, fires, except `closed` when `keep_closed`: the
+    /// after-merge step's `after_merge.done` fires those. Any other is
+    /// closed as `met`, which posts nothing and starts no run. For the
+    /// caller's transaction.
     pub(super) fn fire_on_close(
         &self,
         ticket: TicketId,
@@ -1053,14 +1087,76 @@ impl Store {
                 continue;
             }
             let closed = matches!(trigger, Ok(Trigger::Closed(_)));
-            if !(keep_closed && closed) {
-                let line = format!("ticket closed before {}", commitment.trigger);
+            if keep_closed && closed {
+                continue;
+            }
+            let line = format!("ticket closed before {}", commitment.trigger);
+            let fires = commitment.even_if_closed
+                || matches!(
+                    trigger,
+                    Ok(Trigger::Closed(_) | Trigger::Merged(_) | Trigger::Live(_)) | Err(_)
+                );
+            if fires {
                 self.fire(&commitment, &line, None)?;
+            } else {
+                self.conn.execute(
+                    "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = ?4,
+                         closed_text = ?5
+                     WHERE id = ?1",
+                    params![
+                        commitment.id,
+                        text_of(CommitmentState::Met)?,
+                        self.now().0,
+                        YARDD,
+                        line
+                    ],
+                )?;
             }
         }
         // A park kept parked behind this ticket wakes on its close too,
         // when it closed unmerged (D-1174-1).
         self.wake_ticket_waits(ticket)
+    }
+
+    /// `role`'s `met` commitments that no cleanly ended run's brief has
+    /// listed yet, oldest first.
+    pub(crate) fn unlisted_met(&self, role: &str) -> Result<Vec<Commitment>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM commitments
+             WHERE role = ?1 AND state = ?2 AND listed_at IS NULL ORDER BY id"
+        ))?;
+        let rows = statement.query_map(
+            params![role, text_of(CommitmentState::Met)?],
+            row_commitment,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Record that the text activation `id` was given lists `commitments`.
+    pub(crate) fn record_met_listings(
+        &self,
+        id: i64,
+        commitments: &[i64],
+    ) -> Result<(), StoreError> {
+        for commitment in commitments {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO commitment_listings (activation, commitment)
+                 VALUES (?1, ?2)",
+                params![id, commitment],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Activation `id` ended cleanly: what its brief listed is used up.
+    pub(super) fn use_met_listings(&self, id: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE commitments SET listed_at = ?2
+             WHERE listed_at IS NULL AND id IN
+                 (SELECT commitment FROM commitment_listings WHERE activation = ?1)",
+            params![id, self.now().0],
+        )?;
+        Ok(())
     }
 
     fn open_on(&self, ticket: TicketId) -> Result<Vec<Commitment>, StoreError> {
@@ -1361,29 +1457,65 @@ mod tests {
         }
     }
 
+    fn state(store: &Store, id: i64) -> CommitmentState {
+        store
+            .conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM commitments WHERE id = ?1"),
+                [id],
+                row_commitment,
+            )
+            .unwrap()
+            .state
+    }
+
     #[test]
-    fn closing_a_ticket_fires_every_open_commitment_on_it() {
+    fn closing_an_unmerged_ticket_fires_closed_merged_and_live_and_meets_the_rest() {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
-        for suffix in ["merged", "parked", "parked:ci_failed", "closed"] {
+        let add = |trigger: &str| {
             store
-                .add_commitment("surveyor", &format!("ticket:{id}:{suffix}"), "x", CAP)
-                .unwrap();
-        }
+                .add_commitment("surveyor", trigger, "x", CAP)
+                .unwrap()
+                .id
+        };
+        let fired = [
+            format!("ticket:{id}:merged"),
+            format!("live:{id}"),
+            format!("ticket:{id}:closed"),
+        ]
+        .map(|trigger| add(&trigger));
+        let met = [
+            format!("ticket:{id}:parked"),
+            format!("ticket:{id}:parked:ci_failed"),
+            format!("post:post:{id}"),
+        ]
+        .map(|trigger| add(&trigger));
+        let kept = store
+            .add_commitment_even_if_closed("surveyor", &format!("ticket:{id}:parked"), "k", CAP)
+            .unwrap();
         store.close_ticket(id).unwrap();
+
+        for commitment in fired.into_iter().chain([kept.id]) {
+            assert_eq!(state(&store, commitment), CommitmentState::Fired);
+        }
+        for commitment in met {
+            assert_eq!(state(&store, commitment), CommitmentState::Met);
+        }
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 4);
-        for (post, suffix) in posts
-            .iter()
-            .zip(["merged", "parked", "parked:ci_failed", "closed"])
-        {
-            assert!(
-                post.body
-                    .ends_with(&format!("ticket closed before ticket:{id}:{suffix}")),
-                "{}",
-                post.body
-            );
+        for post in &posts {
+            assert!(post.body.contains("ticket closed before "), "{}", post.body);
         }
+        let listed = store.unlisted_met("surveyor").unwrap();
+        assert_eq!(listed.iter().map(|c| c.id).collect::<Vec<_>>(), met);
+        assert_eq!(
+            crate::brief::met_line(&listed[0]),
+            format!(
+                "- {} (met, closed by yardd) ticket closed before ticket:{id}:parked: x\n",
+                listed[0].name()
+            )
+        );
     }
 
     #[test]
@@ -1392,6 +1524,9 @@ mod tests {
         let id = ticket(&store, "one", &[]).id;
         let parked_one = store
             .add_commitment("surveyor", &format!("ticket:{id}:parked"), "p", CAP)
+            .unwrap();
+        let merged = store
+            .add_commitment("surveyor", &format!("ticket:{id}:merged"), "m", CAP)
             .unwrap();
         let closed = store
             .add_commitment("surveyor", &format!("ticket:{id}:closed"), "c", CAP)
@@ -1410,8 +1545,9 @@ mod tests {
             .unwrap();
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 2);
-        assert!(below(&posts[0]).starts_with(&parked_one.name()));
-        assert!(below(&posts[0]).ends_with("ticket closed before ticket:t-1:parked"));
+        assert_eq!(state(&store, parked_one.id), CommitmentState::Met);
+        assert!(below(&posts[0]).starts_with(&merged.name()));
+        assert!(below(&posts[0]).ends_with("ticket closed before ticket:t-1:merged"));
         assert!(below(&posts[1]).starts_with(&closed.name()));
         assert!(below(&posts[1]).ends_with("event: after_merge.done"));
 
@@ -1933,9 +2069,13 @@ mod tests {
             .add_commitment("surveyor", &format!("post:post:{id}"), "x", CAP)
             .unwrap();
         store.close_ticket(id).unwrap();
-        let posts = due(&store, "surveyor");
-        assert_eq!(posts.len(), 1);
-        assert!(below(&posts[0]).ends_with(&format!("ticket closed before post:post:{id}")));
+        assert!(due(&store, "surveyor").is_empty());
+        let met = store.unlisted_met("surveyor").unwrap();
+        assert_eq!(
+            met[0].trigger,
+            format!("post:post:{id}"),
+            "a post trigger about a closed ticket is met"
+        );
         assert!(matches!(
             store.add_commitment("surveyor", &format!("post:post:{id}"), "x", CAP),
             Err(StoreError::Closed(t)) if t == id
