@@ -974,11 +974,11 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, is tagged in it (`--to` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
 
 ### Who gets a post
 
-Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3).
+Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3), or the post's `--fyi` names it (below).
 
 The bound is the role's `max_tokens_per_day`, past which `yardd` starts nothing for it and alerts the owner (roles.md section 1), and `activation_max_minutes`. There is no count or rate limit on roles starting each other, in a thread or across them, because any number guessed would stop real work.
 
@@ -1005,6 +1005,16 @@ One flag names a post's recipients: `yard post --to <name>`, repeatable.
 A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
 
 A role that wants the owner to see a thread names the owner in `--to`.
+
+### Informing a role
+
+`yard post --fyi <name>`, repeatable, on a thread's root or a reply, tells a role something without starting it (D-1462-1). The name is subscribed to the thread and gets the post as any subscriber does, and the post starts nothing for it: no activation for the thread, none for a parked ticket's taker replied to in the park's topic, and a queued or running activation is not marked to go again. The role's own `wake_on` match and `post:` commitments still fire. Its next run's brief lists the post, unless it is in a stand-up's topic (roles.md section 3, "For your information").
+
+- A root still needs `--to`.
+- A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
+- On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A status note refuses it, as it refuses tags.
+- A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
+- `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The console's responses and the app do not change.
 
 ### Needs you
 
@@ -1577,7 +1587,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Home's channels | "+" beside the heading, always drawn, opens the new-channel sheet. Channels that need the owner or hold an unread post come first, then the rest by latest activity. Six are shown, then "More channels", which opens the rest and reads "Fewer channels" |
 | A new thread | On home, a round 52px button, "+", named "New thread", floating above the bar at the right. In a channel and on a role's page the box starts one. No other screen offers it |
 | Settings | A gear at the top right of home, named "Settings" |
-| A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> threads, <m> need you" (with m at 0, "<n> threads"; with one, "1 needs you"), and a round ⋯. From 900px the channel's header card writes it "#<name>", with no space. A role's page is the same, with the role's name and no "#", and its pill is one button, named "About <Role>" and its counts, that opens the role's sheet ([A role's sheet](#a-roles-sheet)). Back goes to home |
+| A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> threads, <m> need you" (with m at 0, "<n> threads"; with one, "1 needs you"), the Shelf glyph (at every width, before ⋯), and a round ⋯ where More holds Hide (a channel with nothing for More shows no ⋯). The name and the counts line wrap to two lines at most, then end with "…", at every text size and width; a name with no spaces breaks inside the word, the full name stays whole for VoiceOver, and on the Mac the cut name shows whole in a tooltip (D-1506-1). From 900px the channel's header card writes it "#<name>", with no space. A role's page is the same, with the role's name and no "#", and its pill is one button, named "About <Role>" and its counts, that opens the role's sheet ([A role's sheet](#a-roles-sheet)). Back goes to home |
 | A thread's top | A round Back button, "Thread" with its place in a pill, and a round ⋯. Back goes to the channel, the role's page or Inbox the thread was opened from, or else to the thread's own channel |
 | Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
 | The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, and Send shows while it is open or holds text |
@@ -1676,7 +1686,7 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Pin | Any item can be pinned or unpinned from its ⋯, by anyone. Pinned items sit in Pinned, oldest pin first |
 | Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one ("Which link?"), and links in code are not offered. Both questions are asked in the destination picker. A ticket can be on many shelves; its page lists them under "On the shelf" |
 | Remove | "Remove from shelf" in an item's ⋯. Removing a file leaves it on its post |
-| Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. Below 900px it is the first line of the channel's ⋯ sheet and opens the shelf as a full sheet |
+| Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. At every width the glyph sits at the top of the channel, before ⋯, and it is never in the ⋯ menu. Below 900px it pushes the shelf as a screen of its own, and Back returns to the channel |
 
 #### Contract
 

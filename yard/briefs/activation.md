@@ -7,7 +7,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: post; a reply takes `--reply-to <id>`, no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: post; a reply takes `--reply-to <id>`, no `--to`. `--fyi <name>` only informs. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe|unsubscribe <id> --by <role>`: posting or a tag subscribes you.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: for a parked ticket.
@@ -15,7 +15,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: await events; `at:` only for deadlines (`--on-time`). Close ends most unless `--even-if-closed`.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: how this ends.
-- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over about 10 minutes and idle: add `--keep` and end; its end restarts you.
+- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
 
@@ -24,7 +24,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`; yardd files the doc's ticket |
-| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` adds a name |
+| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread; `--to <name>` adds a name |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner |
 | `answer` | You answer a question to you |
@@ -38,14 +38,14 @@ Open with the point in a normal sentence, what changes for its reader; no title 
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
-A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; do not ask "Agreed?" on what you may already do: act.
+A reply starts every role subscribed to the thread but `--fyi`, so ask one question whose answer changes your next step, or give one thing to do; do not ask "Agreed?" on what you may do: act.
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
 A reply asking the owner anything carries `--to owner`. To the owner, a reply answers its first line and stops once answered: 3 sentences or 400 characters for a question or remark. It runs longer only when the owner asks for detail, options or discussion, or a decision needs its choices argued. It leaves out how it was found, what was ruled out and other open work; one closing line may name that work, and the owner asks.
 
 React +1 to agree instead of posting agreement; react as a person would, sparingly: `yard react <post> +1 --from <role>`.
-Add `--quote <id>` only when the post you answer is not the latest in a long thread.
+`--quote <id>` only when the post you answer is not the latest in a long thread.
 
 ## Deciding as a team
 

@@ -332,6 +332,10 @@ impl Store {
             (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
         for role in topic.subscribers.iter().chain(extra) {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
+                if post.fyi.contains(role) {
+                    self.record_fyi_unstarted(post.id, role)?;
+                    continue;
+                }
                 self.queue_activation(
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
@@ -371,7 +375,9 @@ impl Store {
             named.push(self.standup_chair());
         }
         for role in named {
-            if self.activating(role).is_some() {
+            // A role the post's `--fyi` names is not started, and no brief
+            // lists the post: a stand-up's posts never are (D-1464-1).
+            if self.activating(role).is_some() && !post.fyi.iter().any(|name| name == role) {
                 let subject = Subject::of(SubjectKind::Topic, Some(root));
                 self.queue_activation(role, subject, None, false, YARDD)?;
             }
@@ -403,6 +409,9 @@ impl Store {
         if let Some(seq) = parked
             && self.parked(ticket)?
         {
+            if post.fyi.contains(taker) {
+                return self.record_fyi_unstarted(post.id, taker);
+            }
             self.queue_activation(
                 taker,
                 Subject::of(SubjectKind::Park, Some(seq)),

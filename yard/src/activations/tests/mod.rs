@@ -37,6 +37,7 @@ mod status;
 mod sweeps;
 mod ticket_wait;
 mod triggers;
+mod unstarted;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -326,6 +327,12 @@ impl Harness {
 
     /// The brief `id` would get from the store as it is now.
     pub(super) fn fresh(&self, id: i64) -> crate::brief::Brief {
+        self.fresh_at(id, self.store.write_seq().unwrap())
+    }
+
+    /// [`Harness::fresh`] for a prompt that will record `read_at`: what is
+    /// written after it was written while the brief was built.
+    pub(super) fn fresh_at(&self, id: i64, read_at: i64) -> crate::brief::Brief {
         let row = self.row(id);
         let charter = self.config.role(ROLE).charter.unwrap();
         let subject = Subject::parse(&row.subject).unwrap();
@@ -337,6 +344,7 @@ impl Harness {
             subject,
             None,
             Default::default(),
+            read_at,
             row.standup.is_some(),
         )
         .unwrap()
