@@ -359,3 +359,117 @@ fn on_time_is_refused_on_every_and_on_an_event() {
         .add_commitment_on_time(ROLE, "at:2026-12-01T00:00Z", "look", 30, false)
         .unwrap();
 }
+
+fn add_about(h: &Harness, ticket: TicketId, trigger: &str, text: &str) -> Commitment {
+    h.store
+        .add_commitment_about(ticket, trigger, || {
+            h.store.add_commitment(ROLE, trigger, text, 30)
+        })
+        .unwrap()
+}
+
+/// The line that follows `commitment`'s in a brief's subject.
+fn facts(brief: &str, commitment: &Commitment) -> String {
+    let head = format!("{} ", commitment.name());
+    let mut lines = brief.lines().skip_while(|line| !line.starts_with(&head));
+    lines.next().unwrap_or_else(|| panic!("{brief}"));
+    lines.next().unwrap_or_default().to_string()
+}
+
+/// t-1477, D-1468-1: a reminder keeps the adding run's ticket or the one
+/// `--ticket` names, and the shared run is told where each stands.
+#[test]
+fn the_shared_brief_gives_the_stored_and_the_named_tickets_facts() {
+    let mut h = harness("");
+    let ran_on = ticket(&h.store, "one", &[]).id;
+    let named = ticket(&h.store, "two", &[]).id;
+    h.store.append_event(named, "unparked", &json!({})).unwrap();
+    let merged = add(&h, &format!("ticket:{ran_on}:merged"), "after the merge");
+    h.store
+        .append_event(ran_on, "merge.done", &json!({"pr": 1, "commit": "c"}))
+        .unwrap();
+    let [run] = h.tick().try_into().unwrap();
+    h.writing(Some(run));
+    let stored = add(&h, "in:2m", "stored words");
+    let over = add_about(&h, named, "in:2m", "named words");
+    done(&h, &merged);
+    h.writing(None);
+    let neither = add(&h, "in:2m", "bare words");
+    // A closed ticket is taken and shown as closed.
+    let gone = ticket(&h.store, "three", &[]).id;
+    h.store.close_ticket(gone).unwrap();
+    let closed = add_about(&h, gone, "in:2m", "closed words");
+    assert_eq!(stored.about_ticket, Some(ran_on));
+    assert_eq!(over.about_ticket, Some(named));
+    assert_eq!(neither.about_ticket, None);
+
+    // The first run settles, so the role is free for the shared one.
+    assert!(h.tick().is_empty());
+    assert!(later(&h, 4).is_empty());
+    let [_] = later(&h, 6).try_into().unwrap();
+    let brief = brief(&h);
+    let line = facts(&brief, &stored);
+    assert!(
+        line.starts_with(&format!("Ticket {ran_on}: open, step ")),
+        "{line}"
+    );
+    assert!(line.contains(" merge.done: "), "{line}");
+    let line = facts(&brief, &over);
+    assert!(
+        line.starts_with(&format!("Ticket {named}: open, step ")),
+        "{line}"
+    );
+    assert!(line.contains("; last event E-"), "{line}");
+    assert!(line.ends_with(" unparked: {}"), "{line}");
+    assert_eq!(facts(&brief, &neither), "");
+    let line = facts(&brief, &closed);
+    assert!(
+        line.starts_with(&format!("Ticket {gone}: closed; ")),
+        "{line}"
+    );
+}
+
+/// D-1477-1: an `--on-time` run shows the same facts, and a reminder it adds
+/// is about the same ticket.
+#[test]
+fn an_on_time_run_is_given_its_tickets_facts_and_passes_the_ticket_on() {
+    let mut h = harness("");
+    let named = ticket(&h.store, "one", &[]).id;
+    let urgent = h
+        .store
+        .add_commitment_about(named, "in:2m", || {
+            h.store
+                .add_commitment_on_time(ROLE, "in:2m", "the deadline", 30, false)
+        })
+        .unwrap();
+    let [own] = later(&h, 4).try_into().unwrap();
+    let brief = brief(&h);
+    let line = facts(&brief, &urgent);
+    assert!(
+        line.starts_with(&format!("Ticket {named}: open, step ")),
+        "{brief}"
+    );
+
+    h.writing(Some(own));
+    let next = h
+        .store
+        .add_repeating_commitment(ROLE, "every:1h", "again", 30, Some(1_000_000))
+        .unwrap();
+    assert_eq!(next.about_ticket, Some(named));
+    // An event reminder keeps nothing of the run.
+    let event = add(&h, &format!("ticket:{named}:closed"), "event words");
+    assert_eq!(event.about_ticket, None);
+}
+
+#[test]
+fn closing_a_timed_reminders_ticket_neither_fires_nor_closes_it() {
+    let h = harness("");
+    let named = ticket(&h.store, "one", &[]).id;
+    let timed = add_about(&h, named, "in:30m", "still due");
+    h.store.close_ticket(named).unwrap();
+    h.store.fire_due().unwrap();
+    assert!(h.tick().is_empty());
+    let after = h.store.commitment(timed.id).unwrap();
+    assert_eq!(after.state, CommitmentState::Open);
+    assert_eq!((after.fires, after.fired_post), (0, None));
+}

@@ -492,6 +492,9 @@ pub struct Commitment {
     pub subject: Option<String>,
     /// Added with `--even-if-closed`: its ticket's close fires it.
     pub even_if_closed: bool,
+    /// The ticket a timed reminder is about, whose facts its run is given.
+    /// Its close settles nothing.
+    pub about_ticket: Option<TicketId>,
 }
 
 impl Commitment {
@@ -503,7 +506,7 @@ impl Commitment {
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
-     subject_kind, subject_id, even_if_closed";
+     subject_kind, subject_id, even_if_closed, about_ticket";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -535,6 +538,7 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
             (kind, _) => kind,
         },
         even_if_closed: row.get(19)?,
+        about_ticket: row.get::<_, Option<i64>>(20)?.map(TicketId),
     })
 }
 
@@ -641,7 +645,7 @@ impl Store {
             Err(error) => return Err(error),
         };
         check_text(text)?;
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
@@ -684,11 +688,11 @@ impl Store {
             _ => None,
         };
         self.check_cap(role, cap)?;
-        let id: i64 = tx.query_row(
+        let id: i64 = self.conn.query_row(
             "INSERT INTO commitments
              (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation,
-              even_if_closed, on_time)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9, ?10) RETURNING id",
+              even_if_closed, on_time, about_ticket)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9, ?10, ?11) RETURNING id",
             params![
                 role,
                 written,
@@ -699,12 +703,18 @@ impl Store {
                 now.0,
                 self.activation_of(role),
                 even_if_closed,
-                on_time
+                on_time,
+                // Only a timed reminder is told facts.
+                fire_at
+                    .and(self.adding_run_ticket(role)?)
+                    .map(|ticket| ticket.0)
             ],
             |row| row.get(0),
         )?;
         let commitment = self.commitment(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(commitment)
     }
 
@@ -734,7 +744,7 @@ impl Store {
             Repeating::Wake(_) => None,
         };
         check_text(text)?;
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
@@ -753,10 +763,11 @@ impl Store {
             )));
         }
         self.check_cap(role, cap)?;
-        let id: i64 = tx.query_row(
+        let id: i64 = self.conn.query_row(
             "INSERT INTO commitments
-             (role, trigger, fire_at, text, state, created_at, created_by, repeat, activation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1, ?7) RETURNING id",
+             (role, trigger, fire_at, text, state, created_at, created_by, repeat, activation,
+              about_ticket)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1, ?7, ?8) RETURNING id",
             params![
                 role,
                 trigger,
@@ -764,12 +775,17 @@ impl Store {
                 text,
                 text_of(CommitmentState::Open)?,
                 self.now().0,
-                self.activation_of(role)
+                self.activation_of(role),
+                fire_at
+                    .and(self.adding_run_ticket(role)?)
+                    .map(|ticket| ticket.0)
             ],
             |row| row.get(0),
         )?;
         let commitment = self.commitment(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(commitment)
     }
 
