@@ -1075,10 +1075,20 @@ A post in it is for the owner when it is the summary, is to `owner` (a reply's `
 
 | Field | Type | Meaning |
 |---|---|---|
-| `summary` | object or null | `{id, at, sender, text}` of the summary; null until there is one |
+| `summary` | object or null | `{id, at, sender, text, unread}` of the summary; null until there is one. `unread` is true while it is newer than the thread's read mark (Unread) |
 | `line` | string | What the entry shows, below |
-| `folded` | integer | How many posts are folded, the root counted as one |
+| `post` | integer or null | The post `line` and the entry's `root_text` are from, for a client that reads the thread for the rest of a cut `root_text`; null while they are one of the fixed lines |
+| `folded` | integer | How many posts are folded (`posts[].folded`), the root counted as one |
 | `ended_without_summary` | bool | Closed with no summary. The app draws the line "This stand-up ended without a summary." where the summary would be; while open with no summary it draws the waiting line |
+
+Where the app's thread opens is the one exception to "a thread opens at its newest post" (The thread; D-1513-1):
+
+- While the summary is unread, the thread opens with the summary at the top of the screen and later posts below it. If all from the summary down fits, the thread sits at the bottom as any thread does.
+- Once the summary has been read it opens at the newest post. "Read" is the thread's own read mark, so a mark moved back before the summary opens the thread on the summary again.
+- With no summary, open or closed, it opens at the line that stands for one, by the same rule; the folded row and the posts for the owner follow it.
+- A press that names a post (a notification, a search hit, a link, a quote) opens at that post. If the post is folded, the row unfolds first.
+
+Opening on the summary marks the thread read by the rule every thread follows. However long the thread, the summary or the line stays where it is while posts load, and the oldest post after it that does not fold comes next. A summary that arrives while the thread is open does not move the reader's place.
 
 A stand-up's entry reads the same wherever the thread is listed: a channel, Home, Inbox and search results. `standup.line`, `headline`, `last`, `root_text` and `last_from` give the newest post for the owner written since the summary, the summary included (`last_from` its sender; `root_text` its whole text, cut as any root's). Before there is one it is "The roles are reading each other's reports. A summary follows.", and once closed without one "This stand-up ended without a summary.", with `last_from` the root's sender. With no summary, a post to the owner since the open, or since the close once closed, shows in place of the line. `last_id`, `last_at` and the list's order still follow the newest post. The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 
@@ -1647,7 +1657,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | The tick | On the owner's posts (under "Pick-ups"): a bare check after the last word of the text, on the text's baseline and no taller than its x-height, never in the header or at the column's edge. A post that ends in a code block, an image or another block that is not text carries it at the start of a line of its own after the block. A long press on iPhone and hover on the Mac show its label, "Sent" or "Picked up by <role>, <time>". The web page keeps the tick beside the time, because the page takes no new work |
 | Days | A line for each day between posts |
 | Activity | The activity line (under "Pick-ups") sits after the last post |
-| Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
+| Where the thread stands | A thread opens at its newest post; the one exception is a stand-up (Stand-ups). While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
 | Posts that arrive while typing | A new post is added to the thread without redrawing the box: the draft, the cursor, the selection and a half-typed character of an input method are untouched |
 | Unread | Unread is `yardd`'s: a row shows it when `unread` is true. The page sends `POST /api/topics/{id}/seen` with the newest post it shows when a thread opens and when a post arrives in the open thread, and the open thread's row shows no mark meanwhile. Nothing about it is kept in the browser |
 | The root | A thread's root carries no Reply, in the hover bar, the menu or the sheet, since replying to the thread is the box itself. Quote on text selected in the root stays. In a Direct conversation every message keeps Reply |
