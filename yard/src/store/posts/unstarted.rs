@@ -1,5 +1,7 @@
-//! `--fyi` and the posts it kept from starting a role (roles.md section 3,
-//! t-1464): the names it takes, each post recorded as the post is written, and listed until a run of the role
+//! `--fyi` and the posts that reached a role without starting it
+//! (roles.md section 3, t-1464, t-1465): the names it takes, and each post
+//! that `--fyi` or the rule for a role's thread post kept from starting a
+//! role, recorded as the post is written and listed until a run of the role
 //! has been shown it. What was shown is the sessions' own `shown_seq`
 //! (section 10).
 //!
@@ -48,7 +50,8 @@ impl Store {
         Ok(names)
     }
 
-    /// `post`'s `--fyi` mark kept `role` from being started. For the
+    /// `post` did not start `role`: its `--fyi` names it, or the post does not
+    /// concern it. For the
     /// caller's transaction.
     pub(in crate::store) fn record_fyi_unstarted(
         &self,

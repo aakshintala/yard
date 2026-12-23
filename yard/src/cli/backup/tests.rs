@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::*;
-use crate::store::{DecisionKind, NewPost, NewToken, PostKind, gzip_copy, testing::new_ticket};
+use crate::store::{
+    DecisionKind, NewPost, NewToken, PostKind, compress_copy, gzip_copy, testing::new_ticket,
+};
 use crate::testing::TempDir;
 
 /// A live store at `<dir>/live.db` holding ticket `t`, a token for each of
@@ -91,25 +93,26 @@ fn live(name: &str) -> Live {
 
 impl Live {
     /// A `VACUUM INTO` copy of the live store at `<dir>/backups/<name>`,
-    /// gzipped as yardd does when `name` ends `.db.gz`.
+    /// compressed as yardd does when `name` ends `.db.zst`, or as builds
+    /// before it did when `name` ends `.db.gz`.
     fn copy(&self, name: &str) -> PathBuf {
         let backups = self.dir.join("backups");
         std::fs::create_dir_all(&backups).unwrap();
         let store = Store::open(&self.dir.join("live.db"), Arc::new(SystemClock)).unwrap();
-        match name.strip_suffix(".gz") {
-            Some(plain) => {
-                let partial = backups.join(format!("{plain}.partial"));
-                store.backup_into(&partial).unwrap();
-                let gz = gzip_copy(&partial).unwrap();
-                assert_eq!(gz, backups.join(name));
-                gz
-            }
-            None => {
-                let path = backups.join(name);
-                store.backup_into(&path).unwrap();
-                path
-            }
+        let path = backups.join(name);
+        if name.ends_with(".db") {
+            store.backup_into(&path).unwrap();
+            return path;
         }
+        let plain = &name[..name.rfind('.').unwrap()];
+        let partial = backups.join(format!("{plain}.partial"));
+        store.backup_into(&partial).unwrap();
+        let packed = match name.ends_with(".zst") {
+            true => compress_copy(&partial),
+            false => gzip_copy(&partial),
+        };
+        assert_eq!(packed.unwrap(), path);
+        path
     }
 
     /// A scratch root for gunzipped copies, empty.
@@ -247,9 +250,15 @@ fn ticket_reads_over_a_plain_copy_start_with_the_copys_line() {
 }
 
 #[test]
-fn a_gzipped_copy_is_read_from_a_private_file_removed_after_success_and_error() {
-    let live = live("gz");
-    let copy = live.copy("yard-1766232000000.db.gz");
+fn a_compressed_copy_is_read_from_a_private_file_removed_after_success_and_error() {
+    for ending in ["db.zst", "db.gz"] {
+        compressed_copy_is_read(ending);
+    }
+}
+
+fn compressed_copy_is_read(ending: &str) {
+    let live = live(ending);
+    let copy = live.copy(&format!("yard-1766232000000.{ending}"));
     let scratch = live.scratch();
     let ticket = live.ticket.to_string();
     let shown = over(
@@ -285,9 +294,11 @@ fn a_directory_means_its_newest_copy_hourly_or_before_a_migration() {
     // 2026-12-20T12:00:00Z.
     let hourly = live.copy("yard-1797768000000.db.gz");
     // 2026-12-20T13:00:00Z, an hour after the hourly copy.
-    let before = live.copy("yard-before-0000_baseline-20261220T130000Z.db.gz");
+    let before = live.copy("yard-before-0000_baseline-20261220T130000Z.db.zst");
     let dir = hourly.parent().unwrap();
-    std::fs::write(dir.join("yard-1999999999999.db.gz.partial"), b"half").unwrap();
+    for partial in ["db.gz.partial", "db.zst.partial"] {
+        std::fs::write(dir.join(format!("yard-1999999999999.{partial}")), b"half").unwrap();
+    }
     std::fs::write(dir.join("notes.txt"), b"not a copy").unwrap();
     assert_eq!(
         pick(dir).unwrap(),
@@ -307,6 +318,10 @@ fn a_directory_means_its_newest_copy_hourly_or_before_a_migration() {
         "{}",
         listed.text
     );
+    let newest = live.copy("yard-1797778800000.db.zst");
+    assert_eq!(pick(dir).unwrap().path, newest);
+    let listed = over(dir, Some(&live.flywheel), &scratch, &["ticket", "list"]).unwrap();
+    assert!(listed.text.contains("read me"), "{}", listed.text);
     let empty = live.dir.join("empty");
     std::fs::create_dir_all(&empty).unwrap();
     assert!(pick(&empty).unwrap_err().to_string().contains("no copy"));
@@ -572,4 +587,17 @@ fn a_line_the_chief_wrote_outside_an_activation_is_read_from_a_copy() {
             serde_json::json!("chief's running state"),
         ]]
     );
+}
+
+#[test]
+fn a_cut_off_copy_is_refused_and_leaves_no_scratch() {
+    let live = live("cut-off");
+    let copy = live.copy("yard-1000.db.zst");
+    let whole = std::fs::read(&copy).unwrap();
+    std::fs::write(&copy, &whole[..whole.len() / 2]).unwrap();
+    let scratch = live.scratch();
+    let refused = over(&copy, Some(&live.flywheel), &scratch, &["ticket", "list"]);
+    let why = refused.unwrap_err().to_string();
+    assert!(why.contains("unpacking it"), "{why}");
+    assert!(entries(&scratch).is_empty(), "{:?}", entries(&scratch));
 }

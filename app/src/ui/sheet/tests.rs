@@ -7,7 +7,7 @@ use crate::fixtures::Fake;
 use crate::ui::{channel, thread, when};
 use crate::ui_tests::{
     KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, press as send_key, read,
-    runtime, tap, texts, until,
+    rect, runtime, tap, texts, until,
 };
 
 /// The narrowest window with the sheet beside the page.
@@ -428,6 +428,64 @@ fn a_thread_opens_and_the_sheet_has_no_message_button() {
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if t.id == 215)
     ));
+}
+
+/// Four threads the role is in: its Direct conversation, a thread inside it, a thread split out of
+/// it, and a channel's thread. The first three all carry `direct_role`, as `yardd` sends it, so a
+/// row's menu can follow only its `place` (t-1517).
+fn menu_page() -> String {
+    let row = |id: i64, title: &str, place: &str, direct_role: Option<&str>| {
+        serde_json::json!({"id": id, "kind": "note", "title": title, "state": "open",
+            "at": id, "last_at": id, "last_id": id, "from": "owner", "last_from": "owner",
+            "replies": 0, "place": place, "direct_role": direct_role})
+    };
+    serde_json::json!({"topics": [
+        row(300, "flywheel", "Direct", Some("flywheel")),
+        row(301, "A thread inside", "Direct · flywheel", Some("flywheel")),
+        row(302, "A channel thread", "#console", None),
+        row(303, "A split thread", "flywheel", Some("flywheel")),
+    ], "next_before": null, "total": 4})
+    .to_string()
+}
+
+/// A long press on a row, as the touch path sends it (post_actions' helper, for a list row).
+fn long_press_row(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, TouchPhase::Ended, x, y, 0.8);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_long_press_on_a_thread_row_opens_its_menu_as_an_inbox_row_does() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/topics?state=any&role=flywheel", menu_page());
+    // A Direct conversation's own row opens no menu.
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-threads");
+    long_press_row(&mut rt, "sheet-thread-300");
+    assert!(!has(&rt, "thread-actions-sheet"), "a conversation has no menu");
+    // A thread inside the conversation offers Move alone.
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-threads");
+    long_press_row(&mut rt, "sheet-thread-301");
+    assert!(has(&rt, "thread-move"), "a thread inside offers Move");
+    assert!(!has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"));
+    // A channel's thread offers the full menu, and so does one split out of the conversation: it
+    // is its own thread, whatever its `direct_role` says.
+    for row in ["sheet-thread-302", "sheet-thread-303"] {
+        let mut rt = sheet(&fake, "flywheel");
+        press(&mut rt, "sheet-tab-threads");
+        long_press_row(&mut rt, row);
+        for item in ["thread-move", "thread-rename", "thread-summarise", "thread-unsubscribe"] {
+            assert!(has(&rt, item), "{row} lacks {item}");
+        }
+    }
 }
 
 #[test]

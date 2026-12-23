@@ -727,14 +727,17 @@ upto:## How to end;;words<;;150
 = yard/briefs/questions-task.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
-# The activation preamble's Replies: post only when you add something, and
-# a reply starts every subscribed role, so it asks one question
+# The activation preamble's Replies: post only when you add something;
+# `--to` names only a role that must act or answer, `--fyi` one that only needs
+# to know, and a reply to a role's question reaches it unnamed; ask one question
 # (console-api.md, the board).
 = yard/briefs/activation.md
 para:## Replies;;lines;;2
 para:## Replies;;starts;;1;;Post only when you add something.
 para:## Replies;;contains;;1;;Do not acknowledge
-para:## Replies;;contains;;2;;starts every role subscribed to the thread
+para:## Replies;;contains;;2;;Name with `--to` only a role that must act or answer
+para:## Replies;;contains;;2;;`--fyi` one that only needs to know
+para:## Replies;;contains;;2;;a reply to a role's question reaches it unnamed
 para:## Replies;;contains;;2;;one question
 EOF
 }

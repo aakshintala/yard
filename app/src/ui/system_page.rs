@@ -1,18 +1,23 @@
 //! What System's page holds as console-api.md's "System" draws it: the status block and its
-//! vitals, the facts line, Needs attention, Machines, Work and Fuel, and what `yardd` not
-//! answering leaves of them. The tabs that hold them are in `system_tabs.rs`, the head and its
-//! Pause sheet in `pause.rs`, the confirm cards in `system.rs`.
+//! vitals, the facts line, Needs attention, what each tab holds, the status marks and section
+//! heading they share, and what `yardd` not answering leaves of them. Machines and its check times
+//! are in `system_machines.rs`, Work in `system_work.rs`, Fuel in `system_fuel.rs`, Overview's
+//! At a glance in `system_glance.rs`, the tabs in `system_tabs.rs`, the head and its Pause sheet in `pause.rs`, the confirm cards in `system.rs`.
 
 use rune::shape::Shape;
 use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::system::{List, System};
+use super::system::System;
+use super::system_fuel::{Runway, fuel, runway};
+use super::system_glance::at_a_glance;
+use super::system_machines::machines;
 use super::system_tabs::Tab;
+use super::system_work::work;
 use super::{Device, State, home};
-use crate::client::system::{self as client, Host, Quota};
+use crate::client::system::{self as client, Host};
 
-const DAY: i64 = 86_400_000;
+pub(super) const DAY: i64 = 86_400_000;
 
 /// One set of status marks (console-api.md).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,7 +80,7 @@ pub(super) fn mark(m: Mark, k: &Kit) -> El {
 }
 
 /// A mark and its words, which never part at a wrap.
-fn item(m: Mark, words: String, k: &Kit) -> El {
+pub(super) fn item(m: Mark, words: String, k: &Kit) -> El {
     let ink = if m == Mark::Known {
         k.c.text_faint
     } else {
@@ -88,9 +93,9 @@ fn item(m: Mark, words: String, k: &Kit) -> El {
         .child(text(words).font(k.ty.small).color(ink))
 }
 
-/// `item` for a host card, whose words wrap beside their mark where the card is too narrow for
+/// `item` for a machine block, whose words wrap beside their mark where the card is too narrow for
 /// them on one line.
-fn card_item(m: Mark, words: String, k: &Kit) -> El {
+pub(super) fn card_item(m: Mark, words: String, k: &Kit) -> El {
     let ink = if m == Mark::Known {
         k.c.text_faint
     } else {
@@ -130,7 +135,7 @@ fn size(bytes: u64) -> String {
 }
 
 /// "Thu evening": the day and the part of it, in the device's zone.
-fn day_part(at: i64) -> String {
+pub(super) fn day_part(at: i64) -> String {
     const DAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     let t = super::local(at);
     let day = ((at + i64::from(t.offset) * 1000).div_euclid(DAY) + 4).rem_euclid(7);
@@ -174,7 +179,7 @@ struct Row {
 }
 
 #[derive(Clone)]
-enum Opens {
+pub(super) enum Opens {
     Nothing,
     /// Scrolls to one of the page's own sections, by key.
     Section(&'static str),
@@ -349,51 +354,6 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
     out
 }
 
-/// What a subscription's fuel comes to at its reset: what is left then, or when it runs out.
-#[derive(Debug, PartialEq)]
-pub(super) enum Runway {
-    /// Too few readings: no rate or no reset time.
-    Unknown,
-    Lasts {
-        spare: i64,
-    },
-    RunsOut {
-        at: i64,
-        early: i64,
-        share: f32,
-    },
-}
-
-pub(super) fn runway(q: &Quota, now: i64) -> Runway {
-    let (Some(rate), Some(reset)) = (q.rate, q.resets_at) else {
-        return Runway::Unknown;
-    };
-    let days = (reset - now).max(0) as f64 / DAY as f64;
-    let left = f64::from(q.left);
-    let spare = left - rate * days;
-    if spare >= 0.0 || rate <= 0.0 {
-        return Runway::Lasts {
-            spare: spare.round() as i64,
-        };
-    }
-    let lasts = left / rate;
-    Runway::RunsOut {
-        at: now + (lasts * DAY as f64) as i64,
-        early: (days - lasts).round() as i64,
-        share: (lasts / days) as f32,
-    }
-}
-
-/// What it will have left at reset, for ordering: least first.
-fn at_reset(q: &Quota, now: i64) -> f64 {
-    match (q.rate, q.resets_at) {
-        (Some(rate), Some(reset)) => {
-            f64::from(q.left) - rate * (reset - now).max(0) as f64 / DAY as f64
-        }
-        _ => f64::from(q.left),
-    }
-}
-
 /// Why no new work starts, when something says so: a deploy draining, else every connected
 /// machine's lane limit, or job limit, at 0.
 fn stopped(sys: &client::System) -> Option<Row> {
@@ -486,16 +446,16 @@ fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     out
 }
 
-fn tickets(n: u32) -> String {
+pub(super) fn tickets(n: u32) -> String {
     counted(n, "ticket")
 }
 
 /// "1 lane", "7 lanes".
-fn counted(n: u32, what: &str) -> String {
+pub(super) fn counted(n: u32, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
-fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
+pub(super) fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| match &o {
         Opens::Nothing => {}
         Opens::Section(key) => {
@@ -721,7 +681,7 @@ fn attention_card(sys: &client::System, now: i64, k: &Kit) -> El {
 }
 
 /// A section: its heading and summary, "as of <time>" and dimmed while `yardd` is down.
-fn section(
+pub(super) fn section(
     key: &str,
     name: &str,
     summary: String,
@@ -768,146 +728,6 @@ fn section(
     }
 }
 
-/// A filled dot for each slot in use, above the limit too, then a ring for each free one; the
-/// watch colour while tickets wait. "Off" at a limit of 0 with nothing in use.
-fn dots(key: String, used: u32, limit: u32, waiting: u32, what: &str, k: &Kit) -> El {
-    let ink = if waiting > 0 {
-        k.c.warning.fg
-    } else {
-        k.c.success.fg
-    };
-    let mut say = format!("{} in use, limit {limit}", counted(used, what));
-    if waiting > 0 {
-        say += &format!(", {} waiting", tickets(waiting));
-    }
-    // The words are the accessible name and, on hover, the tooltip.
-    let mut out = row()
-        .key(key)
-        .gap(3.0)
-        .center_y()
-        .flex_wrap()
-        .role("img")
-        .help(say.clone())
-        .label(say);
-    for i in 0..used.max(limit) {
-        let d = el().w(8.0).h(8.0).radius(4.0);
-        out = out.child(if i < used {
-            d.fill(ink)
-        } else {
-            d.border(1.0, k.c.text_faint)
-        });
-    }
-    if used == 0 && limit == 0 {
-        out = out.child(text("Off").font(k.ty.small).color(k.c.text_faint));
-    }
-    out
-}
-
-/// A row's waiting column: "+<n> waiting", or empty at the same width while nothing waits, so
-/// its coming and going moves nothing.
-fn waits(waiting: u32, k: &Kit) -> El {
-    let cell = el().w(k.text_size(WAIT_W)).shrink_by(0.0);
-    if waiting == 0 {
-        return cell;
-    }
-    cell.child(
-        text(format!("+{waiting} waiting"))
-            .font(k.ty.small)
-            .color(k.c.warning.fg),
-    )
-}
-
-/// Disk and Memory: a mark and "<n> GB free", or "not known".
-fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
-    match reading(h, disk) {
-        Some((m, words)) => card_item(m, words, k),
-        None => text("not known").font(k.ty.small).color(k.c.text_faint),
-    }
-}
-
-/// Disk or Memory's mark and "<n> GB free", bad past the host's floor and watch within twice
-/// it; none when not known.
-fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
-    let g = h.gauges.as_ref()?;
-    let (free_gb, floor) = if disk {
-        let d = g.disks.iter().find(|d| d.lanes).or(g.disks.first())?;
-        (d.free_gb as f64, d.min_free_gb as f64)
-    } else {
-        let m = g.memory.as_ref()?;
-        let pct = g.min_avail_mem_pct.unwrap_or(10.0);
-        (
-            m.avail_mb as f64 / 1024.0,
-            m.total_mb as f64 / 1024.0 * pct / 100.0,
-        )
-    };
-    let past = h
-        .past
-        .iter()
-        .any(|p| p == if disk { "disk" } else { "memory" });
-    let m = match () {
-        _ if past || free_gb < floor => Mark::Bad,
-        _ if free_gb < 2.0 * floor => Mark::Watch,
-        _ => Mark::Good,
-    };
-    Some((m, format!("{} GB free", free_gb.round() as i64)))
-}
-
-fn worker(h: &Host, k: &Kit) -> El {
-    let mut out = col().gap(2.0);
-    out = out.child(match version(h) {
-        Some(v) => text(v).font(k.ty.small).color(k.c.text_muted).wrap(),
-        None => text("not known").font(k.ty.small).color(k.c.text_faint),
-    });
-    if let Some((m, words)) = token(h) {
-        out = out.child(card_item(m, words, k));
-    }
-    out
-}
-
-/// The worker's version and threads, when known.
-fn version(h: &Host) -> Option<String> {
-    let w = h.worker.as_ref()?;
-    Some(match w.threads {
-        Some(n) => format!("{}, {n} threads", w.version),
-        None => w.version.clone(),
-    })
-}
-
-/// The worker token's mark and words, when there is one to say.
-fn token(h: &Host) -> Option<(Mark, String)> {
-    let t = h.worker_token.as_ref()?;
-    Some(match t.state.as_str() {
-        "expired" => (Mark::Bad, "token expired".to_owned()),
-        "expires_soon" => (
-            Mark::Watch,
-            format!("token expires in {} days", t.days.unwrap_or(0)),
-        ),
-        "not_issued" => (Mark::Watch, "no token issued".to_owned()),
-        other => (Mark::Watch, format!("token {other}")),
-    })
-}
-
-/// The page's width from which Fuel's rows keep to one line.
-pub(super) const FUEL_ONE_LINE: f32 = 758.0;
-/// A host card's least width; Machines draws as many columns of cards as fit at it.
-const CARD_MIN: f32 = 300.0;
-/// The gap between host cards.
-const CARD_GAP: f32 = 12.0;
-/// A card's label column, at the default text size.
-const LABEL_W: f32 = 64.0;
-/// A card's waiting column, at the default text size.
-const WAIT_W: f32 = 80.0;
-/// The least a row's value may have beside its label and waiting column, before the label takes
-/// a line above them.
-const VALUE_MIN: f32 = 64.0;
-
-/// Machines' cards across `width`: how many fit at `CARD_MIN` or more, and each one's width.
-pub(super) fn cards(width: f32) -> (usize, f32) {
-    let n = (((width + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor() as usize).max(1);
-    let w = ((width - CARD_GAP * (n - 1) as f32) / n as f32).floor();
-    (n, w)
-}
-
 /// The page's own width, in points: the main column's, at most `view`'s 860 wide, less its
 /// 16-point padding on each side. Beside the left column (from `WIDE`) the main column is what
 /// the window leaves of it.
@@ -918,486 +738,6 @@ pub(super) fn content(pane: f32) -> f32 {
         pane
     };
     main.min(super::system::MOST_WIDE) - 32.0
-}
-
-/// Machines: a grid of host cards, as many columns as fit at `CARD_MIN` or more each. A card is
-/// the host's name, then a row per column: the label in a fixed-width column, the value wrapping
-/// to its right, and the waiting column at the row's right.
-fn machines(sys: &client::System, width: f32, down: Option<i64>, at: i64, k: &Kit) -> El {
-    let (_, card_w) = cards(width);
-    let mut grid = row().w_full().flex_wrap().gap(CARD_GAP);
-    for h in &sys.hosts {
-        let key = format!("machine-{}", h.name);
-        let name = text(h.name.clone())
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base);
-        let card = col()
-            .key(key.clone())
-            .w(card_w)
-            .padding(12.0)
-            .gap(6.0)
-            .radius(8.0)
-            .border(1.0, k.c.border_muted);
-        if !h.connected {
-            let since = h
-                .since
-                .map_or(String::new(), |t| format!(" since {}", super::when(t)));
-            grid = grid.child(
-                card.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .flex_wrap()
-                        .child(mark(Mark::Bad, k))
-                        .child(name)
-                        .child(
-                            text(format!("not connected{since}"))
-                                .font(k.ty.small)
-                                .color(k.c.danger.fg)
-                                .wrap(),
-                        ),
-                ),
-            );
-            continue;
-        }
-        let rows = [
-            (
-                "Lanes",
-                dots(
-                    format!("{key}-lanes"),
-                    h.lanes_busy,
-                    h.lanes,
-                    h.waiting.lanes,
-                    "lane",
-                    k,
-                ),
-                h.waiting.lanes,
-            ),
-            (
-                "Builds",
-                dots(
-                    format!("{key}-builds"),
-                    h.builds_busy,
-                    h.builds,
-                    h.waiting.builds,
-                    "build",
-                    k,
-                ),
-                h.waiting.builds,
-            ),
-            (
-                "Jobs",
-                match h.jobs {
-                    Some(cap) => dots(
-                        format!("{key}-jobs"),
-                        h.jobs_busy,
-                        cap,
-                        h.waiting.jobs,
-                        "job slot",
-                        k,
-                    ),
-                    None => text(format!("{} running, no cap", h.jobs_busy))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .wrap(),
-                },
-                h.waiting.jobs,
-            ),
-            ("Disk", gauge(h, true, k), 0),
-            ("Memory", gauge(h, false, k), 0),
-            ("Worker", worker(h, k), 0),
-        ];
-        let mut card = card.child(name.wrap().w_full());
-        // Where the label, the waiting column and a least value do not fit side by side, the label
-        // takes a line above the value and the waiting column: decided by the widths alone, so
-        // the waits coming and going change no row.
-        let stacked = k.text_size(LABEL_W) + k.text_size(WAIT_W) + 16.0 + VALUE_MIN > card_w - 26.0;
-        for (i, (words, value, waiting)) in rows.into_iter().enumerate() {
-            let label = text(words)
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .w(k.text_size(LABEL_W))
-                .shrink_by(0.0);
-            let value = col().grow(1.0).min_w(0.0).child(value.w_full());
-            let key = format!("{key}-row-{}", words.to_lowercase());
-            let line = if stacked {
-                let mut line = col().key(key).w_full().gap(2.0).child(label).child(value);
-                // Lanes, Builds and Jobs keep a line for the wait, empty while nothing waits.
-                if i < 3 {
-                    line = line.child(
-                        text(if waiting > 0 {
-                            format!("+{waiting} waiting")
-                        } else {
-                            "\u{a0}".to_owned()
-                        })
-                        .font(k.ty.small)
-                        .color(k.c.warning.fg),
-                    );
-                }
-                line
-            } else {
-                row()
-                    .key(key)
-                    .w_full()
-                    .gap(8.0)
-                    .child(label)
-                    .child(value)
-                    .child(waits(waiting, k))
-            };
-            card = card.child(line);
-        }
-        grid = grid.child(card);
-    }
-    let mut body = col().w_full().child(grid);
-    if sys.hosts.is_empty() {
-        body = body.child(
-            text("No machines.")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .wrap(),
-        );
-    }
-    let n = sys.hosts.len();
-    let on = sys.hosts.iter().filter(|h| h.connected).count();
-    let summary = if on == n {
-        format!("{on} connected")
-    } else {
-        format!("{on} of {n} connected")
-    };
-    section(
-        "system-machines",
-        "Machines",
-        summary,
-        down.map(|_| at),
-        None,
-        body,
-        k,
-    )
-}
-
-fn parked(sys: &client::System) -> Vec<&client::Waiting> {
-    let mut out: Vec<_> = sys
-        .waiting
-        .iter()
-        .filter(|w| w.kind == "owner" || w.kind == "role")
-        .collect();
-    out.sort_by_key(|w| std::cmp::Reverse(w.since.unwrap_or(0)));
-    out
-}
-
-fn ready(sys: &client::System) -> Vec<&client::Waiting> {
-    sys.waiting.iter().filter(|w| w.kind == "ready").collect()
-}
-
-/// A work row: the ticket, its title and what is known of it. Under 900 points the cause, taker
-/// and age take a line of their own under the title, wrapping there, so the title keeps the width
-/// that is left of the ticket's number (console-api.md, the phone's reflow).
-fn work_row(
-    key: String,
-    ticket: &str,
-    title: &str,
-    rest: Vec<String>,
-    narrow: bool,
-    k: &Kit,
-) -> El {
-    let id = ticket.to_owned();
-    let number = k.text_size(44.0);
-    let mut head = row()
-        .w_full()
-        .gap(10.0)
-        .center_y()
-        .child(
-            text(ticket.to_owned())
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .w(number),
-        )
-        .child(
-            text(title.to_owned())
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .wrap()
-                .grow(1.0)
-                .min_w(0.0),
-        );
-    let parts = rest
-        .into_iter()
-        .map(|part| text(part).font(k.ty.small).color(k.c.text_muted).wrap());
-    let outer = col()
-        .key(key)
-        .w_full()
-        .py(4.0)
-        .role("button")
-        .label(format!("{ticket} {title}"))
-        .on_press(opener(Opens::Ticket(id)));
-    if narrow {
-        let mut line = row()
-            .w_full()
-            .min_w(0.0)
-            .pl(number + 10.0)
-            .gap(10.0)
-            .flex_wrap();
-        for part in parts {
-            line = line.child(part);
-        }
-        outer.gap(2.0).child(head).child(line)
-    } else {
-        for part in parts {
-            head = head.child(part);
-        }
-        outer.child(head)
-    }
-}
-
-/// The tickets Work lists, over its three lists.
-pub(super) fn work_count(sys: &client::System) -> usize {
-    sys.running.len() + parked(sys).len() + ready(sys).len()
-}
-
-/// Work: the three counts and a switch between the lists, Running first.
-fn work(
-    s: &System,
-    sys: &client::System,
-    now: i64,
-    down: Option<i64>,
-    at: i64,
-    narrow: bool,
-    k: &Kit,
-) -> El {
-    let parked = parked(sys);
-    let ready = ready(sys);
-    let counts = [
-        (List::Running, "Running", sys.running.len()),
-        (List::Parked, "Parked", parked.len()),
-        (List::Waiting, "Waiting", ready.len()),
-    ];
-    // Where the heading's line leaves the three buttons no room, they wrap onto a line of their
-    // own and onto more, none hidden.
-    let mut switch = row()
-        .key("work-switch")
-        .flex_wrap()
-        .shrink()
-        .min_w(0.0)
-        .gap(2.0);
-    for (list, name, n) in counts {
-        switch = switch.child(
-            Button::new(format!("{name} {n}"))
-                .variant(if s.list == list {
-                    ButtonVariant::Neutral
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .on_press(move |st: &mut State| {
-                    if let Some(s) = super::system::find(st) {
-                        s.list = list;
-                    }
-                })
-                .build(k)
-                .key(format!("work-{}", name.to_lowercase())),
-        );
-    }
-    let mut body = col().w_full().gap(2.0);
-    let empty = |words: &str| {
-        text(words.to_owned())
-            .font(k.ty.ui)
-            .color(k.c.text_muted)
-            .wrap()
-    };
-    match s.list {
-        List::Running => {
-            for r in &sys.running {
-                let mut rest = vec![r.step.clone()];
-                rest.extend(r.host.clone());
-                rest.extend(r.since.map(|t| span(now - t)));
-                body = body.child(work_row(
-                    format!("running-{}", r.ticket),
-                    &r.ticket,
-                    &r.title,
-                    rest,
-                    narrow,
-                    k,
-                ));
-            }
-            if sys.running.is_empty() {
-                body = body.child(empty("Nothing is running."));
-            }
-        }
-        List::Parked => {
-            for w in &parked {
-                let mut rest = Vec::new();
-                rest.extend(w.park.as_ref().map(|p| p.cause.clone()));
-                rest.extend(w.on.as_deref().map(home::name));
-                rest.extend(w.since.map(|t| span(now - t)));
-                body = body.child(work_row(
-                    format!("parked-{}", w.ticket),
-                    &w.ticket,
-                    &w.title,
-                    rest,
-                    narrow,
-                    k,
-                ));
-            }
-            if parked.is_empty() {
-                body = body.child(empty("Nothing is parked."));
-            }
-        }
-        List::Waiting => {
-            for w in &ready {
-                let why = w.why.as_ref().map_or("Not looked at yet".into(), |y| {
-                    y.detail
-                        .clone()
-                        .unwrap_or_else(|| y.reason.replace('_', " "))
-                });
-                body = body.child(work_row(
-                    format!("waiting-{}", w.ticket),
-                    &w.ticket,
-                    &w.title,
-                    vec![why],
-                    narrow,
-                    k,
-                ));
-            }
-            if ready.is_empty() {
-                body = body.child(empty("Nothing waits for a lane."));
-            }
-        }
-    }
-    let summary = format!(
-        "{} running, {} parked, {} waiting",
-        sys.running.len(),
-        parked.len(),
-        ready.len()
-    );
-    section(
-        "system-work",
-        "Work",
-        summary,
-        down.map(|_| at),
-        Some(switch),
-        body,
-        k,
-    )
-}
-
-/// The runway: a bar from now to the reset, good to the end where it lasts; where it runs out,
-/// the watch colour to that moment, hatched to the end, the watch mark at the break.
-fn bar(r: &Runway, first: bool, k: &Kit) -> El {
-    const W: f32 = 160.0;
-    let mut track = row().w(W).h(8.0).radius(4.0).fill(k.c.bg_deep);
-    match r {
-        Runway::Lasts { .. } => {
-            track = track.child(el().w(W).h(8.0).radius(4.0).fill(k.c.success.fg))
-        }
-        Runway::RunsOut { share, .. } => {
-            let filled = (W * share.clamp(0.0, 1.0)).round();
-            let mut hatch = row().w(W - filled).h(8.0).gap(3.0);
-            for _ in 0..((W - filled) / 5.0) as usize {
-                hatch = hatch.child(el().w(2.0).h(8.0).fill(k.c.warning.fg.alpha(0.45)));
-            }
-            track = track
-                .child(el().w(filled).h(8.0).radius(4.0).fill(k.c.warning.fg))
-                .child(hatch);
-        }
-        Runway::Unknown => {}
-    }
-    let mut out = col().gap(2.0).child(track);
-    if let Runway::RunsOut { share, .. } = r {
-        out = out.child(
-            row()
-                .w(W)
-                .child(el().w((W * share.clamp(0.0, 1.0) - 7.0).max(0.0)))
-                .child(mark(Mark::Watch, k)),
-        );
-    }
-    if first {
-        out = out.child(
-            row()
-                .w(W)
-                .child(text("now").font(k.ty.small).color(k.c.text_faint).grow(1.0))
-                .child(text("reset").font(k.ty.small).color(k.c.text_faint)),
-        );
-    }
-    out
-}
-
-/// Fuel: one row per subscription, least left at reset first.
-fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
-    let mut quota: Vec<&Quota> = sys.quota.iter().collect();
-    quota.sort_by(|a, b| at_reset(a, now).total_cmp(&at_reset(b, now)));
-    let short = quota
-        .iter()
-        .filter(|q| matches!(runway(q, now), Runway::RunsOut { .. }))
-        .count();
-    let mut body = col().w_full().gap(8.0);
-    if quota.is_empty() {
-        body = body.child(text("Not known").font(k.ty.ui).color(k.c.text_muted).wrap());
-    }
-    let mut first = true;
-    for q in quota {
-        let r = runway(q, now);
-        let mut cells = vec![
-            text(q.name.clone())
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .w(k.text_size(90.0)),
-            text(format!("{}% left", q.left))
-                .font(k.ty.small)
-                .color(if matches!(r, Runway::RunsOut { .. }) {
-                    k.c.warning.fg
-                } else {
-                    k.c.text_base
-                })
-                .w(k.text_size(64.0)),
-        ];
-        if r != Runway::Unknown {
-            cells.push(bar(&r, first, k).key(format!("fuel-{}-runway", q.name)));
-            first = false;
-        }
-        match r {
-            Runway::Lasts { spare } => cells.push(
-                text(format!("lasts, {spare}% to spare"))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
-            ),
-            Runway::RunsOut { at, early, .. } => cells.push(item(
-                Mark::Watch,
-                format!("runs out {}, {early} days early", day_part(at)),
-                k,
-            )),
-            Runway::Unknown => {}
-        }
-        cells.push(text(q.reset.clone()).font(k.ty.small).color(k.c.text_muted));
-        let burn = q
-            .rate
-            .map(|r| format!("{r:.1}% a day over the last 24 hours"));
-        let rate = burn.as_ref().map_or(String::new(), |b| format!(", {b}"));
-        let mut line = row()
-            .key(format!("fuel-{}", q.name))
-            .w_full()
-            .gap(10.0)
-            .center_y()
-            .label(format!("{}, {}% left{rate}", q.name, q.left))
-            .children(cells);
-        // Hover shows the burn rate, as the accessible name says it.
-        if let Some(burn) = burn {
-            line = line.help(burn);
-        }
-        if !wide {
-            line = line.flex_wrap();
-        }
-        body = body.child(line);
-    }
-    let summary = format!("{short} of {} run out before their reset", sys.quota.len());
-    section(
-        "system-fuel",
-        "Fuel",
-        summary,
-        down.map(|_| at),
-        None,
-        body,
-        k,
-    )
 }
 
 /// The page's `yardd` not answering time, the time of the read drawn, and the time its ages and
@@ -1477,6 +817,7 @@ pub(super) fn body(
             if down.is_none() {
                 out.push(attention_card(sys, now, k));
             }
+            out.push(at_a_glance(sys, now, down.map(|_| at), k));
             match facts(sys, k) {
                 Some(facts) => out.push(section(
                     "system-version",
@@ -1489,7 +830,7 @@ pub(super) fn body(
                 )),
                 // With no Needs attention while `yardd` does not answer, the tab still says
                 // something.
-                None if out.is_empty() => out.push(
+                None if down.is_some() => out.push(
                     text("Version not known")
                         .font(k.ty.ui)
                         .color(k.c.text_muted)
@@ -1499,25 +840,19 @@ pub(super) fn body(
             }
             out
         }
-        Tab::Work => {
-            let narrow = device.pane[0] < super::WIDE;
-            vec![
-                work(s, sys, now, down, at, narrow, k),
-                super::rounds::fold(s, device, k),
-            ]
-        }
-        Tab::Machines => vec![machines(sys, width, down, at, k)],
-        Tab::Fuel => {
-            let wide = width >= FUEL_ONE_LINE && k.text_scale() <= 1.0;
-            vec![fuel(sys, now, wide, down, at, k)]
-        }
+        Tab::Work => vec![
+            work(s, sys, now, down, at, k),
+            super::rounds::fold(s, device, k),
+        ],
+        Tab::Machines => vec![machines(s, sys, width, down, at, k)],
+        Tab::Fuel => vec![fuel(sys, now, width, down, at, k)],
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::system::{QUOTA, SYSTEM, TROUBLE};
+    use crate::fixtures::system::{SYSTEM, TROUBLE};
 
     const NOW: i64 = 1_796_212_800_000;
 
@@ -1532,24 +867,6 @@ mod tests {
         assert_eq!(span(65 * 60_000), "1 h 5 min");
         assert_eq!(span(4 * DAY), "4 days");
         assert_eq!(size(412_000_000), "412 MB");
-    }
-
-    #[test]
-    fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_not_drawn() {
-        let mut q = read(QUOTA).quota.remove(1);
-        q.rate = None;
-        q.resets_at = None;
-        assert_eq!(runway(&q, NOW), Runway::Unknown);
-        q.rate = Some(4.0);
-        q.resets_at = Some(NOW + 2 * DAY);
-        assert_eq!(runway(&q, NOW), Runway::Lasts { spare: 4 });
-        q.rate = Some(12.0);
-        let Runway::RunsOut { at, early, .. } = runway(&q, NOW) else {
-            panic!()
-        };
-        assert_eq!((at, early), (NOW + DAY, 1));
-        q.resets_at = Some(NOW + 5 * DAY);
-        assert!(matches!(runway(&q, NOW), Runway::RunsOut { early: 4, .. }));
     }
 
     #[test]

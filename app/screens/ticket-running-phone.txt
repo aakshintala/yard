@@ -4,8 +4,9 @@ ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 16 48 358 58 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 118 358 58 bg=#e0e0e0 ink=#202020
 - "◉" 28 130 9 34 bg=#e0e0e0 ink=#202020 label="Running"
-- "Review round 2 on mac" 47 130 315 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 13:30" 47 152 315 12 bg=#e0e0e0 ink=#606060
+- "Review round 2 on mac" 47 130 253 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 47 152 253 12 bg=#e0e0e0 ink=#606060
+- "Stop" 321 132 29 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
 ticket-tab-overview "" 16 184 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
 - "Overview" 26 194 50 12 bg=#e0e0e0 ink=#202020

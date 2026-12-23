@@ -196,6 +196,13 @@ impl Store {
             (SubjectKind::Due, Some(id), None) => {
                 Words::bare(first_line(&self.commitment(id)?.text))
             }
+            (SubjectKind::Due, Some(batch), Some(Wake::Reminders)) => {
+                match self.current_reminders(batch)?.as_slice() {
+                    [one] => Words::bare(first_line(&one.text)),
+                    [] => Words::bare("Its reminders"),
+                    many => Words::bare(&format!("{} reminders", many.len())),
+                }
+            }
             (SubjectKind::Alerts, Some(batch), _) => self.sweep_words(batch)?,
             (kind, _, _) => match (job.ticket, kind) {
                 (Some(ticket), _) => self.ticket_words(ticket)?,

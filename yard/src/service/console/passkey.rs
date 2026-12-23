@@ -338,6 +338,9 @@ impl Console {
         let id = match Target::of(path) {
             Some(
                 Target::Reply(_)
+                // A note that closes a question approves nothing
+                // (console-api.md, Writes).
+                | Target::Close(_)
                 | Target::Edit(_)
                 | Target::Note(_)
                 | Target::Retract(_)

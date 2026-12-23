@@ -123,6 +123,8 @@ fn a_ticketless_every_fire_is_its_own_session_and_resumes_nothing() {
     for _ in 0..2 {
         h.clock.advance(Duration::from_secs(3_600));
         h.store.fire_due().unwrap();
+        // It waits for the next sweep.
+        h.clock.advance(Duration::from_secs(600));
         let [id] = h.tick().try_into().unwrap();
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));

@@ -438,8 +438,8 @@ wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
-# Where yardd writes backups of the database (VACUUM INTO), each gzipped
-# as yard-<ms>.db.gz. To go back, gunzip the newest and restore it.
+# Where yardd writes backups of the database (VACUUM INTO), each compressed
+# as yard-<ms>.db.zst. To go back, unpack the newest (zstd -d) and restore it.
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600

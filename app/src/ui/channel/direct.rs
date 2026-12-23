@@ -222,6 +222,8 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         root_files: p.files.clone(),
         repliers: t.repliers.clone(),
         unread: t.unread > 0,
+        // A message's own row is built here, not read from the thread list, so it has no place.
+        place: None,
         standup: None,
         ticket: p.ticket.clone(),
         ticket_title: p.ticket_title.clone(),

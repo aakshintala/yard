@@ -16,7 +16,12 @@ fn say(h: &Harness, sender: &str, reply_to: Option<i64>, body: &str) -> i64 {
         reply_to,
         body: body.to_string(),
     };
-    h.store.new_post(&new).unwrap().id
+    // Another role's reply names the role, to start it (t-1465).
+    let tags = match reply_to {
+        Some(_) if sender == "surveyor" => vec![ROLE.to_string()],
+        _ => Vec::new(),
+    };
+    h.store.new_post_tagged(&new, &tags).unwrap().id
 }
 
 fn owner_messages(spec: &JobSpec) -> Vec<String> {
@@ -801,4 +806,25 @@ fn an_owners_correction_of_the_sessions_post_is_sent_once() {
     let all = format!("{text}\n{}", messages.join("\n"));
     assert_eq!(all.matches("KEEP-IT").count(), 1, "{all}");
     assert!(messages[0].ends_with("KEEP-IT whole."), "{messages:?}");
+}
+
+/// The note that closed a question comes to its asker with yard's line
+/// before it, and approves nothing.
+#[test]
+fn the_note_that_closed_a_question_says_it_is_no_answer() {
+    let h = harness("");
+    let asked = ask_plain(&h, None);
+    let note = h.store.close_with_note(asked, "yes", &[]).unwrap().id;
+    h.jobs.hold(true);
+    h.tick();
+    let (_, messages) = started(&h);
+    assert_eq!(
+        messages,
+        [format!(
+            "[yard] post P-{note} by owner to {ROLE}, replying to P-{asked}:\n\
+             The owner closed your question without choosing an option. This is not an answer \
+             or an approval.\n> P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
+        )]
+    );
+    assert_eq!(h.jobs.started().len(), 1);
 }

@@ -6,7 +6,8 @@
 //! store while its start migrates it.
 //!
 //! Edit it for: A migration whose data change SQL cannot say: add an arm to
-//! [`data_step`] named by the migration. A change to how migrations are
+//! [`data_step`] named by the migration, or, for one that reads through the
+//! store, call it from `migrate_with`. A change to how migrations are
 //! applied, refused or backed up. The schema itself lives in `migrations/`.
 
 use std::path::{Path, PathBuf};
@@ -15,12 +16,15 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
-    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, gzip_copy, posts,
+    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy, posts,
     pre_migration_copy_time, wal,
 };
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::types::Timestamp;
+
+/// The migration whose data step is [`Store::fill_direct_shelves`].
+pub(super) const DIRECT_SHELF_FILL: &str = "202612232000_shelf_direct_fill";
 
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.
@@ -103,6 +107,10 @@ impl Store {
             if !applied {
                 tx.execute_batch(sql)?;
                 data_step(&tx, name, self.now())?;
+                if *name == DIRECT_SHELF_FILL {
+                    // Reads and writes through the store, in `tx`.
+                    self.fill_direct_shelves()?;
+                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -266,12 +274,12 @@ pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db.gz`
+/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db.zst`
 /// when there is one. A name is never reused, and a later copy never sorts
 /// before an earlier one: the time is `now` or, when a copy already in `dir`
 /// is as new as that (two attempts in one second, or a wall clock stepped
 /// back), the second after the newest copy. The copy is written under a
-/// `.partial` name, gzipped and renamed once whole (`backup_copy`), so one a
+/// `.partial` name, compressed and renamed once whole (`backup_copy`), so one a
 /// crash cut short is never taken for a backup; leftovers of that kind are
 /// removed first.
 pub(super) fn back_up_before_migrating(
@@ -320,11 +328,11 @@ pub(super) fn back_up_before_folding(
     let copied = conn
         .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
         .map_err(StoreError::from);
-    let zipped = copied.and_then(|_| gzip_copy(&partial).map_err(error));
-    if zipped.is_err() {
+    let packed = copied.and_then(|_| compress_copy(&partial).map_err(error));
+    if packed.is_err() {
         let _ = std::fs::remove_file(&partial);
     }
-    zipped.map(drop)
+    packed.map(drop)
 }
 
 /// Err naming a recorded migration that `migrations` does not list.

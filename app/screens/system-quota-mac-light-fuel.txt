@@ -73,20 +73,20 @@ system-tab-fuel "" 556 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 3"
 - "Fuel" 566 162 22 12 bg=#e0e0e0 ink=#202020
 - "3" 594 162 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
-system-panel "" 300 192 892 171 bg=#e0e0e0 ink=#202020 label="Fuel"
+system-panel "" 300 192 892 291 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Fuel" 332 212 28 21 bg=#e0e0e0 ink=#202020
 - "2 of 3 run out before their reset" 368 217 792 12 bg=#e0e0e0 ink=#606060
-- "Muse" 332 250 90 20 bg=#e0e0e0 ink=#202020
-- "17% left" 432 254 64 12 bg=#e0e0e0 ink=#806000
-- "now" 506 267 134 12 bg=#e0e0e0 ink=#808080
-- "reset" 640 267 26 12 bg=#e0e0e0 ink=#808080
-- "runs out Sun evening, 8 days early" 695 254 180 12 bg=#e0e0e0 ink=#202020
-- "resets Dec 14" 885 254 70 12 bg=#e0e0e0 ink=#606060
-- "Codex" 332 289 90 20 bg=#e0e0e0 ink=#202020
-- "12% left" 432 293 64 12 bg=#e0e0e0 ink=#806000
-- "runs out Thu afternoon, 1 days early" 695 293 187 12 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 892 293 82 12 bg=#e0e0e0 ink=#606060
-- "Claude" 332 319 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 432 323 64 12 bg=#e0e0e0 ink=#202020
-- "lasts, 17% to spare" 676 323 97 12 bg=#e0e0e0 ink=#606060
-- "resets Mon 09:00" 783 323 92 12 bg=#e0e0e0 ink=#606060
+- "Muse" 332 241 34 20 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 376 245 70 12 bg=#e0e0e0 ink=#606060
+- "now" 332 291 802 12 bg=#e0e0e0 ink=#808080
+- "reset" 1134 291 26 12 bg=#e0e0e0 ink=#808080
+- "17% left" 332 308 41 12 bg=#e0e0e0 ink=#806000
+- "runs out Sun evening, 8 days early" 402 308 180 12 bg=#e0e0e0 ink=#202020
+- "Codex" 332 333 40 20 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 382 337 82 12 bg=#e0e0e0 ink=#606060
+- "12% left" 332 386 41 12 bg=#e0e0e0 ink=#806000
+- "runs out Thu afternoon, 1 days early" 402 386 187 12 bg=#e0e0e0 ink=#202020
+- "Claude" 332 411 44 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 386 415 92 12 bg=#e0e0e0 ink=#606060
+- "58% left" 332 447 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 17% to spare" 386 447 97 12 bg=#e0e0e0 ink=#606060

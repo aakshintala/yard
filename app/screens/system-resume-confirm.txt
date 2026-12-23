@@ -73,11 +73,22 @@ system-tab-fuel "" 544 155 54 32 bg=#c0c0c0 ink=#202020 label="Fuel 2"
 - "Fuel" 554 165 22 12 bg=#c0c0c0 ink=#202020
 - "2" 582 165 7 12 bg=#c0c0c0 ink=#404040
 system-list "" 300 195 892 597 bg=#c0c0c0 ink=#202020
-system-panel "" 300 195 892 145 bg=#c0c0c0 ink=#202020 label="Overview"
+system-panel "" 300 195 892 340 bg=#c0c0c0 ink=#202020 label="Overview"
 - "Nothing needs attention." 344 227 804 20 bg=#c0c0c0 ink=#404040
-system-version "" 332 275 828 41 bg=#c0c0c0 ink=#202020
-- "Version" 332 275 51 21 bg=#c0c0c0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 304 828 12 bg=#c0c0c0 ink=#606060
+system-glance "" 332 275 828 179 bg=#c0c0c0 ink=#202020
+- "At a glance" 332 275 75 21 bg=#c0c0c0 ink=#202020
+glance-work "" 332 304 828 50 bg=#c0c0c0 ink=#202020 label="Work, 0 running, 0 parked, 0 waiting"
+- "Work" 344 312 804 20 bg=#c0c0c0 ink=#202020
+- "0 running, 0 parked, 0 waiting" 344 334 156 12 bg=#c0c0c0 ink=#404040
+glance-machines "" 332 354 828 50 bg=#c0c0c0 ink=#202020 label="Machines, 0 of 4 lanes in use, no reading from mac"
+- "Machines" 344 362 804 20 bg=#c0c0c0 ink=#202020
+- "0 of 4 lanes in use" 344 384 96 12 bg=#c0c0c0 ink=#404040
+glance-fuel "" 332 404 828 50 bg=#c0c0c0 ink=#202020 label="Fuel, All 2 last until they reset"
+- "Fuel" 344 412 804 20 bg=#c0c0c0 ink=#202020
+- "All 2 last until they reset" 344 434 124 12 bg=#c0c0c0 ink=#202020
+system-version "" 332 470 828 41 bg=#c0c0c0 ink=#202020
+- "Version" 332 470 51 21 bg=#c0c0c0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 499 828 12 bg=#c0c0c0 ink=#606060
 - "Resume Yard?" 432 358 336 16 bg=#e0e0e0 ink=#202020
 - "main is red in yard" 432 390 336 20 bg=#e0e0e0 ink=#202020
 - "Cancel" 444 420 43 20 bg=#e0e0e0 ink=#202020

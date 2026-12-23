@@ -61,16 +61,31 @@ impl Store {
     /// as the replies, and the standing topic's subscribers. The root reads
     /// with no `reply_to`, as it continues nothing. `None` for any other post.
     pub fn dm_thread(&self, id: i64) -> Result<Option<Topic>, StoreError> {
-        let post = self.post(id)?;
-        let Some(standing) = post.topic else {
+        let Some((standing, top)) = self.dm_top(id)? else {
+            return Ok(None);
+        };
+        let mut root = self.post(top)?;
+        root.reply_to = None;
+        let replies = self.thread_replies(standing, top)?;
+        let titles = self.ticket_titles(root.ticket.map(|t| t.0).as_slice())?;
+        let ticket_title = root.ticket.and_then(|t| titles.get(&t.0).cloned());
+        let mut topic = Topic::new(root, replies, self.subscriptions(standing)?);
+        topic.ticket_title = ticket_title;
+        Ok(Some(topic))
+    }
+
+    /// The standing topic that holds post `id` and the top-level message of
+    /// its thread, `id` itself when it is one. `None` for any other post.
+    pub(in crate::store) fn dm_top(&self, id: i64) -> Result<Option<(i64, i64)>, StoreError> {
+        let Some(standing) = self.post(id)?.topic else {
             return Ok(None);
         };
         if !self.is_standing_topic(standing)? {
             return Ok(None);
         }
         // Only this thread's posts are read: up `reply_to` to its top-level
-        // message, then down from there, as [`thread_tops`] places them.
-        let top: i64 = self.conn.query_row(
+        // message.
+        let top = self.conn.query_row(
             "WITH RECURSIVE up(id) AS (
                  VALUES (?1)
                  UNION ALL
@@ -81,14 +96,7 @@ impl Store {
             [id],
             |row| row.get(0),
         )?;
-        let mut root = self.post(top)?;
-        root.reply_to = None;
-        let replies = self.thread_replies(standing, top)?;
-        let titles = self.ticket_titles(root.ticket.map(|t| t.0).as_slice())?;
-        let ticket_title = root.ticket.and_then(|t| titles.get(&t.0).cloned());
-        let mut topic = Topic::new(root, replies, self.subscriptions(standing)?);
-        topic.ticket_title = ticket_title;
-        Ok(Some(topic))
+        Ok(Some((standing, top)))
     }
 
     /// Keep of `posts`, the posts of topic `root` with its root, only those

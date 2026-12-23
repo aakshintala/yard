@@ -1378,6 +1378,7 @@ mod activity;
 mod app_reports;
 mod backup_push;
 mod between;
+mod close;
 mod command;
 mod cost;
 mod dismiss;

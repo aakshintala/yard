@@ -42,7 +42,7 @@ fn backup_now_is_refused_while_the_hourly_push_runs() {
         .status()
         .unwrap();
     assert!(made.success());
-    dispatcher.start_push(Timestamp(1_000), PathBuf::from("backups/none.db.gz"));
+    dispatcher.start_push(Timestamp(1_000), PathBuf::from("backups/none.db.zst"));
     assert!(dispatcher.shared.backups.asked().is_none());
 
     drop(std::fs::OpenOptions::new().write(true).open(&pipe));
