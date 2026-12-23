@@ -3,6 +3,9 @@
 //! activation is polled or ends. The chief and an `owner` token run the
 //! same jobs outside any activation (t-1211): those name their caller, run
 //! until the normal job timeout, and are recorded by the tick as they end.
+//! A kept helper (`--keep`, t-1446) is an activation's job that goes on when
+//! the activation ends: it runs and is recorded as a caller's job is, and
+//! its commitment starts the role again unless the role read or killed it.
 //! Re-exported from `activations`.
 //!
 //! Holds: starting, polling, recording, cancelling and waiting on helper
@@ -17,15 +20,18 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::OWNER_IDENTITY;
-use crate::store::{ActivationState, CANCELLED, Helper, Store, TicketKind};
+use crate::store::{
+    ActivationState, CANCELLED, CommitmentState, EndReason, Helper, Store, TicketKind,
+};
 use crate::types::{JobId, TicketId, Tier};
 
 /// Start a helper job (`docs/design/harness.md`, section 1) for the
 /// activation whose token `store` runs with: on `model`, with `prompt`, in
 /// `cwd` or else the activation's own directory, until the activation's
-/// limit. Refused, starting nothing, for a model no harness serves or one
-/// whose harness does not carry the environment, since `YARD_DELEGATED`
-/// is a helper's one safeguard.
+/// limit. With `keep` it goes on when the activation ends, until the normal
+/// job timeout, and its commitment is recorded with it. Refused, starting
+/// nothing, for a model no harness serves or one whose harness does not
+/// carry the environment, since `YARD_DELEGATED` is a helper's one safeguard.
 pub fn run_helper(
     store: &Store,
     config: &Config,
@@ -33,8 +39,10 @@ pub fn run_helper(
     model: &str,
     prompt: &str,
     cwd: Option<&Path>,
+    keep: bool,
 ) -> Result<Helper, String> {
-    start_helper(store, config, Start::Here { jobs, cwd }, model, prompt)
+    let start = Start::Here { jobs, cwd };
+    start_helper(store, config, start, model, prompt, keep)
 }
 
 /// Whether `name` may run `yard job run` outside any activation (t-1211):
@@ -94,8 +102,8 @@ pub fn run_caller_helper(
     )
 }
 
-/// A caller's job runs until the normal job timeout (`[jobs]
-/// job_timeout_secs`), there being no activation limit.
+/// A caller's job and a kept helper run until the normal job timeout
+/// (`[jobs] job_timeout_secs`), there being no activation limit.
 pub(super) fn caller_timeout_ms(config: &Config) -> u64 {
     u64::try_from(config.job_timeout().as_millis()).unwrap_or(u64::MAX)
 }
@@ -178,8 +186,9 @@ pub fn run_slot_helper(
     place: &SlotPlace<'_>,
     model: &str,
     prompt: &str,
+    keep: bool,
 ) -> Result<Helper, String> {
-    start_helper(store, config, Start::Placed(place), model, prompt)
+    start_helper(store, config, Start::Placed(place), model, prompt, keep)
 }
 
 enum Start<'a> {
@@ -221,9 +230,40 @@ fn start_helper(
     start: Start<'_>,
     model: &str,
     prompt: &str,
+    keep: bool,
 ) -> Result<Helper, String> {
     refuse_unsafe(config, model, prompt)?;
-    let helper = store.new_helper(model).map_err(|error| error.to_string())?;
+    if !keep {
+        let helper = store.new_helper(model).map_err(|error| error.to_string())?;
+        return start_recorded(store, config, start, model, prompt, &helper);
+    }
+    let role = store.activation_role().unwrap_or_default();
+    let (helper, _) = store
+        .new_kept_helper(model, config.role(role).max_parallel)
+        .map_err(|error| error.to_string())?;
+    let started = start_recorded(store, config, start, model, prompt, &helper);
+    // The command says that it did not start, so nothing is owed on it.
+    if started.is_err()
+        && store
+            .helper(helper.id)
+            .is_ok_and(|helper| helper.state.is_some())
+    {
+        store
+            .settle_kept(helper.id, CommitmentState::Dropped, "it did not start")
+            .map_err(|error| error.to_string())?;
+    }
+    started
+}
+
+/// Start `helper`, whose row is written.
+fn start_recorded(
+    store: &Store,
+    config: &Config,
+    start: Start<'_>,
+    model: &str,
+    prompt: &str,
+    helper: &Helper,
+) -> Result<Helper, String> {
     let row = store
         .activation(helper.parent.ok_or("a helper of an activation names it")?)
         .map_err(|error| error.to_string())?;
@@ -234,7 +274,10 @@ fn start_helper(
     let left = row
         .started_at
         .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
-    let timeout_ms = u64::try_from(left.max(60_000)).unwrap_or(60_000);
+    let timeout_ms = match helper.keep {
+        true => caller_timeout_ms(config),
+        false => u64::try_from(left.max(60_000)).unwrap_or(60_000),
+    };
     let failed = |reason: String| -> String {
         let reason = format!("failed: it could not start: {reason}");
         match store.finish_helper(
@@ -272,7 +315,7 @@ fn start_helper(
             let expires = crate::types::Timestamp(store.now().0 + timeout_ms as i64);
             store
                 .issue_helper_token(
-                    helper.parent.ok_or("a helper of an activation names it")?,
+                    helper.parent.filter(|_| !helper.keep),
                     &helper.key,
                     &crate::service::actor::hash(&token),
                     expires,
@@ -293,7 +336,7 @@ fn start_helper(
     launch_with_token(
         store,
         jobs,
-        &helper,
+        helper,
         model,
         prompt,
         worktree,
@@ -397,6 +440,7 @@ fn launch_with_token(
             compact_window_tokens: 0,
             // Nor does it ratify: no auto-mode rules.
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         build_only: false,
         failed_first: Vec::new(),
@@ -423,7 +467,8 @@ fn launch_with_token(
 /// Record the handle of `helper`, whose job has just started, unless the
 /// helper was ended while its start was on its way: the activation ended, or
 /// its caller cancelled it, and the row was ended when the runner had no job
-/// to stop. Then the job is stopped, so it does not outlive its parent.
+/// to stop. Then the job is stopped, so it does not outlive its parent. A
+/// kept helper outlives it unless the parent was stopped.
 pub(super) fn settle_started(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -445,12 +490,14 @@ pub(super) fn settle_started(
         }
         return Ok(now);
     };
-    let running = store
+    let row = store
         .activation(parent)
-        .map_err(|error| error.to_string())?
-        .state
-        == ActivationState::Running;
-    if now.state.is_some() || !running {
+        .map_err(|error| error.to_string())?;
+    let over = match now.keep {
+        true => row.end_reason == Some(EndReason::Stopped),
+        false => row.state != ActivationState::Running,
+    };
+    if now.state.is_some() || over {
         jobs.stop(&helper.key).map_err(|error| error.to_string())?;
         if now.state.is_none() {
             let reason = format!("{CANCELLED}activation A-{parent} ended");
@@ -487,8 +534,9 @@ pub(super) fn poll_helpers(
     Ok(())
 }
 
-/// Record the end of each job a caller ran outside any activation that has
-/// ended: nobody need wait for one for its usage to count.
+/// Record the end of each job a caller ran outside any activation, and of
+/// each kept helper whose activation is over, that has ended: nobody need
+/// wait for one for its usage to count.
 pub fn poll_caller_helpers(store: &Store, jobs: &dyn JobRunner) -> Result<(), String> {
     for helper in store
         .running_caller_helpers()
@@ -591,26 +639,32 @@ fn failure(log: &str, errors: Option<&str>) -> String {
 
 /// Stop each helper job of `activation` that is still running, as its
 /// activation ends (`why`): one that ended first is recorded as it ended.
-/// A helper whose usage cannot be read after the stop keeps none.
+/// A helper whose usage cannot be read after the stop keeps none. A kept
+/// helper is stopped only when the activation was `stopped`.
 pub(super) fn cancel_helpers(
     store: &Store,
     jobs: &dyn JobRunner,
     activation: i64,
     why: &str,
+    stopped: bool,
 ) -> Result<(), String> {
     let why = format!("activation A-{activation} ended ({why})");
     for helper in store
         .helpers(activation, true)
         .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|helper| stopped || !helper.keep)
     {
-        stop_helper(store, jobs, &helper, &why)?;
+        stop_helper(store, jobs, helper, &why)?;
     }
     Ok(())
 }
 
 /// Cancel helper job `id` for `by`, who must be the one whose job it is
 /// (its activation's role, or the caller that ran it) or `admin`
-/// (D-1211-1, 2). One that already ended is returned as it ended.
+/// (D-1211-1, 2). One that already ended is returned as it ended. A kept
+/// helper its own role cancels is done with and starts nothing, also when it
+/// ended by itself first; one that admin cancelled still starts the role.
 pub fn cancel_helper(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -625,8 +679,20 @@ pub fn cancel_helper(
             id.0, helper.role
         ));
     }
+    let own = helper.keep && !admin;
+    if own {
+        store
+            .hold_kept(id, STOP_HOLD_MS)
+            .map_err(|error| error.to_string())?;
+    }
     stop_helper(store, jobs, &helper, &format!("by {by}"))?;
-    store.helper(id).map_err(|error| error.to_string())
+    let helper = store.helper(id).map_err(|error| error.to_string())?;
+    if own {
+        store
+            .settle_kept(id, CommitmentState::Done, "its role stopped it")
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(helper)
 }
 
 /// Stop `helper` if it still runs and record it cancelled (`why`); one that
@@ -675,7 +741,10 @@ fn stop_helper(
 /// Wait for helper job `id` of `role` (its activation's role, or the caller
 /// that ran it) to end, recording its end when this is the first to see it.
 /// `role` `None` is admin, who waits for any. Stops early, with an error,
-/// when `gone` says the waiter left.
+/// when `gone` says the waiter left. For a kept helper's own role it holds
+/// the wake, past the end too, until the answer is delivered and
+/// [`helper_read`] closes the commitment; a reader that never gets the
+/// answer lets the hold run out, and the end starts the role.
 pub fn wait_helper(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -692,7 +761,13 @@ pub fn wait_helper(
             id.0, helper.role
         ));
     }
+    let own = helper.keep && role.is_some();
     loop {
+        if own {
+            store
+                .hold_kept(id, WAIT_HOLD_MS)
+                .map_err(|error| error.to_string())?;
+        }
         if helper.state.is_some() {
             return Ok(helper);
         }
@@ -713,9 +788,25 @@ pub fn wait_helper(
     }
 }
 
+/// The role of helper `id` was given what `yard job wait` says of its end: a
+/// kept one's commitment is done, so the end starts nothing. Called only once
+/// the answer is written, so a result nobody got still starts the role.
+/// Nothing for a helper that is not kept.
+pub fn helper_read(store: &Store, id: JobId) -> Result<(), String> {
+    store
+        .settle_kept(id, CommitmentState::Done, "its role read it")
+        .map_err(|error| error.to_string())
+}
+
 /// How long a helper row may have no job at the runner before its start is
 /// taken as lost.
 pub(super) const HELPER_START_GRACE: Duration = Duration::from_secs(120);
+
+/// How long a wait holds a kept helper's commitment at each step, and a kill
+/// while it stops the job: longer than the step takes, and short enough that
+/// the role is started soon when the reader dies.
+const WAIT_HOLD_MS: i64 = 15_000;
+const STOP_HOLD_MS: i64 = 60_000;
 
 /// How long one step of a wait for a helper blocks on its runner.
 const HELPER_SLICE: Duration = Duration::from_secs(1);

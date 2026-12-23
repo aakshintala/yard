@@ -37,7 +37,7 @@ use super::{Lanes, Shared};
 use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
-use crate::types::{TicketId, Timestamp};
+use crate::types::{JobId, TicketId, Timestamp};
 
 /// Connections served at once.
 pub const MAX_CONNECTIONS: usize = 16;
@@ -148,6 +148,9 @@ struct Answer {
     frame: Option<&'static str>,
     /// A `Location`, for a 303.
     location: Option<String>,
+    /// The helper job whose end this tells its own role: read once written
+    /// ([`super::server::Server::delivered`]).
+    read_job: Option<JobId>,
 }
 
 /// A request read whole, as the routes see it.
@@ -195,6 +198,7 @@ impl Answer {
             csp: None,
             frame: None,
             location: None,
+            read_job: None,
         }
     }
 
@@ -444,10 +448,15 @@ impl Console {
                 waits,
                 &mut || peer_closed(stream),
             );
+            // A write to a client that already left still succeeds here, so
+            // that is asked first.
+            let left = answer.read_job.is_some() && peer_closed(stream);
             let mut out = Timed::new(stream, self.timeout);
-            if let Err(error) = write(&mut out, &answer, method == "HEAD", true) {
+            match write(&mut out, &answer, method == "HEAD", true) {
+                Ok(()) if left => {}
+                Ok(()) => self.server().delivered(answer.read_job),
                 // Logged through the limiter `drops::tests` tests, as an OS failure cannot be made on demand.
-                dropped(&format!("its answer could not be written: {error}"));
+                Err(error) => dropped(&format!("its answer could not be written: {error}")),
             }
             return;
         }
@@ -938,14 +947,6 @@ impl Console {
                 "send the token as Authorization: Bearer, not in the body",
             );
         }
-        let server = super::server::Server {
-            config: self.config.clone(),
-            clock: self.clock.clone(),
-            lanes: self.lanes.clone(),
-            shared: self.shared.clone(),
-            request_timeout: self.timeout,
-            response_timeout: self.timeout,
-        };
         // A wait holds its connection and a thread for as long as it lasts, so
         // only so many at once: the rest of the slots stay for everything else.
         let waiting = matches!(request.command, crate::cli::Command::Wait(_));
@@ -953,7 +954,8 @@ impl Console {
             waits.fetch_sub(1, Ordering::SeqCst);
             return error(503, "busy: too many waits at once, retry");
         }
-        let (accepted, response) = server.answer_bearer(&request, bearer, from, gone);
+        let (accepted, response, read_job) =
+            self.server().answer_bearer(&request, bearer, from, gone);
         if waiting {
             waits.fetch_sub(1, Ordering::SeqCst);
         }
@@ -961,11 +963,26 @@ impl Console {
             true => 200,
             false => 401,
         };
-        Answer::new(
-            status,
-            "application/json",
-            serde_json::to_vec(&response).unwrap_or_default(),
-        )
+        Answer {
+            read_job,
+            ..Answer::new(
+                status,
+                "application/json",
+                serde_json::to_vec(&response).unwrap_or_default(),
+            )
+        }
+    }
+
+    /// The command server the network API answers through.
+    fn server(&self) -> super::server::Server {
+        super::server::Server {
+            config: self.config.clone(),
+            clock: self.clock.clone(),
+            lanes: self.lanes.clone(),
+            shared: self.shared.clone(),
+            request_timeout: self.timeout,
+            response_timeout: self.timeout,
+        }
     }
 
     /// Answer a topic write: every topic write comes through here, and

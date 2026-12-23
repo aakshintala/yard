@@ -1514,6 +1514,34 @@ impl Git for LiveGit {
             .is_ok())
     }
 
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, PortError> {
+        for commit in [from, to] {
+            if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!("{commit:?} is not a commit hash"),
+                });
+            }
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let mut args = vec!["diff", "--name-only", "--no-renames", from, to, "--"];
+        args.extend(paths);
+        let names = self.git(&clone, &args)?;
+        Ok(names.lines().map(str::to_string).collect())
+    }
+
     fn has_line(
         &self,
         worktree: &Worktree,

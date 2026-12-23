@@ -140,6 +140,16 @@ pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> 
     }
 }
 
+/// Refuse a commit not named by its full hash.
+pub fn full_hash(sha: &str) -> Result<(), String> {
+    match sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        true => Ok(()),
+        false => Err(format!(
+            "{sha:?} is not a full commit hash: give all 40 hex characters"
+        )),
+    }
+}
+
 /// `yard deploy pick`: exit 0 with the commit on the first line, exit 1
 /// refused with the reason and the last green commit.
 pub fn run(github: &dyn GitHub, repo: &str, sha: Option<&str>) -> Result<Output, CliError> {
@@ -153,12 +163,8 @@ fn run_from(
     sha: Option<&str>,
     running: Option<&str>,
 ) -> Result<Output, CliError> {
-    if let Some(sha) = sha
-        && (sha.len() != 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err(CliError::Service(format!(
-            "deploy pick: {sha:?} is not a full commit hash: give all 40 hex characters"
-        )));
+    if let Some(sha) = sha {
+        full_hash(sha).map_err(|why| CliError::Service(format!("deploy pick: {why}")))?;
     }
     let picked = pick(github, repo, sha, running)
         .map_err(|e| CliError::Service(format!("deploy pick: {e}")))?;

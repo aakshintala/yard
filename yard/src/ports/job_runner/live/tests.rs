@@ -38,6 +38,7 @@ mod measure;
 mod merge_generated;
 mod models;
 mod outputs;
+mod owner_messages;
 mod pasted_text;
 mod processes;
 mod prompts;

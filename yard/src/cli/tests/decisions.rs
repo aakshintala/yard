@@ -741,6 +741,7 @@ fn activation_cost_reports_the_days_helper_tokens() {
             "model-a",
             "Read the diff.",
             None,
+            false,
         )
         .unwrap();
         let helper = crate::activations::wait_helper(
@@ -1245,6 +1246,72 @@ fn session_list_show_and_search_print_the_log_by_reader() {
     ] {
         assert!(as_job(&review, &args).is_err(), "{args:?}");
     }
+}
+
+/// t-1453: a role knows a job by its key, so `yard session show` takes one
+/// and prints that job's run.
+#[test]
+fn session_show_takes_a_job_key() {
+    let world = World::new("session-show-key");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let key = format!("t-{}-build-100-1", t.id.0);
+    let batch = [serde_json::json!({"kind": "said", "at": 1_000, "text": "chose the narrow fix"})];
+    world.store.log_append(&key, 0, &batch).unwrap();
+
+    let args = ["yard", "--config", "unused.toml", "session", "show", &key];
+    let parsed = Cli::try_parse_from(args);
+    assert!(parsed.is_ok(), "{}", parsed.err().unwrap());
+    let show = world.yard(&["session", "show", &key]).unwrap();
+    assert!(show.text.contains("chose the narrow fix"), "{}", show.text);
+}
+
+/// t-1453: the brief's lookups run as written: the ticket's jobs by key,
+/// then one job's session log by the key it lists.
+#[test]
+fn the_brief_lookups_list_a_tickets_jobs_and_open_one_session_log() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("brief-lookups");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    let job = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let batch = [json!({"kind": "said", "at": 1_000, "text": "chose the narrow fix"})];
+    world.store.log_append(&job.key, 0, &batch).unwrap();
+
+    let sql = format!(
+        "SELECT key, run_id, host FROM jobs WHERE key LIKE 't-{}-%'",
+        t.id.0
+    );
+    let listed = world.yard(&["query", &sql]).unwrap();
+    assert!(listed.text.contains(&job.key), "{}", listed.text);
+    let show = world.yard(&["session", "show", &job.key]).unwrap();
+    assert!(show.text.contains("chose the narrow fix"), "{}", show.text);
+}
+
+/// t-1453: a valid job key with no session log is a usage error that names
+/// the job, not a run that does not exist.
+#[test]
+fn session_show_names_a_job_with_no_session_log() {
+    let world = World::new("session-show-no-log");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let key = format!("t-{}-build-100-2", t.id.0);
+
+    let err = world.yard(&["session", "show", &key]).err().unwrap();
+    let text = format!("{err:?}");
+    assert!(
+        text.contains(&format!("job {key} has no session log")),
+        "{text}"
+    );
+    assert!(!text.contains("does not exist"), "{text}");
 }
 
 #[test]

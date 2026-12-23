@@ -623,6 +623,11 @@ fn every_row_of_the_table_for_every_column() {
     assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
     row(&["deploy", "pick"], &facts, "-yyyy----");
     assert!(always_applied(&command(&["deploy", "pick"])));
+    row(&["deploy", "status"], &facts, "-yyyy----");
+    // The chief too: `only_admin_and_the_chief_change_a_deploy`.
+    row(&["deploy", "start"], &facts, "-y-------");
+    row(&["deploy", "stop"], &facts, "-y-------");
+    row(&["deploy", "rollback"], &facts, "-y-------");
     assert!(always_applied(&command(&[
         "job", "stop", "t-1", "--why", "W"
     ])));
@@ -1073,6 +1078,26 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
                 .is_none_or(|set| set.get("workflows").is_none())
         );
     }
+}
+
+#[test]
+fn only_admin_and_the_chief_change_a_deploy() {
+    let mut config = config().clone();
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    let asked = |identity: &str, verb: &str| {
+        let actor = Actor::Identity(identity.to_string());
+        authorize(&actor, &command(&["deploy", verb]), &holding(), &config)
+    };
+    for verb in ["start", "stop", "rollback"] {
+        assert_eq!(asked("role:chief", verb), Ok(()), "{verb}");
+        assert!(asked("role:surveyor", verb).is_err(), "{verb}");
+    }
+    assert_eq!(asked("role:surveyor", "status"), Ok(()));
 }
 
 #[test]

@@ -3,14 +3,16 @@
 //! host's through its worker, and the build it names when it refuses a
 //! worker for its build.
 //!
-//! Holds: those requests, the choice of the build to name, and the chief's
-//! post on a host whose helper could not bring it there. Nothing here starts
-//! a deploy or moves one on.
+//! Holds: those requests, how each lane host's install in the running deploy
+//! ended, the choice of the build to name, and the chief's post on a host
+//! whose helper could not bring it there. Nothing here starts
+//! a deploy or moves one on: `run` does.
 //!
 //! Edit it for: What yardd asks of a helper. The files a helper reads and
 //! writes are `update_helper`'s.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::json;
 
@@ -20,9 +22,12 @@ use crate::ports::PortError;
 use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::remote::Workers;
+use crate::service::Shared;
 use crate::service::deploy_pick::{repo_of, running_build};
 use crate::store::{DeployStep, OWNER, Store, StoreError, YARDD};
-use crate::update_helper::{Action, Answer, Helper, OrderKind, UNANSWERED, UpdateOrder};
+use crate::update_helper::{
+    Action, Answer, BuildBefore, Helper, OrderKind, UNANSWERED, UpdateOrder,
+};
 use crate::worker::protocol::Message;
 
 /// What yardd keeps to use the hosts' update helpers.
@@ -35,6 +40,10 @@ struct Inner {
     own: Helper,
     /// The build this yardd is of ([`running_build`]).
     build: Option<String>,
+    /// How an order's install ended on each lane host, by the order's id and
+    /// the host; `None` while its helper is asked. A restarted yardd asks
+    /// again, and each helper answers at once if it has ended.
+    installs: BTreeMap<(String, String), Option<Answer>>,
     /// The token a test's fetches carry; none asks GitHub for one.
     #[cfg(test)]
     token: Option<String>,
@@ -44,13 +53,24 @@ impl Default for Helpers {
     fn default() -> Helpers {
         Helpers {
             inner: Mutex::new(Inner {
-                own: Helper::default(),
+                own: own_helper(),
                 build: running_build().map(str::to_string),
+                installs: BTreeMap::new(),
                 #[cfg(test)]
                 token: None,
             }),
         }
     }
+}
+
+/// The helper of yardd's own host: in the folder of [`super::result_file`],
+/// so a yardd the restart suite starts leaves the host's own alone.
+fn own_helper() -> Helper {
+    let mut own = Helper::default();
+    if let Some(dir) = super::result_file().parent() {
+        own.dir = dir.to_path_buf();
+    }
+    own
 }
 
 /// What a worker's last answer means for the order yardd would give it.
@@ -95,37 +115,34 @@ impl Helpers {
         inner.token = Some(token.to_string());
     }
 
-    /// Ask yardd's own host's helper for `action`, as the next request of
-    /// the deploy `id`: its id, or `None` when that deploy does not run. The
-    /// id is in the store before the request is written, so a yardd that
-    /// starts meanwhile knows which answer it waits for. Nothing waits here:
-    /// an install ends this process. A refused `previous` has no fallback on
-    /// this host: an install would keep a store the old build may refuse.
-    /// [`super::Watch`] ends the deploy instead.
-    pub fn ask_own(
-        &self,
-        store: &Store,
-        id: i64,
-        action: &Action,
-    ) -> Result<Option<String>, PortError> {
-        let failed = |message: String| PortError::Failed {
-            port: "update helper",
-            message,
-        };
-        let asked = store
-            .deploy_request(id)
-            .map_err(|error| failed(error.to_string()))?;
-        if let Some(request) = &asked {
-            let own = self.lock().own.clone();
-            own.request(request, action).map_err(failed)?;
-        }
-        Ok(asked)
+    /// The helper of yardd's own host.
+    pub fn own(&self) -> Helper {
+        self.lock().own.clone()
+    }
+
+    /// The build this yardd is of, as [`running_build`] names it.
+    pub fn build(&self) -> Option<String> {
+        self.lock().build.clone()
+    }
+
+    /// Ask yardd's own host's helper for `action` under `request`, an id the
+    /// store already holds, so a yardd that starts meanwhile knows which
+    /// answer it waits for. Nothing waits here: an install ends this
+    /// process. A refused `previous` has no fallback on this host: an
+    /// install would keep a store the old build may refuse. [`super::Watch`]
+    /// ends the deploy instead.
+    pub fn request_own(&self, request: &str, action: &Action) -> Result<(), String> {
+        self.own().request(request, action)
     }
 
     /// The last answer of yardd's own host's helper.
     pub fn own_answer(&self) -> Result<Answer, String> {
-        let own = self.lock().own.clone();
-        own.answer()
+        self.own().answer()
+    }
+
+    /// The build yardd's own host's helper keeps from before the running one.
+    pub fn build_before(&self) -> Result<Option<BuildBefore>, String> {
+        self.own().build_before()
     }
 
     /// Have `host`'s worker carry out `order`, and wait for its helper's
@@ -155,6 +172,57 @@ impl Helpers {
         }
     }
 
+    /// Have a thread ask the helper of the lane host `host` how the running
+    /// deploy's install ended there, unless one does or it is known. It may
+    /// wait minutes, since the helper first watches the services it started.
+    /// One that got no answer is asked again by the next call.
+    pub(super) fn ask_install(
+        shared: &Arc<Shared>,
+        config: &Config,
+        store: &Store,
+        host: &str,
+    ) -> Result<(), StoreError> {
+        if shared.workers.get(host).is_none() {
+            return Ok(());
+        }
+        let Some(order) = shared.helpers.wanted(config, store, host)? else {
+            return Ok(());
+        };
+        let key = (order.id.clone(), host.to_string());
+        {
+            let mut inner = shared.helpers.lock();
+            // What an earlier deploy's hosts said is of no use now.
+            inner.installs.retain(|(id, _), _| *id == order.id);
+            if inner.installs.contains_key(&key) {
+                return Ok(());
+            }
+            inner.installs.insert(key.clone(), None);
+        }
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let (id, host) = &key;
+            let asked = shared.helpers.ask_host(&shared.workers, host, &order);
+            let mut inner = shared.helpers.lock();
+            match asked {
+                Ok(last) => {
+                    inner.installs.insert(key, Some(last));
+                }
+                Err(error) => {
+                    eprintln!("yardd: {id}: no answer yet from {host}'s update helper: {error}");
+                    inner.installs.remove(&key);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// How the install of the order `id` ended on the lane host `host`, once
+    /// its helper has said.
+    pub(super) fn install_on(&self, id: &str, host: &str) -> Option<Answer> {
+        let key = (id.to_string(), host.to_string());
+        self.lock().installs.get(&key).cloned().flatten()
+    }
+
     /// A read-only GitHub token for a helper's fetch.
     pub fn token(&self, config: &Config, tokens: &TokenCache) -> Result<LaneToken, String> {
         #[cfg(test)]
@@ -179,10 +247,20 @@ impl Helpers {
 
     /// The order that brings a lane host to this yardd's build, with no
     /// token yet; `None` when no deploy put yardd on it. While a deploy
-    /// runs, each host does what yardd's own did, an `install` or a
-    /// `previous`. After one that was rolled back, each puts back the build
-    /// yardd is on again.
-    fn wanted(&self, store: &Store) -> Result<Option<UpdateOrder>, StoreError> {
+    /// runs, each host of it does what yardd's own did, an `install` or a
+    /// `previous`, until yardd chose to keep or undo the build. After one
+    /// that was rolled back, each puts back the build yardd is on again;
+    /// after one that was kept, each host it left out gets its build. Never
+    /// one for yardd's own host: its binaries come from the helper there.
+    fn wanted(
+        &self,
+        config: &Config,
+        store: &Store,
+        host: &str,
+    ) -> Result<Option<UpdateOrder>, StoreError> {
+        if host == config.service.host {
+            return Ok(None);
+        }
         let (own, build) = {
             let inner = self.lock();
             (inner.own.clone(), inner.build.clone())
@@ -197,7 +275,8 @@ impl Helpers {
             })
         };
         if let Some(deploy) = store.deploy()? {
-            if deploy.step < DeployStep::Yardd {
+            let left_out = deploy.without.iter().any(|left| left == host);
+            if deploy.step < DeployStep::Yardd || deploy.ending.is_some() || left_out {
                 return Ok(None);
             }
             let prefix = format!("{}-", deploy.name());
@@ -213,11 +292,18 @@ impl Helpers {
             let id = deploy.request_id();
             return Ok(action.and_then(|action| order(id, action, deploy.commit)));
         }
-        let Some(deploy) = store.deploy_ended("rolled back")? else {
+        let Some((deploy, outcome)) = store.deploy_that_changed_builds()? else {
             return Ok(None);
         };
         // An id no request of the deploy had.
         let id = format!("{}-{}", deploy.name(), deploy.request + 1);
+        if outcome == "done" {
+            // A `previous` falls back to a fetch and an install.
+            let left_out = deploy.without.iter().any(|left| left == host);
+            return Ok(left_out
+                .then(|| order(id, OrderKind::Previous, deploy.commit))
+                .flatten());
+        }
         Ok(own
             .answer()
             .ok()
@@ -238,7 +324,7 @@ impl Helpers {
         host: &str,
         last: Option<&Answer>,
     ) -> (Option<UpdateOrder>, Option<String>) {
-        let mut order = match self.wanted(store) {
+        let mut order = match self.wanted(config, store, host) {
             Ok(Some(order)) => order,
             Ok(None) => return (None, None),
             Err(error) => {

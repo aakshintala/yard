@@ -173,7 +173,7 @@ impl Conductor<'_> {
                 // never touched merges main first (`merge_behind`).
                 if remote.is_none()
                     && !read.behind.is_empty()
-                    && self.merge_behind(step, ticket, worktree, head, &read.behind)?
+                    && self.merge_behind(step, ticket, worktree, head)?
                 {
                     return Ok(());
                 }
@@ -214,7 +214,7 @@ impl Conductor<'_> {
                 if let Err(PortError::Failed { message, .. }) = &pushed
                     && let Some(paths) = super::super::refused_for_workflows(message)
                 {
-                    return Err(self.hold_refused(step, ticket, worktree, head, &read, paths));
+                    return self.hold_refused(step, ticket, worktree, head, &read, paths);
                 }
                 let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
@@ -634,12 +634,12 @@ impl Conductor<'_> {
     /// A first push of a branch behind main on a workflow it never touched:
     /// GitHub refuses to create the branch without `workflows`, so main is
     /// merged first, and the next pass pushes the merge. A clean merge
-    /// keeps the reviews (conductor-holes.md section 1); a conflict is
-    /// dropped and parks as a held push, saying the branch does not edit
-    /// `behind` (pipeline.md, "What stays the engine's", DECISION-t-1170-1).
-    /// Whether the pass ends here; `false` when main is in the branch
-    /// already, and the push goes on. Its own frame, so the merge is not on
-    /// [`Self::step`]'s stack.
+    /// keeps the reviews (conductor-holes.md section 1); a conflict starts
+    /// the merge repair any other conflict with main gets, and no push is
+    /// held (t-1456, pipeline.md, "What stays the engine's",
+    /// DECISION-t-1456-1). Whether the pass ends here; `false` when main is
+    /// in the branch already, and the push goes on. Its own frame, so the
+    /// merge is not on [`Self::step`]'s stack.
     #[inline(never)]
     fn merge_behind(
         &self,
@@ -647,7 +647,6 @@ impl Conductor<'_> {
         ticket: &Ticket,
         worktree: &Worktree,
         head: &CommitSha,
-        behind: &[String],
     ) -> Result<bool, Halt> {
         self.settle_overlap(ticket.id)?;
         match self.git.merge_main(worktree)? {
@@ -657,27 +656,24 @@ impl Conductor<'_> {
                 })?;
                 Ok(true)
             }
-            MergeMain::Conflict { .. } => {
-                self.git.abort_merge(worktree)?;
-                let edits = super::super::WorkflowEdits {
-                    paths: behind.to_vec(),
-                    ..Default::default()
-                };
-                let branch = pr_branch(ticket, worktree);
-                self.store
-                    .hold_push(self.held(ticket.id), head, &branch, None, &edits)?;
-                Err(self.park_held(step, ticket, head, &edits, HeldFor::Behind, &branch))
+            MergeMain::Conflict { main, paths } => {
+                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
         }
     }
 
-    /// Hold a push GitHub refused for want of `workflows` on `paths`, and
-    /// park it with no question. On a first push GitHub compares with
-    /// main's tip, and the blob compare found no edit of the branch's own:
-    /// the branch is behind main on the file, after a merge of main too,
-    /// and the park says so (t-1170). Its own frame, so the held edits are
-    /// not on [`Self::step`]'s stack.
+    /// A push GitHub refused for want of `workflows` on `paths`. On a first
+    /// push of a branch that edits no workflow, GitHub compares with main's
+    /// tip, so the refusal may be the behind-main case even when the read
+    /// before the push saw nothing behind (main moved in between): main is
+    /// merged first, as [`Self::merge_behind`] does (t-1456). Otherwise the
+    /// push is held and parked with no question. A branch already holding
+    /// main has nothing left to merge, so the park says the branch is
+    /// behind main on the file when the refusal follows the behind-main
+    /// case (t-1170). Its own frame, so the held edits are not on
+    /// [`Self::step`]'s stack.
     #[inline(never)]
     fn hold_refused(
         &self,
@@ -687,7 +683,10 @@ impl Conductor<'_> {
         head: &CommitSha,
         read: &crate::ports::git::WorkflowFiles,
         paths: Vec<String>,
-    ) -> Halt {
+    ) -> Result<(), Halt> {
+        if read.remote.is_none() && self.merge_behind(step, ticket, worktree, head)? {
+            return Ok(());
+        }
         let remote = read.remote.as_ref();
         let behind_now = !read.behind.is_empty();
         let edits = super::super::WorkflowEdits {
@@ -695,30 +694,23 @@ impl Conductor<'_> {
             ..Default::default()
         };
         let branch = pr_branch(ticket, worktree);
-        if let Err(error) =
-            self.store
-                .hold_push(self.held(ticket.id), head, &branch, remote, &edits)
-        {
-            return error.into();
-        }
+        self.store
+            .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
         // Behind only when the refusal follows the behind-main case: the
         // branch was read behind main on a workflow this pass, or its head
         // is the merge of main the push step made for it. A branch that
         // edited a workflow and put it back is refused for its history,
         // and parks as an ordinary refusal.
-        let merged_for_behind = match self.store.events(ticket.id) {
-            Ok(events) => events.iter().any(|row| {
-                row.name == "wait_ci.merged_main"
-                    && row.payload["commit"].as_str() == Some(head.0.as_str())
-            }),
-            Err(error) => return error.into(),
-        };
+        let merged_for_behind = self.store.events(ticket.id)?.iter().any(|row| {
+            row.name == "wait_ci.merged_main"
+                && row.payload["commit"].as_str() == Some(head.0.as_str())
+        });
         let held = if remote.is_none() && (behind_now || merged_for_behind) {
             HeldFor::Behind
         } else {
             HeldFor::Edit(None)
         };
-        self.park_held(step, ticket, head, &edits, held, &branch)
+        Err(self.park_held(step, ticket, head, &edits, held, &branch))
     }
 
     /// The `workflow_edit` park of a held push, after keeping its `head` in

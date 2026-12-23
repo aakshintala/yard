@@ -13,16 +13,37 @@ use serde_json::{Value, json};
 
 use super::{Helper, NOT_THE_PREVIOUS};
 
+/// Why a fake helper puts the old build back after an install.
+pub(crate) const RUNNER_FAILED: &str = "the runner did not stay up";
+
+/// How the services a lane host's install started do in the time the helper
+/// watches them for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Services {
+    /// They stay up: the install ends at once.
+    #[default]
+    Up,
+    /// The helper still watches them: its answer stays `working`.
+    Watched,
+    /// The runner failed: the helper puts the old build back.
+    RunnerFailed,
+}
+
 /// The builds of one fake host.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Host {
     pub installed: String,
     pub previous: Option<String>,
     pub fetched: BTreeSet<String>,
+    /// Whether it is yardd's own host: an install then waits for a `keep` or
+    /// an `undo`.
+    pub yardds: bool,
     /// The reason every `fetch` is refused with, if any.
     pub no_fetch: Option<String>,
     /// The reason every `install` is refused with, if any.
     pub no_install: Option<String>,
+    /// What an install that is not on yardd's own host waits on.
+    pub services: Services,
     /// Every request taken, in order.
     pub taken: Vec<Value>,
 }
@@ -59,14 +80,33 @@ impl Host {
             "previous" if self.installed != commit && self.previous.as_ref() != Some(&commit) => {
                 return ("refused", NOT_THE_PREVIOUS.to_string());
             }
+            "keep" if self.yardds => return ("installed", String::new()),
+            "undo" if self.yardds => {
+                let old = self.previous.clone().unwrap();
+                self.previous = Some(std::mem::replace(&mut self.installed, old));
+                return ("restored", "yardd asked for it".to_string());
+            }
             "install" | "previous" => {}
             other => panic!("the fake helper does no {other}"),
         }
         if self.installed != commit {
             self.previous = Some(std::mem::replace(&mut self.installed, commit));
         }
-        ("installed", String::new())
+        match self.yardds {
+            true => ("answering", String::new()),
+            false => ("installed", String::new()),
+        }
     }
+}
+
+/// Write what the helper's `state.json` says of `host`'s builds.
+fn save(helper: &Helper, host: &Host) {
+    let state = json!({
+        "installed": host.installed, "previous": host.previous, "slot": 0, "operation": null,
+    });
+    let staged = helper.dir.join(".state");
+    fs::write(&staged, state.to_string()).unwrap();
+    fs::rename(&staged, helper.dir.join("state.json")).unwrap();
 }
 
 /// A fake helper that runs until dropped.
@@ -88,12 +128,13 @@ impl FakeHelper {
             every: Duration::from_millis(5),
             limit: crate::testing::wait::bound(),
         };
+        save(&helper, &host);
         let host = Arc::new(Mutex::new(host));
         let stop = Arc::new(AtomicBool::new(false));
         let (us, state, stopped) = (helper.clone(), host.clone(), stop.clone());
         let thread = std::thread::spawn(move || {
             while !stopped.load(Ordering::SeqCst) {
-                take(&us, &state, &restarted);
+                take(&us, &state, &stopped, &restarted);
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
@@ -127,7 +168,28 @@ impl Drop for FakeHelper {
     }
 }
 
-fn take(helper: &Helper, host: &Mutex<Host>, restarted: &dyn Fn(&str)) {
+/// Wait while the services of an install on `host` are watched. When the
+/// runner failed, put the old build back: its commit.
+fn watched(helper: &Helper, host: &Mutex<Host>, stopped: &AtomicBool) -> Option<String> {
+    while !stopped.load(Ordering::SeqCst) {
+        let mut host = host.lock().unwrap();
+        match host.services {
+            Services::Up => return None,
+            Services::Watched => {}
+            Services::RunnerFailed => {
+                let old = host.previous.clone().unwrap();
+                host.previous = Some(std::mem::replace(&mut host.installed, old));
+                save(helper, &host);
+                return Some(host.installed.clone());
+            }
+        }
+        drop(host);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    None
+}
+
+fn take(helper: &Helper, host: &Mutex<Host>, stopped: &AtomicBool, restarted: &dyn Fn(&str)) {
     let file = helper.request_file();
     let Ok(text) = fs::read(&file) else { return };
     fs::remove_file(&file).unwrap();
@@ -141,21 +203,33 @@ fn take(helper: &Helper, host: &Mutex<Host>, restarted: &dyn Fn(&str)) {
         host.taken.push(request.clone());
         let before = host.installed.clone();
         let (outcome, reason) = host.done(&request);
+        save(helper, &host);
         (outcome, reason, before, host.installed.clone())
     };
+    // The new yardd ran unconfirmed for a minute.
+    let from = (outcome == "restored").then_some(1_800_000_000_i64);
     let answer = |outcome: &str, reason: &str, running: &str| {
         let text = json!({
             "id": request["id"], "action": request["action"], "commit": request["commit"],
             "outcome": outcome, "reason": reason, "running": running,
-            "from": null, "to": null,
+            "from": from, "to": from.map(|from| from + 60),
         });
         let staged = helper.dir.join(".result");
         fs::write(&staged, text.to_string()).unwrap();
         fs::rename(&staged, helper.result_file()).unwrap();
     };
-    if outcome == "installed" {
+    let keeps = request["action"] == "keep";
+    if matches!(outcome, "installed" | "answering" | "restored") && !keeps {
         answer("working", "", &before);
         restarted(&running);
+    }
+    if outcome == "installed"
+        && request["action"] == "install"
+        && let Some(old) = watched(helper, host, stopped)
+    {
+        restarted(&old);
+        answer("restored", RUNNER_FAILED, &old);
+        return;
     }
     answer(outcome, &reason, &running);
 }

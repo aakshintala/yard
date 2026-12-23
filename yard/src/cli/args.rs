@@ -31,7 +31,30 @@ mod output_tests {
         ));
         let old = serde_json::json!({"run": {"model": "m", "prompt_file": "-"}});
         let command: JobCommand = serde_json::from_value(old).unwrap();
-        assert!(matches!(command, JobCommand::Run { output: false, .. }));
+        assert!(matches!(
+            command,
+            JobCommand::Run {
+                output: false,
+                keep: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn keep_goes_with_a_slot_and_output_and_not_with_edit() {
+        let base = ["yard", "job", "run", "--model", "m", "--prompt-file", "-"];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
+        assert!(parse(&["--keep", "--edit", "--repo", "o/r"]).is_err());
+        for extra in [&["--keep"][..], &["--keep", "--slot", "--output"][..]] {
+            assert!(matches!(
+                parse(extra).unwrap().command,
+                Command::Job {
+                    command: JobCommand::Run { keep: true, .. }
+                }
+            ));
+        }
     }
 }
 
@@ -440,6 +463,11 @@ pub enum JobCommand {
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
     /// nothing else; it is given no credential to push or open a PR.
+    /// With `--keep`, from an activation only, it goes on running when the
+    /// activation ends, until the job timeout, and a commitment on its end
+    /// is recorded: the end starts your role on the same subject again.
+    /// `yard activation stop` stops it. A role has at most `max_parallel`
+    /// of them running.
     #[command(group(clap::ArgGroup::new("job_mode").args(["edit", "slot"])))]
     Run {
         /// The model it runs on, as a model list names it.
@@ -460,6 +488,11 @@ pub enum JobCommand {
         #[arg(long, requires = "slot", conflicts_with = "edit")]
         #[serde(default)]
         output: bool,
+        /// Keep it running when your activation ends; its end starts you on
+        /// the same subject again.
+        #[arg(long, conflicts_with = "edit")]
+        #[serde(default)]
+        keep: bool,
         /// The repo to build or edit.
         #[arg(long, requires = "job_mode")]
         #[serde(default)]
@@ -626,6 +659,40 @@ pub enum BackupCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
+    /// Deploy yardd and every worker from the commit `pick` prints: fetch on
+    /// every host, drain, yardd, workers, caps restored. yardd runs it and
+    /// posts the result to the chief; this returns at once. The new build is
+    /// kept on every host or undone on every host.
+    Start {
+        /// A full commit hash to deploy. Default: the newest green commit.
+        sha: Option<String>,
+        /// Leave this host out: it takes no jobs until it has the new build,
+        /// which it gets when it next connects. May be given again.
+        #[arg(long, value_name = "HOST")]
+        without: Vec<String>,
+        /// The changed units, plists, update helper or its config are
+        /// already installed by hand on every host.
+        #[arg(long)]
+        units_by_hand: bool,
+    },
+    /// The deploy's step, each host's build, and what it waits on.
+    Status,
+    /// End the deploy before any host has changed, and restore the caps.
+    Stop,
+    /// Go back to the build before, on every host or none, by the steps of a
+    /// deploy. Refused when a migration ran since the last deploy, with the
+    /// store's copy and its age. After a rollback, the build before is the
+    /// one it left.
+    Rollback {
+        /// Leave this host out: it takes no jobs until it has the older
+        /// build, which it gets when it next connects. May be given again.
+        #[arg(long, value_name = "HOST")]
+        without: Vec<String>,
+        /// The older build's units, plists, update helper or its config are
+        /// already installed by hand on every host.
+        #[arg(long)]
+        units_by_hand: bool,
+    },
     /// Print the newest commit of main whose full run passed, or check that
     /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
     /// the reason and the last green commit. Never waits for a run.

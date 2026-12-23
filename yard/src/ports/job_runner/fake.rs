@@ -93,6 +93,12 @@ pub struct FakeJobRunner {
     confirmed: std::cell::Cell<Option<u32>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
+    /// The jobs held whatever `held` says, by handle.
+    held_jobs: RefCell<std::collections::HashSet<String>>,
+    /// Holds each job to its spec's own limit by this clock, once set.
+    limits: RefCell<Option<std::sync::Arc<dyn crate::ports::clock::Clock>>>,
+    /// When each job started while `limits` was set, by handle.
+    began: RefCell<HashMap<String, crate::types::Timestamp>>,
     /// How many more waits give "not finished" before the job's end shows.
     slow_waits: std::cell::Cell<u32>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
@@ -146,6 +152,8 @@ impl FakeJobRunner {
         FakeJobRunner {
             test_halves: RefCell::new(HashMap::new()),
             awaiting_tests: RefCell::new(std::collections::HashSet::new()),
+            limits: RefCell::new(None),
+            began: RefCell::new(HashMap::new()),
             through_tool: std::cell::Cell::new(false),
             tool_kinds: RefCell::new(None),
             unread: RefCell::new(Vec::new()),
@@ -187,6 +195,7 @@ impl FakeJobRunner {
             confirmed: std::cell::Cell::new(None),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
+            held_jobs: RefCell::default(),
             slow_waits: std::cell::Cell::new(0),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
@@ -228,6 +237,50 @@ impl FakeJobRunner {
 
     pub fn hold(&self, held: bool) {
         self.held.set(held);
+    }
+
+    /// Hold the job `handle` running, or let it end, apart from the others.
+    pub fn hold_job(&self, handle: &str, held: bool) {
+        let mut jobs = self.held_jobs.borrow_mut();
+        match held {
+            true => jobs.insert(handle.to_string()),
+            false => jobs.remove(handle),
+        };
+    }
+
+    /// Hold each job started from now on to the `timeout_ms` of its spec by
+    /// `clock`, as the live supervisor does: one held past it has failed.
+    pub fn hold_to_limits(&self, clock: std::sync::Arc<dyn crate::ports::clock::Clock>) {
+        *self.limits.borrow_mut() = Some(clock);
+    }
+
+    /// Whether the job `handle` is past its limit; it is then failed, with
+    /// a text that says so.
+    fn past_limit(&self, handle: &str) -> Result<bool, PortError> {
+        let (Some(clock), Some(began)) = (
+            self.limits.borrow().clone(),
+            self.began.borrow().get(handle).copied(),
+        ) else {
+            return Ok(false);
+        };
+        let ran = clock.now().0 - began.0;
+        let Some(index) = handle
+            .strip_prefix("job-")
+            .and_then(|number| number.parse::<usize>().ok()?.checked_sub(1))
+        else {
+            return Ok(false);
+        };
+        let limit = self.jobs.borrow()[index]
+            .0
+            .activation
+            .as_ref()
+            .map(|job| job.timeout_ms);
+        let Some(limit) = limit.filter(|limit| ran >= *limit as i64) else {
+            return Ok(false);
+        };
+        let text = self.write_text(&format!("ran past its timeout of {} s", limit / 1000))?;
+        self.jobs.borrow_mut()[index].1 = (JobState::Failed, JobOutput::None, Some(text));
+        Ok(true)
     }
 
     /// Say how many compactions every job's transcript shows a later turn
@@ -506,6 +559,9 @@ impl FakeJobRunner {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         let handle = format!("job-{}", jobs.len());
+        if let Some(clock) = self.limits.borrow().as_ref() {
+            self.began.borrow_mut().insert(handle.clone(), clock.now());
+        }
         if cut {
             self.cut.borrow_mut().insert(handle.clone());
             if self.lost_kinds.borrow().contains(&spec.kind) {
@@ -830,7 +886,8 @@ impl JobRunner for FakeJobRunner {
             self.slow_waits.set(self.slow_waits.get() - 1);
             return Ok(None);
         }
-        match self.held.get() {
+        match self.held.get() || self.held_jobs.borrow().contains(&job.0) {
+            true if self.past_limit(&job.0)? => Ok(Some(JobState::Failed)),
             true => Ok(None),
             false => self.wait(job).map(Some),
         }

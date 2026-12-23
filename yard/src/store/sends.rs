@@ -559,6 +559,12 @@ impl Store {
                     ),
                 )?;
                 if let Some(send) = queued {
+                    // What the session holds is this text, whatever the post
+                    // says once the run has ended.
+                    self.conn.execute(
+                        "UPDATE sends SET revision = ?2 WHERE id = ?1",
+                        [send, post.revision],
+                    )?;
                     sent.push((send, activation.id, activation.again));
                 }
             }
