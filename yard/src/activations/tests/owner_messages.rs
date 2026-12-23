@@ -279,6 +279,91 @@ fn a_reply_to_a_question_quotes_what_it_asked() {
     );
 }
 
+/// A question from the role to the owner on the keep list, with a card.
+fn ask_with_card(h: &Harness) -> i64 {
+    let ask = NewPost {
+        sender: ROLE.to_string(),
+        addressee: Some("owner".to_string()),
+        kind: PostKind::Question,
+        ticket: None,
+        reply_to: None,
+        body: json!({
+            "topic": "yard", "keep_list": true, "title": "May I delete it?",
+            "context": [], "options": [], "recommendation": "Yes.",
+        })
+        .to_string(),
+    };
+    let card = json!({
+        "fields": [{"key": "day", "type": "date", "label": "Day"}],
+        "values": {"day": "2026-12-10"},
+        "buttons": [{"id": "go", "label": "Delete it", "says": "Delete it", "primary": true}],
+    });
+    let asked = h.store.new_post(&ask).unwrap();
+    h.store.put_card(asked, &card.to_string()).unwrap().id
+}
+
+/// A typed yes to a card approves nothing, and the role is told so with it,
+/// at a start and in a running session (D-1418-1).
+#[test]
+fn a_typed_yes_to_a_card_says_the_question_is_still_open() {
+    let h = harness("");
+    let asked = ask_with_card(&h);
+    let note = format!(
+        "(yard: this reply approves nothing. Question P-{asked} is still open, and only a \
+         button on its card answers it.)"
+    );
+    let reply = say(&h, "owner", Some(asked), "yes");
+    h.jobs.hold(true);
+    h.tick();
+    let (_, messages) = started(&h);
+    assert_eq!(
+        messages,
+        [format!(
+            "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n{note}\n\
+             > P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
+        )]
+    );
+    say(&h, "owner", Some(asked), "yes!");
+    let sends = h.store.pending_sends().unwrap();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(format!("{sends:?}").contains(&note), "{sends:?}");
+}
+
+/// The confirm card of a recorded answer is a card too.
+#[test]
+fn a_typed_yes_to_a_confirm_card_says_the_record_is_not_confirmed() {
+    let h = harness("");
+    let said = crate::store::OwnerSaid {
+        ticket: None,
+        topic: None,
+        text: "Yes, delete it.",
+        recorded_by: ROLE,
+        said_at: h.store.now(),
+    };
+    let terms = crate::store::Terms {
+        keep_list: Some(crate::store::KeepItem::Deletion),
+        title: Some("Old backups"),
+        ..Default::default()
+    };
+    let decision = h.store.record_owner_said_with(&said, &terms).unwrap();
+    let name = decision.name();
+    let posts: Vec<_> = (1..).map_while(|id| h.store.post(id).ok()).collect();
+    let names = |detail: &String| detail.lines().any(|line| line == name);
+    let card = posts
+        .iter()
+        .find(|post| post.detail.as_ref().is_some_and(names));
+    let card = card.unwrap_or_else(|| panic!("{name}: {posts:?}")).id;
+    let reply = say(&h, "owner", Some(card), "yes");
+    let note = h.store.card_still_open(&h.store.post(reply).unwrap());
+    assert_eq!(
+        note.unwrap().unwrap(),
+        format!(
+            "(yard: this reply approves nothing. {name} is still not confirmed, and only the \
+             button on its card confirms it.)"
+        )
+    );
+}
+
 /// A resume that does not launch starts fresh, with a fresh session's list.
 #[test]
 fn a_refused_resume_starts_fresh_with_the_earlier_posts_again() {

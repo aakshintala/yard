@@ -1,0 +1,166 @@
+//! The owner's typed yes or no (`docs/design/identities.md` section 4;
+//! D-1415-1 point 4, D-1415-2, D-1418-1).
+//!
+//! Holds: Which open keep-list question a reply of only "yes" or "no"
+//! answers, and what a role is told of a reply that a card leaves
+//! unanswered.
+//!
+//! Edit it for: What counts as a typed answer. Writing the reply and the
+//! answer is the console's (`service/console/writes.rs`).
+
+use super::posts::OWNER;
+use super::{Post, PostKind, QuestionBody, Store, StoreError};
+
+/// The question a typed yes or no answers, and the answer's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypedAnswer {
+    pub question: Post,
+    pub body: String,
+}
+
+/// `text` as a plain yes or no: all of it, trimmed, without case or one
+/// closing full stop or exclamation mark.
+fn yes_or_no(text: &str) -> Option<&'static str> {
+    let text = text.trim();
+    let text = text.strip_suffix(['.', '!']).unwrap_or(text);
+    ["Yes", "No"]
+        .into_iter()
+        .find(|word| text.eq_ignore_ascii_case(word))
+}
+
+/// The answer `word` gives `question`: the option that is that word, as a
+/// press of it writes it, or the word when the question offers none.
+fn fitting(question: &QuestionBody, word: &str) -> Option<String> {
+    if question.options.is_empty() {
+        return Some(word.to_string());
+    }
+    question
+        .options
+        .iter()
+        .find(|option| {
+            [&option.key, &option.label]
+                .iter()
+                .any(|text| yes_or_no(text) == Some(word))
+        })
+        .map(|option| format!("{}. {}", option.key, option.label))
+}
+
+/// Whether `post` is a question to the owner with `keep_list` set.
+fn keep_list(post: &Post) -> Option<QuestionBody> {
+    if post.kind != PostKind::Question || post.addressee != OWNER {
+        return None;
+    }
+    QuestionBody::parse(&post.body)
+        .ok()
+        .filter(|question| question.keep_list)
+}
+
+impl Store {
+    /// The question the owner's reply `text` in the thread of post `thread`
+    /// answers: the open keep-list question `named` is, or the only one the
+    /// thread holds when the reply names no post. None for any other text,
+    /// for a choice the question does not offer, and for a question with a
+    /// card, which only a button answers.
+    pub fn typed_answer(
+        &self,
+        thread: i64,
+        named: Option<i64>,
+        text: &str,
+    ) -> Result<Option<TypedAnswer>, StoreError> {
+        let Some(word) = yes_or_no(text) else {
+            return Ok(None);
+        };
+        let topic = match self.topic(named.unwrap_or(thread)) {
+            Ok(topic) if topic.open => topic,
+            Ok(_) | Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut open = std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .filter(|post| named.is_none_or(|id| id == post.id) && !topic.is_answered(post))
+            .filter_map(|post| Some((post, keep_list(post)?)));
+        let (Some((question, asked)), None) = (open.next(), open.next()) else {
+            return Ok(None);
+        };
+        if question.card.is_some() {
+            return Ok(None);
+        }
+        Ok(fitting(&asked, word).map(|body| TypedAnswer {
+            question: question.clone(),
+            body,
+        }))
+    }
+
+    /// Run `f`, which writes the reply whose answer to `asker`'s question
+    /// follows in the same transaction: the reply is sent to no running
+    /// session and starts nobody through its thread, since the answer does
+    /// both, so `asker` is started once.
+    pub fn before_answer<T>(&self, asker: &str, f: impl FnOnce() -> T) -> T {
+        let was = self.answer_follows.replace(Some(asker.to_string()));
+        let out = f();
+        self.answer_follows.replace(was);
+        out
+    }
+
+    /// What a role is told beside the owner's `reply` in words to a card
+    /// that only a button answers: a keep-list question still open, or a
+    /// recorded answer still to be confirmed.
+    pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
+        if reply.sender != OWNER || reply.kind != PostKind::Post {
+            return Ok(None);
+        }
+        let Some(id) = reply.reply_to.or(reply.topic).filter(|id| *id != reply.id) else {
+            return Ok(None);
+        };
+        let to = self.post(id)?;
+        if to.card.is_some() && keep_list(&to).is_some() {
+            let topic = self.topic(id)?;
+            let open = topic.open && !topic.is_answered(&to);
+            return Ok(open.then(|| {
+                format!(
+                    "(yard: this reply approves nothing. Question P-{id} is still open, and only \
+                     a button on its card answers it.)"
+                )
+            }));
+        }
+        // The card of a recorded answer ends its detail with the decision.
+        let (true, Some(detail)) = (to.sender == super::commitments::YARDD, &to.detail) else {
+            return Ok(None);
+        };
+        let pending = self.pending_answers()?;
+        Ok(pending
+            .iter()
+            .map(|answer| answer.decision.name())
+            .find(|name| detail.lines().any(|line| line == name))
+            .map(|name| {
+                format!(
+                    "(yard: this reply approves nothing. {name} is still not confirmed, and only \
+                     the button on its card confirms it.)"
+                )
+            }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::yes_or_no;
+
+    #[test]
+    fn only_a_whole_yes_or_no_matches() {
+        for text in ["yes", " YES\n", "Yes.", "yes!"] {
+            assert_eq!(yes_or_no(text), Some("Yes"), "{text:?}");
+        }
+        assert_eq!(yes_or_no("No."), Some("No"));
+        for text in [
+            "",
+            "y",
+            "yes, but shorten it",
+            "yes?",
+            "yes..",
+            "\"yes\"",
+            "yes no",
+        ] {
+            assert_eq!(yes_or_no(text), None, "{text:?}");
+        }
+    }
+}

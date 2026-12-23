@@ -1002,8 +1002,13 @@ impl Console {
                     let roles = config.role_names();
                     let triage = config.triage();
                     let limits = config.summary_limits();
+                    let owner = writes::By {
+                        label: &by.label,
+                        signed: by.signed(),
+                        signed_writes: self.signed_writes(),
+                    };
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
+                        writes::run(&store, &roles, triage, target, body, owner, limits)
                     })
                 }),
         };

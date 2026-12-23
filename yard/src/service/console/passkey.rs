@@ -314,7 +314,7 @@ impl Console {
             .map_or(7, |c| c.session_days)
     }
 
-    fn signed_writes(&self) -> bool {
+    pub(super) fn signed_writes(&self) -> bool {
         self.config
             .get()
             .console

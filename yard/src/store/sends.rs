@@ -523,6 +523,10 @@ impl Store {
     /// delivered, the mark is set then (or, the activation having ended, the
     /// activation is queued). For the caller's transaction.
     pub(super) fn send_and_activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        // The answer written next is sent and starts the thread's roles.
+        if let Some(asker) = self.answer_follows.borrow().as_deref() {
+            return self.wake_on_post(post, Some(asker));
+        }
         let mut sent: Vec<(i64, i64, bool)> = Vec::new();
         // No role has activations: none runs to send to.
         if !self.routing.activating.is_empty() && self.sendable(post)? {
@@ -676,6 +680,10 @@ impl Store {
         correction: bool,
     ) -> Result<String, StoreError> {
         let role = &activation.role;
+        let note = match self.card_still_open(post)? {
+            Some(note) => note + " ",
+            None => String::new(),
+        };
         let replies_to_own = match post.reply_to {
             Some(id) => self.post(id).is_ok_and(|to| to.sender == *role),
             None => false,
@@ -699,12 +707,12 @@ impl Store {
                 (true, Some(replaced)) => format!("corrects your P-{replaced}: "),
                 _ => String::new(),
             };
-            return Ok(format!("{head}{}", post.brief_body().trim_end()));
+            return Ok(format!("{note}{head}{}", post.brief_body().trim_end()));
         }
         let line = post.headline();
         let line = crate::store::fit_headline(&line);
         Ok(format!(
-            "{line} (`yard read --topic {}` for the text)",
+            "{note}{line} (`yard read --topic {}` for the text)",
             Self::root_of(post)
         ))
     }
