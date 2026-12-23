@@ -953,7 +953,6 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 | `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
-| A post to the owner: a role recorded the owner's answer in session, and it counts at once | {Role} recorded an answer as yours |
 | The notice to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role's notice, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a first line over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries no `--why` |
 | A report to a role: a ticket has had a number of conflicts with main repaired | `<ticket> has had <n> conflicts with main repaired`. A role's report, so the id stays. The body gives the diff against main and the files per repair, and ends with `Ticket: <full title>`, never cut |
 | `alert` to a role: a failed check outside the repo's `main_checks` | ``The check `<name>` failed on main of <repo> on <day> (UTC), but it does not make main red``. The body names the run. The words before the comma are the key that sends it at most once a check a day |
@@ -961,7 +960,7 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1). `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
 
 ### Who gets a post
 
@@ -1148,7 +1147,6 @@ The cards, by that rule:
 | A role asks to merge past a failing check | None of `yardd`'s: the role's question is the card. A `ci_failed` park goes to the role that takes it and to nobody else: the owner gets no card, no Inbox entry and no notification for it, and the park shows on the ticket and in System as any park does. Only a role that judges a merge past the check warranted asks the owner, with an ordinary question (`yard post --from <role> --to owner --kind question --ticket <id>`) | The role's reasons and the checks, linked: why the failure is not the change's fault, why waiting for a fix is worse, and the pull request. Under any question to the owner whose ticket's last record is a `ci_failed` park, the console adds "Yard will not merge it. Merging past it is yours alone, on GitHub", with the pull request's link (`GET /api/topics/{id}` gives `ci_failed`: `{pr, pr_url}` while that is so, else null; the words are the console's). The owner answers by replying in the thread; there is no merge control, since yard never merges past red CI |
 | A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The evidence names the cap as the link `[max_tokens_per_day](#settings)`. "Ask <role>" is carried for the capped role |
 | An activation ended badly twice | "<Role> failed twice on <what it was doing>, not restarted", such as "Coordinator failed twice on t-924, not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
-| Recorded as your answer (a record that counts at once; a `pending` one writes no post and is its confirm card, "Confirm what you said") | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." and "Ask <role>" for the role that recorded it |
 
 The host, GitHub, queued-check, token-cap and failed-activation cards go first to a role ("Alerts a role acts on" below); this table is what the owner reads when one reaches the owner.
 
@@ -1333,7 +1331,6 @@ The templates, each fixed by a test to the budget:
 | Main is red | "Main is red on <repo>: <check> failed" |
 | Token cap | "<Role> has used its tokens for today" |
 | Activation failed twice | "<Role> failed twice on <id or what it was doing>, not restarted" |
-| Answer recorded as the owner's, counting at once | "<Role> recorded an answer as yours" |
 | Activation compacted | "<Role> was compacted on <id or what it was doing>, started again fresh" |
 | Stale park | "<id> stopped for <duration>; <taker> has not acted" |
 | A park, a stop's notice | "<id> stopped in <step>: <cause>" ("A stop's notice") |
