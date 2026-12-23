@@ -4,6 +4,7 @@
 //! own file goes in `tests/`.
 
 use super::*;
+use crate::config::Config;
 use crate::testing::wait::{self, wait_until};
 
 mod dead_holds;
@@ -11,6 +12,7 @@ mod drops;
 mod review_run_hold;
 use std::cell::Cell;
 use std::io::{Read, Write};
+use std::path::Path;
 
 #[test]
 fn a_placed_helpers_log_is_accepted_from_a_remote_build_host() {

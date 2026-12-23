@@ -67,6 +67,11 @@ pub enum TicketCommand {
     /// The next `yard run` posts the note on the issue and closes it.
     Close(TicketCloseArgs),
 
+    /// Open again a closed flake ticket that noted a failure of its test
+    /// without reopening (`docs/design/move.md`, section 4a). It starts
+    /// again at diagnose.
+    Reopen(TicketReopenArgs),
+
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
     Tier(TicketTierArgs),

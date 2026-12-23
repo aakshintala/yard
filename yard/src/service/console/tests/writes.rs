@@ -869,6 +869,75 @@ fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
     );
 }
 
+/// The ids of the owner's unread threads, as `GET /api/inbox` gives them.
+fn unread_ids(world: &World, phone: &Authenticator) -> Vec<i64> {
+    let answer = request(
+        world.addr,
+        Some(&phone.session),
+        "GET",
+        "/api/inbox",
+        "",
+        None,
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
+    let page: Value = serde_json::from_str(body(&answer)).unwrap();
+    let unread = page["unread"].as_array().unwrap();
+    unread.iter().map(|e| e["id"].as_i64().unwrap()).collect()
+}
+
+/// A record with its own thread that counts at once is not unread for the
+/// owner, nor is it after their own "Not what I said" or End, or a role's
+/// reply that does not tag them; a reply that tags them is (D-1451-1).
+#[test]
+fn a_record_that_counts_at_once_is_unread_only_once_a_reply_tags_the_owner() {
+    let (world, phone) = enrolled("w-record-unread");
+    let record = |title| {
+        world
+            .store
+            .record_owner_said_with(
+                &crate::store::OwnerSaid {
+                    ticket: None,
+                    topic: None,
+                    text: "Yes, install it.",
+                    recorded_by: "surveyor",
+                    said_at: world.store.now(),
+                },
+                &crate::store::Terms {
+                    title: Some(title),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let none = Vec::<i64>::new();
+    let (retracted, ended) = (record("Retracted"), record("Ended"));
+    assert_eq!(unread_ids(&world, &phone), none, "after the records");
+
+    for (decision, write) in [(&retracted, "retract"), (&ended, "end")] {
+        let path = format!("/api/decisions/{}/{write}", decision.name());
+        let (code, value) = post_json(world.addr, &phone, &path, "{}");
+        assert_eq!(code, "200", "{value}");
+        assert_eq!(unread_ids(&world, &phone), none, "after {write}");
+    }
+
+    let root = ended.topic.unwrap();
+    let reply = |tags: &[String]| {
+        let post = NewPost {
+            sender: "surveyor".into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(root),
+            body: "Which box?".into(),
+        };
+        world.store.new_post_tagged(&post, tags).unwrap();
+    };
+    reply(&[]);
+    assert_eq!(unread_ids(&world, &phone), none, "after an untagged reply");
+    reply(&["owner".to_string()]);
+    assert_eq!(unread_ids(&world, &phone), [root], "after a tag");
+}
+
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
 /// `[console] signed_writes` off: its id.
 fn bare_challenge(world: &World, phone: &Authenticator, path: &str, body: &str) -> String {

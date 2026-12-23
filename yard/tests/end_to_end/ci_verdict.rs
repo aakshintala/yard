@@ -30,7 +30,8 @@ pub(super) fn verdict_conductor(world: &World) -> Conductor<'_> {
 }
 
 /// Run `run` on `commit`, completed as `conclusion`, its test job's artifact
-/// failing the tests in `failed` and passing `widget::holds_three`.
+/// failing the tests in `failed` and passing `widget::holds_three`, and
+/// `widget::holds_four` unless it is in `failed`.
 pub(super) fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
     put_run_at(
         &world.github,
@@ -70,6 +71,11 @@ fn put_run_at(
     let mut cases = String::from(
         "    <testcase name=\"widget::holds_three\" classname=\"yard::end_to_end\"></testcase>\n",
     );
+    if ![failed, flaky].concat().contains(&"widget::holds_four") {
+        cases.push_str(
+            "    <testcase name=\"widget::holds_four\" classname=\"yard::end_to_end\"></testcase>\n",
+        );
+    }
     for test in failed {
         cases.push_str(&format!(
             "    <testcase name=\"{test}\" classname=\"{BINARY}\"><failure type=\"test failure\">panicked</failure></testcase>\n"
@@ -650,4 +656,252 @@ fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
     let brief = &fixes[0].brief;
     assert!(brief.contains("holds_four"), "{brief}");
     assert!(brief.contains("fails on main too"), "{brief}");
+}
+
+/// A closed fix ticket stays closed when a branch that holds the fix breaks
+/// its test on the run and the rerun while main passes it (t-1520, D-1520-1).
+/// A flake ticket of `widget::holds_four`, closed with its fix merged as
+/// `fix-commit`.
+fn closed_fix(world: &World) -> TicketId {
+    let fixed = world
+        .store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: REPO.to_string(),
+            title: "Flaky test: widget::holds_four".to_string(),
+            body: String::new(),
+            kind: TicketKind::Bug,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let merged = serde_json::json!({"pr": 42, "commit": "fix-commit"});
+    world
+        .store
+        .append_event(fixed, "merge.done", &merged)
+        .unwrap();
+    world.store.close_ticket(fixed).unwrap();
+    fixed
+}
+
+/// The sightings on `fixed` that reopened nothing.
+fn excepted(world: &World, fixed: TicketId) -> Vec<serde_json::Value> {
+    world
+        .store
+        .events(fixed)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.payload["excepted"] == true)
+        .map(|event| event.payload)
+        .collect()
+}
+
+#[test]
+fn a_branchs_own_repeated_failure_does_not_reopen_the_closed_fix_ticket() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    let fixed = closed_fix(&world);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    // After the build, which makes c1: the branch holds the fix.
+    world.git.add_commit("c1", "fix-commit");
+    let conductor = verdict_conductor(&world);
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(conductor.run(ticket).unwrap().outcome, rerun);
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    put_run_at(
+        &world.github,
+        "c1",
+        RunAttempt { run: 1, attempt: 2 },
+        "pull_request",
+        &["widget::holds_four"],
+        &[],
+    );
+
+    conductor.run(ticket).unwrap();
+
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    assert_eq!(
+        world.store.ticket(fixed).unwrap().state,
+        TicketState::Closed
+    );
+    let sighted = excepted(&world, fixed);
+    let expected = serde_json::json!({
+        "test": "widget::holds_four", "on": ticket, "commit": "c1", "excepted": true
+    });
+    assert_eq!(sighted, [expected]);
+}
+
+#[test]
+fn a_failure_again_on_the_merge_head_is_only_noted() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    let fixed = closed_fix(&world);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    world.git.add_commit("c1", "fix-commit");
+    world.git.add_commit("m1", "fix-commit");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let mut merged = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    merged.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), merged).unwrap();
+    put_run(&world, "m1", 2, "pull_request", &["widget::holds_four"]);
+
+    conductor.run(ticket).unwrap();
+
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    assert_eq!(excepted(&world, fixed).len(), 1);
+    assert_eq!(
+        world.store.ticket(fixed).unwrap().state,
+        TicketState::Closed
+    );
+}
+
+#[test]
+fn a_single_failure_with_no_rerun_reopens_the_closed_fix_ticket() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    let fixed = closed_fix(&world);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    world.git.add_commit("c1", "fix-commit");
+    let mut conductor = verdict_conductor(&world);
+    conductor.repo_mut().rerun_failed_checks = false;
+
+    conductor.run(ticket).unwrap();
+
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    assert!(excepted(&world, fixed).is_empty());
+    assert_eq!(world.store.ticket(fixed).unwrap().state, TicketState::Open);
+}
+
+#[test]
+fn a_repeated_failure_reopens_when_mains_result_is_not_known() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    // main is green, but its run has no job of that test.
+    let main_run = RunAttempt { run: 9, attempt: 1 };
+    world.github.set_run_jobs(main_run, &[("lint", "success")]);
+    let fixed = closed_fix(&world);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    world.git.add_commit("c1", "fix-commit");
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    put_run_at(
+        &world.github,
+        "c1",
+        RunAttempt { run: 1, attempt: 2 },
+        "pull_request",
+        &["widget::holds_four"],
+        &[],
+    );
+
+    conductor.run(ticket).unwrap();
+
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    assert!(excepted(&world, fixed).is_empty());
+    assert_eq!(world.store.ticket(fixed).unwrap().state, TicketState::Open);
+}
+
+/// A second workflow's run on `c1`, at `attempt`, with no test job.
+fn put_app_run(world: &World, attempt: u32, conclusion: &str) {
+    let at = RunAttempt { run: 2, attempt };
+    world.github.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "app".to_string(),
+            run: at,
+            event: "pull_request".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some(conclusion.to_string()),
+        },
+    );
+    world.github.set_run_jobs(at, &[("lint", conclusion)]);
+}
+
+// The test failed once, in run 1: only the other workflow's run is new.
+#[test]
+fn another_workflows_new_attempt_is_no_rerun_of_the_test_and_reopens() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    let fixed = closed_fix(&world);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    world.git.add_commit("c1", "fix-commit");
+    put_app_run(&world, 1, "failure");
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    put_app_run(&world, 2, "success");
+
+    conductor.run(ticket).unwrap();
+
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    let events = world.store.events(ticket).unwrap();
+    let verdicts: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "verdict.posted")
+        .map(|event| event.payload["runs"].clone())
+        .collect();
+    assert_eq!(
+        verdicts,
+        [
+            serde_json::json!([[1, 1], [2, 1]]),
+            serde_json::json!([[1, 1], [2, 2]])
+        ]
+    );
+    assert!(excepted(&world, fixed).is_empty());
+    assert_eq!(world.store.ticket(fixed).unwrap().state, TicketState::Open);
+}
+
+// main's job succeeded, but its report does not name the test: whether main
+// passes it is not known.
+#[test]
+fn a_repeated_failure_reopens_when_mains_passing_job_did_not_run_the_test() {
+    let world = World::new();
+    main_at(&world, "m-green", 9, &[]);
+    let junit = format!(
+        "<testsuites name=\"nextest-run\"><testsuite name=\"{BINARY}\"><testcase name=\"widget::holds_three\"/></testsuite></testsuites>"
+    );
+    let binaries = format!(r#"{{"rust-binaries": {{"{BINARY}": {{"binary-id": "{BINARY}"}}}}}}"#);
+    world.github.put_artifact(
+        RunAttempt { run: 9, attempt: 1 },
+        ARTIFACT,
+        &[
+            ("junit.xml", junit.as_str()),
+            ("binaries.json", binaries.as_str()),
+        ],
+    );
+    let fixed = closed_fix(&world);
+    let ticket = pr_failing(&world, &["widget::holds_four"]);
+    world.git.add_commit("c1", "fix-commit");
+    let conductor = verdict_conductor(&world);
+    conductor.run(ticket).unwrap();
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    put_run_at(
+        &world.github,
+        "c1",
+        RunAttempt { run: 1, attempt: 2 },
+        "pull_request",
+        &["widget::holds_four"],
+        &[],
+    );
+
+    conductor.run(ticket).unwrap();
+
+    assert!(world.record(ticket).contains(&"wait_ci.failed".to_string()));
+    assert!(excepted(&world, fixed).is_empty());
+    assert_eq!(world.store.ticket(fixed).unwrap().state, TicketState::Open);
 }

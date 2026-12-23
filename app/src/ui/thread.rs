@@ -40,7 +40,7 @@ pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, post_actions, rich};
+use super::{Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -581,9 +581,15 @@ fn landed(
     }
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
+    // An answer for words the find bar's field no longer holds sets no marks and no state
+    // (D-1516-1); the posts it brings still land.
+    let find_current = t.find.as_ref().is_some_and(finder::asks_field);
+    if let Some(f) = t.find.as_mut().filter(|_| find_current) {
+        finder::answered(f, landed_read);
+    }
     let (first, answered) = match answer {
         Some(thread) => {
-            let (first, answered) = land(t, thread);
+            let (first, answered) = land(t, thread, find_current);
             (first.or_else(|| post_link::arrive(t, now, tx)), answered)
         }
         None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
@@ -639,8 +645,13 @@ fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
 /// Returns the first match when the thread opened from search has yet to go to it, and what the
-/// option answers it shows taken had sent besides their option.
-fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Submitted>) {
+/// option answers it shows taken had sent besides their option. The find bar takes the marks only
+/// when `find_current`: its field holds the words the read searched.
+fn land(
+    t: &mut Thread,
+    thread: client::Thread,
+    find_current: bool,
+) -> (Option<u64>, Vec<cards::Submitted>) {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -650,7 +661,7 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
         t.seen = newest;
     }
     let mut first = None;
-    if let Some(f) = t.find.as_mut() {
+    if let Some(f) = t.find.as_mut().filter(|_| find_current) {
         f.matches = thread.matches.clone();
         f.at = f.at.min(f.matches.len().saturating_sub(1));
         if !f.placed
@@ -1558,10 +1569,10 @@ fn more_newer(st: &mut State, id: u64) {
     t.last = (end < posts.len()).then(|| posts[end - 1].id);
 }
 
-/// The first block of the scroll: "About <ticket>." and the "Continues" and "Continued in" lines.
+/// The first block of the scroll: "About <ticket>: <title>", a link, and the "Continues" and "Continued in" lines.
 /// No title and no members: a thread on screen draws no title, and the subscribers are not in
 /// this block (console-api.md, The thread's bar; D-734-1).
-fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
+fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0);
     let Some(thread) = thread else {
         return out;
@@ -1574,7 +1585,12 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
             .key(key)
     };
     if let Some(ticket) = &thread.ticket {
-        out = out.child(line(format!("About {ticket}."), "thread-about"));
+        out = out.child(match about::words(Some(ticket), thread.ticket_title.as_deref()) {
+            Some(words) => {
+                about::link("thread-about".into(), ticket.clone(), words, true, k, phone)
+            }
+            None => line(format!("About {ticket}."), "thread-about"),
+        });
     }
     if let Some(c) = &thread.continues {
         out = out.child(line(format!("Continues {}.", c.title), "thread-continues"));
@@ -1690,7 +1706,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .children(t.pull_busy.then(|| row().w_full().justify_center().py(8.0).child(
             rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("thread-pull-spinner"),
         )))
-        .child(top(ready, k));
+        .child(top(ready, k, device.phone));
     content = match &t.read {
         Read::Ready(thread) => content
             .child(posts(t, window(t, &thread.posts), k, device.phone))

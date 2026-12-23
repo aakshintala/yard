@@ -8,7 +8,7 @@
 use super::*;
 use crate::ports::PortError;
 use crate::ports::github::{Check, FailedLog, GitHub, log_failed_tests};
-use crate::store::{MainFix, NewTicket};
+use crate::store::{MainFix, NewTicket, StoreError, TicketState};
 use crate::types::{CommitSha, Tier};
 
 /// How many of main's newest commits are read back for the last green run.
@@ -206,7 +206,8 @@ impl Dispatcher {
             github_issue: None,
             repo: repo.to_string(),
             title: format!("Main is red at {head}: {first}{more}"),
-            body: body(repo, &run, &checks, &logs, &names, again),
+            body: body(repo, &run, &checks, &logs, &names, again)
+                + &self.closed_flake_lines(repo, &names, again)?,
             kind: TicketKind::Bug,
             internal: false,
             blocked_by: Vec::new(),
@@ -216,6 +217,28 @@ impl Dispatcher {
         self.store
             .file_main_fix(&new, &run.head.0, &run.key, &names, &why)?;
         Ok(())
+    }
+
+    /// A line for each closed flake ticket of a failing test: a red main
+    /// files its own fix and leaves that one closed (D-1520-1), so the fix
+    /// names it. `again` is named already.
+    fn closed_flake_lines(
+        &self,
+        repo: &str,
+        names: &[String],
+        again: Option<TicketId>,
+    ) -> Result<String, StoreError> {
+        let mut text = String::new();
+        for name in names {
+            let test = crate::conductor::test_identity(name);
+            let Some(ticket) = self.store.flake_ticket_in(repo, test)? else {
+                continue;
+            };
+            if Some(ticket) != again && self.store.ticket(ticket)?.state == TicketState::Closed {
+                text.push_str(&format!("\n\n{ticket}, now closed, tracked `{test}`."));
+            }
+        }
+        Ok(text)
     }
 }
 

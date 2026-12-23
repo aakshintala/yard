@@ -231,6 +231,13 @@ pub fn authorize(
                 }
                 _ => refuse("close a ticket"),
             },
+            // The post about a failure noted without reopening goes to a
+            // role (move.md section 4a).
+            TicketCommand::Reopen(_) => match who {
+                Admin => Ok(()),
+                _ if role => Ok(()),
+                _ => refuse("reopen a ticket"),
+            },
             TicketCommand::Tier(_) => match who {
                 Admin => Ok(()),
                 _ if role => Ok(()),
