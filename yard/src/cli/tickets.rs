@@ -84,6 +84,15 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
     )
 }
 
+/// The warnings on a body just written to `ticket`; none for one filed from
+/// a failure, which opens with the failure itself.
+fn opening_warnings(ticket: &Ticket, body: &str) -> Vec<String> {
+    match ticket.filed_by == crate::store::YARDD {
+        true => Vec::new(),
+        false => crate::ticket_body::warnings(&ticket.id.to_string(), body),
+    }
+}
+
 /// A title `yard ticket create` or `yard ticket edit --title` takes: at most
 /// `[tickets] title_max` characters (descriptions.md, section 7). `yard
 /// import` does not ask: an issue's title is GitHub's.
@@ -166,8 +175,12 @@ pub(super) fn ticket_command(
                 }
                 store.ticket(ticket.id)
             })?;
+            let notes = opening_warnings(&ticket, &fields.body);
             let text = ticket_line(&ticket);
-            Output::new(ticket, text)
+            Ok(Output {
+                notes,
+                ..Output::new(ticket, text)?
+            })
         }
         TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
         TicketCommand::Template(TicketTemplateArgs { repo }) => {
@@ -344,7 +357,19 @@ pub(super) fn ticket_command(
                 let filed = store.split_by_hand(*ticket, named(by)?, &slices)?;
                 let names: Vec<String> = filed.iter().map(ToString::to_string).collect();
                 let text = format!("{ticket} split into {}", names.join(", "));
-                return Output::new(json!({"ticket": ticket, "slices": filed}), text);
+                let written = slices.as_array().into_iter().flatten();
+                let notes = filed
+                    .iter()
+                    .zip(written)
+                    .flat_map(|(id, slice)| {
+                        let body = slice["body"].as_str().unwrap_or_default();
+                        crate::ticket_body::warnings(&id.to_string(), body)
+                    })
+                    .collect();
+                return Ok(Output {
+                    notes,
+                    ..Output::new(json!({"ticket": ticket, "slices": filed}), text)?
+                });
             }
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -447,7 +472,14 @@ pub(super) fn ticket_command(
                 named(by)?,
                 edited.revision
             );
-            Output::new(row, text)
+            let notes = body
+                .as_deref()
+                .map(|body| opening_warnings(&edited, body))
+                .unwrap_or_default();
+            Ok(Output {
+                notes,
+                ..Output::new(row, text)?
+            })
         }
         TicketCommand::Priority(TicketPriorityArgs {
             ticket,
