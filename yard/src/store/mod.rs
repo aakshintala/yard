@@ -199,7 +199,7 @@ use crate::types::Timestamp;
 
 pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
-    Declared, EndReason, Ended, Exit, Started, WAKE_ON_FORMS, WakeOn,
+    Declared, EndReason, Ended, Exit, PostReach, Started, WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 #[cfg(test)]
