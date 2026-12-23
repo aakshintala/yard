@@ -18,7 +18,7 @@ pub(super) fn two(extra: &str) -> Harness {
 
 /// Writes from here on are `id`'s, as a call under its token is; none
 /// with `None`.
-fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
+pub(super) fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
     let (spare, _) = crate::store::testing::store();
     let store = std::mem::replace(&mut h.store, spare).without_activation();
     h.store = match id {
@@ -86,7 +86,7 @@ pub(super) fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 
     change
 }
 
-fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
+pub(super) fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
     let args = ["yard", "--config", "unused.toml"]
         .into_iter()
         .chain(args.iter().copied());
@@ -95,7 +95,12 @@ fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
 }
 
 /// A reply in topic `root` by `role`.
-fn reply(h: &Harness, role: &str, root: i64, body: &str) -> Result<i64, crate::store::StoreError> {
+pub(super) fn reply(
+    h: &Harness,
+    role: &str,
+    root: i64,
+    body: &str,
+) -> Result<i64, crate::store::StoreError> {
     let new = NewPost {
         sender: role.to_string(),
         addressee: None,
@@ -135,7 +140,7 @@ fn next_brief(h: &Harness, role: &str) -> String {
 
 /// Both runs propose and report, then end; the stand-up opens. Returns
 /// flywheel's change, surveyor's change and the root.
-fn opened(h: &mut Harness) -> (i64, i64, Post) {
+pub(super) fn opened(h: &mut Harness) -> (i64, i64, Post) {
     first_runs(h);
     let (fly, sur) = improve_runs(h);
     let mine = propose(h, fly, ROLE, "beta: the chair's lesson");
@@ -512,7 +517,13 @@ fn the_ledger_has_a_row_per_change_only_the_chair_measures_and_too_few_comes_due
 
 /// `sender`'s `post` of `body` in topic `root` with `--to` each of `to`,
 /// through the CLI, where a reply's `--to` is a tag. Returns the post.
-fn say(h: &Harness, sender: &str, to: &[&str], root: i64, body: &str) -> Result<i64, String> {
+pub(super) fn say(
+    h: &Harness,
+    sender: &str,
+    to: &[&str],
+    root: i64,
+    body: &str,
+) -> Result<i64, String> {
     let root = root.to_string();
     let mut args = vec!["yard", "--config", "unused.toml", "post", "--from", sender];
     for name in to {

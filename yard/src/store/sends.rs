@@ -869,6 +869,7 @@ mod tests {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         };
@@ -923,6 +924,7 @@ mod tests {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         };
