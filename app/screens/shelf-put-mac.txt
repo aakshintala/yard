@@ -49,65 +49,65 @@ back "" 316 40 44 44 bg=#c0c0c0 ink=#202020 label="Back"
 - "t-44" 368 52 36 21 bg=#c0c0c0 ink=#202020
 - "Replay a Mac lane's events after a network break" 412 56 255 12 bg=#c0c0c0 ink=#606060
 ticket-put-shelf "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Put on shelf"
-- "Replay a Mac lane's events after a network break" 324 89 604 21 bg=#c0c0c0 ink=#202020
-ticket-summary "A Mac lane picks up where it left off after the network drops, losing no work" 324 122 604 21 bg=#c0c0c0 ink=#404040
-ticket-block "" 324 155 604 58 bg=#c0c0c0 ink=#202020
-- "◉" 336 167 9 34 bg=#c0c0c0 ink=#202020 label="Running"
-- "Review round 2 on mac" 355 167 561 20 bg=#c0c0c0 ink=#202020
-- "Started 2 Dec 13:30" 355 189 561 12 bg=#c0c0c0 ink=#404040
-- "Problem" 324 241 55 21 bg=#c0c0c0 ink=#202020
-- "A Mac conductor loses its events while yardd is unreachable." 324 270 604 22 bg=#e0e0e0 ink=#202020
-- "After this" 324 300 604 12 bg=#e0e0e0 ink=#404040
-- "Every event reaches the store once, oldest first, after an outage." 324 320 604 22 bg=#e0e0e0 ink=#202020
-- "Done when" 324 371 76 21 bg=#c0c0c0 ink=#202020
-- "0 of 3" 408 375 520 12 bg=#e0e0e0 ink=#202020
-- "☐" 324 400 9 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "A Mac conductor buffers events while yardd is unreachable" 341 400 587 22 bg=#e0e0e0 ink=#202020
-- "☐" 324 430 9 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "Buffered events replay oldest first when it returns" 341 430 587 22 bg=#e0e0e0 ink=#202020
-- "☐" 324 461 9 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "No event is written twice" 341 461 587 22 bg=#e0e0e0 ink=#202020
-- "Activity" 324 511 51 21 bg=#c0c0c0 ink=#202020
-- "10 steps, 0 failures" 383 515 545 12 bg=#e0e0e0 ink=#404040
-- "Expand all" 336 542 64 20 bg=#c0c0c0 ink=#202020
-- "✓" 324 576 12 20 bg=#c0c0c0 ink=#404040 label="done"
-- "Filed" 344 576 30 20 bg=#c0c0c0 ink=#202020
-- "Filed" 381 580 382 12 under the shadow ink=#606369ff
-- "2 Dec 05:40 – 2 Dec 08:02" 771 580 140 12 bg=#c0c0c0 ink=#606060
-- "▸" 919 576 9 20 bg=#c0c0c0 ink=#606060
-- "✓" 324 612 12 20 bg=#c0c0c0 ink=#404040 label="done"
-- "Build" 344 612 31 20 bg=#c0c0c0 ink=#202020
-- "CI green" 382 616 381 12 bg=#c0c0c0 ink=#404040
-- "2 Dec 08:02 – 2 Dec 09:40" 771 616 140 12 bg=#c0c0c0 ink=#606060
-- "▸" 919 612 9 20 bg=#c0c0c0 ink=#606060
-- "✓" 324 648 12 20 bg=#c0c0c0 ink=#404040 label="done"
-- "Review round 1" 344 648 93 20 bg=#c0c0c0 ink=#202020
-- "Code review: 3 findings" 445 652 321 12 bg=#c0c0c0 ink=#404040
-- "2 Dec 09:40 – 2 Dec 10:22" 774 652 138 12 bg=#c0c0c0 ink=#606060
-- "▸" 919 648 9 20 bg=#c0c0c0 ink=#606060
-- "✓" 324 684 12 20 bg=#c0c0c0 ink=#404040 label="done"
-- "Fix" 344 684 18 20 bg=#c0c0c0 ink=#202020
-- "Fixed; verify: 1 finding still open" 370 688 399 12 bg=#c0c0c0 ink=#404040
-- "2 Dec 10:22 – 2 Dec 13:30" 777 688 135 12 bg=#c0c0c0 ink=#606060
-- "▸" 919 684 9 20 bg=#c0c0c0 ink=#606060
-- "◉" 324 720 9 20 bg=#c0c0c0 ink=#202020 label="now"
-- "Review round 2" 341 720 96 20 bg=#c0c0c0 ink=#202020
-- "Review round 2" 444 724 397 12 bg=#c0c0c0 ink=#404040
-- "2 Dec 13:30" 850 724 62 12 bg=#c0c0c0 ink=#606060
-- "▾" 919 720 9 20 bg=#c0c0c0 ink=#606060
-- "2 Dec 13:30" 348 752 62 20 bg=#c0c0c0 ink=#606060
-- "Code review round 2: 1 finding" 418 752 510 20 bg=#c0c0c0 ink=#202020
-- "Decisions" 324 800 65 21 cut by the foot ink=#1a1c1fff
-- "2" 397 804 531 12 empty
-- "D-44-2" 324 829 604 20 empty
-- "Replay sends events oldest first, one batch per 200 events." 324 851 604 20 empty
-- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 873 604 12 empty
-- "D-44-3" 324 893 604 20 empty
-- "Replay sends events oldest first, one batch per 500 events." 324 915 604 20 empty
-- "Decided by Flywheel, ratified by Switchyard" 324 937 604 12 empty
-- "Sessions" 324 977 60 21 empty
-- "0" 392 981 536 12 empty
-- "Could not read the sessions" 324 1006 604 20 empty
+- "Replay a Mac lane's events after a network break" 324 89 604 29 bg=#c0c0c0 ink=#202020
+ticket-summary "A Mac lane picks up where it left off after the network drops, losing no work" 324 130 604 21 bg=#c0c0c0 ink=#404040
+ticket-block "" 324 163 604 58 bg=#c0c0c0 ink=#202020
+- "◉" 336 175 9 34 bg=#c0c0c0 ink=#202020 label="Running"
+- "Review round 2 on mac" 355 175 561 20 bg=#c0c0c0 ink=#202020
+- "Started 2 Dec 13:30" 355 197 561 12 bg=#c0c0c0 ink=#404040
+- "Problem" 324 249 55 21 bg=#c0c0c0 ink=#202020
+- "A Mac conductor loses its events while yardd is unreachable." 324 278 604 22 bg=#e0e0e0 ink=#202020
+- "After this" 324 308 604 12 bg=#e0e0e0 ink=#404040
+- "Every event reaches the store once, oldest first, after an outage." 324 328 604 22 bg=#e0e0e0 ink=#202020
+- "Done when" 324 379 76 21 bg=#c0c0c0 ink=#202020
+- "0 of 3" 408 383 520 12 bg=#e0e0e0 ink=#202020
+- "☐" 324 408 9 22 bg=#c0c0c0 ink=#404040 label="Not done"
+- "A Mac conductor buffers events while yardd is unreachable" 341 408 587 22 bg=#e0e0e0 ink=#202020
+- "☐" 324 438 9 22 bg=#c0c0c0 ink=#404040 label="Not done"
+- "Buffered events replay oldest first when it returns" 341 438 587 22 bg=#e0e0e0 ink=#202020
+- "☐" 324 468 9 22 bg=#c0c0c0 ink=#404040 label="Not done"
+- "No event is written twice" 341 468 587 22 bg=#e0e0e0 ink=#202020
+- "Activity" 324 519 51 21 bg=#c0c0c0 ink=#202020
+- "10 steps, 0 failures" 383 523 545 12 bg=#e0e0e0 ink=#404040
+- "Expand all" 336 550 64 20 bg=#c0c0c0 ink=#202020
+- "✓" 324 584 12 20 bg=#c0c0c0 ink=#404040 label="done"
+- "Filed" 344 584 30 20 bg=#c0c0c0 ink=#202020
+- "Filed" 381 588 382 12 under the shadow ink=#606369ff
+- "2 Dec 05:40 – 2 Dec 08:02" 771 588 140 12 bg=#c0c0c0 ink=#606060
+- "▸" 919 584 9 20 bg=#c0c0c0 ink=#606060
+- "✓" 324 620 12 20 bg=#c0c0c0 ink=#404040 label="done"
+- "Build" 344 620 31 20 bg=#c0c0c0 ink=#202020
+- "CI green" 382 624 381 12 bg=#c0c0c0 ink=#404040
+- "2 Dec 08:02 – 2 Dec 09:40" 771 624 140 12 bg=#c0c0c0 ink=#606060
+- "▸" 919 620 9 20 bg=#c0c0c0 ink=#606060
+- "✓" 324 656 12 20 bg=#c0c0c0 ink=#404040 label="done"
+- "Review round 1" 344 656 93 20 bg=#c0c0c0 ink=#202020
+- "Code review: 3 findings" 445 660 321 12 bg=#c0c0c0 ink=#404040
+- "2 Dec 09:40 – 2 Dec 10:22" 774 660 138 12 bg=#c0c0c0 ink=#606060
+- "▸" 919 656 9 20 bg=#c0c0c0 ink=#606060
+- "✓" 324 692 12 20 bg=#c0c0c0 ink=#404040 label="done"
+- "Fix" 344 692 18 20 bg=#c0c0c0 ink=#202020
+- "Fixed; verify: 1 finding still open" 370 696 399 12 bg=#c0c0c0 ink=#404040
+- "2 Dec 10:22 – 2 Dec 13:30" 777 696 135 12 bg=#c0c0c0 ink=#606060
+- "▸" 919 692 9 20 bg=#c0c0c0 ink=#606060
+- "◉" 324 728 9 20 bg=#c0c0c0 ink=#202020 label="now"
+- "Review round 2" 341 728 96 20 bg=#c0c0c0 ink=#202020
+- "Review round 2" 444 732 397 12 bg=#c0c0c0 ink=#404040
+- "2 Dec 13:30" 850 732 62 12 bg=#c0c0c0 ink=#606060
+- "▾" 919 728 9 20 bg=#c0c0c0 ink=#606060
+- "2 Dec 13:30" 348 760 62 20 bg=#c0c0c0 ink=#606060
+- "Code review round 2: 1 finding" 418 760 510 20 bg=#c0c0c0 ink=#202020
+- "Decisions" 324 808 65 21 empty
+- "2" 397 812 531 12 empty
+- "D-44-2" 324 837 604 20 empty
+- "Replay sends events oldest first, one batch per 200 events." 324 859 604 20 empty
+- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 881 604 12 empty
+- "D-44-3" 324 901 604 20 empty
+- "Replay sends events oldest first, one batch per 500 events." 324 923 604 20 empty
+- "Decided by Flywheel, ratified by Switchyard" 324 945 604 12 empty
+- "Sessions" 324 985 60 21 empty
+- "0" 392 989 536 12 empty
+- "Could not read the sessions" 324 1014 604 20 empty
 ticket-rail "" 952 89 240 703 bg=#c0c0c0 ink=#202020
 - "State" 968 97 208 12 bg=#c0c0c0 ink=#404040
 - "◉" 968 111 9 20 bg=#c0c0c0 ink=#202020 label="Running"
