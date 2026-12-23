@@ -127,9 +127,9 @@ pub fn open(st: &mut State) {
         Some((at, sys)) => (at, Read::Ready(sys)),
         None => (0, Read::Loading),
     };
-    let (rounds_at, rounds) = match st.last.rounds(&origin) {
-        Some((at, report)) => (at, Some(report)),
-        None => (0, None),
+    let (rounds_at, rounds_failed, rounds) = match st.last.rounds(&origin) {
+        Some((at, failed, report)) => (at, failed, Some(report)),
+        None => (0, false, None),
     };
     let kept = st.system_kept;
     super::open_place(
@@ -152,7 +152,7 @@ pub fn open(st: &mut State) {
             room: tabbed::Room::default(),
             rounds,
             rounds_at,
-            rounds_failed: false,
+            rounds_failed,
             blocked_all: false,
             seq: 0,
             rounds_seq: 0,
@@ -228,7 +228,7 @@ fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Roun
     let mut newest = None;
     match report {
         Some(report) if seq > s.rounds_ok => {
-            newest = Some((s.origin.clone(), report.clone()));
+            newest = Some(report.clone());
             s.rounds = Some(Box::new(report));
             s.rounds_at = at;
             s.rounds_ok = seq;
@@ -237,9 +237,11 @@ fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Roun
         None => s.rounds_bad = s.rounds_bad.max(seq),
     }
     s.rounds_failed = s.rounds_bad > s.rounds_ok;
-    if let Some((origin, report)) = newest {
+    let (origin, failed) = (s.origin.clone(), s.rounds_failed);
+    if let Some(report) = newest {
         st.last.keep_rounds(&origin, at, report);
     }
+    st.last.mark_rounds(&origin, failed);
 }
 
 /// Lands a rounds answer as if read `seq` returned it.

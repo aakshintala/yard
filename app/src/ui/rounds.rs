@@ -677,6 +677,48 @@ mod tests {
     }
 
     #[test]
+    fn a_report_whose_read_failed_is_still_stale_when_system_is_reopened() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| super::super::system::open(st));
+        unfold(&mut rt);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
+        );
+        fake.serve("/api/rounds", "not json");
+        rt.update(|st, _| super::super::system::refresh(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds_failed && !s.busy()),
+        );
+        // Leaves System and opens it again with the new read of the report still out: whether
+        // the report drawn says it is old.
+        let reopened = |rt: &mut Runtime<State>| {
+            rt.frame(1.0 / 60.0);
+            crate::ui_tests::click(rt, "back");
+            fake.hold_reads("/api/rounds");
+            rt.update(|st, _| super::super::system::open(st));
+            rt.frame(1.0 / 60.0);
+            to(rt, "rounds-causes");
+            assert!(shows(rt, "Fix rounds by cause, last 7 days"));
+            texts(rt).iter().any(|t| t.starts_with("as of "))
+        };
+        fake.serve("/api/rounds", ROUNDS);
+        assert!(reopened(&mut rt), "{:?}", texts(&rt));
+        fake.release_reads();
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if !s.rounds_failed && !s.busy()),
+        );
+        // A read that succeeds since clears it from what is kept too.
+        assert!(!reopened(&mut rt), "{:?}", texts(&rt));
+        fake.release_reads();
+    }
+
+    #[test]
     fn a_report_that_stalls_holds_up_nothing() {
         let fake = Arc::new(Fake::console());
         fake.hold_reads("/api/rounds");
