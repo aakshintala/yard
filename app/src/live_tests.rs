@@ -8,9 +8,13 @@
 //! `yardd` runs. That the fixtures match the server's reads is yard's own tests' (the console
 //! tests rebuild each fixture from a store), so this test does not compare them again (P-4552).
 //!
-//! That target directory is `target/yard-live`. The QA driver (`src/qa.rs`) starts its `yardd` with
+//! That target directory is `target/yard-live`. Every test process builds into it (nextest runs each
+//! test in its own), and cargo on macOS replaces its outputs even when nothing changed, so no test
+//! starts a program from there: each process takes its own under `yard-live/run/<pid>`, and builds
+//! and takes them under one lock (t-1528). The QA driver (`src/qa.rs`) starts its `yardd` with
 //! the same [`Live`].
 
+use std::fs::File;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -30,7 +34,7 @@ use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
-/// `yardd` and the example, built once for every test in the run.
+/// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
     yardd: PathBuf,
     yard: PathBuf,
@@ -40,30 +44,86 @@ struct Built {
 fn built() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let yard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard");
-        // The test binary is `<target>/debug/deps/<name>`: yard builds in `<target>/yard-live`, so
-        // it never waits on the lock of the build that runs this test.
-        let exe = std::env::current_exe().unwrap();
-        let target = exe.ancestors().nth(3).unwrap().join("yard-live");
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let out = Command::new(cargo)
-            .args(["build", "--locked", "--bins", "--example", "app_store"])
-            .current_dir(&yard)
-            .env("CARGO_TARGET_DIR", &target)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "yard did not build:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Built {
-            yardd: target.join("debug/yardd"),
-            yard: target.join("debug/yard"),
-            app_store: target.join("debug/examples/app_store"),
-        }
+        let target = target();
+        build_and_take(&target, || own_dir(&target.join("run")), || ())
     })
+}
+
+/// The target directory yard builds in. The test binary is `<target>/debug/deps/<name>`: yard
+/// builds in `<target>/yard-live`, so it never waits on the lock of the build that runs this test.
+fn target() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors().nth(3).unwrap().join("yard-live")
+}
+
+/// Builds yard in `target` and takes its programs into the directory `own` makes, all under
+/// [`lock`]. `held` runs before the build and after the last program is taken, for the test of
+/// that.
+fn build_and_take(target: &Path, own: impl FnOnce() -> PathBuf, held: impl Fn()) -> Built {
+    let yard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard");
+    let _lock = lock(target);
+    held();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["build", "--locked", "--bins", "--example", "app_store"])
+        .current_dir(&yard)
+        .env("CARGO_TARGET_DIR", target)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "yard did not build:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let own = own();
+    let take = |from: &str, name: &str| {
+        let (from, to) = (target.join("debug").join(from), own.join(name));
+        // As cargo takes its own outputs: a copy on macOS (a clone, which takes no space),
+        // where hard linked programs can be killed, and a hard link elsewhere.
+        if cfg!(target_os = "macos") {
+            std::fs::copy(&from, &to).map(drop).unwrap();
+        } else {
+            std::fs::hard_link(&from, &to).unwrap();
+        }
+        to
+    };
+    let built = Built {
+        yardd: take("yardd", "yardd"),
+        yard: take("yard", "yard"),
+        app_store: take("examples/app_store", "app_store"),
+    };
+    held();
+    built
+}
+
+/// The lock of `yard-live`, held until the file is dropped: no process builds there while another
+/// builds or takes the programs.
+fn lock(target: &Path) -> File {
+    std::fs::create_dir_all(target).unwrap();
+    let file = File::create(target.join("app-tests.lock")).unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// A new directory for this process under `run`, after removing those of processes that have
+/// ended: each holds the lock on its `alive` file for as long as it runs. Call it under [`lock`].
+fn own_dir(run: &Path) -> PathBuf {
+    static ALIVE: OnceLock<File> = OnceLock::new();
+    std::fs::create_dir_all(run).unwrap();
+    for entry in std::fs::read_dir(run).unwrap() {
+        let dir = entry.unwrap().path();
+        let ended = File::open(dir.join("alive")).map_or(true, |f| f.try_lock().is_ok());
+        if ended {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    let own = run.join(std::process::id().to_string());
+    std::fs::create_dir(&own).unwrap();
+    let alive = File::create(own.join("alive")).unwrap();
+    alive.lock().unwrap();
+    ALIVE.set(alive).unwrap();
+    own
 }
 
 /// A running `yardd` on a store of its own, killed and its directory removed when dropped.
@@ -298,7 +358,8 @@ fn run(program: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> Strin
     let out = args(&mut command).output().unwrap();
     assert!(
         out.status.success(),
-        "{command:?}: {}",
+        "{command:?} ended with {}: {}",
+        out.status,
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -612,4 +673,63 @@ fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
         !message.contains("attempt 4"),
         "an earlier start's stderr is in the panic: {message}"
     );
+}
+
+/// The programs a test starts are not replaced when another test's process builds yard, as each
+/// nextest process does (t-1528). Cargo on macOS removes and copies its outputs on every build,
+/// fresh or not. Linux hard links them and leaves a link that is already right, so the test first
+/// puts a copy in each program's place, which is what macOS has there.
+#[test]
+fn another_process_s_build_leaves_the_programs_a_test_starts_in_place() {
+    use std::os::unix::fs::MetadataExt;
+    let built = built();
+    let programs = [&built.yardd, &built.yard, &built.app_store];
+    for program in programs {
+        let copy = program.with_extension(format!("copy-{}", std::process::id()));
+        std::fs::copy(program, &copy).unwrap();
+        std::fs::rename(&copy, program).unwrap();
+    }
+    let files = || programs.map(|p| std::fs::metadata(p).unwrap().ino());
+    let before = files();
+    // As `built` does in another process: no build runs while a third takes the programs.
+    let _lock = lock(&target());
+    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["build", "--locked", "--bins", "--example", "app_store"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard"))
+        .env("CARGO_TARGET_DIR", target())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(files(), before, "replaced among {programs:?}");
+}
+
+/// No other process can build while one builds and takes the programs: at both ends of that, the
+/// lock is refused to a second holder, which `flock` treats the same in this process as in
+/// another (t-1528).
+#[test]
+fn building_and_taking_the_programs_holds_the_lock_from_end_to_end() {
+    let target = target();
+    let again = built().app_store.with_file_name("again");
+    let checks = std::cell::Cell::new(0);
+    build_and_take(
+        &target,
+        || {
+            std::fs::create_dir(&again).unwrap();
+            again.clone()
+        },
+        || {
+            let other = File::open(target.join("app-tests.lock")).unwrap();
+            assert!(other.try_lock().is_err(), "another process could build");
+            checks.set(checks.get() + 1);
+        },
+    );
+    assert_eq!(checks.get(), 2);
+    std::fs::remove_dir_all(&again).unwrap();
+}
+
+/// A program that a signal ended printed nothing, so the panic names the signal (t-1528).
+#[test]
+#[should_panic(expected = "signal: 9")]
+fn a_program_that_a_signal_ends_is_named_in_the_panic() {
+    run(Path::new("/bin/sh"), |c| c.args(["-c", "kill -9 $$"]));
 }

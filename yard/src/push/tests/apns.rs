@@ -130,7 +130,7 @@ fn clear_text(sent: &Value) -> String {
 fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     let (mut bench, _, _) = app_bench("apns-keyed", 0o600);
     let (private, key) = device_key();
-    bench.keyed_app(TOKEN, "production", Some(&key));
+    let id = bench.keyed_app(TOKEN, "production", Some(&key));
     let root = bench.post(
         "surveyor",
         OWNER,
@@ -147,6 +147,8 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     assert_eq!(sent["aps"]["mutable-content"], 1);
     assert!(sent["aps"].get("category").is_none(), "{sent}");
     assert_eq!(sent["thread"], json!(root.to_string()));
+    // In the clear: the app reads it without the extension.
+    assert_eq!(sent["device"], json!(id.to_string()));
     assert_eq!(clear_text(&sent), "surveyor needs you");
     assert_eq!(
         open(&sent, &private),
@@ -206,10 +208,10 @@ fn a_keyed_device_is_sent_the_consoles_origin_sealed_with_the_card() {
 #[test]
 fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
     let (mut bench, _, _) = app_bench("apns-unkeyed", 0o600);
-    bench.app(TOKEN, "production");
+    let unkeyed = bench.app(TOKEN, "production");
     // A stored key that is not a P-256 point, as an older or damaged row
     // could hold: sealing fails.
-    bench.keyed_app(SANDBOX_TOKEN, "sandbox", Some("AAAA"));
+    let damaged = bench.keyed_app(SANDBOX_TOKEN, "sandbox", Some("AAAA"));
     let card = bench.post("flywheel", OWNER, PostKind::Question, None, "Ship it?");
     let got = bench.tick();
     assert_eq!(got.len(), 2);
@@ -221,6 +223,12 @@ fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
             json!({ "title": "flywheel", "body": "needs you" })
         );
         assert_eq!(sent["thread"], json!(card.to_string()));
+        // Each is told its own registration.
+        let id = match got.endpoint.ends_with(SANDBOX_TOKEN) {
+            true => damaged,
+            false => unkeyed,
+        };
+        assert_eq!(sent["device"], json!(id.to_string()));
     }
 }
 
@@ -250,13 +258,13 @@ fn token_of(got: &Got, public: &[u8]) -> (Value, Value) {
 }
 
 /// Every rule's notification reaches the app as the role's name and one of
-/// two fixed lines, with the thread's id and the Needs you count as the
-/// badge, and nothing else: never the title, the post's text, the command
+/// two fixed lines, with the thread's id, the device's registration id and
+/// the Needs you count as the badge, and nothing else: never the title, the post's text, the command
 /// or an alert's headline. The host is the one the device registered for.
 #[test]
 fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_else() {
     let (mut bench, _, public) = app_bench("apns-words", 0o600);
-    bench.app(TOKEN, "production");
+    let id = bench.app(TOKEN, "production");
     let root = bench.post(
         "surveyor",
         OWNER,
@@ -276,6 +284,7 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         json!({
             "aps": { "alert": { "title": "surveyor", "body": "needs you" }, "badge": 1 },
             "thread": root.to_string(),
+            "device": id.to_string(),
         })
     );
     let body = String::from_utf8_lossy(&got.body);
@@ -339,7 +348,8 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
     assert_eq!(
         payload(&got[0]),
         json!({ "aps": { "alert": { "title": "yard", "body": "Test notification" },
-                         "badge": crate::service::console::topics::needs_you_count(&bench.store).unwrap() } })
+                         "badge": crate::service::console::topics::needs_you_count(&bench.store).unwrap() },
+                "device": id.to_string() })
     );
 }
 

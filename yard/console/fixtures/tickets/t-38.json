@@ -19,6 +19,7 @@
     "A ticket with an expired lease is back on the ready list within one minute",
     "The old lane's events stay in the log"
   ],
+  "has_done_when": true,
   "group": "parked",
   "host": "box",
   "id": "t-38",

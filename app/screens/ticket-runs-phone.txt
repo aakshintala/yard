@@ -1,0 +1,37 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-49" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Renamed panes" 16 48 358 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 89 358 146 bg=#e0e0e0 ink=#202020
+- "●" 28 101 12 68 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked for Surveyor: waiting on answers to its questions." 50 101 312 40 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 50 143 312 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 50 157 312 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 40 181 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 115 181 47 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 235 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 243 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 253 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 89 243 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
+- "Activity" 99 253 39 12 bg=#e0e0e0 ink=#202020
+- "2" 144 253 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 165 243 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 175 253 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 240 243 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
+- "Runs" 250 253 26 12 bg=#e0e0e0 ink=#202020
+- "2" 282 253 7 12 bg=#e0e0e0 ink=#606060
+ticket-main "" 0 283 390 495 bg=#e0e0e0 ink=#202020
+- "Review review" 16 311 88 20 bg=#e0e0e0 ink=#202020
+- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 315 234 12 bg=#e0e0e0 ink=#606060
+- "Build" 16 348 30 20 bg=#e0e0e0 ink=#202020
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 352 292 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

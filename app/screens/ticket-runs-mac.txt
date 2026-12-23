@@ -1,0 +1,75 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-49" 368 52 35 21 bg=#e0e0e0 ink=#202020
+- "Renamed panes" 411 56 84 12 bg=#e0e0e0 ink=#808080
+ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Renamed panes" 340 89 712 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 340 130 712 126 bg=#e0e0e0 ink=#202020
+- "●" 352 142 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked for Surveyor: waiting on answers to its questions." 374 142 666 20 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 374 164 666 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 374 178 666 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 364 202 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 439 202 47 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 340 256 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 264 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 274 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 413 264 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
+- "Activity" 423 274 39 12 bg=#e0e0e0 ink=#202020
+- "2" 468 274 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 489 264 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 499 274 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 564 264 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
+- "Runs" 574 274 26 12 bg=#e0e0e0 ink=#202020
+- "2" 606 274 7 12 bg=#e0e0e0 ink=#606060
+ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
+- "Review review" 340 332 88 20 bg=#e0e0e0 ink=#202020
+- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 436 336 588 12 bg=#e0e0e0 ink=#606060
+- "Build" 340 369 30 20 bg=#e0e0e0 ink=#202020
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 378 373 646 12 bg=#e0e0e0 ink=#606060
