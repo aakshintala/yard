@@ -17,7 +17,7 @@ use crate::types::{TicketId, Timestamp};
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// A `session_runs` row.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SessionRun {
     pub id: i64,
     /// The job's key.
@@ -40,6 +40,11 @@ pub struct SessionRun {
     pub events: i64,
     /// When its events were deleted by age; the row stays.
     pub pruned_at: Option<Timestamp>,
+    /// The host its job ran on; none for an activation or an unplaced helper.
+    pub host: Option<String>,
+    /// What its job cost, estimated or not; none until the job gave one, and
+    /// for an activation.
+    pub cost_usd: Option<f64>,
 }
 
 /// A `session_events` row.
@@ -54,7 +59,10 @@ pub struct SessionEvent {
 }
 
 pub(super) const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, side, outside, harness, model, \
-     started_at, ended_at, removed, events, pruned_at";
+     started_at, ended_at, removed, events, pruned_at, \
+     (SELECT COALESCE(jobs.slot_host, jobs.host, runs.host) FROM jobs \
+      LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = session_runs.job), \
+     (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = session_runs.job)";
 
 pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
     Ok(SessionRun {
@@ -73,6 +81,8 @@ pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
         removed: row.get(12)?,
         events: row.get(13)?,
         pruned_at: row.get::<_, Option<i64>>(14)?.map(Timestamp),
+        host: row.get(15)?,
+        cost_usd: row.get(16)?,
     })
 }
 

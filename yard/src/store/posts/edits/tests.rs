@@ -169,7 +169,7 @@ fn every_protected_post_refuses_and_keeps_its_text_and_revision() {
 }
 
 #[test]
-fn author_no_change_blank_size_headline_question_and_missing_refusals_write_nothing() {
+fn author_no_change_blank_size_question_and_missing_refusals_write_nothing() {
     let (store, _) = store();
     let post = store
         .new_post(&new("surveyor", PostKind::Post, "first"))
@@ -192,10 +192,6 @@ fn author_no_change_blank_size_headline_question_and_missing_refusals_write_noth
         code(store.edit_post(post.id, 1, "surveyor", &large)),
         "size"
     );
-    assert!(matches!(
-        store.edit_post(post.id, 1, "surveyor", &"x".repeat(141)),
-        Err(StoreError::Board(_))
-    ));
     assert!(matches!(
         store.edit_post(99999, 1, "surveyor", "replacement"),
         Err(StoreError::NoPost(_))
@@ -334,4 +330,37 @@ fn concurrent_edits_at_one_revision_have_one_winner_and_one_conflict() {
     );
     assert_eq!(store.post_history(post.id).unwrap().len(), 1);
     assert_eq!(store.post_history(post.id).unwrap()[0].text, "original");
+}
+
+#[test]
+fn an_edit_takes_a_long_first_line_and_holds_a_roles_question_title_to_140_bytes() {
+    let (store, _) = store();
+    let post = store
+        .new_post(&new("surveyor", PostKind::Post, "first"))
+        .unwrap();
+    let long = "x".repeat(141);
+    let edited = store
+        .edit_post(post.id, 1, "surveyor", &format!("\n{long}\nThe rest."))
+        .unwrap();
+    assert_eq!(edited.body, format!("{long}\nThe rest."));
+    assert_eq!(edited.headline(), crate::store::fit_headline(&long));
+
+    let question = |title: &str| {
+        serde_json::json!({
+            "topic": "t", "keep_list": false, "title": title,
+            "context": [], "options": [], "recommendation": "r"
+        })
+        .to_string()
+    };
+    let asked = store
+        .new_post(&NewPost {
+            addressee: Some("owner".into()),
+            ..new("surveyor", PostKind::Question, &question("Short"))
+        })
+        .unwrap();
+    match store.edit_post(asked.id, 1, "surveyor", &question(&long)) {
+        Err(StoreError::Board(why)) => assert!(why.contains("140 bytes"), "{why}"),
+        other => panic!("expected the title refusal, got {other:?}"),
+    }
+    assert_eq!(store.post(asked.id).unwrap(), asked);
 }

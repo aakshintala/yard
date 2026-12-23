@@ -330,6 +330,7 @@ impl Conductor<'_> {
                 harness: serving(last).map(|(name, _)| name),
                 at,
                 size,
+                lifetime: None,
             },
             &NextTurn {
                 model,

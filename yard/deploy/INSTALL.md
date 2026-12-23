@@ -743,7 +743,7 @@ The rehearsal reads the real repo and writes nothing to it. It makes no other ca
    yard post --from <role> --to all --kind post --ticket <ticket> --text-file "$scratch/post.md"
    ```
 
-   A post's first line is its headline, so the output goes under one. `yard post` prints the post's line; its first field is the post id the replies name.
+   The post opens with what it asks, in a sentence, and the output follows. `yard post` prints the post's line; its first field is the post id the replies name.
 
 5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number, `read.md` starting with a line such as `<role>'s read: <n> differences`:
 
