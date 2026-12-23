@@ -614,6 +614,54 @@ fn a_thread_of_the_direct_page_goes_over_the_sheet_and_closing_it_brings_the_she
     }
 }
 
+/// D-1480-1: the standing topic's row is the role's own conversation, so it opens the Direct page.
+#[test]
+fn the_standing_topics_row_opens_the_direct_page_and_back_returns_to_the_sheet() {
+    // Flywheel's Direct page, whose standing topic is thread 90.
+    let fake = talked();
+    let mut list: serde_json::Value = serde_json::from_str(&page(90..91, None)).unwrap();
+    list["topics"][0]["title"] = "flywheel".into();
+    fake.serve("/api/topics?state=any&role=flywheel", list.to_string());
+    let mut rt = direct_page(&fake, PHONE);
+    open_from_name(&mut rt);
+    press(&mut rt, "sheet-tab-threads");
+    press(&mut rt, "sheet-thread-90");
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        read(&mut rt, |st| matches!(
+            st.top(),
+            Screen::Channel(c) if c.place == Place::Role("flywheel".into())
+        )),
+        "the row opens the Direct page, not a thread screen"
+    );
+    back(&mut rt);
+    assert!(read(&mut rt, |st| matches!(
+        st.top(),
+        Screen::Sheet(s) if s.role == "flywheel" && s.tab == Tab::Threads
+    )));
+}
+
+/// From 900 points the Direct page is already beside the sheet: the standing row leaves both.
+#[test]
+fn from_900_points_the_standing_topics_row_opens_no_thread_screen() {
+    let fake = talked();
+    let mut list: serde_json::Value = serde_json::from_str(&page(90..91, None)).unwrap();
+    list["topics"][0]["title"] = "flywheel".into();
+    fake.serve("/api/topics?state=any&role=flywheel", list.to_string());
+    let mut rt = direct_page(&fake, MAC);
+    open_from_name(&mut rt);
+    press(&mut rt, "sheet-tab-threads");
+    let depth = read(&mut rt, |st| st.depth());
+    press(&mut rt, "sheet-thread-90");
+    assert_eq!(read(&mut rt, |st| st.depth()), depth);
+    assert!(read(&mut rt, |st| matches!(
+        st.top(),
+        Screen::Sheet(s) if s.role == "flywheel" && s.tab == Tab::Threads
+    )));
+}
+
 /// D-1426-1: a thread homed in a channel opens there, and the Direct page keeps its sheet.
 #[test]
 fn back_from_a_channels_thread_returns_to_the_direct_page_with_the_sheet_on_its_tab() {

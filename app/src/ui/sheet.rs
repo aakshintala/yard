@@ -168,6 +168,23 @@ pub fn open(st: &mut State, role: &str) {
     read(st, origin, role.to_owned());
 }
 
+/// The standing topic's row is the role's own conversation, so it shows the role's Direct page,
+/// the one under the sheet, and Back returns to the sheet (app.md, Inbox rows). From 900 points
+/// that page is already beside the sheet. Returns whether thread `id` is that topic.
+fn open_direct_page(st: &mut State, role: &str, id: u64) -> bool {
+    let page = st.nav.entries().iter().copied().find(|e| {
+        matches!(st.screen(*e), Screen::Channel(c)
+            if c.standing == Some(id) && matches!(&c.place, Place::Role(r) if r == role))
+    });
+    let Some(page) = page else { return false };
+    if st.width.get() < super::WIDE {
+        // The page is on the stack a second time, over the sheet, so it is the one screen with
+        // its draft and its place in the list.
+        drop(st.nav.push_at(page, st.clock));
+    }
+    true
+}
+
 /// Reads `name`'s sheet and its threads with the owner, for each sheet of it on the stack.
 fn read(st: &mut State, origin: String, name: String) {
     super::run(
@@ -514,7 +531,11 @@ fn threads_tab(out: El, s: &Sheet, threads: Option<&Page>, k: &Kit) -> El {
     let stacked = text_size::larger_than_plain(k);
     let mut out = out.children(page.topics.iter().map(|t| {
         let (origin, id, title) = (s.origin.clone(), t.id, t.title.clone());
+        let role = s.role.clone();
         let open = move |st: &mut State| {
+            if open_direct_page(st, &role, id) {
+                return;
+            }
             super::places::route(st, id, |st| {
                 super::thread::open(st, origin.clone(), id, title.clone());
             });

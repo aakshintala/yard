@@ -419,6 +419,11 @@ An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut
 
 The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, is drawn the same way: "Direct"'s title, the role's name or the thread's headline, never the root. `yardd` names a standing topic once, by its role, with place "Direct", and a thread inside it by its own headline with place "Direct · <role>" (console-api.md, the thread read); its root comes as an empty `root_text`. The app draws what `yardd` sends and matches no root text: every live server sends these fields (t-1257). The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
 
+The standing topic opened or acted on from anywhere else is the Direct conversation too (t-1480, D-1480-1), so a role's conversation has one screen and no action that acts on all of it:
+
+- Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen. Back returns to the sheet on its Threads tab. From 900 points that page is already beside the sheet, so the press changes nothing.
+- Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. It holds Details when there is any; with nothing left the ⋯ button is not drawn. A long press or right click on its Inbox or Home row opens no menu.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).

@@ -80,23 +80,29 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
             .map_or_else(|| name(role), |d| d.title.clone()),
         None => t.title.clone(),
     };
-    let named = t.title.clone();
-    let right = t.title.clone();
-    press_row(format!("owed-{id}"), shown, open)
-        // A long press or a right click opens the thread's ⋯; rows in lists have no swipe
-        // (console-api.md, app.md).
-        .on_long_press(
-            move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
-                thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
-            },
-        )
-        .on_secondary_press(
-            move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
-                thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
-            },
-        )
-        .center_y()
+    let mut row = press_row(format!("owed-{id}"), shown, open);
+    // A standing topic's row has no ⋯: its menu would hold nothing (D-1480-1).
+    if t.direct().is_none() {
+        row = menu_on_hold(row, id, t.title.clone());
+    }
+    row.center_y()
         .children(owed_parts(t, nav, false, full, line, k))
+}
+
+/// A long press or a right click on `row` opens thread `id`'s ⋯; rows in lists have no swipe
+/// (console-api.md, app.md).
+fn menu_on_hold(row: El, id: u64, named: String) -> El {
+    let right = named.clone();
+    row.on_long_press(
+        move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
+            thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
+        },
+    )
+    .on_secondary_press(
+        move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
+            thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
+        },
+    )
 }
 
 /// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
