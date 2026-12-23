@@ -281,12 +281,18 @@ fn a_reply_to_a_question_quotes_what_it_asked() {
 
 /// A question from the role to the owner on the keep list, with a card.
 fn ask_with_card(h: &Harness) -> i64 {
+    ask_card(h, None)
+}
+
+/// A keep-list question with a card, inside `thread` where given, as rows
+/// written before a question had to open its own thread hold.
+fn ask_card(h: &Harness, thread: Option<i64>) -> i64 {
     let ask = NewPost {
         sender: ROLE.to_string(),
         addressee: Some("owner".to_string()),
         kind: PostKind::Question,
         ticket: None,
-        reply_to: None,
+        reply_to: thread,
         body: json!({
             "topic": "yard", "keep_list": true, "title": "May I delete it?",
             "context": [], "options": [], "recommendation": "Yes.",
@@ -298,7 +304,10 @@ fn ask_with_card(h: &Harness) -> i64 {
         "values": {"day": "2026-12-10"},
         "buttons": [{"id": "go", "label": "Delete it", "says": "Delete it", "primary": true}],
     });
-    let asked = h.store.new_post(&ask).unwrap();
+    let asked = match thread {
+        Some(_) => h.store.insert_old_post(&ask).unwrap(),
+        None => h.store.new_post(&ask).unwrap(),
+    };
     h.store.put_card(asked, &card.to_string()).unwrap().id
 }
 
@@ -326,6 +335,38 @@ fn a_typed_yes_to_a_card_says_the_question_is_still_open() {
     say(&h, "owner", Some(asked), "yes!");
     let sends = h.store.pending_sends().unwrap();
     assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(format!("{sends:?}").contains(&note), "{sends:?}");
+}
+
+/// A yes that names no post is stored as a reply to the root: the role is
+/// still told of the card question further down.
+#[test]
+fn a_typed_yes_naming_no_post_says_a_card_in_the_thread_is_still_open() {
+    let h = harness("");
+    let root = say(&h, ROLE, None, "Backups.");
+    let early = say(&h, "owner", Some(root), "yes");
+    let asked = ask_card(&h, Some(root));
+    let note = format!(
+        "(yard: this reply approves nothing. Question P-{asked} is still open, and only a \
+         button on its card answers it.)"
+    );
+    let told = |id: i64| h.store.card_still_open(&h.store.post(id).unwrap()).unwrap();
+    let reply = say(&h, "owner", Some(root), "Yes.");
+    assert_eq!(told(reply), Some(note.clone()));
+    // Not a yes or no, or written before the question.
+    let longer = say(&h, "owner", Some(root), "How big are they?");
+    assert_eq!(told(longer), None);
+    assert_eq!(told(early), None);
+    h.jobs.hold(true);
+    h.tick();
+    let (_, messages) = started(&h);
+    let given = messages.iter().find(|text| text.ends_with("\n\nYes."));
+    assert!(
+        given.is_some_and(|text| text.contains(&note)),
+        "{messages:?}"
+    );
+    say(&h, "owner", Some(root), "yes!");
+    let sends = h.store.pending_sends().unwrap();
     assert!(format!("{sends:?}").contains(&note), "{sends:?}");
 }
 

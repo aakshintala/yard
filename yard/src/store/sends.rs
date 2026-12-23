@@ -523,10 +523,6 @@ impl Store {
     /// delivered, the mark is set then (or, the activation having ended, the
     /// activation is queued). For the caller's transaction.
     pub(super) fn send_and_activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
-        // The answer written next is sent and starts the thread's roles.
-        if let Some(asker) = self.answer_follows.borrow().as_deref() {
-            return self.wake_on_post(post, Some(asker));
-        }
         let mut sent: Vec<(i64, i64, bool)> = Vec::new();
         // No role has activations: none runs to send to.
         if !self.routing.activating.is_empty() && self.sendable(post)? {
@@ -584,7 +580,13 @@ impl Store {
                 self.send_decision_post(&root)?;
             }
         }
-        self.activate_on_post(post)?;
+        // A typed answer's reply is sent like any other post, but the answer
+        // written next is what starts the thread's roles.
+        let asker = self.answer_follows.borrow().clone();
+        match asker {
+            Some(asker) => self.wake_on_post(post, Some(&asker))?,
+            None => self.activate_on_post(post)?,
+        }
         for (send, activation, was) in sent {
             if was || !self.activation(activation)?.again {
                 continue;

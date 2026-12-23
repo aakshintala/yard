@@ -178,25 +178,48 @@ fn a_typed_yes_never_answers_a_card() {
     stays_a_reply(&world, &phone, question, None, "yes");
 }
 
-/// The asker is queued once, on the answer, not on the reply too.
+/// A yes that answers the thread's root did approve something, whatever card
+/// is open further down.
 #[test]
-fn a_typed_yes_starts_the_role_once() {
-    use super::super::writes::{By, Target, run};
-    let (world, _phone) = enrolled_with("typed-start", false);
-    let mut routing = crate::store::ParkRouting::default();
-    let on = crate::store::Activating {
-        wake_on: Vec::new(),
-        max_parallel: 4,
-        max_minutes: 60,
-        max_tokens_per_day: None,
-        improve_every_hours: 0,
-        always_max_bytes: 8000,
-    };
-    routing.activating.insert("switchyard".to_string(), on);
-    let store = Store::open(&world.config.database, world.clock.clone())
-        .unwrap()
-        .with_routing(routing);
+fn a_typed_yes_that_answers_the_root_is_not_told_of_a_card_below() {
+    let (world, phone) = enrolled_with("typed-root-card", false);
     let question = ask(&world, &asks(&[]));
+    let inner = ask_inside(&world, question, &asks(&[]));
+    let inner = world.store.post(inner).unwrap();
+    world
+        .store
+        .put_card(inner, &example_card().to_string())
+        .unwrap();
+    say(&world, &phone, question, Some(question), "yes");
+    let topic = world.store.topic(question).unwrap();
+    assert!(topic.is_answered(&topic.root));
+    let yes = topic.replies.iter().find(|post| post.body == "yes");
+    let note = world.store.card_still_open(yes.unwrap()).unwrap();
+    assert_eq!(note, None);
+}
+
+/// `world`'s store with activations on for `roles`.
+fn activating(world: &World, roles: &[&str]) -> Store {
+    let mut routing = crate::store::ParkRouting::default();
+    for role in roles {
+        let on = crate::store::Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_minutes: 60,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        };
+        routing.activating.insert(role.to_string(), on);
+    }
+    Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(routing)
+}
+
+/// The owner's reply `text` to `question`, written through `store`.
+fn reply_through(store: &Store, question: i64, text: &str) {
+    use super::super::writes::{By, Target, run};
     let by = By {
         label: "phone",
         signed: false,
@@ -207,26 +230,78 @@ fn a_typed_yes_starts_the_role_once() {
         per_day: 1,
     };
     let target = Target::Reply(question.to_string());
-    let body = br#"{"text": "yes"}"#;
+    let body = json!({ "text": text }).to_string();
+    let roles = ["switchyard"];
     run(
-        &store,
-        &["switchyard"],
+        store,
+        &roles,
         "switchyard",
         &target,
-        body,
+        body.as_bytes(),
         by,
         limits,
     )
     .unwrap();
+}
+
+/// The subjects of the activations waiting to start, as role and subject.
+fn queued(store: &Store) -> Vec<(String, String)> {
+    let waiting = store.startable_activations().unwrap().into_iter();
+    waiting
+        .filter(|activation| activation.state == ActivationState::Queued)
+        .map(|activation| (activation.role, activation.subject))
+        .collect()
+}
+
+/// The asker is queued once, on the answer, not on the reply too.
+#[test]
+fn a_typed_yes_starts_the_role_once() {
+    let (world, _phone) = enrolled_with("typed-start", false);
+    let store = activating(&world, &["switchyard"]);
+    let question = ask(&world, &asks(&[]));
+    reply_through(&store, question, "yes");
     let topic = store.topic(question).unwrap();
     let answer = topic.replies.last().unwrap();
     assert_eq!(answer.kind, PostKind::Answer);
-    let queued: Vec<String> = store
-        .startable_activations()
-        .unwrap()
-        .into_iter()
-        .filter(|activation| activation.state == ActivationState::Queued)
-        .map(|activation| activation.subject)
-        .collect();
-    assert_eq!(queued, [format!("post:{}", answer.id)]);
+    let on_answer = ("switchyard".to_string(), format!("post:{}", answer.id));
+    assert_eq!(queued(&store), [on_answer]);
+}
+
+/// Each session running on the thread is sent the owner's own words and then
+/// the answer, and the asker still starts once.
+#[test]
+fn a_typed_no_reaches_the_running_sessions_in_the_owners_words() {
+    let (world, _phone) = enrolled_with("typed-running", false);
+    let store = activating(&world, &["switchyard", "flywheel"]);
+    let question = ask(&world, &asks(&[("A", "Yes"), ("B", "No")]));
+    let mut jobs = Vec::new();
+    for role in ["switchyard", "flywheel"] {
+        let subject = crate::store::Subject::parse(&format!("topic:{question}")).unwrap();
+        let activation = store.start_activation(role, subject, "owner").unwrap();
+        let started = crate::store::Started {
+            key: activation.job_key(),
+            ..Default::default()
+        };
+        store.mark_running(activation.id, &started).unwrap();
+        jobs.push(activation.job_key());
+    }
+    reply_through(&store, question, " No.\n");
+    let topic = store.topic(question).unwrap();
+    let [reply, answer] = &topic.replies[..] else {
+        panic!("{:?}", topic.replies)
+    };
+    assert_eq!(answer.body, "B. No");
+    let asker = jobs[0].clone();
+    for job in jobs {
+        let sends = store.sends_for(&job).unwrap();
+        let items: Vec<&str> = sends.iter().map(|send| send.item.as_str()).collect();
+        let both = [format!("P-{}", reply.id), format!("P-{}", answer.id)];
+        assert_eq!(items, both, "{job}");
+        assert!(sends[0].text.contains("No."), "{}", sends[0].text);
+    }
+    // The asker has it whole.
+    let whole = crate::store::frame("post", &format!("P-{}", reply.id), "owner", " No.");
+    assert_eq!(store.sends_for(&asker).unwrap()[0].text, whole);
+    let on_answer = ("switchyard".to_string(), format!("post:{}", answer.id));
+    assert_eq!(queued(&store), [on_answer]);
 }

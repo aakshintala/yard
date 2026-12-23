@@ -92,9 +92,9 @@ impl Store {
     }
 
     /// Run `f`, which writes the reply whose answer to `asker`'s question
-    /// follows in the same transaction: the reply is sent to no running
-    /// session and starts nobody through its thread, since the answer does
-    /// both, so `asker` is started once.
+    /// follows in the same transaction: the reply is sent to each running
+    /// session as any post is, and starts nobody through its thread, since
+    /// the answer does, so `asker` is started once.
     pub fn before_answer<T>(&self, asker: &str, f: impl FnOnce() -> T) -> T {
         let was = self.answer_follows.replace(Some(asker.to_string()));
         let out = f();
@@ -104,7 +104,9 @@ impl Store {
 
     /// What a role is told beside the owner's `reply` in words to a card
     /// that only a button answers: a keep-list question still open, or a
-    /// recorded answer still to be confirmed.
+    /// recorded answer still to be confirmed. A yes or no that names no
+    /// post is stored as a reply to the root, so it is also told of a card
+    /// question further down the thread.
     pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
         if reply.sender != OWNER || reply.kind != PostKind::Post {
             return Ok(None);
@@ -116,12 +118,10 @@ impl Store {
         if to.card.is_some() && keep_list(&to).is_some() {
             let topic = self.topic(id)?;
             let open = topic.open && !topic.is_answered(&to);
-            return Ok(open.then(|| {
-                format!(
-                    "(yard: this reply approves nothing. Question P-{id} is still open, and only \
-                     a button on its card answers it.)"
-                )
-            }));
+            return Ok(open.then(|| still_open(id)));
+        }
+        if let Some(id) = self.card_below(reply, &to)? {
+            return Ok(Some(still_open(id)));
         }
         // The card of a recorded answer ends its detail with the decision.
         let (true, Some(detail)) = (to.sender == super::commitments::YARDD, &to.detail) else {
@@ -139,6 +139,40 @@ impl Store {
                 )
             }))
     }
+
+    /// The newest open keep-list question with a card that was in the thread
+    /// of `root` when the owner's yes or no `reply` to the root was written.
+    /// None when the reply answers the root itself.
+    fn card_below(&self, reply: &Post, root: &Post) -> Result<Option<i64>, StoreError> {
+        if root.topic.is_some()
+            || yes_or_no(&reply.body).is_none()
+            || self.answer_follows.borrow().is_some()
+        {
+            return Ok(None);
+        }
+        let topic = self.topic(root.id)?;
+        let answered_root = topic.replies.iter().any(|post| {
+            post.kind == PostKind::Answer && post.id > reply.id && post.reply_to == Some(root.id)
+        });
+        if !topic.open || answered_root {
+            return Ok(None);
+        }
+        let asked = topic.replies.iter().rev().find(|post| {
+            post.id < reply.id
+                && post.card.is_some()
+                && keep_list(post).is_some()
+                && !topic.is_answered(post)
+        });
+        Ok(asked.map(|post| post.id))
+    }
+}
+
+/// The note for the open card question `id`.
+fn still_open(id: i64) -> String {
+    format!(
+        "(yard: this reply approves nothing. Question P-{id} is still open, and only a button on \
+         its card answers it.)"
+    )
 }
 
 #[cfg(test)]

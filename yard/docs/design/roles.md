@@ -553,7 +553,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 | What the owner does | What is written | Wakes the role |
 |---|---|---|
 | Writes to the role in a new thread | `post` from `owner`, no thread | Yes: a `post` subject |
-| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each subscriber, while the thread is open. A typed yes or no recorded as an answer (identities.md section 4) starts nothing itself: the answer does, as the next row says |
+| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each subscriber, while the thread is open. A typed yes or no recorded as an answer (identities.md section 4) is still sent to each session running on the thread, but starts nothing itself: the answer does, as the next row says |
 | Answers a question, by a card's choice or in words | `answer` from `owner` to the asker, in the question's thread | Yes: a `post` subject. The answer settles the question's thread, so the `topic` trigger would start nothing for it; the asker is started on the answer instead, and the thread starts nothing more for it |
 | Records a decision for the role | `decision` from `owner` | Yes: a `post` subject |
 | Asks the role a question | `question` from `owner`, a thread's root | Yes: a `topic` subject, the role being subscribed |
