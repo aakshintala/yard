@@ -118,7 +118,7 @@ Its example block:
 {"open": [12], "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14], "causes": {"12": "test_gap"}, "elsewhere": []}
 ```
 
-`causes` and `elsewhere` may be absent. A verify that names in `causes` a finding id it was not sent fails the job, as an unknown id in `open` does (#14). The findings it was sent are those it was started with, recorded on its job (`jobs.sent_findings`, t-1529): one settled while it runs is still answered by its id, the settlement stands, and the form is recorded and read as any other.
+`causes` and `elsewhere` may be absent. A verify that names in `causes` a finding id it was not sent fails the job, as an unknown id in `open` does (#14). The findings it was sent are those it was started with, recorded on its job (`jobs.sent_findings`, t-1529): one settled while it runs is still answered by its id, the settlement stands, and the form is recorded and read as any other. The migration that added the column fills it for a verify in flight then: the findings open and those settled since its brief was built, or since its form when that was already recorded.
 
 `yard settle` sets `disputed` on every finding it closes: a settle closes a finding with no fix, which is a ruling that the finding is wrong. Its ruling text is recorded as the `role` decision.
 

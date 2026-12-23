@@ -984,8 +984,9 @@ impl Store {
             Err(faults) => return self.refused_form(tx, lane, job, node, faults),
         };
         // A reviewer's findings, and its outcome against them. A verify names
-        // the findings it was started with, one settled since included; one
-        // with none recorded was sent every finding open now.
+        // the findings it was started with, one settled since included: its
+        // start records them, and the column's migration did for one then in
+        // flight. One with none recorded is read against those open now.
         let sent: Vec<_> = match node {
             "verify" => match self.job_sent(JobId(job))? {
                 Some(sent) => sent,
@@ -1227,6 +1228,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod sent_migration_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
