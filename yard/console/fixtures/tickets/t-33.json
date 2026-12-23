@@ -39,6 +39,7 @@
     "jobs": 5,
     "cost_usd": 4.23,
     "cost_jobs": 3,
+    "no_cost_jobs": 2,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -64,6 +65,7 @@
     ]
   },
   "jobs_without_session": 7,
+  "checks_without_session": 7,
   "title": "Doc: how tab titles are chosen for unnamed panes",
   "summary": null,
   "visible": false,

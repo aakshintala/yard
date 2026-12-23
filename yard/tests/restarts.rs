@@ -62,10 +62,14 @@ use harness::Yard;
 /// within a case.
 const MAX_REPEATS: usize = 20;
 
+/// The spacing between build starts the suite's yardd keeps, in place of the
+/// 30 s it keeps outside tests.
+const START_SPACING: Duration = Duration::from_secs(1);
+
 /// How long a second build is watched while the first holds the only slot:
-/// longer than the 30 s spacing between build starts, so the spacing alone
-/// cannot be what keeps it waiting.
-const SPACING_PAST: Duration = Duration::from_secs(35);
+/// well past [`START_SPACING`], so the spacing alone cannot be what keeps it
+/// waiting.
+const SPACING_PAST: Duration = Duration::from_secs(6);
 
 /// Fail when any line repeats more than [`MAX_REPEATS`] times in yardd's
 /// log since its last start.
@@ -355,7 +359,7 @@ fn a_url_freer_ends_when_its_test_run_is_killed() {
 }
 
 /// After a restart, a second build gets the host's only slot within
-/// `within` (the 30 seconds between build starts and the freer's 10 s
+/// `within` (the spacing between build starts and the freer's 10 s
 /// between asks fit in it), the holds never over the cap; then it ends and
 /// no hold is left.
 fn second_build_gets_the_slot(yard: &Yard, within: Duration) {

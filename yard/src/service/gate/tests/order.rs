@@ -149,6 +149,69 @@ fn a_stopped_check_is_dropped_at_once() {
 }
 
 #[test]
+fn a_withdrawn_wait_leaves_the_queue_and_the_others_keep_their_order() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("x", None);
+    let first = waiting(&slots, "first", check(), 1);
+    let stopped = waiting(&slots, "stopped", check(), 2);
+    let last = waiting(&slots, "last", check(), 3);
+    slots.withdraw("stopped");
+    assert_eq!(stopped.join().unwrap(), Err(HeldBack::Stopped));
+    assert_eq!(ask(&slots, "stopped", &check()), Err(HeldBack::Stopped));
+    slots.free_key("x");
+    assert_eq!(first.join().unwrap(), Ok(1));
+    slots.free_key("first");
+    assert_eq!(last.join().unwrap(), Ok(1));
+    slots.free_key("last");
+    assert_eq!(ask(&slots, "stopped", &check()), Err(HeldBack::Stopped));
+}
+
+/// Slots made after the stop, as by a restart, know nothing of it: the gate
+/// reads it from the record before the key queues (t-1533).
+#[test]
+fn a_check_stopped_before_its_slots_were_made_neither_queues_nor_gets_a_slot() {
+    let (store, _) = store();
+    let id = ticket(&store, "t", &[]).id;
+    store.claim(id, HOLDER, LEASE).unwrap();
+    let run = store.start_run(id, "lane-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Check).unwrap();
+    let stop = serde_json::json!({"job": job.id.0, "by": "surveyor"});
+    store.append_event(id, "job.stopped", &stop).unwrap();
+    let check_job = JobSpec {
+        ticket: id,
+        ..spec(JobKind::Check)
+    };
+    let jobs = Held::default();
+    let refused = |slots: &BuildSlots| {
+        // It asks once and does not wait, so a queued ask answers too.
+        let started = gate(&jobs, slots, &store, Duration::ZERO).start(&job.key, &check_job);
+        match started {
+            Err(PortError::Failed { message, .. }) => {
+                assert!(message.contains("was stopped"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+
+    let slots = BuildSlots::new(1);
+    slots.reserve("x", None);
+    refused(&slots);
+    // It kept no place: the freed slot is the next build's.
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "later", &check()), Ok(1));
+    slots.free_key("later");
+    refused(&slots);
+    assert_eq!(slots.in_use(), 0);
+
+    // A slot a restart kept for it goes back.
+    let slots = BuildSlots::new(1);
+    slots.reserve(&job.key, None);
+    refused(&slots);
+    assert_eq!(slots.in_use(), 0);
+    assert!(jobs.slots.lock().unwrap().is_empty());
+}
+
+#[test]
 fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);

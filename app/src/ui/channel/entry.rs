@@ -186,16 +186,15 @@ pub(super) fn entry_with(
         })
     };
     let alone = r.replies == 0;
-    let files = crate::ui::image::on_post(origin, &r.root_files, k);
+    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+    let files = crate::ui::image::on_post(origin, at, &r.root_files, k);
     let opened = whole.and_then(Option::as_ref);
     let root = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.
         Some(p) => {
-            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
             super::direct::markdown(p, at, nav, k)
         }
         None => {
-            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
             let excerpt = if r.root_more { cut_for_drawing(&r.root_text) } else { r.root_text.clone() };
             super::direct::markdown_text(&excerpt, None, at, nav, k)
         },

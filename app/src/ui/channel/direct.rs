@@ -310,7 +310,7 @@ fn alone(
     if p.edited {
         body = body.child(crate::ui::thread::history::mark(p.id, p.id, k, phone));
     }
-    if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
+    if let Some(files) = crate::ui::image::on_post(origin, at, &p.files, k) {
         body = body.child(files);
     }
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
