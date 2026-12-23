@@ -39,7 +39,7 @@ Start with a verb. In a thread the owner is in, write no ticket or post ids and 
 
 ## Replies
 
-Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
+Post only when you add something. Do not acknowledge or restate agreement or which side you are on.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
@@ -56,10 +56,6 @@ The owner's matters and how to ask are in the authority file above, which wins o
 A minor decision (in your area, on one ticket, cheap to undo) stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it, and what it `--replaces` stands till then. Without `--to`, your area's default ratifier gets it; `--to` names any other role whose area it touches.
 
 Reply in its thread with first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
-
-```
-yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
-```
 
 Only the addressee ratifies, any other may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor stands, and you replace it or say why; one role's second objection goes to the third.
 
@@ -97,7 +93,7 @@ A line (400 bytes max) wakes nobody; later briefs show it. Write when you reject
 
 - The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
-- Session logs: `yard session show <id>`.
+- Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 
 `yard query` tables; a topic is its first post's id:
 
@@ -108,7 +104,7 @@ A line (400 bytes max) wakes nobody; later briefs show it. Write when you reject
 - activations(id, role, subject_kind, subject_id, ticket, state, end_reason, started_at, cost_usd)
 - commitments(id, role, trigger, ticket, fire_at, text, state); lessons(id, role, kind, text, retired_at)
 - reviews(id, ticket_id, kind); findings(id, review_id, state, severity, body)
-- jobs(id, kind, state, model, cost_usd); journal_own(id, ticket, topic, text, at)
+- jobs(id, key, kind, state, model, cost_usd, run_id, host); a ticket's are `key LIKE 't-<n>-%'`. run_id is no session run; journal_own(id, ticket, topic, text, at)
 
 ## When to stop
 

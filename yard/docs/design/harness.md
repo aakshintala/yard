@@ -293,7 +293,7 @@ Store: `session_runs` (`id`, `session_id`, `job`, `ticket`, `role`, `kind`, `sid
 Commands, for a role or the owner, and for a job within the rule above:
 
 - `yard session list [--ticket <id>] [--role <r>] [--since <n>h|d]`: one line per run.
-- `yard session show <run> [--from <n>] [--kind told|said|tool]`: its events.
+- `yard session show <run> [--from <n>] [--kind told|said|tool]`: its events. `<run>` is a run's id as `session list` prints it, or a job's key (`t-<n>-...`), which shows that job's run (a job has one: `session_runs.job` is unique).
 - `yard session search <words> [--ticket <id>] [--role <r>] [--since <n>h|d]`: full-text search, newest first, 50 rows unless `--limit`, each with the run, the event's number and a snippet.
 
 `yard query` gives the two tables for a role's or the owner's token, through a view that applies the exception above.
