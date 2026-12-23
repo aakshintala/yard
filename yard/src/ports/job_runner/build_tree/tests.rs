@@ -268,8 +268,10 @@ fn a_clean_runs_cargo_from_the_workspace_it_cleans() {
     assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
 }
 
-/// t-1381: a clean that fails says what cargo's `error:` line says, not the
-/// hint cargo ends on, however the build's environment colours cargo.
+/// A clean that fails, on crates whose build records cannot be removed either
+/// (`.fingerprint` is a file here), starts the build cold (t-1457), and says
+/// what cargo's `error:` line says, not the hint cargo ends on, however the
+/// build's environment colours cargo (t-1381).
 #[test]
 fn a_failed_clean_gives_cargos_error_line() {
     let root = scratch("error-line");
@@ -282,16 +284,62 @@ fn a_failed_clean_gives_cargos_error_line() {
         format!("{manifest}[dependencies]\nyard-no-such-crate = \"1\"\n"),
     )
     .unwrap();
+    let records = target.join("debug/.fingerprint");
+    fs::remove_dir_all(&records).unwrap();
+    fs::write(&records, "").unwrap();
     let mut env = env();
     env.push(("CARGO_TERM_COLOR".to_string(), "always".to_string()));
     let prepared = prepare(&one, &one, &target, &env).unwrap();
     let Prepared::Removed(why) = prepared else {
         panic!("{prepared:?}");
     };
+    assert!(
+        why.contains("removing the crates' build records: "),
+        "{why}"
+    );
     assert!(why.contains("cargo clean in "), "{why}");
     assert!(
         why.ends_with(": error: no matching package named `yard-no-such-crate` found"),
         "{why}"
+    );
+    assert!(!target.join("debug").exists(), "old artifacts were kept");
+}
+
+/// t-1457: a second workspace whose clean fails has its own crates built
+/// again, not judged fresh by their sources' file times.
+#[test]
+fn a_workspace_whose_clean_fails_has_its_crates_built_again() {
+    let root = scratch("second-rebuilt");
+    let (one, two, target) = (root.join("one"), root.join("two"), root.join("target"));
+    for (dir, says) in [(&one, "one"), (&two, "two")] {
+        tree(dir, says, None);
+        let other = dir.join("research");
+        tree(&other, says, None);
+        fs::remove_dir_all(other.join(".git")).unwrap();
+        fs::write(
+            other.join("Cargo.toml"),
+            "[package]\nname = \"research\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        )
+        .unwrap();
+    }
+    age(&two.join("research/src/main.rs"));
+    build(&one, &target);
+    assert_eq!(run(&one.join("research"), &target), "one");
+    let env = shimmed(
+        &root,
+        "case \"$1 $PWD\" in 'clean '*/research)\n\
+         echo 'error: no matching package named `smol` found' >&2\n\
+         exit 101;; esac\n",
+    );
+    let prepared = prepare(&two, &two, &target, &env).unwrap();
+    assert_eq!(
+        prepared,
+        Prepared::Cleaned(vec!["same@0.1.0".to_string(), "research@0.1.0".to_string()])
+    );
+    assert_eq!(
+        run(&two.join("research"), &target),
+        "two",
+        "linked the other tree's crate"
     );
 }
 
@@ -554,5 +602,30 @@ fn a_stray_non_member_manifest_does_not_make_the_build_cold() {
     }
     let (prepared, _) = build(&one, &target);
     assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
+    assert_eq!(rlibs(&target), dep_built, "the dependency was rebuilt");
+}
+
+/// t-1457: a second workspace under the worktree whose dependencies cargo
+/// cannot resolve offline (`cargo metadata --no-deps` reads it, `cargo clean`
+/// does not) leaves the main workspace's dependencies built.
+#[test]
+fn a_second_workspace_unresolvable_offline_does_not_make_the_build_cold() {
+    let root = scratch("unresolvable");
+    let (one, lib, target) = (root.join("one"), root.join("dep"), root.join("target"));
+    dep(&lib);
+    tree(&one, "one", Some(&lib));
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    let dep_built = rlibs(&target);
+    let other = one.join("research");
+    fs::create_dir_all(other.join("src")).unwrap();
+    fs::write(
+        other.join("Cargo.toml"),
+        "[package]\nname = \"research\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [dependencies]\nyard-no-such-crate = \"1\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(other.join("src/lib.rs"), "").unwrap();
+    let (prepared, _) = build(&one, &target);
+    assert!(matches!(prepared, Prepared::Cleaned(_)), "{prepared:?}");
     assert_eq!(rlibs(&target), dep_built, "the dependency was rebuilt");
 }
