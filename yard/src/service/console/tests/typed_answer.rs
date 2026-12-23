@@ -126,6 +126,13 @@ fn a_reply_naming_no_post_counts_only_with_one_open_question() {
     // One is left open, so a reply that names no post is for it.
     say(&world, &phone, thread, None, "no");
     assert!(answered(first));
+    // Each counts by its own question's `keep_list`, not the root's.
+    let answers = world.store.owner_answers("switchyard").unwrap();
+    assert_eq!(answers.len(), 2);
+    for answer in answers {
+        assert!(answer.approves, "{answer:?}");
+        assert_eq!(answer.how(), "session");
+    }
 }
 
 #[test]
@@ -196,6 +203,73 @@ fn a_typed_yes_that_answers_the_root_is_not_told_of_a_card_below() {
     let yes = topic.replies.iter().find(|post| post.body == "yes");
     let note = world.store.card_still_open(yes.unwrap()).unwrap();
     assert_eq!(note, None);
+}
+
+/// An answer to a question without `keep_list` approves nothing, whatever
+/// the root of its thread asks.
+#[test]
+fn an_answer_inside_a_keep_list_thread_counts_by_its_own_question() {
+    let (world, phone) = enrolled_with("typed-inner-plain", false);
+    let thread = ask(&world, &asks(&[]));
+    let choices = [("A", "Yes"), ("B", "No")];
+    let body = asks(&choices).replace("\"keep_list\":true", "\"keep_list\":false");
+    let inner = ask_inside(&world, thread, &body);
+    let path = format!("/api/questions/{inner}/answer");
+    let session = Some(phone.session.as_str());
+    let sent = r#"{"option": "A"}"#;
+    let answer = request(world.addr, session, "POST", &path, sent, None);
+    assert_eq!(status(&answer), "200", "{answer}");
+    let answers = world.store.owner_answers("switchyard").unwrap();
+    assert_eq!(answers.len(), 1);
+    assert!(!answers[0].approves);
+}
+
+/// D-1418-1 holds for a card on a question without `keep_list` too. Other
+/// words to it are the role's to act on, so they carry no note.
+#[test]
+fn a_typed_yes_to_a_card_without_keep_list_is_told_it_is_still_open() {
+    let (world, phone) = enrolled_with("typed-plain-card", false);
+    let body = asks(&[]).replace("\"keep_list\":true", "\"keep_list\":false");
+    let question = card_question(&world, "switchyard", &body, &example_card());
+    let told = |text: &str| {
+        let topic = world.store.topic(question).unwrap();
+        let reply = topic.replies.iter().rev().find(|post| post.body == text);
+        world.store.card_still_open(reply.unwrap()).unwrap()
+    };
+    let open = format!("Question P-{question} is still open, and only a button on its card");
+    stays_a_reply(&world, &phone, question, Some(question), "yes");
+    assert!(told("yes").is_some_and(|note| note.contains(&open)));
+    stays_a_reply(&world, &phone, question, None, "No.");
+    assert!(told("No.").is_some_and(|note| note.contains(&open)));
+    stays_a_reply(&world, &phone, question, None, "Thursday suits me");
+    assert_eq!(told("Thursday suits me"), None);
+    // A yes that answers the thread's one keep-list question did approve
+    // something, though the card is open.
+    let inner = ask_inside(&world, question, &asks(&[]));
+    say(&world, &phone, question, None, "Yes!");
+    let topic = world.store.topic(question).unwrap();
+    let asked = topic.replies.iter().find(|post| post.id == inner);
+    assert!(topic.is_answered(asked.unwrap()));
+    assert_eq!(told("Yes!"), None);
+}
+
+/// The same for such a card further down the thread, told of a yes that
+/// names no post.
+#[test]
+fn a_typed_yes_naming_no_post_is_told_of_a_card_without_keep_list_below() {
+    let (world, phone) = enrolled_with("typed-plain-below", false);
+    let thread = root(&world, "switchyard", "owner", PostKind::Post, "Backups.");
+    let body = asks(&[]).replace("\"keep_list\":true", "\"keep_list\":false");
+    let inner = ask_inside(&world, thread, &body);
+    let card = example_card().to_string();
+    let post = world.store.post(inner).unwrap();
+    world.store.put_card(post, &card).unwrap();
+    stays_a_reply(&world, &phone, thread, None, "yes");
+    let topic = world.store.topic(thread).unwrap();
+    let yes = topic.replies.iter().find(|post| post.body == "yes");
+    let note = world.store.card_still_open(yes.unwrap()).unwrap();
+    let open = format!("Question P-{inner} is still open, and only a button on its card");
+    assert!(note.is_some_and(|note| note.contains(&open)));
 }
 
 /// `world`'s store with activations on for `roles`.

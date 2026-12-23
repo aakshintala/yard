@@ -9,7 +9,7 @@
 //! answer is the console's (`service/console/writes.rs`).
 
 use super::posts::OWNER;
-use super::{Post, PostKind, QuestionBody, Store, StoreError};
+use super::{Post, PostKind, QuestionBody, Store, StoreError, Topic};
 
 /// The question a typed yes or no answers, and the answer's text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,30 @@ fn keep_list(post: &Post) -> Option<QuestionBody> {
     QuestionBody::parse(&post.body)
         .ok()
         .filter(|question| question.keep_list)
+}
+
+/// Whether `post` is a question to the owner with a card.
+fn carded(post: &Post) -> bool {
+    post.kind == PostKind::Question && post.addressee == OWNER && post.card.is_some()
+}
+
+/// Whether the owner's `reply` was recorded as an answer: the owner's next
+/// post in its thread is the answer that reply gives a question there.
+fn recorded(reply: &Post, topic: &Topic) -> bool {
+    let next = topic
+        .replies
+        .iter()
+        .find(|post| post.id > reply.id && post.sender == OWNER);
+    let (Some(word), Some(answer)) = (yes_or_no(&reply.body), next) else {
+        return false;
+    };
+    answer.kind == PostKind::Answer
+        && std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .find(|post| Some(post.id) == answer.reply_to && post.card.is_none())
+            .and_then(keep_list)
+            .and_then(|asked| fitting(&asked, word))
+            .is_some_and(|body| body == answer.body)
 }
 
 impl Store {
@@ -103,21 +127,27 @@ impl Store {
     }
 
     /// What a role is told beside the owner's `reply` in words to a card
-    /// that only a button answers: a keep-list question still open, or a
-    /// recorded answer still to be confirmed. A yes or no that names no
-    /// post is stored as a reply to the root, so it is also told of a card
-    /// question further down the thread.
+    /// that only a button answers: a question still open, or a recorded
+    /// answer still to be confirmed. Of a card question without `keep_list`
+    /// it is told only for a yes or no: other words there are the role's to
+    /// act on. A yes or no that names no post is stored as a reply to the
+    /// root, so it is also told of a card question further down the thread.
     pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
-        if reply.sender != OWNER || reply.kind != PostKind::Post {
+        // A reply whose answer follows is no reply to a card.
+        if reply.sender != OWNER
+            || reply.kind != PostKind::Post
+            || self.answer_follows.borrow().is_some()
+        {
             return Ok(None);
         }
         let Some(id) = reply.reply_to.or(reply.topic).filter(|id| *id != reply.id) else {
             return Ok(None);
         };
         let to = self.post(id)?;
-        if to.card.is_some() && keep_list(&to).is_some() {
+        let plain = yes_or_no(&reply.body).is_some();
+        if carded(&to) && (plain || keep_list(&to).is_some()) {
             let topic = self.topic(id)?;
-            let open = topic.open && !topic.is_answered(&to);
+            let open = topic.open && !topic.is_answered(&to) && !recorded(reply, &topic);
             return Ok(open.then(|| still_open(id)));
         }
         if let Some(id) = self.card_below(reply, &to)? {
@@ -140,29 +170,22 @@ impl Store {
             }))
     }
 
-    /// The newest open keep-list question with a card that was in the thread
-    /// of `root` when the owner's yes or no `reply` to the root was written.
-    /// None when the reply answers the root itself.
+    /// The newest open question with a card that was in the thread of `root`
+    /// when the owner's yes or no `reply` to the root was written. None when
+    /// the reply was recorded as an answer.
     fn card_below(&self, reply: &Post, root: &Post) -> Result<Option<i64>, StoreError> {
-        if root.topic.is_some()
-            || yes_or_no(&reply.body).is_none()
-            || self.answer_follows.borrow().is_some()
-        {
+        if root.topic.is_some() || yes_or_no(&reply.body).is_none() {
             return Ok(None);
         }
         let topic = self.topic(root.id)?;
-        let answered_root = topic.replies.iter().any(|post| {
-            post.kind == PostKind::Answer && post.id > reply.id && post.reply_to == Some(root.id)
-        });
-        if !topic.open || answered_root {
+        if !topic.open || recorded(reply, &topic) {
             return Ok(None);
         }
-        let asked = topic.replies.iter().rev().find(|post| {
-            post.id < reply.id
-                && post.card.is_some()
-                && keep_list(post).is_some()
-                && !topic.is_answered(post)
-        });
+        let asked = topic
+            .replies
+            .iter()
+            .rev()
+            .find(|post| post.id < reply.id && carded(post) && !topic.is_answered(post));
         Ok(asked.map(|post| post.id))
     }
 }

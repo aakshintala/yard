@@ -1124,7 +1124,7 @@ What the owner's words do:
 - Another role saying the owner agreed approves nothing. A record in the store made with `--owner-said` is not such a claim and keeps the weight identities.md gives it.
 - A keep-list item is still asked as a question with `keep_list` set. A yes under an ordinary post does not approve one.
 - A typed yes or no to an open question with `keep_list` set and no card is recorded as its answer, with `[console] signed_writes` off (identities.md section 4). Any other question the owner replies to in words stays open: the role reads the reply and acts on it, and no answer is recorded.
-- A reply in words to a keep-list question with a card, or to a recorded answer's confirm card, approves nothing. Its message says so on a line before the quote: the question is still open, or the record not confirmed, and only a button on the card settles it.
+- A reply in words to a keep-list question with a card, or to a recorded answer's confirm card, approves nothing. Nor does a typed yes or no to any other question with a card. Its message says so on a line before the quote: the question is still open, or the record not confirmed, and only a button on the card settles it.
 
 ### Headlines
 

@@ -513,8 +513,12 @@ impl Store {
         if let (Some(_), Some(question)) = (&passkey, post.reply_to) {
             match self.topic(question) {
                 Ok(topic) => {
-                    approves = topic.root.kind == super::PostKind::Question
-                        && super::QuestionBody::parse(&topic.root.body).is_ok_and(|q| q.keep_list);
+                    // A question inside a thread carries its own `keep_list`.
+                    let id = super::posts::answered_by(&post, &topic.root, &topic.replies);
+                    let asked = topic.replies.iter().find(|reply| reply.id == id);
+                    let asked = asked.unwrap_or(&topic.root);
+                    approves = asked.kind == super::PostKind::Question
+                        && super::QuestionBody::parse(&asked.body).is_ok_and(|q| q.keep_list);
                 }
                 Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => {}
                 Err(error) => return Err(error),
