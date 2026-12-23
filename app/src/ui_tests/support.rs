@@ -340,6 +340,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "moved-decline",
         "stub",
         "back",
+        "image-share",
         "stub-name",
         "home-title",
         "home-health",
