@@ -850,7 +850,12 @@ mod tests {
             keep(&st.keychain, KEPT, "tok-1").unwrap();
             st.fetch = fetch;
             forward(st);
-            super::super::notify::pressed(st, Some(10));
+            let press = crate::platform::notify::Press {
+                thread: Some(10),
+                confirm: None,
+                device: None,
+            };
+            super::super::notify::pressed(st, press);
         });
         until(&mut rt, |_| slow.started.load(Ordering::SeqCst));
         rt.update(|st, _| restore(st));
