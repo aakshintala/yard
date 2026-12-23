@@ -839,6 +839,7 @@ pub(crate) mod testing {
                 body: super::headed(headline, body),
                 topic: Some(topic),
                 tags: Vec::new(),
+                fyi: Vec::new(),
                 decision: None,
                 detail: Some(detail.to_string()),
                 card: None,

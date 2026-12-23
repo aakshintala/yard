@@ -476,6 +476,7 @@ impl Conductor<'_> {
                     kind: k,
                     rule: r,
                     commit,
+                    ..
                 } if *k == kind && *commit == facts.head && r == rule => Some(*job),
                 _ => None,
             })

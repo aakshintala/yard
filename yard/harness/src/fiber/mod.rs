@@ -32,6 +32,7 @@
 pub mod answers;
 pub mod forget;
 pub mod hub;
+pub mod stop;
 
 use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
 use serde_json::Value;

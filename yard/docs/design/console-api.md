@@ -85,7 +85,7 @@ The page's places are Chat (Inbox, channels, Direct), Tickets, System and Report
 
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
-A read costs what it returns, not what the store holds (P-9450, t-1189, t-1322). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets. `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets.rs` holds the Done page to it, an empty last page included. `yard/src/service/console/topics/history_cost_tests.rs` holds a ticket's thread list and the needs-you and inbox round alerts to the same bound, and search to the one below.
+A read costs what it returns, not what the store holds (P-9450, t-1189, t-1322). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets. `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets/tests.rs` holds the Done page to it, an empty last page included. `yard/src/service/console/topics/history_cost_tests.rs` holds a ticket's thread list and the needs-you and inbox round alerts to the same bound, and search to the one below.
 
 Search is the one exception (D-1324-1): its SQL work may grow with the number of matches, and nothing else may, but for a standing topic's matching message thread (D-1324-2, below). Ten times the closed history adds no statements, whether or not it matches the query, and no more than 20% to the SQL work when it does not match. Only the page's threads are loaded (20, and the one that says there is a next page). Matching and ordering run in SQL over ids, titles and latest activity, never by loading a thread's replies to sort them. No ranking table or index of rankings is kept. What makes it so:
 
@@ -974,11 +974,11 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, is tagged in it (`--to` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
 
 ### Who gets a post
 
-Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3).
+Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3), or the post's `--fyi` names it (below).
 
 The bound is the role's `max_tokens_per_day`, past which `yardd` starts nothing for it and alerts the owner (roles.md section 1), and `activation_max_minutes`. There is no count or rate limit on roles starting each other, in a thread or across them, because any number guessed would stop real work.
 
@@ -1005,6 +1005,16 @@ One flag names a post's recipients: `yard post --to <name>`, repeatable.
 A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
 
 A role that wants the owner to see a thread names the owner in `--to`.
+
+### Informing a role
+
+`yard post --fyi <name>`, repeatable, on a thread's root or a reply, tells a role something without starting it (D-1462-1). The name is subscribed to the thread and gets the post as any subscriber does, and the post starts nothing for it: no activation for the thread, none for a parked ticket's taker replied to in the park's topic, and a queued or running activation is not marked to go again. The role's own `wake_on` match and `post:` commitments still fire. Its next run's brief lists the post, unless it is in a stand-up's topic (roles.md section 3, "For your information").
+
+- A root still needs `--to`.
+- A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
+- On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A status note refuses it, as it refuses tags.
+- A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
+- `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The console's responses and the app do not change.
 
 ### Needs you
 

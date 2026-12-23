@@ -52,10 +52,11 @@ fn migrate(store: &Store) {
     for migration in ["202612161300_post_kinds", "202612171200_closed_parks"] {
         shipped(migration);
     }
-    // The historical table rebuild predates revisions. Restore the column
-    // current Store readers need, without rerunning unrelated migrations.
+    // The historical table rebuild predates revisions and `--fyi`. Restore the
+    // columns current Store readers need, without rerunning unrelated migrations.
     store.conn.execute_batch("ALTER TABLE posts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1);").unwrap();
     shipped("202612231801_turn_messages");
+    run("ALTER TABLE posts ADD COLUMN fyi TEXT NOT NULL DEFAULT '[]';");
 }
 
 fn kind(store: &Store, id: i64) -> String {

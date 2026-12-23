@@ -12,13 +12,14 @@ pub const SHIPPED_TICKET: &str = include_str!("../templates/ticket.md");
 pub const SHIPPED_PR: &str = include_str!("../templates/pr.md");
 
 /// Every placeholder `pr.md` may hold, in section 4's order.
-pub const PLACEHOLDERS: [&str; 13] = [
+pub const PLACEHOLDERS: [&str; 14] = [
     "link",
     "problem",
     "after",
     "changed",
     "check",
     "left_out",
+    "why_no_test",
     "weakened",
     "done_when",
     "decisions",
@@ -155,6 +156,12 @@ impl PrTemplate {
         }
         flush(&mut lines, &mut section, shown);
         PrTemplate { lines }
+    }
+
+    /// Whether the template holds the placeholder `name`.
+    pub fn holds(&self, name: &str) -> bool {
+        (self.lines.iter().flatten())
+            .any(|piece| matches!(piece, Piece::Part(index) if PLACEHOLDERS[*index] == name))
     }
 
     /// The body, each placeholder given its part's text by `part`. A line
