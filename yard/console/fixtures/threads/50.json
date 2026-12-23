@@ -56,7 +56,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 51,
@@ -85,7 +86,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 52,
@@ -112,7 +114,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -142,5 +145,6 @@
   "activity": [],
   "direct_in": null,
   "direct_role": null,
-  "direct_split": false
+  "direct_split": false,
+  "standup": null
 }
