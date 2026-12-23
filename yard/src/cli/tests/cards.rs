@@ -303,6 +303,7 @@ fn every_activation_brief_entry_point_names_the_worked_cards() {
             &charter,
             parsed,
             None,
+            Default::default(),
         )
         .unwrap();
         assert!(built.text().contains(&named), "{subject}: {}", built.text());

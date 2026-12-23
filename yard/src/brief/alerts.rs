@@ -10,7 +10,10 @@ pub(super) fn entries(store: &Store, batch: i64) -> Result<Vec<String>, BriefErr
             let ticket = post
                 .ticket
                 .map_or_else(|| "No ticket".into(), |t| t.to_string());
-            Ok(format!("{ticket}\n{}", post_entry(&post, None)))
+            Ok(format!(
+                "{ticket}\n{}",
+                post_entry(&post, None, &Owners::default())
+            ))
         })
         .collect()
 }

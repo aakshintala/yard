@@ -71,6 +71,7 @@ impl LiveJobRunner {
             every_job: None,
             system: None,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
             token_limit: spec.token_limit,
             measure_build: false,
         };
@@ -115,6 +116,7 @@ impl LiveJobRunner {
             order.system = system;
             order.prompt = Some(prompt);
             order.auto_mode_settings = job.auto_mode_settings.clone();
+            order.owner_messages = job.owner_messages.clone();
             order.job_timeout_ms = Some(job.timeout_ms);
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),

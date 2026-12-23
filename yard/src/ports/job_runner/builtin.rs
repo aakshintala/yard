@@ -178,7 +178,7 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
-        owner_messages: Vec::new(),
+        owner_messages: order.owner_messages.clone(),
         keep_days: order.session_keep_days,
         compact_tokens: order.compact_window_tokens,
         resume_same_level,
@@ -733,6 +733,8 @@ fn record(
             "sendsRefused": sends_refused,
             "compactions": compactions,
             "lastContext": last_context,
+            // Only Claude Code says which messages it took.
+            "ownerUnread": (harness == "claude").then_some(finished.last.owner_unread),
             "cut": cut(finished),
             "ended": ended_name(finished.last.ended),
             "cleanExit": finished.last.clean_exit,

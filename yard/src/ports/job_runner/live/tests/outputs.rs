@@ -27,6 +27,7 @@ fn helpers_get_output_directory_and_manifest_only_when_opted_in() {
                 token: String::new(),
                 compact_window_tokens: 0,
                 auto_mode_settings: None,
+                owner_messages: Vec::new(),
             }),
             token: output.then(|| crate::ports::job_runner::LaneToken("yard_helper_output".into())),
             ..setup.spec(JobKind::Helper)
@@ -95,6 +96,7 @@ fn local_runners_share_policy_and_ignore_job_written_orders() {
                 token: String::new(),
                 compact_window_tokens: 0,
                 auto_mode_settings: None,
+                owner_messages: Vec::new(),
             }),
             ..setup.spec(JobKind::Helper)
         };
@@ -148,6 +150,7 @@ fn a_helper_removing_out_still_succeeds_with_an_empty_manifest() {
             token: String::new(),
             compact_window_tokens: 0,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Helper)
     };

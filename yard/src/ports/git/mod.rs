@@ -809,6 +809,23 @@ pub trait Git {
         })
     }
 
+    /// The files under `paths`, from the repo's root, that differ between
+    /// the commits `from` and `to`: fetches into the repo's clone first
+    /// (`yard deploy start`).
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, PortError> {
+        let _ = paths;
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("{repo}: {from} and {to} are compared in yardd's own clone"),
+        })
+    }
+
     /// Whether the worktree's head holds a commit that main, as the clone
     /// last fetched it (`origin/<main>`), lacks: the branch has something to
     /// push and review. No fetch.

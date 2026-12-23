@@ -322,6 +322,7 @@ fn check_order(lane: &Path) -> Order {
         every_job: None,
         system: None,
         auto_mode_settings: None,
+        owner_messages: Vec::new(),
         token_limit: None,
         measure_build: false,
         head: None,
@@ -1235,6 +1236,7 @@ fn said(n: u64) -> String {
 mod confined;
 mod connect;
 mod cpu;
+mod deploys;
 mod drops;
 mod edit_jobs;
 mod events;

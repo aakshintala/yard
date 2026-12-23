@@ -262,6 +262,7 @@ fn an_activations_fixed_part_is_its_system_prompt_and_its_launch_is_stripped() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     };

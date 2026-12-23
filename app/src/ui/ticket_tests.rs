@@ -247,6 +247,17 @@ fn on_a_wide_window_the_ticket_is_680_points_with_its_rail_beside_it_and_the_pai
 }
 
 #[test]
+fn a_wrapped_title_has_room_between_its_lines() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, size, "t-44");
+        let [_, _, _, h] = rect(&rt, "ticket-title");
+        // t-44's title takes two lines at both sizes, in 24 point type.
+        assert!(h >= 2.0 * 24.0 * 1.2, "{size:?}: two lines of 24 point title are {h} high");
+    }
+}
+
+#[test]
 fn the_pages_are_drawn() {
     for (size, tag) in [(PHONE, "phone"), (MAC, "mac")] {
         let fake = Arc::new(Fake::console());

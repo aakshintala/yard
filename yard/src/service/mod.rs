@@ -893,6 +893,23 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// Which of `paths` differ between the commits `from` and `to` of
+    /// `repo`, read in this box's own clone after a fetch
+    /// (`yard deploy start`).
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        let _ = (repo, from, to, paths);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot compare two commits".to_string(),
+        }))
+    }
+
     /// The head of `branch` of `repo` on GitHub, read with yardd's own
     /// token: `None` when the branch is not there. What releases a
     /// `workflow_edit` park.

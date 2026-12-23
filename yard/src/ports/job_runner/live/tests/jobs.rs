@@ -47,6 +47,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -117,6 +118,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             token: String::new(),
             compact_window_tokens: 0,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Helper)
     };
@@ -285,6 +287,7 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
         token: String::new(),
         compact_window_tokens: 0,
         auto_mode_settings: None,
+        owner_messages: Vec::new(),
     };
     let spec = JobSpec {
         models: None,
@@ -710,6 +713,7 @@ fn a_helper_job_past_the_limit_of_its_spec_is_cancelled_and_fails() {
             token: String::new(),
             compact_window_tokens: 0,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Helper)
     };
