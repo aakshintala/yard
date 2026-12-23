@@ -293,3 +293,58 @@ fn the_migration_fills_direct_shelves_once() {
 
     assert_eq!(run(), first);
 }
+
+/// The start `yardd` makes: the migration runs inside `open_configured`, and
+/// knows a configured role that is no default and has no standing topic.
+#[test]
+fn the_migration_at_start_knows_the_configured_roles() {
+    const GLAZER: ShelfPlace<'static> = ShelfPlace::Direct("glazer");
+    let world = world("place-start");
+    let store = &world.store;
+    // This store has no config, so the role's thread is on General's shelf,
+    // as it was before Direct had one.
+    let root = guessed(store, "glazer");
+    let (post, moved) = file_by(store, root, "moved.md", "owner");
+    let (_, filled) = file_by(store, root, "filled.md", "glazer");
+    let ticket = filed_by(&world, &format!("post:{post}"), "From Direct");
+    let ticket = ticket.id.to_string();
+    let [moved, filled] = [moved, filled].map(|file| file.to_string());
+    let general_row = row(store, ShelfPlace::General, &moved).id;
+    let pin = store.pin_shelf_item(general_row, true, "owner").unwrap();
+    store
+        .conn
+        .execute(
+            "DELETE FROM shelf_items WHERE ref IN (?1, ?2)",
+            [&filled, &ticket],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "DELETE FROM migrations WHERE name = ?1",
+            [DIRECT_SHELF_FILL],
+        )
+        .unwrap();
+
+    let text = crate::config::testing::text("yard.db") + "\n[roles.glazer]\n";
+    let mut config = crate::config::Config::parse(&text, &world.dir).unwrap();
+    config.database = world.dir.join("yard.db");
+    config.service.backup_dir = world.dir.join("backups");
+    assert!(!store.is_role("glazer"));
+    assert_eq!(store.standing_topic("glazer").unwrap(), None);
+
+    let opened = Store::open_configured(&config, world.clock.clone()).unwrap();
+    assert!(refs(&opened, ShelfPlace::General).is_empty());
+    let mut held = refs(&opened, GLAZER);
+    held.sort();
+    let mut expected = vec![moved.clone(), filled, ticket];
+    expected.sort();
+    assert_eq!(held, expected);
+    let kept = row(&opened, GLAZER, &moved);
+    assert_eq!((kept.id, kept.pinned_at), (general_row, pin.pinned_at));
+
+    let before = everything(&opened);
+    drop(opened);
+    let again = Store::open_configured(&config, world.clock.clone()).unwrap();
+    assert_eq!(everything(&again), before);
+}

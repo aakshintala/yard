@@ -464,11 +464,22 @@ impl Store {
         clock: Arc<dyn Clock>,
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
+        Store::open_backed_up_for(path, clock, backup_dir, ParkRouting::default().roles)
+    }
+
+    /// [`Store::open_backed_up`] where the configured roles are `roles`,
+    /// which a migration's data step may read ([`Store::is_role`]).
+    fn open_backed_up_for(
+        path: &Path,
+        clock: Arc<dyn Clock>,
+        backup_dir: &Path,
+        roles: Vec<String>,
+    ) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
         let conn = Store::connect(path)?;
         if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
-            return Store::prepare(conn, clock);
+            return Store::prepare_for(conn, clock, roles);
         }
         // Two openers can both see the migration pending. One lock covers the
         // check, the copy and the migration, so the second finds it applied
@@ -482,7 +493,7 @@ impl Store {
         lock.lock().map_err(error)?;
         back_up_before_migrating(&conn, MIGRATIONS, backup_dir, clock.now())?;
         // The lock is released when `lock` drops, after the migration.
-        Store::prepare(conn, clock)
+        Store::prepare_for(conn, clock, roles)
     }
 
     /// [`Store::open_backed_up`] with the database and backup directory the
@@ -492,7 +503,14 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
         let share = store_lock::share(&config.database)?;
-        let mut store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        // The roles go in before a migration runs: no setting `yard set`
+        // stores adds or removes one, so the config alone names them.
+        let mut store = Store::open_backed_up_for(
+            &config.database,
+            clock,
+            &config.service.backup_dir,
+            config.role_names().into_iter().map(String::from).collect(),
+        )?;
         store.share = share;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
@@ -559,7 +577,17 @@ impl Store {
     }
 
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
-        let store = Store::bare(conn, clock)?;
+        Store::prepare_for(conn, clock, ParkRouting::default().roles)
+    }
+
+    /// [`Store::prepare`] where the configured roles are `roles`.
+    fn prepare_for(
+        conn: Connection,
+        clock: Arc<dyn Clock>,
+        roles: Vec<String>,
+    ) -> Result<Store, StoreError> {
+        let mut store = Store::bare(conn, clock)?;
+        store.routing.roles = roles;
         store.migrate()?;
         Ok(store)
     }
