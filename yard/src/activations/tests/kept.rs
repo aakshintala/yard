@@ -511,6 +511,111 @@ fn a_kill_of_a_kept_helper_that_already_ended_settles_it() {
     assert_eq!(h.row(id).state, ActivationState::Running);
 }
 
+/// A role with one place, whose activation on the first ticket's park ended
+/// with `count` kept helpers running, and which now runs on another park:
+/// the harness acting as that one, the first ticket, its park's subject, and
+/// the helpers.
+fn busy_elsewhere(count: usize) -> (Harness, TicketId, String, Vec<Helper>) {
+    let (h, t, id) = on_park("max_parallel = 1\n");
+    let mut helpers = vec![keep(&h)];
+    // The rest start as a wider config would let them.
+    let mut wide = h.config.clone();
+    wide.roles
+        .as_mut()
+        .unwrap()
+        .get_mut(ROLE)
+        .unwrap()
+        .max_parallel = 6;
+    for _ in 1..count {
+        let more = run_helper(&h.store, &wide, &h.jobs, "model-a", "Test it.", None, true).unwrap();
+        h.jobs.hold_job(more.handle.as_ref().unwrap(), true);
+        helpers.push(more);
+    }
+    assert_eq!(end_activation(&h, id), Some(EndReason::Waiting));
+    let subject = h.row(id).subject;
+    let other = ticket(&h.store, "Other", &[]).id;
+    h.park(other);
+    let [busy] = h.tick().try_into().unwrap();
+    assert_ne!(h.row(busy).subject, subject);
+    (acting(h, busy), t, subject, helpers)
+}
+
+fn queued(h: &Harness) -> Vec<String> {
+    h.rows()
+        .into_iter()
+        .filter(|row| row.state == ActivationState::Queued)
+        .map(|row| row.subject)
+        .collect()
+}
+
+/// The start a kept helper's end queued waits for a place; the activation
+/// that holds the place reads or kills the job meanwhile, so nothing starts,
+/// on the park or, once that is unparked, as a `due` one.
+#[test]
+fn a_kept_helper_read_or_killed_while_its_start_is_queued_starts_nothing() {
+    for unparked in [false, true] {
+        for kill in [false, true] {
+            let (h, t, subject, helpers) = busy_elsewhere(1);
+            let [helper] = helpers.try_into().unwrap();
+            if unparked {
+                h.store.append_event(t, "unparked", &json!({})).unwrap();
+            }
+            end_all_kept(&h, std::slice::from_ref(&helper));
+            let made = commitment(&h, &helper);
+            assert_eq!(made.state, CommitmentState::Fired);
+            let due = format!("due:{}", made.id);
+            assert_eq!(queued(&h), [if unparked { due } else { subject }]);
+            assert_eq!(h.tick(), Vec::<i64>::new());
+            match kill {
+                true => {
+                    cancel_helper(&h.store, &h.jobs, helper.id, ROLE, false).unwrap();
+                }
+                false => read(&h, &helper),
+            }
+            assert_eq!(commitment(&h, &helper).state, CommitmentState::Done);
+            assert_eq!(queued(&h), Vec::<String>::new());
+            let count = h.rows().len();
+            h.clock.advance(Duration::from_secs(120));
+            h.tick();
+            assert_eq!(h.rows().len(), count);
+        }
+    }
+}
+
+/// A queued start with another reason stays: another helper's unread end, or
+/// another event on the subject, before or after the helper's end.
+#[test]
+fn a_queued_start_with_another_reason_outlives_the_read_of_a_kept_helper() {
+    let (h, _, subject, helpers) = busy_elsewhere(2);
+    end_all_kept(&h, &helpers);
+    read(&h, &helpers[0]);
+    assert_eq!(queued(&h), std::slice::from_ref(&subject));
+    let waiting = h.rows().last().unwrap().id;
+    assert!(named(&h, waiting, &helpers[1]) && !named(&h, waiting, &helpers[0]));
+    read(&h, &helpers[1]);
+    assert_eq!(queued(&h), Vec::<String>::new());
+
+    for event_first in [true, false] {
+        let (h, t, subject, helpers) = busy_elsewhere(1);
+        // The park given to its role again.
+        let event = || {
+            let moved = json!({"from": "design", "to": ROLE});
+            h.store.append_event(t, "park.moved", &moved).unwrap();
+        };
+        if event_first {
+            event();
+            assert_eq!(queued(&h), std::slice::from_ref(&subject));
+        }
+        end_all_kept(&h, &helpers);
+        if !event_first {
+            event();
+        }
+        assert_eq!(commitment(&h, &helpers[0]).state, CommitmentState::Fired);
+        read(&h, &helpers[0]);
+        assert_eq!(queued(&h), [subject]);
+    }
+}
+
 /// The job timeout ends a kept helper, before or after its activation ends,
 /// and the role is started with it.
 #[test]

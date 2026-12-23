@@ -232,7 +232,7 @@ impl Store {
                             self.now().0
                         ],
                     )?;
-                    self.queue_activation(&commitment.role, subject, row.ticket, false, YARDD)?;
+                    self.queue_for_kept(&commitment.role, subject, row.ticket)?;
                 } else {
                     let matched = format!("the job ended; A-{activation} started it for {subject}");
                     self.fire(&commitment, &matched, row.ticket)?;
@@ -329,24 +329,71 @@ impl Store {
 
     /// Close the commitment of kept helper `job` as `state` with `why`: its
     /// role has read or stopped the job, or the job never started. One that
-    /// is closed already stays as it is.
+    /// is closed already stays as it is. An activation still queued for that
+    /// end alone is withdrawn ([`Store::withdraw_kept`]).
     pub fn settle_kept(
         &self,
         job: JobId,
         state: CommitmentState,
         why: &str,
     ) -> Result<(), StoreError> {
+        self.joined(|| {
+            let Some(commitment) = self.kept_commitment(job)? else {
+                return Ok(());
+            };
+            self.conn.execute(
+                "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role,
+                     closed_text = ?4, closed_activation = ?5
+                 WHERE id = ?1 AND state IN (?6, ?7)",
+                params![
+                    commitment.id,
+                    text_of(state)?,
+                    self.now().0,
+                    why,
+                    self.activation.as_ref().map(|(id, _)| *id),
+                    text_of(CommitmentState::Open)?,
+                    text_of(CommitmentState::Fired)?
+                ],
+            )?;
+            match commitment.state {
+                CommitmentState::Fired => self.withdraw_kept(&commitment),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// Drop the queued activation the end of a kept helper started, now that
+    /// its `commitment` is closed: the `due` one, or the one on the subject
+    /// it holds, unless another event folded into that one or the end of
+    /// another helper, still unread, did. A restart stays: the run that
+    /// failed started it. Dropped as an attach to a topic drops one, so the
+    /// next event on the subject starts one as usual, and an ended helper
+    /// that waited for room starts its own on the next tick.
+    fn withdraw_kept(&self, commitment: &Commitment) -> Result<(), StoreError> {
+        let Some(subject) = &commitment.subject else {
+            return Ok(());
+        };
+        let subject = Subject::parse(subject)?;
         self.conn.execute(
-            "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role,
-                 closed_text = ?4, closed_activation = ?5
-             WHERE subject_kind IS NOT NULL AND trigger = ?1 AND state IN (?6, ?7)",
+            "DELETE FROM activations
+             WHERE role = ?1 AND state = 'queued' AND retry_of IS NULL AND (
+                 (subject_kind = 'due' AND subject_id = ?2)
+                 OR (for_kept = 1 AND subject_id IS ?4
+                     AND (subject_kind = ?3
+                          OR (subject_kind IN ('post', 'topic') AND ?3 IN ('post', 'topic')))
+                     AND NOT EXISTS (
+                         SELECT 1 FROM commitments AS other
+                         WHERE other.role = ?1 AND other.state = ?5 AND other.subject_id IS ?4
+                           AND (other.subject_kind = ?3
+                                OR (other.subject_kind IN ('post', 'topic')
+                                    AND ?3 IN ('post', 'topic')))
+                           AND other.fired_post IS NULL
+                           AND other.fired_at >= activations.queued_at)))",
             params![
-                job_ended(job),
-                text_of(state)?,
-                self.now().0,
-                why,
-                self.activation.as_ref().map(|(id, _)| *id),
-                text_of(CommitmentState::Open)?,
+                commitment.role,
+                commitment.id.to_string(),
+                super::text(&subject.kind)?,
+                subject.written_id(),
                 text_of(CommitmentState::Fired)?
             ],
         )?;
