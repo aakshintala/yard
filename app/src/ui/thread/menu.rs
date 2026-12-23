@@ -39,6 +39,9 @@ pub struct ThreadMenu {
     /// The token of the menu's latest read of each thread that is still in flight. A read whose
     /// token is no longer here is stale and does not land (see [`read_follow`]).
     asked: HashMap<u64, u64>,
+    /// How many follow writes the console has taken for each thread, and the state the last one
+    /// set (see [`written`] and [`as_written`]).
+    written: HashMap<u64, (u64, bool)>,
 }
 
 /// Hands each read of the menu its own token, so the newest read of a thread is the one that lands.
@@ -490,6 +493,26 @@ fn set_followed(st: &mut State, id: u64, on: bool) {
     // A read still in flight was asked before this write and would say the old follow.
     st.acts.thread.asked.remove(&id);
     st.acts.thread.follow.insert(id, Follow { subscribed: on, direct });
+    let n = written(st, id) + 1;
+    st.acts.thread.written.insert(id, (n, on));
+}
+
+/// How many follow writes the console has taken for thread `id`. A thread read asked when this
+/// was another number may say the old follow, and [`as_written`] puts the written one back.
+pub(in crate::ui) fn written(st: &State, id: u64) -> u64 {
+    st.acts.thread.written.get(&id).map_or(0, |w| w.0)
+}
+
+/// Sets `th`'s subscribers to the follow the owner last wrote for thread `id`, so a read asked
+/// before that write does not undo it when it lands.
+pub(in crate::ui) fn as_written(st: &State, id: u64, th: &mut client::Thread) {
+    let Some(&(_, on)) = st.acts.thread.written.get(&id) else {
+        return;
+    };
+    th.members.retain(|m| m != "owner");
+    if on {
+        th.members.push("owner".to_owned());
+    }
 }
 
 /// Sends `POST /api/topics/{id}/{what}` with `body`; `done` is the line shown once it lands.
@@ -986,6 +1009,23 @@ mod tests {
         let shown = texts(&rt);
         assert!(shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
         assert!(!element(&rt, "thread-unsubscribe").is_some_and(|e| e.disabled), "disabled after the write");
+    }
+
+    #[test]
+    fn a_thread_refresh_asked_before_an_accepted_follow_write_does_not_undo_it() {
+        let fake = ordinary();
+        unfollowed(&fake);
+        let mut rt = opened(&fake, WIDE, 90);
+        fake.hold_reads("/api/topics/90");
+        rt.update(|st, _| crate::ui::thread::refresh(st, 90));
+        until(&mut rt, |_| fake.blocked() == 1);
+        // The owner's Subscribe is accepted while the thread's own refresh is still in flight.
+        rt.update(|st, _| super::set_followed(st, 90, true));
+        let landed = read(&mut rt, |st| st.ran);
+        fake.release_reads();
+        until(&mut rt, move |st| st.ran > landed);
+        let shown = menu_texts(&mut rt);
+        assert!(shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
     }
 
     #[test]

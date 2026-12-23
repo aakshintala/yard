@@ -496,12 +496,13 @@ pub fn refresh(st: &mut State, id: u64) {
         Some(words) => client::find(fetch, &origin, id, &words),
         None => client::get(fetch, &origin, id),
     };
+    let written = menu::written(st, id);
     let started = super::run(st, work, move |st, answer, tx| {
-        landed(st, id, (uid, seq), answer.ok(), tx);
+        landed(st, id, (uid, seq), answer.ok(), written, tx);
     });
     read_nav(st, id);
     if !started {
-        landed(st, id, (uid, seq), None, &mut Tx::default());
+        landed(st, id, (uid, seq), None, written, &mut Tx::default());
     }
 }
 
@@ -536,10 +537,26 @@ fn read_nav(st: &mut State, id: u64) {
     );
 }
 
-/// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
-/// landed keeps what is drawn.
-fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client::Thread>, tx: &mut Tx) {
+/// The answer to read `seq` of screen `uid`, or `None` for none, asked when the owner's follow
+/// writes for the thread were `written` in number. A failed read after one that landed keeps what
+/// is drawn.
+fn landed(
+    st: &mut State,
+    id: u64,
+    (uid, seq): (u64, u64),
+    answer: Option<client::Thread>,
+    written: u64,
+    tx: &mut Tx,
+) {
     let now = st.clock;
+    // A follow the owner wrote while this read was in flight is newer than what the read says.
+    let answer = match answer {
+        Some(mut th) if menu::written(st, id) != written => {
+            menu::as_written(st, id, &mut th);
+            Some(th)
+        }
+        other => other,
+    };
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
