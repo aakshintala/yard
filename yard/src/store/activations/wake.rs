@@ -89,7 +89,7 @@ impl WakeOn {
 }
 
 impl Store {
-    pub(super) fn activating(&self, role: &str) -> Option<&Activating> {
+    pub(in crate::store) fn activating(&self, role: &str) -> Option<&Activating> {
         self.routing.activating.get(role)
     }
 

@@ -409,6 +409,11 @@ pub enum JobCommand {
         /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
+        /// Unpark the ticket, with no run, when this one-shot trigger fires:
+        /// any form of `yard commit`'s. Not the owner's.
+        #[arg(long, value_name = "TRIGGER")]
+        #[serde(default)]
+        until: Option<String>,
     },
     /// Move a running job to another tools version: the host's current one,
     /// or `--to`. Appends `tools.changed` and reports to flywheel.
