@@ -286,8 +286,8 @@ pub fn restore(st: &mut State) {
     }
 }
 
-/// Sends how the last launch ended, if it left a report, as a new thread (app.md, "How the app
-/// last ended").
+/// Sends the reports of how earlier launches ended, if any wait (app.md, "How the app last
+/// ended").
 pub(super) fn send_ended(st: &mut State) {
     let (Some(origin), Some(dir)) = (st.kept(), st.ended.clone()) else {
         return;
@@ -914,6 +914,26 @@ mod tests {
         assert_eq!(fake.token(OTHER), None);
     }
 
+    /// Waits until the one report in `dir` is written to the kept console and deleted, and checks
+    /// what was sent. The file `report` is renamed before the send, so its absence alone does not
+    /// show that the report went.
+    fn report_taken(rt: &mut Runtime<State>, fake: &Fake, dir: &std::path::Path) {
+        let sent = || -> Vec<_> {
+            fake.written()
+                .into_iter()
+                .filter(|(_, url, _)| url == &format!("{KEPT}/api/app-reports"))
+                .collect()
+        };
+        until(rt, |_| {
+            !sent().is_empty() && std::fs::read_dir(dir).unwrap().next().is_none()
+        });
+        let sent = sent();
+        assert_eq!(sent.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&sent[0].2).unwrap();
+        assert_eq!(body["text"], "The app panicked.");
+        assert!(!body["id"].as_str().unwrap().is_empty());
+    }
+
     /// How the last launch ended goes to `yardd` once the session is back, with that session,
     /// and is deleted once taken (app.md, "How the app last ended").
     #[test]
@@ -930,20 +950,7 @@ mod tests {
         let keychain = read(&mut rt, |st| st.keychain.clone());
         keep(&keychain, KEPT, "tok-1").unwrap();
         rt.update(|st, _| restore(st));
-        until(&mut rt, |_| !dir.join("report").exists());
-        let sent: Vec<_> = fake
-            .written()
-            .into_iter()
-            .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics"))
-            .collect();
-        assert_eq!(sent.len(), 1);
-        let body: serde_json::Value = serde_json::from_slice(&sent[0].2).unwrap();
-        assert!(
-            body["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("The app panicked.\n\nReport id: ")
-        );
+        report_taken(&mut rt, &fake, &dir);
     }
 
     /// A launch with no usable token sends the report once the owner signs in.
@@ -959,7 +966,7 @@ mod tests {
         let kept_dir = dir.clone();
         rt.update(move |st, _| st.ended = Some(kept_dir));
         rt.update(sign_in);
-        until(&mut rt, |_| !dir.join("report").exists());
+        report_taken(&mut rt, &fake, &dir);
     }
 
     #[test]
