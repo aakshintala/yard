@@ -15,10 +15,10 @@ fn entry(list: &Value, id: i64) -> Value {
 fn a_thread_read_names_its_tickets_current_title_or_null() {
     let world = world("ticket-title", Duration::from_secs(2));
     let filed = ticket(&world, "o/yard", "Renamed panes", "Body.", None);
-    let post = |kind, ticket| {
+    let post = |addressee: &str, kind, ticket| {
         let new = NewPost {
             sender: "flywheel".to_string(),
-            addressee: Some("owner".to_string()),
+            addressee: Some(addressee.to_string()),
             kind,
             ticket,
             reply_to: None,
@@ -26,37 +26,39 @@ fn a_thread_read_names_its_tickets_current_title_or_null() {
         };
         world.store.new_post(&new).unwrap().id
     };
-    let about = post(PostKind::Post, Some(filed));
-    let plain = post(PostKind::Post, None);
+    // Each pair is a root about the ticket and one about none. A question
+    // waits on the owner, so it is in Needs you; a post is only unread; a
+    // post to `all` is in General, read with `all=1` as the owner is not in it.
+    let pair = |to, kind| (post(to, kind, Some(filed)), post(to, kind, None));
+    let owed = pair("owner", PostKind::Question);
+    let unread = pair("owner", PostKind::Post);
+    let general = pair("all", PostKind::Post);
 
     let titles = |title: &str| {
         let inbox = json_of(&world, "/api/inbox");
         let needs = json_of(&world, "/api/needs-you");
-        let general = json_of(&world, "/api/topics?general=1");
+        let topics = json_of(&world, "/api/topics?general=1&all=1");
         let direct = json_of(&world, "/api/direct/flywheel");
-        // The Direct page reads its titles apart from the other lists.
-        let page = direct["topics"].as_array().unwrap();
-        assert!(page.iter().any(|t| t["id"] == about), "{direct}");
-        let lists = [
-            &inbox["unread"],
-            &needs["topics"],
-            &general["topics"],
-            &direct["topics"],
-        ];
-        for list in lists {
-            if list.as_array().unwrap().iter().any(|t| t["id"] == about) {
-                assert_eq!(entry(list, about)["ticket_title"], title, "{list}");
-                assert_eq!(entry(list, plain)["ticket_title"], Value::Null);
+        // Every list must hold its pair: `entry` fails when one is missing.
+        for (list, (about, plain)) in [
+            (&needs["topics"], owed),
+            (&inbox["needs"], owed),
+            (&inbox["unread"], unread),
+            (&topics["topics"], general),
+            (&direct["topics"], unread),
+        ] {
+            assert_eq!(entry(list, about)["ticket_title"], title, "{list}");
+            let none = entry(list, plain);
+            assert_eq!(none.get("ticket_title"), Some(&Value::Null), "{list}");
+        }
+        for (about, plain) in [owed, unread, general] {
+            for (id, want) in [(about, json!(title)), (plain, Value::Null)] {
+                let read = json_of(&world, &format!("/api/topics/{id}"));
+                assert_eq!(read.get("ticket_title"), Some(&want), "{read}");
             }
         }
-        for (id, want) in [(about, json!(title)), (plain, Value::Null)] {
-            let read = json_of(&world, &format!("/api/topics/{id}"));
-            assert_eq!(read["ticket_title"], want, "{read}");
-        }
-        lists.map(|list| list.as_array().map_or(0, Vec::len))
     };
-    let held = titles("Renamed panes");
-    assert!(held.iter().sum::<usize>() >= 4, "{held:?}");
+    titles("Renamed panes");
 
     let edit = TicketEdit {
         at: Some(1),
