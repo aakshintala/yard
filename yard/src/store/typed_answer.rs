@@ -177,8 +177,13 @@ impl Store {
     /// act on. A yes or no that names no post is stored as a reply to the
     /// root, so it is also told of a card question further down the thread,
     /// and of the thread's keep-list question that a role's later post kept
-    /// the reply from answering, whatever was posted after the reply.
+    /// the reply from answering, whatever was posted after the reply. Of the
+    /// note that closed a question it is told that alone
+    /// ([`Store::close_line`]).
     pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
+        if let Some(line) = self.close_line(reply)? {
+            return Ok(Some(line.to_string()));
+        }
         // A reply whose answer follows is no reply to a card.
         if reply.sender != OWNER
             || reply.kind != PostKind::Post

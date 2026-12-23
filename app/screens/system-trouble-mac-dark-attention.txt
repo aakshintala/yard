@@ -73,7 +73,7 @@ system-tab-fuel "" 557 152 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
 - "2" 595 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 451 bg=#000000 ink=#e0e0e0 label="Overview"
+system-panel "" 300 192 892 648 bg=#000000 ink=#e0e0e0 label="Overview"
 - "!" 349 221 3 12 bg=#e0a0a0 ink=#000000
 - "main is red in yard" 368 220 780 20 bg=#000000 ink=#e0e0e0
 - "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 368 242 780 12 bg=#000000 ink=#e0e0e0
@@ -92,6 +92,19 @@ system-panel "" 300 192 892 451 bg=#000000 ink=#e0e0e0 label="Overview"
 - "3 posts to it since 2 Dec 09:50 started nothing." 368 492 780 12 bg=#000000 ink=#e0e0e0
 - "A topic waits for Surveyor to triage it" 368 520 780 20 bg=#000000 ink=#e0e0e0
 - "Since 2 Dec 10:06." 368 542 780 12 bg=#000000 ink=#e0e0e0
-system-version "" 332 578 828 41 bg=#000000 ink=#e0e0e0
-- "Version" 332 578 51 21 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 607 828 12 bg=#000000 ink=#c0c0c0
+system-glance "" 332 578 828 181 bg=#000000 ink=#e0e0e0
+- "At a glance" 332 578 75 21 bg=#000000 ink=#e0e0e0
+glance-work "" 332 607 828 50 bg=#000000 ink=#e0e0e0 label="Work, 3 running, 0 parked, 0 waiting"
+- "Work" 344 615 804 20 bg=#000000 ink=#e0e0e0
+- "3 running, 0 parked, 0 waiting" 344 637 156 12 bg=#000000 ink=#e0e0e0
+glance-machines "" 332 657 828 52 bg=#000000 ink=#e0e0e0 label="Machines, 4 of 4 lanes in use, mac isn't connected, and 1 more"
+- "Machines" 344 665 804 20 bg=#000000 ink=#e0e0e0
+- "4 of 4 lanes in use" 344 688 96 12 bg=#000000 ink=#e0e0e0
+- "!" 455 688 3 12 bg=#e0a0a0 ink=#000000
+- "mac isn't connected, and 1 more" 469 688 168 12 bg=#000000 ink=#e0a0a0
+glance-fuel "" 332 709 828 50 bg=#000000 ink=#e0e0e0 label="Fuel, All 2 last until they reset"
+- "Fuel" 344 717 804 20 bg=#000000 ink=#e0e0e0
+- "All 2 last until they reset" 344 739 124 12 bg=#000000 ink=#e0e0e0
+system-version "" 332 775 828 41 bg=#000000 ink=#e0e0e0
+- "Version" 332 775 51 21 bg=#000000 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 804 828 12 empty

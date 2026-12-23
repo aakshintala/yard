@@ -1,0 +1,122 @@
+//! The owner closes a question with only a note (`docs/design/console-api.md`,
+//! Writes; t-1575).
+//!
+//! Holds: The one transaction that resolves the question and writes the
+//! owner's note, whom that note starts, and the line a role is told of it.
+//!
+//! Edit it for: What closing with a note does, or what a role is told of it.
+//! The route and its body are the console's (`service/console/writes.rs`).
+
+use rusqlite::OptionalExtension;
+
+use super::lessons::{Subject, SubjectKind};
+use super::posts::{OWNER, RESOLVED_DETAIL};
+use super::{NewPost, Post, PostKind, Store, StoreError, YARDD};
+
+/// The resolution of a question the owner closed with a note.
+const CLOSED_WITH_NOTE: &str = "Closed by the owner with a note";
+
+/// What a role is told before the note. It is derived when read
+/// ([`Store::close_line`]), never stored in the owner's post.
+pub const CLOSE_LINE: &str = "The owner closed your question without choosing an option. This is \
+                              not an answer or an approval.";
+
+impl Store {
+    /// Resolve the open question `id` to the owner and write `text` as the
+    /// owner's reply to it, addressed to its asker: both rows or neither.
+    /// Writes no answer and no decision. `NotAQuestion` for another post,
+    /// `Settled` for a question already answered, dismissed, withdrawn or
+    /// closed, `BlankPost` for a blank note, whatever `files` holds.
+    pub fn close_with_note(&self, id: i64, text: &str, files: &[i64]) -> Result<Post, StoreError> {
+        if text.trim().is_empty() {
+            return Err(StoreError::BlankPost);
+        }
+        self.joined(|| {
+            let question = self.post(id)?;
+            if question.kind != PostKind::Question
+                || question.addressee != OWNER
+                || !self.is_root(&question)?
+            {
+                return Err(StoreError::NotAQuestion(id));
+            }
+            self.resolve_topic_waking(id, YARDD, Some(CLOSED_WITH_NOTE), None, false)?;
+            let note = NewPost {
+                sender: OWNER.to_string(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(id),
+                body: text.to_string(),
+            };
+            let was = self.closing_note.replace(Some(question.sender.clone()));
+            let written = self.new_post_files(&note, &[], files, OWNER, None);
+            self.closing_note.replace(was);
+            let post = written?;
+            self.mark_read(id, post.id)?;
+            Ok(post)
+        })
+    }
+
+    /// Start whom the note `post` closes a question for, and no other
+    /// subscriber of its thread: the `asker`, or for a question `yardd`
+    /// asked the role that reads the owner's reply to it.
+    pub(in crate::store) fn start_for_close_note(
+        &self,
+        post: &Post,
+        asker: &str,
+    ) -> Result<(), StoreError> {
+        let Some(root) = post.topic else {
+            return Ok(());
+        };
+        let root = self.post(root)?;
+        let role = match asker == YARDD {
+            true => self.yardd_reader(&root)?,
+            false => asker.to_string(),
+        };
+        self.wake_on_post(post, Some(&role))?;
+        if self.activating(&role).is_some() && self.attached_live(root.id)?.is_none() {
+            let subject = Subject::of(SubjectKind::Topic, Some(root.id));
+            self.queue_activation(&role, subject, root.ticket, false, YARDD)?;
+        }
+        Ok(())
+    }
+
+    /// [`CLOSE_LINE`] when `post` is the note the owner closed a question
+    /// with: the owner's first post in the thread after that resolution.
+    pub fn close_line(&self, post: &Post) -> Result<Option<&'static str>, StoreError> {
+        let (true, Some(root)) = (
+            post.sender == OWNER && post.kind == PostKind::Post,
+            post.topic,
+        ) else {
+            return Ok(None);
+        };
+        let note: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM posts
+                 WHERE topic = ?1 AND sender = ?4 AND kind = 'post' AND id > (
+                     SELECT id FROM posts
+                     WHERE topic = ?1 AND kind = 'event' AND sender = ?5
+                       AND reply_to = ?1 AND detail = ?2 AND body = ?3)
+                 ORDER BY id LIMIT 1",
+                rusqlite::params![root, RESOLVED_DETAIL, CLOSED_WITH_NOTE, OWNER, YARDD],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok((note == Some(post.id)).then_some(CLOSE_LINE))
+    }
+
+    /// Put [`CLOSE_LINE`] before the words of each of `posts` that closed a
+    /// question, for `yard read` to print. Nothing stored changes.
+    pub fn mark_close_notes<'a>(
+        &self,
+        posts: impl IntoIterator<Item = &'a mut Post>,
+    ) -> Result<(), StoreError> {
+        for post in posts {
+            if let Some(line) = self.close_line(post)? {
+                post.body = format!("{line}\n{}", post.body);
+            }
+        }
+        Ok(())
+    }
+}

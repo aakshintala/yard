@@ -126,6 +126,7 @@ mod rounds;
 pub mod signin;
 pub mod split;
 mod system_fuel;
+mod system_glance;
 mod system_machines;
 mod system_page;
 mod system_tabs;

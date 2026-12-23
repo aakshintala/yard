@@ -1,11 +1,13 @@
 {
   "topics": [
     {
+      "direct_role": null,
       "id": 1,
       "kind": "question",
       "at": 1796213400000,
       "last_at": 1796213400000,
       "from": "coordinator",
+      "place": "#eval",
       "to": "owner",
       "ticket": null,
       "ticket_title": null,
@@ -44,11 +46,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 10,
       "kind": "note",
       "at": 1796209800000,
       "last_at": 1796213160000,
       "from": "owner",
+      "place": "#identities",
       "to": "surveyor",
       "ticket": null,
       "ticket_title": null,
@@ -95,11 +99,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 30,
       "kind": "note",
       "at": 1796205600000,
       "last_at": 1796208720000,
       "from": "owner",
+      "place": "#fiber-cutover",
       "to": "surveyor",
       "ticket": null,
       "ticket_title": null,
@@ -158,11 +164,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 50,
       "kind": "note",
       "at": 1796198400000,
       "last_at": 1796205600000,
       "from": "switchyard",
+      "place": "#flaky-tests",
       "to": "all",
       "ticket": null,
       "ticket_title": null,
@@ -202,11 +210,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 55,
       "kind": "note",
       "at": 1796212800000,
       "last_at": 1796212800000,
       "from": "flywheel",
+      "place": "#flaky-tests",
       "to": "all",
       "ticket": null,
       "ticket_title": null,
@@ -242,11 +252,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 58,
       "kind": "note",
       "at": 1796132400000,
       "last_at": 1796132400000,
       "from": "coordinator",
+      "place": "#flaky-tests",
       "to": "all",
       "ticket": null,
       "ticket_title": null,
@@ -282,11 +294,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 60,
       "kind": "note",
       "at": 1796216280000,
       "last_at": 1796216400000,
       "from": "yardd",
+      "place": "General",
       "to": "owner",
       "ticket": null,
       "ticket_title": null,
@@ -328,11 +342,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 70,
       "kind": "note",
       "at": 1796214600000,
       "last_at": 1796215680000,
       "from": "owner",
+      "place": "General",
       "to": "surveyor",
       "ticket": null,
       "ticket_title": null,
@@ -374,11 +390,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 75,
       "kind": "note",
       "at": 1796212200000,
       "last_at": 1796212860000,
       "from": "owner",
+      "place": "#identities",
       "to": "surveyor",
       "ticket": null,
       "ticket_title": null,
@@ -416,11 +434,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 80,
       "kind": "note",
       "at": 1795976400000,
       "last_at": 1795977600000,
       "from": "owner",
+      "place": "#identities",
       "to": "surveyor",
       "ticket": null,
       "ticket_title": null,
@@ -459,11 +479,13 @@
       "standup": null
     },
     {
+      "direct_role": null,
       "id": 85,
       "kind": "note",
       "at": 1796215200000,
       "last_at": 1796215200000,
       "from": "owner",
+      "place": "#identities",
       "to": "design",
       "ticket": null,
       "ticket_title": null,
@@ -508,11 +530,13 @@
       "standup": null
     },
     {
+      "direct_role": "coordinator",
       "id": 90,
       "kind": "note",
       "at": 1796214000000,
       "last_at": 1796214180000,
       "from": "owner",
+      "place": "Direct",
       "to": "coordinator",
       "ticket": null,
       "ticket_title": null,

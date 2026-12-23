@@ -353,8 +353,9 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             Output::new(topics, text)
         }
         (Some(id), _, _) => {
-            let post = store.post(*id)?;
+            let mut post = store.post(*id)?;
             store.pick_up_as_caller(&[post.id])?;
+            store.mark_close_notes([&mut post])?;
             let text = post_text(&post);
             let id = post.id;
             file::with_files(store, Output::raw(post, text)?, &[id])
@@ -374,7 +375,10 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                     .chain(rulings.iter().map(crate::store::OwnerRuling::line))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let mut value = serde_json::to_value(&rulings)?;
+                let mut value: Value = rulings
+                    .iter()
+                    .map(crate::store::OwnerRuling::json)
+                    .collect();
                 if let Value::Array(items) = &mut value {
                     items.splice(..0, new.into_iter().map(Value::String));
                 }
@@ -443,7 +447,8 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })
         }
         (None, Some(id), _) => {
-            let topic = store.topic(*id)?;
+            let mut topic = store.topic(*id)?;
+            store.mark_close_notes(&mut topic.replies)?;
             let ids: Vec<i64> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
                 .map(|post| post.id)
@@ -466,13 +471,19 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                 format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
             }));
             let text = lines
-                .chain(session.iter().map(session_answer_line))
+                .chain(session.iter().map(|answer| match store.withheld(answer) {
+                    Some(withheld) => withheld.line(),
+                    None => session_answer_line(answer),
+                }))
                 .collect::<Vec<_>>()
                 .join("\n");
             let mut value = serde_json::to_value(&answers)?;
             if let Value::Array(items) = &mut value {
                 items.splice(..0, new.into_iter().map(Value::String));
-                items.extend(session.iter().map(|answer| json!(answer)));
+                items.extend(session.iter().map(|answer| match store.withheld(answer) {
+                    Some(withheld) => json!(withheld),
+                    None => json!(answer),
+                }));
             }
             Output::new(value, text)
         }),
@@ -488,7 +499,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             Output::new(topics, text)
         }
         (None, None, Some(name)) => {
-            let posts = store.read_posts(&PostFilter {
+            let mut posts = store.read_posts(&PostFilter {
                 addressee: name,
                 after: after.unwrap_or(0),
                 kind: *kind,
@@ -496,6 +507,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })?;
             let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
             store.pick_up_for(name, &ids)?;
+            store.mark_close_notes(&mut posts)?;
             file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
         }
         (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
@@ -630,7 +642,21 @@ pub(super) fn answer_command(
             events,
         )?,
     };
-    let text = format!("{} recorded; {ticket} may run again", decision.name());
+    let text = match store.not_for_a_ticket(&decision)? {
+        Some(note) => format!(
+            "{} recorded; {ticket} stays parked: {note}",
+            decision.name()
+        ),
+        None if owner_said.is_some()
+            && store.answer_state(&decision)? == crate::store::LifeState::Pending =>
+        {
+            format!(
+                "{} recorded; {ticket} stays parked until the owner confirms it on the console",
+                decision.name()
+            )
+        }
+        None => format!("{} recorded; {ticket} may run again", decision.name()),
+    };
     Output::new(decision, text)
 }
 
@@ -754,7 +780,8 @@ pub fn wait_output(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
-    let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    let mut posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    store.mark_close_notes(&mut posts)?;
     store.pick_up_for_wait(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
@@ -782,6 +809,9 @@ pub(super) fn stale_output(
     newest: i64,
     newer: &[Post],
 ) -> Result<Output, CliError> {
+    let mut newer = newer.to_vec();
+    store.mark_close_notes(&mut newer)?;
+    let newer = newer.as_slice();
     let ids: Vec<i64> = newer.iter().map(|post| post.id).collect();
     let mut output = file::with_files(
         store,

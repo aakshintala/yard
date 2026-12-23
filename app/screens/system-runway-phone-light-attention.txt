@@ -27,12 +27,24 @@ system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 3"
 - "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
 - "3" 279 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 171 bg=#e0e0e0 ink=#202020 label="Overview"
+system-panel "" 0 177 390 368 bg=#e0e0e0 ink=#202020 label="Overview"
 - "Codex runs out Thu morning, 2 days before it resets" 52 205 310 40 bg=#e0e0e0 ink=#202020
 - "Work goes to the other subscriptions first." 52 247 310 12 bg=#e0e0e0 ink=#606060
-system-version "" 16 283 358 41 bg=#e0e0e0 ink=#202020
-- "Version" 16 283 51 21 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 312 358 12 bg=#e0e0e0 ink=#808080
+system-glance "" 16 283 358 181 bg=#e0e0e0 ink=#202020
+- "At a glance" 16 283 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 16 312 358 50 bg=#e0e0e0 ink=#202020 label="Work, 2 running, 0 parked, 0 waiting"
+- "Work" 28 320 334 20 bg=#e0e0e0 ink=#202020
+- "2 running, 0 parked, 0 waiting" 28 342 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 16 362 358 50 bg=#e0e0e0 ink=#202020 label="Machines, 2 of 4 lanes in use, no reading from mac"
+- "Machines" 28 370 334 20 bg=#e0e0e0 ink=#202020
+- "2 of 4 lanes in use" 28 392 95 12 bg=#e0e0e0 ink=#606060
+- "no reading from mac" 133 392 108 12 bg=#e0e0e0 ink=#808080
+glance-fuel "" 16 412 358 52 bg=#e0e0e0 ink=#202020 label="Fuel, 1 of 3 runs out before its reset"
+- "Fuel" 28 420 334 20 bg=#e0e0e0 ink=#202020
+- "1 of 3 runs out before its reset" 47 443 155 12 bg=#e0e0e0 ink=#806000
+system-version "" 16 480 358 41 bg=#e0e0e0 ink=#202020
+- "Version" 16 480 51 21 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 509 358 12 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

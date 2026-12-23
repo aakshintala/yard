@@ -388,9 +388,9 @@ mod tests {
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 29900\n"), dir.path()).unwrap_err();
+        let error = Config::parse(&table("subject_max_bytes = 29100\n"), dir.path()).unwrap_err();
         let error = error.to_string();
-        assert!(error.contains("subject_max_bytes 29900"), "{error}");
+        assert!(error.contains("subject_max_bytes 29100"), "{error}");
         assert!(error.contains("headlines_max_bytes 3000"), "{error}");
         assert!(error.contains("decisions_max_bytes 6000"), "{error}");
         assert!(error.contains("journal_max_bytes 4000"), "{error}");
@@ -399,7 +399,7 @@ mod tests {
             error.contains("sum to 100400, more than brief_max_bytes 98304"),
             "{error}"
         );
-        let raised = table("subject_max_bytes = 29900\nbrief_max_bytes = 100400\n");
+        let raised = table("subject_max_bytes = 29100\nbrief_max_bytes = 100400\n");
         assert!(Config::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
