@@ -115,18 +115,20 @@ pub struct LastTurn<'a> {
     /// When it ended; `None` for a session from before it was kept.
     pub at: Option<Timestamp>,
     pub size: Option<TranscriptSize>,
-    /// The cache lifetime the last turn's activation recorded (roles.md
-    /// section 1, `prompt_cache`, [`recorded_lifetime`]); `None` when it
-    /// recorded none, and the harness's TTL of [`NextTurn`] stands.
+    /// The five minutes the last turn's activation recorded (roles.md
+    /// section 1, `prompt_cache`, [`recorded_lifetime`]); `None` when it ran
+    /// with the harness's own cache, and the TTL of [`NextTurn`] stands.
     pub lifetime: Option<Duration>,
 }
 
-/// The cache lifetime a recorded `prompt_cache` setting names: five minutes
-/// for `5m`, an hour for `1h`. `None` for no record or another value.
+/// The cache lifetime a recorded `prompt_cache` setting puts in place of the
+/// harness's TTL: five minutes for `5m`. `None` for `1h`, which every Claude
+/// Code activation of a role that sets no key records too: it sets nothing
+/// at launch, so the harness's TTL, `cache_ttl_minutes` where configured,
+/// stands. `None` for no record too.
 pub fn recorded_lifetime(setting: Option<&str>) -> Option<Duration> {
     match setting? {
         "5m" => Some(Duration::from_secs(5 * 60)),
-        "1h" => Some(Duration::from_secs(60 * 60)),
         _ => None,
     }
 }
@@ -301,10 +303,7 @@ mod tests {
             recorded_lifetime(Some("5m")),
             Some(Duration::from_secs(300))
         );
-        assert_eq!(
-            recorded_lifetime(Some("1h")),
-            Some(Duration::from_secs(3600))
-        );
+        assert_eq!(recorded_lifetime(Some("1h")), None);
         assert_eq!(recorded_lifetime(Some("10m")), None);
         assert_eq!(recorded_lifetime(None), None);
         // Recorded as 5m, the cache is cold at six minutes: a large

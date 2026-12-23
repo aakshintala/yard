@@ -1171,7 +1171,8 @@ fn improve_to_adopt(
     else {
         return Ok(None);
     };
-    // The run's recorded lifetime, as its session's rule judges it (section 1).
+    // Five minutes when the run recorded `5m`, whatever the role sets now;
+    // else the harness's (section 1).
     let ttl = crate::session_age::recorded_lifetime(run.prompt_cache.as_deref())
         .unwrap_or_else(|| cache_ttl(config, &model.model));
     let past_half = match role.compaction_hooks {
