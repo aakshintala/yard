@@ -869,9 +869,11 @@ fn chips(s: &Search, k: &Kit) -> El {
             Some(l) => format!("{}: {l}", chip.title()),
             None => chip.title().to_owned(),
         };
-        // "Kind: Channels and roles" is wider than a phone at the largest text, so it wraps.
-        let button = super::wrapping(shown, k, |b| {
-            b.variant(if set.is_some() {
+        // "Kind: Channels and roles" is wider than a phone at the largest text, so it wraps:
+        // `ui::wrapping`, with the kit's key left on the label.
+        let label = shown.clone();
+        let button = Button::new(shown)
+            .variant(if set.is_some() {
                 ButtonVariant::Neutral
             } else {
                 ButtonVariant::Outline
@@ -881,8 +883,16 @@ fn chips(s: &Search, k: &Kit) -> El {
                     s.picker = Some(chip);
                 }
             })
-        })
-        .key(format!("chip-{}", chip.name()));
+            .label_with(move |font, ink| {
+                let words = text(label).key("label").font(font).color(ink);
+                words.wrap().min_w(0.0)
+            })
+            .build(k)
+            .h_fit()
+            .min_h(k.text_size(24.0))
+            .min_w(0.0)
+            .shrink()
+            .key(format!("chip-{}", chip.name()));
         let mut one = row().gap(2.0).center_y().min_w(0.0).shrink().child(
             Menu::new(format!("chip-{}", chip.name()))
                 .trigger(button)
