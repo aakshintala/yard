@@ -1632,16 +1632,13 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
     Ok(groups)
 }
 
-/// The most kept helpers the ask names, so that it stays in its budget.
-const KEPT_SHOWN: usize = 4;
-
 /// What the ask says of the kept helper jobs `role` started for `subject`
-/// (`yard job run --keep`) and has not read, the ended ones first; empty
-/// with none.
+/// (`yard job run --keep`) and has not read, at most
+/// [`crate::store::KEPT_NAMED`]; empty with none. The ones this activation
+/// was started for lead ([`Store::kept_for`]), so they are all named.
 fn kept_helpers(store: &Store, role: &str, subject: Subject) -> Result<String, BriefError> {
     let mut helpers = store.kept_for(role, subject)?;
-    helpers.sort_by_key(|helper| helper.state.is_none());
-    helpers.truncate(KEPT_SHOWN);
+    helpers.truncate(crate::store::KEPT_NAMED);
     let (ended, running): (Vec<_>, Vec<_>) =
         helpers.iter().partition(|helper| helper.state.is_some());
     let mut parts = Vec::new();

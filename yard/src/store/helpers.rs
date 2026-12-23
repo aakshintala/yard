@@ -75,6 +75,11 @@ fn slot_helper_from(row: &Row<'_>) -> rusqlite::Result<SlotHelper> {
     })
 }
 
+/// The most kept helpers an ask names, so that it stays in its budget. An
+/// activation is started for no more ended ones than this at a time
+/// ([`Store::wake_ended_kept`]), so its ask names each of them.
+pub const KEPT_NAMED: usize = 4;
+
 /// The start of a cancelled helper's `reason`.
 pub const CANCELLED: &str = "cancelled: ";
 

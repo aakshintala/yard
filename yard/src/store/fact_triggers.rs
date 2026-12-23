@@ -15,6 +15,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::commitments::{COLUMNS, YARDD, row_commitment, text_of};
+use super::helpers::KEPT_NAMED;
 use super::lessons::Subject;
 use super::{
     ActivationState, Commitment, CommitmentState, Store, StoreError, TicketState, Trigger,
@@ -195,7 +196,9 @@ impl Store {
     /// one when that subject can no longer take an activation. One waits,
     /// open, while the activation that started the job runs, while another
     /// of the role runs on the subject, and while a reader holds it
-    /// ([`Store::hold_kept`]). Called where a job or an activation ends, and
+    /// ([`Store::hold_kept`]). An activation is started for at most
+    /// [`KEPT_NAMED`] of them, the number its ask names; the rest wait, open,
+    /// for the one after it. Called where a job or an activation ends, and
     /// on each tick for a hold that ran out; with none ready it writes
     /// nothing.
     pub fn wake_ended_kept(&self) -> Result<(), StoreError> {
@@ -217,6 +220,9 @@ impl Store {
                     continue;
                 }
                 if self.takes_activation(&row, subject)? {
+                    if self.kept_room(&commitment.role, subject)? == 0 {
+                        continue;
+                    }
                     self.conn.execute(
                         "UPDATE commitments SET state = ?2, fired_at = ?3, fires = fires + 1
                          WHERE id = ?1",
@@ -234,6 +240,37 @@ impl Store {
             }
             Ok(())
         })
+    }
+
+    /// How many more ended kept helpers the next activation of `role` on
+    /// `subject` can be started for: [`KEPT_NAMED`], less the unread ones
+    /// whose end already fired into the one queued. A queued restart counts
+    /// those of the activation it retries too, which may not have read them.
+    fn kept_room(&self, role: &str, subject: Subject) -> Result<usize, StoreError> {
+        let taken: i64 = self.conn.query_row(
+            "WITH RECURSIVE chain (id, retry_of, queued_at) AS (
+                 SELECT id, retry_of, queued_at FROM activations
+                 WHERE role = ?1 AND state = 'queued' AND subject_id IS ?3
+                   AND (subject_kind = ?2
+                        OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
+                 UNION
+                 SELECT earlier.id, earlier.retry_of, earlier.queued_at
+                 FROM activations AS earlier JOIN chain ON earlier.id = chain.retry_of)
+             SELECT COUNT(*) FROM commitments
+             WHERE role = ?1 AND state = ?4 AND subject_id IS ?3
+               AND (subject_kind = ?2
+                    OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
+               AND fired_at >= COALESCE((SELECT MIN(queued_at) FROM chain), ?5)",
+            params![
+                role,
+                super::text(&subject.kind)?,
+                subject.written_id(),
+                text_of(CommitmentState::Fired)?,
+                self.now().0
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(KEPT_NAMED.saturating_sub(taken as usize))
     }
 
     /// The open commitments on kept helpers that have ended, but for those
@@ -334,8 +371,10 @@ impl Store {
         Ok(())
     }
 
-    /// The kept helpers of `role` for `subject` it has not read, oldest
-    /// first: what a brief on the subject names.
+    /// The kept helpers of `role` for `subject` it has not read: what a
+    /// brief on the subject names, from the first. Those whose end started
+    /// an activation come first, the latest started leading, then the other
+    /// ended ones, whose end still starts one, then the running ones.
     pub fn kept_for(&self, role: &str, subject: Subject) -> Result<Vec<super::Helper>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.id FROM jobs JOIN commitments
@@ -344,7 +383,8 @@ impl Store {
                AND commitments.subject_id IS ?3
                AND (commitments.subject_kind = ?2
                     OR (commitments.subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
-             ORDER BY jobs.id",
+             ORDER BY commitments.fired_at IS NULL, commitments.fired_at DESC,
+                      jobs.ended_at IS NULL, jobs.id",
         )?;
         let ids = statement
             .query_map(

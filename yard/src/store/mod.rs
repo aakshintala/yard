@@ -234,7 +234,7 @@ pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
     earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
-pub use helpers::{CANCELLED, Delegated, Helper, SlotHelper};
+pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
 pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;

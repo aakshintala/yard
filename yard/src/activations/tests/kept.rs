@@ -390,3 +390,174 @@ fn a_kept_slot_helper_keeps_its_token_and_one_that_does_not_start_owes_nothing()
         .unwrap();
     assert!(!h.store.tokens_of(&name).unwrap()[0].live(h.store.now()));
 }
+
+/// Whether the ask of activation `id` names the ended job of `helper`.
+fn named(h: &Harness, id: i64, helper: &Helper) -> bool {
+    let brief = h.fresh(id).text();
+    section(&brief, "The ask").contains(&format!("`yard job wait {}`", helper.id.0))
+}
+
+fn read(h: &Harness, helper: &Helper) {
+    wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap();
+}
+
+/// End `helpers` by themselves, as yardd's tick records it.
+fn end_all_kept(h: &Harness, helpers: &[Helper]) {
+    for helper in helpers {
+        let_end(h, helper);
+    }
+    h.jobs.hold(false);
+    poll_caller_helpers(&h.store, &h.jobs).unwrap();
+    h.jobs.hold(true);
+}
+
+/// An ask names 4: six that ended on one park take two activations, and each
+/// job is named to the role.
+#[test]
+fn more_ended_helpers_than_an_ask_names_start_a_further_activation_for_the_rest() {
+    let (h, _, id) = on_park("max_parallel = 6\n");
+    let helpers: Vec<Helper> = (0..6).map(|_| keep(&h)).collect();
+    end_activation(&h, id);
+    end_all_kept(&h, &helpers);
+    let [first] = h.tick().try_into().unwrap();
+    let (shown, rest) = helpers.split_at(4);
+    for helper in shown {
+        assert!(named(&h, first, helper));
+        assert_eq!(commitment(&h, helper).state, CommitmentState::Fired);
+    }
+    for helper in rest {
+        assert_eq!(commitment(&h, helper).state, CommitmentState::Open);
+    }
+    // It reads all it was told of but one, and ends.
+    let h = acting(h, first);
+    for helper in &shown[1..] {
+        read(&h, helper);
+    }
+    h.clock.advance(Duration::from_secs(60));
+    end_activation_any(&h);
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+    let second = h.rows().last().unwrap().id;
+    assert_ne!(second, first);
+    for helper in rest {
+        assert!(named(&h, second, helper));
+        assert_eq!(commitment(&h, helper).state, CommitmentState::Fired);
+    }
+}
+
+/// Helpers that end while an activation is queued fold into it only as far as
+/// its ask can name them, however far apart they end.
+#[test]
+fn helpers_that_end_one_by_one_before_the_activation_starts_are_all_named_in_turn() {
+    let (h, _, id) = on_park("max_parallel = 6\n");
+    let helpers: Vec<Helper> = (0..6).map(|_| keep(&h)).collect();
+    end_activation(&h, id);
+    for helper in &helpers {
+        h.clock.advance(Duration::from_secs(1));
+        end_all_kept(&h, std::slice::from_ref(helper));
+    }
+    let states: Vec<_> = helpers
+        .iter()
+        .map(|one| commitment(&h, one).state)
+        .collect();
+    assert_eq!(states[..4], [CommitmentState::Fired; 4]);
+    assert_eq!(states[4..], [CommitmentState::Open; 2]);
+    assert_eq!(h.rows().len(), 2);
+    let [first] = h.tick().try_into().unwrap();
+    assert!(helpers[..4].iter().all(|one| named(&h, first, one)));
+    // It fails unread: the restart is told of the same four, not of the rest
+    // in their place.
+    h.clock.advance(Duration::from_secs(31 * 60));
+    h.tick();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Timeout));
+    let again = h.rows().last().unwrap().id;
+    assert!(helpers[..4].iter().all(|one| named(&h, again, one)));
+    let h = acting(h, again);
+    helpers[..4].iter().for_each(|one| read(&h, one));
+    end_activation_any(&h);
+    let last = h.rows().last().unwrap().id;
+    assert_ne!(last, again);
+    assert!(helpers[4..].iter().all(|one| named(&h, last, one)));
+}
+
+/// The job ended by itself before the kill reached it, seen or not: the role
+/// is done with it all the same.
+#[test]
+fn a_kill_of_a_kept_helper_that_already_ended_settles_it() {
+    let (h, _, id) = on_park("");
+    let unseen = keep(&h);
+    let seen = keep(&h);
+    let_end(&h, &unseen);
+    h.store
+        .finish_helper(
+            seen.id,
+            JobState::Succeeded,
+            "",
+            (None, &Usage::default()),
+            None,
+        )
+        .unwrap();
+    h.jobs.hold(false);
+    for helper in [&unseen, &seen] {
+        let ended = cancel_helper(&h.store, &h.jobs, helper.id, ROLE, false).unwrap();
+        assert_eq!(ended.state, Some(JobState::Succeeded));
+        assert!(!ended.cancelled());
+        assert_eq!(commitment(&h, helper).state, CommitmentState::Done);
+    }
+    h.jobs.hold(true);
+    let count = h.rows().len();
+    h.clock.advance(Duration::from_secs(120));
+    h.store.wake_ended_kept().unwrap();
+    assert_eq!(h.rows().len(), count);
+    assert_eq!(h.row(id).state, ActivationState::Running);
+}
+
+/// The job timeout ends a kept helper, before or after its activation ends,
+/// and the role is started with it.
+#[test]
+fn the_job_timeout_ends_a_kept_helper_and_starts_the_role() {
+    for activation_first in [true, false] {
+        let mut h = harness("");
+        h.config.jobs.job_timeout_secs = 600;
+        h.jobs.hold_to_limits(h.clock.clone());
+        let t = ticket(&h.store, "Kept", &[]).id;
+        h.jobs.hold(true);
+        h.park(t);
+        let [id] = h.tick().try_into().unwrap();
+        let h = acting(h, id);
+        let helper = keep(&h);
+        if activation_first {
+            assert_eq!(end_activation(&h, id), Some(EndReason::Waiting));
+        }
+        h.clock.advance(Duration::from_secs(599));
+        assert_eq!(h.tick(), Vec::<i64>::new());
+        assert_eq!(state(&h, &helper), None);
+        h.clock.advance(Duration::from_secs(1));
+        let started = h.tick();
+        if !activation_first {
+            // Its activation still runs, so the end waits for it.
+            assert_eq!(h.row(id).state, ActivationState::Running);
+            assert_eq!(started, Vec::<i64>::new());
+        }
+        let ended = h.store.helper(helper.id).unwrap();
+        assert_eq!(ended.state, Some(JobState::Failed));
+        assert!(
+            ended
+                .reason
+                .unwrap()
+                .contains("ran past its timeout of 600 s")
+        );
+        if !activation_first {
+            assert_eq!(commitment(&h, &helper).state, CommitmentState::Open);
+            assert_eq!(end_activation_any_reason(&h, id), Some(EndReason::Waiting));
+        }
+        assert_eq!(commitment(&h, &helper).state, CommitmentState::Fired);
+        let woken = h.rows().last().unwrap().id;
+        assert_ne!(woken, id);
+        assert!(named(&h, woken, &helper));
+    }
+}
+
+fn end_activation_any_reason(h: &Harness, id: i64) -> Option<EndReason> {
+    end_activation_any(h);
+    h.row(id).end_reason
+}

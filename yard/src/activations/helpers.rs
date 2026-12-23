@@ -662,8 +662,8 @@ pub(super) fn cancel_helpers(
 /// Cancel helper job `id` for `by`, who must be the one whose job it is
 /// (its activation's role, or the caller that ran it) or `admin`
 /// (D-1211-1, 2). One that already ended is returned as it ended. A kept
-/// helper its own role cancelled is done with, and starts nothing; one that
-/// ended by itself first, or that admin cancelled, still starts the role.
+/// helper its own role cancels is done with and starts nothing, also when it
+/// ended by itself first; one that admin cancelled still starts the role.
 pub fn cancel_helper(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -686,7 +686,7 @@ pub fn cancel_helper(
     }
     stop_helper(store, jobs, &helper, &format!("by {by}"))?;
     let helper = store.helper(id).map_err(|error| error.to_string())?;
-    if own && helper.cancelled() {
+    if own {
         store
             .settle_kept(id, CommitmentState::Done, "its role stopped it")
             .map_err(|error| error.to_string())?;
