@@ -109,6 +109,19 @@ Copy link on a post copies `#<post id>`, which links again wherever it is pasted
 
 Each row has a test of its match and of where a press goes, including `PR #<n>` not opening post `<n>`, a reference in a code span staying text, and a post of another thread opening in its own thread.
 
+## A stand-up
+
+`console-api.md`, Stand-ups, owns what a stand-up's thread shows, what folds and where it opens (D-1513-1). This section is how the app draws it (`app/src/ui/thread/standup.rs`).
+
+| Item | Rule |
+|---|---|
+| Order | The summary, then the row "What the roles wrote · n posts", then, while the row is open, the folded posts as written, then every post that never folds, oldest first: the owner's, those to the owner, replies to the owner's and replies after the summary |
+| Before the summary | In its place, "The roles are reading each other's reports. A summary follows."; after a close with none, "This stand-up ended without a summary.". A late summary takes the line's place |
+| The row | A chevron after its words points down while it is closed and up while it is open. Opens and closes by a press and stays where it is, so the posts show under it. It is closed each time the thread is opened. With nothing folded there is no row |
+| Opening | With the summary unread, or none, the thread opens at its head, so a discussion longer than the screen runs on below; all of it fitting, it sits at the foot. A read summary opens at the newest post. A later read of the open thread moves nothing |
+| A named post | A link, `#<n>`, a search hit, a saved item or a notification that names a folded post opens the row and goes to the post |
+| Entries | A list's entry has no row: it shows the text the read gives, and a press opens the thread. "Show more" and Copy text on it take that post's whole text, the summary's, not the root's |
+
 ## Dialog surfaces
 
 Every app `Dialog` uses a surface derived from the theme's page and text colours, with a hairline in the theme's border colour and the theme's soft overlay shadow. Compared with the app's painted page (`bg_base`), the surface is lighter in dark mode and distinguishable in light mode. This is shared by all dialogs without changing their layout, focus, dismissal or actions (D-1373-1).

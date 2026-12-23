@@ -19,10 +19,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "the app has no read of GET /api/activity: a ticket's steps come from its own read",
     ),
     (
-        "standup.json",
-        "the app does not draw a stand-up's thread yet: slice 3 of t-1503",
-    ),
-    (
         "status.json",
         "the app has no read of GET /api/status: its health dot reads GET /api/system",
     ),

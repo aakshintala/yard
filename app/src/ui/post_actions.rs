@@ -761,10 +761,11 @@ fn with_words(
     let started = super::run(
         st,
         move |fetch| crate::client::thread::get(fetch, &origin, id),
-        move |st, answer, tx| match answer
-            .ok()
-            .and_then(|t| t.posts.into_iter().find(|p| p.id == post))
-        {
+        move |st, answer, tx| match answer.ok().and_then(|t| match at.entry {
+            // An entry's text is not always its root's (a stand-up's summary).
+            true => t.entry_post(&s.words),
+            false => t.posts.into_iter().find(|p| p.id == post),
+        }) {
             Some(p) => act(st, s, p.text, tx),
             None => attach::notice(st, "Could not read the whole post", tx),
         },

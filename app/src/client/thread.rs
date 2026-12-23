@@ -197,6 +197,32 @@ pub struct Thread {
     /// first, for its rail.
     #[serde(default)]
     pub shelf: Vec<super::shelf::Item>,
+    /// On a stand-up's thread, what stands at its head (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub standup: Option<Standup>,
+}
+
+/// The `standup` of a stand-up's thread.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Standup {
+    /// The chair's summary; none until there is one.
+    #[serde(default)]
+    pub summary: Option<StandupSummary>,
+    /// How many posts go under "What the roles wrote".
+    #[serde(default)]
+    pub folded: u64,
+    /// Closed with no summary.
+    #[serde(default)]
+    pub ended_without_summary: bool,
+}
+
+/// The post that is a stand-up's summary.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StandupSummary {
+    pub id: u64,
+    /// Newer than the thread's read mark.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
@@ -217,6 +243,20 @@ pub struct Summary {
 }
 
 impl Thread {
+    /// The post a list entry's text is from, `excerpt` being that text as the list cut it: the
+    /// root; in a stand-up, the newest post for the owner that starts so (console-api.md,
+    /// Stand-ups).
+    pub fn entry_post(self, excerpt: &str) -> Option<Post> {
+        if self.standup.is_none() {
+            return self.posts.into_iter().next();
+        }
+        let for_owner = |p: &Post| p.sender != "owner" && !p.folded;
+        self.posts
+            .into_iter()
+            .rev()
+            .find(|p| for_owner(p) && p.text.starts_with(excerpt))
+    }
+
     /// Whether the summary has text and covers the newest post.
     pub fn summary_current(&self) -> bool {
         self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
@@ -292,6 +332,9 @@ impl Thread {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: u64,
+    /// Under a stand-up's row "What the roles wrote" (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub folded: bool,
     /// Its reactions, each emoji with who used it, in the order first used.
     #[serde(default)]
     pub reactions: Vec<super::reactions::Reaction>,

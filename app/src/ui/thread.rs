@@ -8,6 +8,8 @@
 //!
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
+//!
+//! A stand-up's thread is laid out, and opens, by `standup`.
 
 use crate::ui::Fit as _;
 use std::cell::Cell;
@@ -28,6 +30,7 @@ pub(super) mod menu;
 pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
+mod standup;
 mod unsure;
 pub(super) mod edit;
 pub(super) mod history;
@@ -110,6 +113,8 @@ pub struct Thread {
     seen: u64,
     /// Long posts opened with "Show more".
     more: HashSet<u64>,
+    /// In a stand-up, "What the roles wrote" is open.
+    roles_open: bool,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
     /// Ticks whose words a long press has opened.
@@ -339,6 +344,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         away: false,
         seen: 0,
         more: HashSet::new(),
+        roles_open: false,
         detail: HashSet::new(),
         ticks: HashSet::new(),
         rail_open: false,
@@ -581,6 +587,7 @@ fn landed(
     }
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
+    let opening = !matches!(t.read, Read::Ready(_));
     let (first, answered) = match answer {
         Some(thread) => {
             let (first, answered) = land(t, thread);
@@ -592,8 +599,10 @@ fn landed(
             (None, Vec::new())
         }
     };
-    if let Some(post) = first {
-        tx.scroll_into_view(format!("post-{post}"));
+    match first {
+        Some(post) => tx.scroll_into_view(format!("post-{post}")),
+        None if opening => standup::open_at_head(t, tx),
+        None => {}
     }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
@@ -673,12 +682,17 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
 /// Moves the window to hold `post`, which the view then goes to, and opens it whole: a match
 /// past the fold of a long post is drawn and marked. A post outside the window starts a new
 /// one, [`WINDOW`] posts from it, so a match early in a long thread never draws every post
-/// since; the posts after it are read with "Newer posts" and "Newest".
+/// since; the posts after it are read with "Newer posts" and "Newest". In a stand-up, a post
+/// under "What the roles wrote" opens the row instead.
 fn show(t: &mut Thread, post: u64) {
     t.more.insert(post);
     let Read::Ready(thread) = &t.read else {
         return;
     };
+    if let Some(folded) = standup::apart(thread, post) {
+        t.roles_open |= folded;
+        return;
+    }
     let posts = &thread.posts;
     let Some(at) = posts.iter().position(|p| p.id == post) else {
         return;
@@ -1480,8 +1494,16 @@ fn at(t: &Thread, p: &Post) -> post_actions::At {
     }
 }
 
-/// The posts in the window, with a line for each day and runs of one writer grouped.
-fn posts(t: &Thread, shown: &[Post], k: &Kit, phone: bool) -> El {
+/// The posts of `shown` that `keep` takes, with a line for each day and runs of one writer
+/// grouped. `above` is the time of the post drawn before these, and is left at the last one's.
+fn posts(
+    t: &Thread,
+    shown: &[Post],
+    keep: impl Fn(&Post) -> bool,
+    above: &mut Option<i64>,
+    k: &Kit,
+    phone: bool,
+) -> El {
     let mut out = col().w_full().gap(2.0);
     let mut last: Option<&Post> = None;
     // An answer that chose an option shows on its question's card, not as a post.
@@ -1489,8 +1511,8 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit, phone: bool) -> El {
         Read::Ready(thread) => cards::folded(thread, shown),
         _ => HashSet::new(),
     };
-    for p in shown.iter().filter(|p| !folded.contains(&p.id)) {
-        let new_day = last.is_none_or(|l| day(l.at) != day(p.at));
+    for p in shown.iter().filter(|p| keep(p) && !folded.contains(&p.id)) {
+        let new_day = above.replace(p.at).is_none_or(|at| day(at) != day(p.at));
         if new_day {
             out = out.child(
                 row()
@@ -1692,9 +1714,14 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         )))
         .child(top(ready, k));
     content = match &t.read {
-        Read::Ready(thread) => content
-            .child(posts(t, window(t, &thread.posts), k, device.phone))
-            .children(newer(t, k)),
+        Read::Ready(thread) => {
+            let shown = window(t, &thread.posts);
+            let drawn = match &thread.standup {
+                Some(s) => standup::view(t, thread, s, shown, k, device.phone),
+                None => posts(t, shown, |_| true, &mut None, k, device.phone),
+            };
+            content.child(drawn).children(newer(t, k))
+        }
         Read::Loading => content.child(
             text("Loading")
                 .font(k.ty.ui)

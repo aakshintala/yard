@@ -260,7 +260,8 @@
       "at": 86401000,
       "id": 14,
       "sender": "flywheel",
-      "text": "All is well."
+      "text": "All is well.",
+      "unread": true
     }
   },
   "state": "closed",

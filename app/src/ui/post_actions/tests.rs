@@ -1180,6 +1180,36 @@ fn copy_text_and_share_on_a_cut_entry_take_the_whole_post() {
 }
 
 #[test]
+fn copy_text_on_a_stand_ups_cut_entry_takes_its_summary_not_its_root() {
+    let whole = format!("{}THE END", "mid ".repeat(300));
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/topics/75",
+        json!({"id": 75, "title": "Stand-up", "state": "open", "members": ["flywheel", "owner"],
+        "standup": {"summary": {"id": 76, "unread": true}, "folded": 1},
+        "posts": [
+            {"id": 75, "at": 1, "sender": "yardd", "kind": "post", "text": "The reports", "folded": true},
+            {"id": 76, "at": 2, "sender": "flywheel", "kind": "reply", "text": whole},
+        ]})
+        .to_string(),
+    );
+    let head = whole[..600].to_owned();
+    let mut rt = general_with(&fake, TALL, move |t| {
+        t["root_text"] = json!(head);
+        t["root_more"] = json!(true);
+    });
+    hover(&mut rt, "acts-entry-75");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-more");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "menu-copy");
+    until(&mut rt, |st| !st.acts.copied.is_empty());
+    assert_eq!(
+        read(&mut rt, |st| st.acts.copied.clone()),
+        vec![whole.clone()]
+    );
+}
+
+#[test]
 fn forward_of_a_cut_entry_quotes_the_whole_post() {
     let whole = format!("{}THE END", "mid ".repeat(300));
     let fake = Arc::new(Fake::console());

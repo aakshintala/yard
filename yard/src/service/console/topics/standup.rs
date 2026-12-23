@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use super::Thread;
-use crate::store::{OWNER, Post, StandupState, Topic};
+use crate::store::{OWNER, Post, PostKind, StandupState, Topic};
 
 /// The line of an open stand-up with no summary.
 pub const WAITING: &str = "The roles are reading each other's reports. A summary follows.";
@@ -50,6 +50,8 @@ pub(super) fn json(thread: &Thread) -> Value {
     };
     let topic = &thread.topic;
     let posts = || std::iter::once(&topic.root).chain(&topic.replies);
+    // Past the owner's read mark, so the app opens the thread on it (D-1513-1).
+    let read = thread.read.map_or(0, |(post, _)| post);
     let summary = posts()
         .find(|post| state.summary == Some(post.id))
         .map(|post| {
@@ -58,10 +60,12 @@ pub(super) fn json(thread: &Thread) -> Value {
                 "at": post.at.0,
                 "sender": post.sender,
                 "text": post.body,
+                "unread": post.sender != OWNER && post.id > read,
             })
         });
     let count = posts()
-        .filter(|post| !post.turn && folded(state, topic, post))
+        .filter(|post| !post.turn && post.kind != PostKind::Event)
+        .filter(|post| folded(state, topic, post))
         .count();
     json!({
         "summary": summary,
