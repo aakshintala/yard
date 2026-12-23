@@ -3,9 +3,9 @@
 //! Each record carries the owner's words, the role that recorded it and when
 //! the owner said it. It counts as an owner answer, with the same weight as
 //! a console answer: on one subject the answer the owner gave later holds,
-//! whichever way it came. `yardd` reports each record that counts at once to
-//! the owner, who can retract it from the console; one that waits to be
-//! confirmed is its confirm card instead.
+//! whichever way it came. A record that counts at once writes the owner no
+//! post: the console lists it, where the owner can retract it. One that waits
+//! to be confirmed is its confirm card.
 
 use rusqlite::params;
 use serde::Serialize;
@@ -263,15 +263,15 @@ impl Store {
     }
 
     /// Record `said` with `yard decision record --owner-said`, in one
-    /// transaction, and report it to the owner unless it waits to be
-    /// confirmed.
+    /// transaction.
     pub fn record_owner_said(&self, said: &OwnerSaid<'_>) -> Result<Decision, StoreError> {
         self.record_owner_said_with(said, &super::Terms::default())
     }
 
     /// [`Store::record_owner_said`] with the record's terms: what was asked,
     /// what it covers, its life, and the keep-list item and roles it names.
-    /// With a title it opens a topic of its own, the record's subject. A
+    /// With a title it opens a topic of its own, the record's subject, which
+    /// subscribes the owner only when the record waits to be confirmed. A
     /// record that is not pending alerts each role it is for now; a
     /// pending one does when the owner confirms it.
     pub fn record_owner_said_with(
@@ -300,9 +300,6 @@ impl Store {
                     &[],
                     title,
                 )?;
-                // The thread holds the owner's words: the owner is
-                // subscribed, so what is said in it reaches them.
-                self.subscribe(root.id, super::OWNER)?;
                 titled = OwnerSaid {
                     topic: Some(root.id),
                     ..said.clone()
@@ -415,8 +412,7 @@ impl Store {
         Ok((asked, keep_list))
     }
 
-    /// Insert an `owner_session` decision and post the owner its report,
-    /// inside the caller's transaction. A topic is stored as its root, and
+    /// Insert an `owner_session` decision, inside the caller's transaction. A topic is stored as its root, and
     /// gives the ticket when none is named and its root names one.
     /// `keep_list_question` says the question answered has `keep_list` set,
     /// where the topic does not show it.
@@ -537,18 +533,13 @@ impl Store {
             reference: None,
             url: None,
         };
-        // A pending record is the owner's confirm card in Needs you: a report
-        // beside it would say it counts, and be a second item.
-        if !needs_confirm {
-            let mut card = super::cards::recorded_answer_card(
-                said.recorded_by,
-                text,
-                said.said_at,
-                now,
-                &self.labels()?,
-            );
-            card.detail = Some(decision.name());
-            self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
+        // The owner subscribes to a record's own thread only when they are
+        // to confirm it (D-1451-1).
+        if let Some(root) = root
+            .as_ref()
+            .filter(|_| needs_confirm && terms.title.is_some())
+        {
+            self.subscribe(root.id, super::OWNER)?;
         }
         if let Some(root) = &root {
             let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
@@ -1027,30 +1018,89 @@ mod tests {
         assert_eq!(taken.recorded_by.as_deref(), Some("surveyor"));
     }
 
-    /// Each record is reported to the owner, with its name and the words.
+    /// A record that counts at once is in Settings and on its thread's
+    /// event line: it writes the owner no post, and its own thread does not
+    /// subscribe them (D-1451-1).
     #[test]
-    fn the_owner_gets_a_report_per_record() {
+    fn a_record_that_counts_at_once_gives_the_owner_no_post_or_thread() {
         let (store, _clock) = store();
-        let id = ticket(&store, "one", &[]).id;
+        let terms = crate::store::Terms {
+            title: Some("Install it"),
+            ..Default::default()
+        };
         let decision = store
-            .record_owner_said(&said(Some(id), None, store.now()))
+            .record_owner_said_with(&said(None, None, store.now()), &terms)
             .unwrap();
-        let reports = store.posts_since(Timestamp(0)).unwrap();
-        let report = reports.iter().find(|p| p.kind == PostKind::Post).unwrap();
-        assert_eq!(
-            (report.sender.as_str(), report.addressee.as_str()),
-            (YARDD, "owner")
-        );
-        // The controls open the detail and the record's name ends it.
-        let detail = report.detail.as_deref().unwrap();
-        assert!(detail.starts_with("Ask surveyor: "), "{detail}");
+        let root = decision.topic.unwrap();
+        let to_owner: Vec<String> = store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.kind == PostKind::Post && p.addressee == "owner")
+            .map(|p| p.body)
+            .collect();
+        let subscribed = store.is_subscribed(root, "owner").unwrap();
         assert!(
-            detail.ends_with(&format!("\n\n{}", decision.name())),
-            "{detail}"
+            to_owner.is_empty() && !subscribed,
+            "posts to the owner: {to_owner:?}; subscribed: {subscribed}"
         );
-        assert!(report.body.contains("\"Yes, install it.\""));
-        assert_eq!(report.topic, None);
-        assert_eq!(report.headline(), "Surveyor recorded an answer as yours");
+    }
+
+    /// Retracting or ending a record in its own thread leaves the owner out
+    /// of it; a later post that tags them subscribes and reaches them.
+    #[test]
+    fn an_owners_retract_or_end_subscribes_no_one_and_a_tag_does() {
+        let (store, _clock) = store();
+        let record = |title| {
+            let terms = crate::store::Terms {
+                title: Some(title),
+                ..Default::default()
+            };
+            store
+                .record_owner_said_with(&said(None, None, store.now()), &terms)
+                .unwrap()
+        };
+        let (retracted, ended) = (record("Retracted"), record("Ended"));
+        store.retract_decision(&retracted.name(), "owner").unwrap();
+        store.end_decision(&ended.name(), "owner", "done").unwrap();
+        for root in [retracted.topic.unwrap(), ended.topic.unwrap()] {
+            assert!(!store.is_subscribed(root, "owner").unwrap());
+        }
+        let root = retracted.topic.unwrap();
+        store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "surveyor".into(),
+                    addressee: None,
+                    kind: PostKind::Post,
+                    ticket: None,
+                    reply_to: Some(root),
+                    body: "Which box?".into(),
+                },
+                &["owner".to_string()],
+            )
+            .unwrap();
+        assert!(store.is_subscribed(root, "owner").unwrap());
+    }
+
+    /// A record with its own thread that waits to be confirmed subscribes
+    /// the owner to it.
+    #[test]
+    fn a_pending_record_subscribes_the_owner_to_its_thread() {
+        let (store, _clock) = store();
+        let terms = crate::store::Terms {
+            title: Some("Old backups"),
+            keep_list: Some(crate::store::KeepItem::Deletion),
+            ..Default::default()
+        };
+        let decision = store
+            .record_owner_said_with(&said(None, None, store.now()), &terms)
+            .unwrap();
+        assert!(
+            store
+                .is_subscribed(decision.topic.unwrap(), "owner")
+                .unwrap()
+        );
     }
 
     /// A record that waits to be confirmed is its confirm card in Needs
@@ -1367,7 +1417,7 @@ mod tests {
         }
     }
 
-    /// The words are stored and reported exactly as given.
+    /// The words are stored and listed exactly as given.
     #[test]
     fn the_owners_words_are_kept_exactly() {
         let (store, _clock) = store();
@@ -1377,8 +1427,8 @@ mod tests {
         let decision = store.record_owner_said(&words).unwrap();
         assert_eq!(decision.text, "  Yes, install it.\n");
         assert_eq!(store.decisions(id).unwrap()[0].text, decision.text);
-        let reports = store.posts_since(Timestamp(0)).unwrap();
-        assert!(reports[0].body.contains("\"Yes, install it.\""));
+        let listed = store.recorded_answers(Timestamp(0)).unwrap();
+        assert_eq!(listed[0].decision.text, decision.text);
         words.text = " \n";
         assert!(store.record_owner_said(&words).is_err());
     }

@@ -343,6 +343,97 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
     assert!(!phone.open(&got[0]).to_string().contains("Spend up"));
 }
 
+/// A record that counts at once writes no post to the owner and sends
+/// nothing; its thread's event line and its row in `recorded_answers[]` are
+/// there.
+#[test]
+fn a_record_that_counts_at_once_sends_no_push_and_writes_no_post() {
+    let mut bench = bench("record-counts");
+    bench.device(1);
+    let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
+    let said = crate::store::OwnerSaid {
+        ticket: Some(ticket),
+        topic: None,
+        text: "Yes, install it.",
+        recorded_by: "surveyor",
+        said_at: bench.clock.now(),
+    };
+    bench.store.record_owner_said(&said).unwrap();
+    let in_thread = bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: None,
+                ..said
+            },
+            &crate::store::Terms {
+                title: Some("Install it"),
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    assert!(bench.tick().is_empty());
+    let posts = bench.store.posts_since(Timestamp(0)).unwrap();
+    assert!(posts.iter().all(|p| p.addressee != OWNER), "{posts:?}");
+    let lines: Vec<&str> = posts
+        .iter()
+        .filter(|p| p.kind == PostKind::Event && p.topic == in_thread.topic)
+        .map(|p| p.body.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        ["surveyor recorded your answer: \"Yes, install it.\""]
+    );
+    let listed = bench.store.recorded_answers(Timestamp(0)).unwrap();
+    assert_eq!(listed.len(), 2);
+}
+
+/// The owner's own "Not what I said" or End on a record that counts at once
+/// sends nothing, nor does a reply that does not tag them; a reply in its
+/// thread that tags them is sent (D-1451-1).
+#[test]
+fn a_record_that_counts_at_once_sends_only_a_later_tag() {
+    let mut bench = bench("record-tag");
+    let phone = bench.device(1);
+    // With replies on, a subscribed owner would be sent the untagged one.
+    bench.switches(|s| s.replies = true);
+    let record = |title| {
+        bench
+            .store
+            .record_owner_said_with(
+                &crate::store::OwnerSaid {
+                    ticket: None,
+                    topic: None,
+                    text: "Yes, install it.",
+                    recorded_by: "surveyor",
+                    said_at: bench.clock.now(),
+                },
+                &crate::store::Terms {
+                    title: Some(title),
+                    ..crate::store::Terms::default()
+                },
+            )
+            .unwrap()
+    };
+    let (retracted, ended) = (record("Retracted"), record("Ended"));
+    bench
+        .store
+        .retract_decision(&retracted.name(), OWNER)
+        .unwrap();
+    bench
+        .store
+        .end_decision(&ended.name(), OWNER, "done")
+        .unwrap();
+    let root = ended.topic.unwrap();
+    bench.post("surveyor", "all", PostKind::Post, Some(root), "Noted.");
+    assert!(bench.tick().is_empty());
+
+    bench.tag(Some(root), "Which box?");
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(phone.open(&got[0])["thread"], json!(root));
+}
+
 /// Nothing is sent for a post the owner wrote, an event line, a reply that
 /// leaves the owner owing nothing (with the fourth switch off), anything in
 /// a thread the owner left, or a post between roles the owner is not in.
