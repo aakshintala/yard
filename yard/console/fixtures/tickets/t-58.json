@@ -56,6 +56,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Status bar shows the git branch of the focused pane",
   "summary": null,
   "visible": false,

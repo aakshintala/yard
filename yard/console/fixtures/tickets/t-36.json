@@ -65,6 +65,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Fix flaky resize test on narrow terminals",
   "summary": null,
   "visible": false,

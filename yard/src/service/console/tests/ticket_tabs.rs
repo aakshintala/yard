@@ -243,7 +243,15 @@ fn runs_give_host_and_cost_and_the_ticket_counts_jobs_without_one() {
     }
     world.store.new_job(run, id, JobKind::Check).unwrap();
 
-    assert_eq!(read(&world, id)["jobs_without_session"], 2);
+    let ticket = read(&world, id);
+    assert_eq!(ticket["jobs_without_session"], 2);
+    assert_eq!(ticket["checks_without_session"], 2);
+    // A build from before the session log is a job without one, not a check.
+    let old = world.store.new_job(run, id, JobKind::Build).unwrap();
+    end(old.id, "ok", None);
+    let ticket = read(&world, id);
+    assert_eq!(ticket["jobs_without_session"], 3);
+    assert_eq!(ticket["checks_without_session"], 2);
     let runs = json_of(&world, &format!("/api/tickets/{id}/sessions"))["runs"].clone();
     let seen: Vec<_> = runs
         .as_array()

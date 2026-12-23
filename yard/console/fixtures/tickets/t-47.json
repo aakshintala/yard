@@ -59,6 +59,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Scrollback search keeps the current match in view",
   "summary": null,
   "visible": false,

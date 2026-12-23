@@ -60,6 +60,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Back up the store with VACUUM INTO every hour",
   "summary": null,
   "visible": false,

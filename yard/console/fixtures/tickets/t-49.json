@@ -18,6 +18,7 @@
   "issue": 5290,
   "issue_url": "https://github.com/example/fiber/issues/5290",
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "labels": [],
   "merge_hold": null,
   "milestone": null,

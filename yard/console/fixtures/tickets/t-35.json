@@ -66,6 +66,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Log every GitHub call with its ticket",
   "tone": "good",
   "rounds": 1,

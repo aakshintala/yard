@@ -65,6 +65,7 @@
     ]
   },
   "jobs_without_session": 7,
+  "checks_without_session": 7,
   "title": "Doc: how tab titles are chosen for unnamed panes",
   "summary": null,
   "visible": false,

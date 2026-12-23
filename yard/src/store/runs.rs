@@ -908,10 +908,10 @@ impl Store {
         Ok(jobs)
     }
 
-    /// How many of `ticket`'s jobs ran and ended with no session run stored:
-    /// its checks, and a model job from before the session log. One that
-    /// never started ran nothing and is not counted.
-    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<usize, StoreError> {
+    /// `ticket`'s jobs that ran and ended with no session run stored: its
+    /// checks, and a model job from before the session log. One that never
+    /// started ran nothing and is left out.
+    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT job FROM session_runs WHERE ticket = ?1")?;
@@ -920,9 +920,9 @@ impl Store {
             .collect::<Result<std::collections::HashSet<String>, _>>()?;
         Ok(self
             .jobs(ticket)?
-            .iter()
+            .into_iter()
             .filter(|job| job.started() && !logged.contains(&job.key))
-            .count())
+            .collect())
     }
 }
 

@@ -165,9 +165,13 @@ pub struct Detail {
     pub decisions: Vec<Decision>,
     #[serde(default)]
     pub spend: Option<Spend>,
-    /// How many of its jobs ran and ended with no session run to list: its checks.
+    /// How many of its jobs ran and ended with no session run to list: its checks, and
+    /// model jobs from before yard kept sessions.
     #[serde(default)]
     pub jobs_without_session: u32,
+    /// How many of those are checks. None from a service that does not say.
+    #[serde(default)]
+    pub checks_without_session: Option<u32>,
     #[serde(default)]
     pub waiting: Option<Waiting>,
     #[serde(default)]

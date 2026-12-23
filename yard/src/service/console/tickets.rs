@@ -585,6 +585,7 @@ fn detail(
         })
         .collect();
     let (findings, round_causes) = rounds(store, read)?;
+    let without_session = store.jobs_without_session(ticket.id)?;
     let fields = json!({
         "host": host,
         "pr": pr,
@@ -618,7 +619,11 @@ fn detail(
         // The shelves it is on (console-api.md, The channel's shelf).
         "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
-        "jobs_without_session": store.jobs_without_session(ticket.id)?,
+        "jobs_without_session": without_session.len(),
+        "checks_without_session": without_session
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .count(),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.

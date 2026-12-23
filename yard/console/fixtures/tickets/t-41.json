@@ -32,6 +32,7 @@
   "issue": 5277,
   "issue_url": "https://github.com/example/fiber/issues/5277",
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "labels": [],
   "merge_hold": {
     "by": "flywheel",

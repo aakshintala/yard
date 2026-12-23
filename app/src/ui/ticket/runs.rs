@@ -26,8 +26,7 @@ pub(super) fn runs(t: &Ticket, d: &Detail, now: i64, k: &Kit) -> El {
         out = out.child(top);
     }
     let mut list = col().w_full().gap(8.0).child(sessions(t, now, k));
-    if d.jobs_without_session > 0 {
-        let words = format!("{} ran without a session", counted(d.jobs_without_session, "check"));
+    if let Some(words) = without_session(d.jobs_without_session, d.checks_without_session) {
         list = list.child(quiet(words).key("ticket-no-session"));
     }
     out = out.child(list);
@@ -36,6 +35,19 @@ pub(super) fn runs(t: &Ticket, d: &Detail, now: i64, k: &Kit) -> El {
         out = out.child(section("ticket-spend", "Spend", None, k).child(text(words).font(k.ty.body).color(k.c.text_base).wrap()));
     }
     out
+}
+
+/// The line for the jobs with no row: "7 checks ran without a session". A model job from before yard
+/// kept sessions is a job, never a check. None when every job has a row.
+fn without_session(jobs: u32, checks: Option<u32>) -> Option<String> {
+    let checks = checks.unwrap_or(0).min(jobs);
+    let who = match (checks, jobs - checks) {
+        (0, 0) => return None,
+        (_, 0) => counted(checks, "check"),
+        (0, _) => counted(jobs, "job"),
+        (_, others) => format!("{} and {}", counted(checks, "check"), counted(others, "other job")),
+    };
+    Some(format!("{who} ran without a session"))
 }
 
 /// "1 job", "2 jobs".

@@ -100,6 +100,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Replay a Mac lane's events after a network break",
   "tone": "normal",
   "rounds": 1,

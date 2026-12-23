@@ -56,6 +56,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Show a version skew between the box and a Mac lane host",
   "summary": null,
   "visible": false,

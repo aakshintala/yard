@@ -45,6 +45,7 @@ pub(super) fn with_runs(fake: &Fake) {
     served(fake, "t-49", |d| {
         spend(d, 4, 2, 1, 1.84);
         d["jobs_without_session"] = json!(7);
+        d["checks_without_session"] = json!(7);
     });
     serve_runs(fake, "t-49", all_runs());
 }
@@ -165,9 +166,20 @@ fn a_run_says_its_kind_and_time_then_only_what_yard_has() {
         }
         assert!(shows(&rt, "7 checks ran without a session"), "{:?}", texts(&rt));
     }
-    // One check, and none.
-    for (n, words) in [(1, Some("1 check ran without a session")), (0, None)] {
-        served(&fake, "t-49", |d| d["jobs_without_session"] = json!(n));
+    // Jobs without a session, the checks among them (null: the service does not say), the line. A
+    // model job from before yard kept sessions is not called a check.
+    let cases = [
+        (1, json!(1), Some("1 check ran without a session")),
+        (3, json!(2), Some("2 checks and 1 other job ran without a session")),
+        (2, json!(0), Some("2 jobs ran without a session")),
+        (2, Value::Null, Some("2 jobs ran without a session")),
+        (0, json!(0), None),
+    ];
+    for (n, checks, words) in cases {
+        served(&fake, "t-49", |d| {
+            d["jobs_without_session"] = json!(n);
+            d["checks_without_session"] = checks;
+        });
         let mut rt = opened(&fake, PHONE, "t-49");
         turn(&mut rt, Tab::Runs);
         assert_eq!(has(&rt, "ticket-no-session"), words.is_some());
