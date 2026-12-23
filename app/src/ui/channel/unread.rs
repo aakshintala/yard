@@ -319,13 +319,15 @@ pub(in crate::ui) fn nav_landed(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
-    // The posts are drawn with the new names and pictures. A nav that names no role takes none
-    // away, as in a thread.
+    // The posts are drawn with the new names and pictures. Only the roles are taken: the rest of
+    // this read may be older than what the page has since been told, as after Hide. A nav that
+    // names no role takes none away, as in a thread.
     if let Some(nav) = nav
-        && (!nav.roles.is_empty() || c.nav.as_ref().is_none_or(|n| n.roles.is_empty()))
+        && let Some(shown) = c.nav.as_mut()
+        && !nav.roles.is_empty()
     {
-        c.names = Names::of(&nav);
-        c.nav = Some(nav);
+        shown.roles = nav.roles;
+        c.names = Names::of(shown);
     }
     if c.all.is_none() && !c.nav_hold {
         return;
