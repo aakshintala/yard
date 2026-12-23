@@ -329,7 +329,7 @@ jobs:
     # As in `check`: SQLite's memory statistics off, for CI's builds only.
     env:
       LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
-      JOB_LIMIT_MINUTES: "35"  # this job's timeout-minutes, for the warning
+      JOB_LIMIT_MINUTES: "50"  # this job's timeout-minutes, for the warning
     # Each step's script runs under slow-job-warning.py (t-1530), which warns
     # with the ten slowest tests the moment the job passes 80% of its limit,
     # inside whatever step is running. Its path is relative to the step's
