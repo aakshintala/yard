@@ -62,6 +62,15 @@ pub(crate) fn pre_migration_copy_time(name: &str) -> Option<Timestamp> {
 /// is deleted. On an error both partial files are removed and the copy
 /// counts as not made. Returns the `.db.zst` path.
 pub fn compress_copy(partial: &Path) -> std::io::Result<PathBuf> {
+    compress_copy_with(partial, write_zstd)
+}
+
+/// [`compress_copy`], with `write` putting the `u64` bytes of the open copy
+/// at the compressed partial's path: a test's `write` can damage them.
+fn compress_copy_with(
+    partial: &Path,
+    write: impl FnOnce(BufReader<File>, u64, &Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     let name = partial
         .file_name()
         .and_then(|name| name.to_str())
@@ -72,7 +81,7 @@ pub fn compress_copy(partial: &Path) -> std::io::Result<PathBuf> {
     let written = (|| {
         let input = File::open(partial)?;
         let size = input.metadata()?.len();
-        write_zstd(BufReader::new(input), size, &packed)?;
+        write(BufReader::new(input), size, &packed)?;
         check_whole(&packed, size)?;
         std::fs::rename(&packed, &target)
     })();
@@ -225,11 +234,35 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_carries_a_checksum_and_no_window_over_128_mb() {
+    fn a_frame_carries_a_checksum() {
         let dir = TempDir::new("backup-copy", "frame");
         let frame = std::fs::read(compressed(dir.path())).unwrap();
         assert_eq!(frame[..4], [0x28, 0xb5, 0x2f, 0xfd]);
         assert_ne!(frame[4] & 0b100, 0, "the content checksum flag");
+    }
+
+    /// The window a zstd frame asks its reader for (RFC 8878, 3.1.1.1).
+    fn window_of(frame: &[u8]) -> u64 {
+        let descriptor = frame[4];
+        assert_eq!(descriptor & 0b10_0000, 0, "no window: one segment");
+        let base = 1u64 << (10 + (frame[5] >> 3));
+        base + base / 8 * u64::from(frame[5] & 0b111)
+    }
+
+    #[test]
+    fn a_copy_larger_than_the_window_opens_within_128_mb() {
+        let dir = TempDir::new("backup-copy", "window");
+        let packed = dir.path().join("yard-5.db.zst.partial");
+        // zstd narrows the window to a smaller input, so only an input over
+        // 128 MB shows the one set.
+        let size = (128 << 20) + (1 << 20);
+        write_zstd(std::io::repeat(7).take(size), size, &packed).unwrap();
+        assert_eq!(window_of(&std::fs::read(&packed).unwrap()), 128 << 20);
+        // `zstd -d` with no flag refuses a window over 2^27 bytes.
+        let mut decoder = zstd::stream::read::Decoder::new(File::open(&packed).unwrap()).unwrap();
+        decoder.window_log_max(27).unwrap();
+        let read = std::io::copy(&mut decoder, &mut std::io::sink()).unwrap();
+        assert_eq!(read, size);
     }
 
     #[test]
@@ -259,6 +292,34 @@ mod tests {
         std::fs::write(&target, &whole).unwrap();
         assert!(check_whole(&target, bytes().len() as u64).is_ok());
         assert!(check_whole(&target, bytes().len() as u64 + 1).is_err());
+    }
+
+    #[test]
+    fn a_copy_damaged_while_written_is_not_published_and_leaves_nothing() {
+        type Damage = fn(&mut Vec<u8>);
+        let damages: [(&str, Damage); 3] = [
+            ("cut off", |frame| frame.truncate(frame.len() / 2)),
+            ("corrupted", |frame| {
+                let middle = frame.len() / 2;
+                frame[middle] ^= 0xff;
+            }),
+            ("whole, but of fewer bytes", |frame| {
+                *frame = zstd::encode_all(&b"short"[..], LEVEL).unwrap();
+            }),
+        ];
+        for (what, damage) in damages {
+            let dir = TempDir::new("backup-copy", "damaged-write");
+            let partial = dir.path().join("yard-5.db.partial");
+            std::fs::write(&partial, bytes()).unwrap();
+            let made = compress_copy_with(&partial, |input, size, to| {
+                write_zstd(input, size, to)?;
+                let mut frame = std::fs::read(to)?;
+                damage(&mut frame);
+                std::fs::write(to, frame)
+            });
+            assert!(made.is_err(), "{what}");
+            assert!(names(dir.path()).is_empty(), "{what}");
+        }
     }
 
     #[test]
