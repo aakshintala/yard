@@ -888,7 +888,15 @@ yardd then upgrades every host, or puts every host back, and posts the result to
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 
-Use the hand steps in the rest of this section only when the command cannot run: yardd is down, a host has no update helper, the running build is from before the command, or yardd serves more than one repo.
+Use the hand steps in the rest of this section only when the command cannot run: yardd is down, a host has no update helper, the running build is from before the command.
+
+A yardd that serves more than one repo must be told which is yard's own, or `start` refuses. Do it in this order, since a build from before the key refuses a config that holds it:
+
+1. Deploy a build that knows the key. A yardd with several repos whose build is older gets it by the hand steps below, once.
+2. Add `own_repo = "<owner>/<name>"`, naming one of the `[repos]` tables, under `[service]` in `yard.toml`.
+3. Run `yard config reload`.
+
+Before `rollback` to a build from before the key, take the key out and reload. With several repos served, `rollback` then cannot compare the units: check them by hand and add `--units-by-hand`.
 
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
