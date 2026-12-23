@@ -461,20 +461,28 @@ impl Conductor<'_> {
             None if result.cut && !reached_model(&result) => {}
             None => self.dispatch_went_on(spec, job, true)?,
         }
-        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
-        let retried = match retry {
+        let mut retried = match retry {
             true => self.retried(spec, job, state, &result, no_result, cut)?,
             false => None,
         };
-        // A job that lost Fiber's hub is retried only once the hub answers.
-        // A hub that stays down parks the ticket with no `job.retried`, so
-        // the retry is not spent.
-        if matches!(&retried, Some(Event::JobRetried { rule, .. }) if rule == NO_VERDICT)
+        // A job that lost Fiber's hub is retried only once the hub answers,
+        // and the session it left behind is stopped first. A hub that stays
+        // down parks the ticket with no `job.retried`, so the retry is not
+        // spent.
+        if let Some(Event::JobRetried {
+            rule,
+            may_still_run,
+            ..
+        }) = &mut retried
+            && rule == NO_VERDICT
             && lost_hub::lost_hub(&result)
-            && !self.wait_for_hub(step, spec, job, &handle, &key)?
         {
-            return Err(self.park_hub_down(step, spec, job, state, result));
+            if !self.wait_for_hub(step, spec, job, &handle, &key)? {
+                return Err(self.park_hub_down(step, spec, job, state, result));
+            }
+            *may_still_run = self.stop_lost_session(spec, &handle, &mut result)?;
         }
+        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         match &retried {
             Some(event) => {
                 let (name, payload) = event.to_row().map_err(StoreError::Json)?;
@@ -909,6 +917,7 @@ impl Conductor<'_> {
                 kind: spec.kind,
                 rule: QUOTA.to_string(),
                 commit: facts.head,
+                may_still_run: None,
             }));
         }
         let rule = match (no_result, cut) {
@@ -979,6 +988,7 @@ impl Conductor<'_> {
             kind,
             rule: rule.to_string(),
             commit: facts.head,
+            may_still_run: None,
         }))
     }
 

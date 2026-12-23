@@ -15,7 +15,7 @@ use crate::dispatcher::{Medians, brake, stopped};
 use crate::gauges::{Gauges, Limit, START_SPACING};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, SessionStop,
 };
 use crate::ports::{HeldBy, PortError};
 use crate::service::actor;

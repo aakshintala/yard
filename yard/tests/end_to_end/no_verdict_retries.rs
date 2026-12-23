@@ -1,5 +1,6 @@
 use super::*;
 use crate::job_retries::{count, refused, retries, unpark};
+use yard::ports::job_runner::SessionStop;
 
 #[test]
 fn a_review_that_ends_failed_with_no_verdict_is_retried_once() {
@@ -371,4 +372,144 @@ fn a_job_that_loses_the_hub_twice_parks_naming_both_jobs() {
         // Only the retry waits for the hub.
         assert_eq!(world.jobs.hub_asked(), 1, "{kind}");
     }
+}
+
+/// The session the lost job left behind is stopped before its retry runs.
+#[test]
+fn the_retry_of_a_job_that_lost_the_hub_stops_the_lost_job_first() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(world.jobs.stopped().len(), 1, "{:?}", world.jobs.stopped());
+}
+
+#[test]
+fn the_retry_stops_the_session_the_lost_job_named() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.jobs.stopped_sessions(), ["s_0"]);
+    assert!(retries(&world, ticket)[0]["may_still_run"].is_null());
+}
+
+#[test]
+fn a_lost_job_with_no_session_id_stops_nothing_and_is_retried() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let errors = "No answer before the connection was lost. Session unknown gave no verdict\n";
+    world
+        .jobs
+        .script_text(JobKind::Review, JobState::Failed, JobOutput::None, "");
+    world.jobs.script_errors(JobKind::Review, errors);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert!(
+        world.jobs.stopped().is_empty(),
+        "{:?}",
+        world.jobs.stopped()
+    );
+    assert!(retries(&world, ticket)[0]["may_still_run"].is_null());
+}
+
+#[test]
+fn a_refused_stop_still_retries_and_says_the_session_may_still_run() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    world.jobs.use_session_stop(SessionStop::default());
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket)[0]["may_still_run"], "s_0");
+    // The session may still be running; a verdict it gives now is refused.
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    let refusal = world
+        .store
+        .end_job_with_form(
+            ticket,
+            Some(&lost.key),
+            &lost.key,
+            "done",
+            r#"{"findings": []}"#,
+        )
+        .unwrap_err();
+    assert!(refusal.to_string().contains("has ended"), "{refusal}");
+}
+
+#[test]
+fn the_old_sessions_tokens_count_on_the_lost_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    world.jobs.use_session_stop(SessionStop {
+        stopped: true,
+        input_tokens: Some(700),
+        output_tokens: Some(30),
+        ..SessionStop::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    assert_eq!(lost.tokens, Some(730));
+    assert_eq!(lost.usage.input_tokens, Some(700));
+    assert_eq!(lost.usage.output_tokens, Some(30));
+}
+
+/// A verdict the old session gives while it is being stopped changes
+/// nothing, and one it gives once its job is recorded is refused.
+#[test]
+fn a_late_verdict_from_the_old_session_is_ignored() {
+    // On a file, so the old session can end through a second connection as
+    // `yard job end` does.
+    let dir = passes_dir("late-verdict");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let mut world = World::new();
+    world.store = Store::open(&path, clock.clone()).unwrap();
+    world.clock = clock.clone();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    let form = serde_json::json!({
+        "findings": [{"text": "Late.", "cause": "implementation", "severity": "blocks"}],
+    })
+    .to_string();
+    let (hook, late) = (path.clone(), form.clone());
+    let at = clock.clone();
+    world.jobs.on_stop(move || {
+        let store = Store::open(&hook, at.clone()).unwrap();
+        let job = store.jobs(ticket).unwrap().pop().unwrap();
+        store
+            .end_job_with_form(ticket, Some(&job.key), &job.key, "findings", &late)
+            .unwrap();
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(count(&world, JobKind::Fix), 0);
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    assert_eq!(lost.state, Some(JobState::Failed));
+    let refusal = world
+        .store
+        .end_job_with_form(ticket, Some(&lost.key), &lost.key, "findings", &form)
+        .unwrap_err();
+    assert!(
+        refusal.to_string().contains("already recorded"),
+        "{refusal}"
+    );
 }
