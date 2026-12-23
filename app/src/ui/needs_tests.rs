@@ -1206,6 +1206,26 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
 }
 
 #[test]
+fn a_standing_topics_row_opens_no_thread_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut needs_you = three();
+    needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": 77, "kind": "question", "title": "design", "label": "Which row first?", "asked_by": "design",
+        "last_at": 1796219000000i64, "work": null, "last_id": 86,
+        "direct_role": "design", "direct_thread": null}));
+    let mut rt = needs(&fake, WIDE);
+    fake.serve("/api/needs-you", needs_you.to_string());
+    reread_home(&mut rt);
+    for (key, menu) in [("owed-77", false), ("owed-215", true)] {
+        let [x, y, w, h] = rect(&rt, key);
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(has(&rt, "thread-move"), menu, "{key}");
+    }
+}
+
+#[test]
 fn pressing_an_unread_thread_opens_that_thread() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
