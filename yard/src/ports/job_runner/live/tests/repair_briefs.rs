@@ -37,6 +37,30 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(!prompt.contains("{{"));
 }
 
+/// t-1534: a repair with no failed check to show keeps the repair's rules
+/// and has no failure section.
+#[test]
+fn a_repair_brief_with_no_failed_check_has_no_failure_section() {
+    let setup = Setup::new("repair-none");
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        repair: Some(CheckFailure {
+            tests: Vec::new(),
+            log: String::new(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let runner = setup.runner();
+    runner.start("t-3-build-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
+    assert!(prompt.contains("## Repairing the local check"), "{prompt}");
+    assert!(!prompt.contains("## The local check failed"), "{prompt}");
+}
+
 /// The brief of a check killed at its timeout names the failed tests and
 /// the ones still running at the kill; one that names neither says it was
 /// killed, with the log's tail.

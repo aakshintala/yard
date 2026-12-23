@@ -476,6 +476,7 @@ impl Facts {
                         running: running.clone(),
                         log: log.clone(),
                     });
+                    facts.last_check_failed = facts.check_failed.clone();
                 }
                 Event::CommandPassed { commit, node, .. } => {
                     facts.commands.push((node.clone(), commit.clone()));
@@ -511,8 +512,15 @@ impl Facts {
                         running: None,
                         log,
                     });
+                    facts.last_check_failed = facts.check_failed.clone();
                 }
-                Event::TicketPlaced { node, decision, .. } => {
+                Event::TicketPlaced {
+                    node,
+                    decision,
+                    after_job,
+                    ..
+                } => {
+                    facts.placed_after = *after_job;
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
                     facts.placed_built = false;

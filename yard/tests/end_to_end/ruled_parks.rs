@@ -384,3 +384,200 @@ fn a_ruled_unpark_after_a_placement_at_check_starts_the_repair() {
         );
     }
 }
+
+/// Run the ticket until its check number `nth` of this run, which `yard job
+/// stop` ends with no result, and unpark it.
+fn stop_check(world: &World, ticket: TicketId, nth: u32) {
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, JobOutput::None);
+    let checks = std::cell::Cell::new(0);
+    let stopping = std::cell::Cell::new(false);
+    let started = |kind| {
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            stopping.set(checks.get() == nth);
+        }
+        Ok(())
+    };
+    let wait = || {
+        if stopping.replace(false) {
+            let by = Some("admin".to_string());
+            yard::cli::stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
+                Ok(yard::cli::JobStop::Stopped)
+            })
+            .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Stopped);
+    unpark(world, ticket);
+}
+
+/// Place the ticket at `repair` under a decision holding `text`.
+fn place_at_repair(world: &World, ticket: TicketId, text: &str) {
+    let post = world
+        .store
+        .new_post(&yard::store::NewPost {
+            sender: "flywheel".into(),
+            addressee: Some("owner".into()),
+            kind: yard::store::PostKind::Decision,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: text.into(),
+        })
+        .unwrap();
+    let decision = world.store.mint_post_decision(&post).unwrap();
+    world
+        .store
+        .place_ticket(ticket, "repair", "flywheel", &decision.name(), |_| Ok(()))
+        .unwrap();
+}
+
+/// t-1534: a head whose check was stopped has no result. A placement at
+/// `repair` runs the repair next, not that check again, and buys one repair.
+/// With no failed check on record the brief carries the decision alone.
+#[test]
+fn a_placement_at_repair_on_an_unchecked_head_starts_the_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    stop_check(&world, ticket, 1);
+    place_at_repair(&world, ticket, "t1534 repair the widget");
+
+    let started = run_from_here(&world, ticket);
+
+    assert_eq!(started[0].0, JobKind::Build, "{:?}", world.record(ticket));
+    let brief = &started[0].1;
+    assert!(brief.contains("t1534 repair the widget"), "{brief}");
+    assert!(
+        brief.contains("## This head has not been checked"),
+        "{brief}"
+    );
+    assert!(brief.contains("No failed check is on record"), "{brief}");
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds.last().unwrap().repair.as_ref().unwrap();
+    assert_eq!((repair.tests.len(), repair.log.as_str()), (0, ""));
+    assert_eq!(started[1].0, JobKind::Check, "{:?}", world.record(ticket));
+}
+
+/// t-1534: the brief carries the last failed check and the commit it ran on,
+/// here one from before a merge of main.
+#[test]
+fn a_placed_repair_on_an_unchecked_head_is_told_of_the_last_failed_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    stop_check(&world, ticket, 2);
+    place_at_repair(&world, ticket, "t1534 repair the widget");
+
+    let started = run_from_here(&world, ticket);
+
+    assert_eq!(started[0].0, JobKind::Build, "{:?}", world.record(ticket));
+    let events = world.store.events(ticket).unwrap();
+    let failed = events
+        .iter()
+        .find(|event| event.name == "check.failed")
+        .unwrap();
+    let commit = failed.payload["commit"].as_str().unwrap();
+    assert_ne!(commit, "m1");
+    let brief = &started[0].1;
+    assert!(brief.contains("t1534 repair the widget"), "{brief}");
+    assert!(
+        brief.contains("## This head has not been checked"),
+        "{brief}"
+    );
+    assert!(
+        brief.contains(&format!("it ran on commit {commit}.")),
+        "{brief}"
+    );
+    let builds = jobs_of(&world, JobKind::Build);
+    let repair = builds.last().unwrap().repair.as_ref().unwrap();
+    assert_eq!(repair.tests, ["widgets::holds_three"]);
+}
+
+/// t-1534: a repair that dies keeps the placement.
+#[test]
+fn a_placed_repair_that_dies_runs_again_after_the_unpark() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    stop_check(&world, ticket, 1);
+    place_at_repair(&world, ticket, "t1534 repair the widget");
+    // The build of the first run is done: this is the repair's.
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Failed, JobOutput::None);
+    let report = world.run(ticket);
+    assert!(matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    unpark(&world, ticket);
+
+    let started = run_from_here(&world, ticket);
+
+    assert_eq!(started[0].0, JobKind::Build, "{:?}", world.record(ticket));
+    assert_eq!(started[1].0, JobKind::Check, "{:?}", world.record(ticket));
+}
+
+/// t-1534: main is merged after a placement made on a head no check ran on.
+/// The repair still runs next, and the build from before the placement is
+/// not taken for it.
+#[test]
+fn a_placed_repair_runs_next_when_main_is_merged_after_the_placement() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    for kind in [JobKind::Questions, JobKind::Build] {
+        let job = world.store.new_job(run, ticket, kind).unwrap();
+        world
+            .store
+            .finish_job(job.id, JobState::Succeeded, &empty_report(&world), None)
+            .unwrap();
+    }
+    for event in [
+        Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+        Event::QuestionsAsked {
+            job: JobId(1),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        },
+        Event::Built {
+            job: JobId(2),
+            commit: sha("A"),
+            node: None,
+        },
+    ] {
+        append(&world, ticket, &event);
+    }
+    place_at_repair(&world, ticket, "t1534 repair the widget");
+    let merged = Event::MainMergedBeforeRerun {
+        commit: sha("m1"),
+        failed: Vec::new(),
+        check_failed: Vec::new(),
+    };
+    append(&world, ticket, &merged);
+    world.git.set_head(sha("m1"));
+
+    let started = run_from_here(&world, ticket);
+
+    assert_eq!(started[0].0, JobKind::Build, "{:?}", world.record(ticket));
+}

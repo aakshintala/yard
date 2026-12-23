@@ -54,7 +54,13 @@ impl Conductor<'_> {
             .iter()
             .filter(|job| job.kind == JobKind::Check)
             .map(|job| job.id);
-        let after = checked.fold(failure.job, JobId::max);
+        let mut after = checked.fold(failure.job, JobId::max);
+        // A placed repair names no failed job, and its head may have no check
+        // since the job that made it: only a job from after the placement is
+        // that repair (t-1534).
+        if failure.job == JobId(0) {
+            after = facts.placed_after.map_or(after, |placed| after.max(placed));
+        }
         let recovered = jobs
             .into_iter()
             .rev()

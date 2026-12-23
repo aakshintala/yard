@@ -469,6 +469,7 @@ fn a_command_without_a_receipt_runs_again_when_reached_again_on_a_head_it_passed
         receipt: None,
     });
     placed.push(Event::TicketPlaced {
+        after_job: None,
         node: "format".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -799,6 +800,7 @@ fn a_label_gated_node_runs_only_for_a_ticket_carrying_the_label() {
 fn a_ticket_placed_at_merge_with_an_open_finding_does_not_merge() {
     let mut events = up_to_review(&[3]);
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "merge".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -839,6 +841,7 @@ fn a_ticket_whose_last_node_is_gone_parks_pipeline_changed() {
         }
     );
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "code_review".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -850,6 +853,7 @@ fn a_ticket_whose_last_node_is_gone_parks_pipeline_changed() {
     ));
     // A placement at a node the pipeline lost is gone too.
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "behaviour_review".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-2".to_string(),
@@ -931,6 +935,7 @@ fn a_job_node_renamed_with_its_brief_kept_is_gone() {
 fn a_ticket_placed_at_repair_moves_on_to_review_once_its_check_passes() {
     let mut events = built_to("c1");
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "repair".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -955,6 +960,7 @@ fn a_ticket_placed_at_repair_moves_on_to_review_once_its_check_passes() {
 fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
     let mut events = built_to("c1");
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "fix".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -987,6 +993,7 @@ fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
 fn a_fix_of_another_node_does_not_finish_the_placed_fix() {
     let mut events = built_to("c1");
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "fix".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -1011,6 +1018,7 @@ fn a_fix_of_another_node_does_not_finish_the_placed_fix() {
 fn a_new_placement_at_fix_runs_the_fix_again() {
     let mut events = built_to("c1");
     let placed = Event::TicketPlaced {
+        after_job: None,
         node: "fix".to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
@@ -1046,6 +1054,7 @@ fn a_pushed_ticket_placed_at_a_job_node_runs_that_job() {
     for (node, step) in [("build", Step::Build), ("fix", Step::Fix)] {
         let mut events = up_to_review(&[]);
         events.push(Event::TicketPlaced {
+            after_job: None,
             node: node.to_string(),
             by: "coordinator".to_string(),
             decision: "D-1-1".to_string(),
@@ -1057,6 +1066,7 @@ fn a_pushed_ticket_placed_at_a_job_node_runs_that_job() {
 
 fn placed_at(node: &str) -> Event {
     Event::TicketPlaced {
+        after_job: None,
         node: node.to_string(),
         by: "coordinator".to_string(),
         decision: "D-1-1".to_string(),

@@ -244,17 +244,24 @@ impl Conductor<'_> {
                 }));
             }
         }
-        // A placement at a repair node on a head whose check passed: a
-        // repair on the placement's decision alone; a head with no check
-        // result is checked first (t-1037).
+        // A placement at a repair node: its repair runs next, whether the
+        // head's check passed (t-1037) or has no result (t-1534). A repair
+        // that ended blocked on a red main waits below first.
         let shape = self.shape(ticket);
         let placed = (facts.check_failed.is_none()
-            && facts.checked.as_ref() == Some(commit)
+            && facts.check_main_red.as_ref() != Some(commit)
             && shape
                 .pipeline
                 .placed_job_decision(shape, facts, step)
                 .is_some())
-        .then(|| placed_repair(commit));
+        .then(|| {
+            let checked = facts.checked.as_ref() == Some(commit);
+            placed_repair(commit, checked, facts.last_check_failed.as_ref())
+        });
+        let brief = match placed.is_some() && facts.checked.as_ref() != Some(commit) {
+            true => unchecked_head(commit, facts.last_check_failed.as_ref(), brief),
+            false => brief,
+        };
         // The head's job is sent back to repair a failed check.
         if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
             let authors = authors.to_vec();

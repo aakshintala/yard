@@ -406,6 +406,12 @@ pub struct Facts {
     /// A fix ended since the last placement: a walk placed at a fix node
     /// finds it done (t-898).
     pub placed_fixed: bool,
+    /// The ticket's newest job at the last placement
+    /// (`ticket.placed`, `after_job`).
+    pub placed_after: Option<JobId>,
+    /// The last failed check or command on record, on whatever head: a
+    /// repair placed on an unchecked head is told of it (t-1534).
+    pub last_check_failed: Option<CheckFailed>,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:
