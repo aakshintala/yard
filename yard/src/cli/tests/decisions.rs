@@ -1293,6 +1293,26 @@ fn the_brief_lookups_list_a_tickets_jobs_and_open_one_session_log() {
     assert!(show.text.contains("chose the narrow fix"), "{}", show.text);
 }
 
+/// t-1453: a valid job key with no session log is a usage error that names
+/// the job, not a run that does not exist.
+#[test]
+fn session_show_names_a_job_with_no_session_log() {
+    let world = World::new("session-show-no-log");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let key = format!("t-{}-build-100-2", t.id.0);
+
+    let err = world.yard(&["session", "show", &key]).err().unwrap();
+    let text = format!("{err:?}");
+    assert!(
+        text.contains(&format!("job {key} has no session log")),
+        "{text}"
+    );
+    assert!(!text.contains("does not exist"), "{text}");
+}
+
 #[test]
 fn read_decisions_prints_whether_each_owner_answer_was_signed() {
     let world = World::new("board-decisions");

@@ -1613,7 +1613,7 @@ fn a_post_that_fits_the_subject_budget_is_shown_whole() {
     }
     let built = brief(&store, &format!("topic:{}", root.id));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 28_000 && subject.contains("posts left out"));
+    assert!(subject.len() <= 27_800 && subject.contains("posts left out"));
     assert!(subject.contains("late 9 "));
 }
 
@@ -1728,7 +1728,7 @@ fn a_park_report_survives_a_long_done_when_list_that_fits_the_budget() {
         .unwrap();
     let built = brief(&store, &format!("park:{}", park.seq));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 28_000);
+    assert!(subject.len() <= 27_800);
     assert!(subject.contains("done-when item 39"), "whole list kept");
     assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
     // Over the budget the list gives way, never the report.
@@ -2013,7 +2013,7 @@ fn a_park_on_a_ticket_with_a_huge_title_keeps_its_report_and_events() {
         .unwrap();
     let built = brief(&store, &format!("park:{}", park.seq));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 28_000);
+    assert!(subject.len() <= 27_800);
     assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
     assert!(subject.contains("claim.done"), "{subject}");
     assert!(subject.contains("- [ ] it works"));
