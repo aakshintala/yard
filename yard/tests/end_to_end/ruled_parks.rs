@@ -431,6 +431,11 @@ fn stop_check(world: &World, ticket: TicketId, nth: u32) {
 
 /// Place the ticket at `repair` under a decision holding `text`.
 fn place_at_repair(world: &World, ticket: TicketId, text: &str) {
+    place_at(world, ticket, "repair", text);
+}
+
+/// Place the ticket at `node` under a decision holding `text`.
+fn place_at(world: &World, ticket: TicketId, node: &str, text: &str) {
     let post = world
         .store
         .new_post(&yard::store::NewPost {
@@ -445,7 +450,7 @@ fn place_at_repair(world: &World, ticket: TicketId, text: &str) {
     let decision = world.store.mint_post_decision(&post).unwrap();
     world
         .store
-        .place_ticket(ticket, "repair", "flywheel", &decision.name(), |_| Ok(()))
+        .place_ticket(ticket, node, "flywheel", &decision.name(), |_| Ok(()))
         .unwrap();
 }
 
@@ -593,6 +598,108 @@ fn a_build_from_before_the_placement_is_not_taken_for_the_placed_repair() {
         let brief = &started[0].1;
         assert!(brief.contains("t1534 repair the widget"), "{brief}");
         assert!(!record.contains(&"check.unchanged".to_string()));
+    }
+}
+
+/// How the repair a pass died on, before `check.repaired`, was left.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Interrupted {
+    Unchanged,
+    Committed,
+    Running,
+}
+
+/// t-1534: the head's check failed and a pass died before it recorded the
+/// repair. A placement at `repair` or `build` after that still buys its own
+/// repair: the earlier job is not taken for it, whether it finished, left a
+/// commit or still runs, and the check waits for the placed one.
+#[test]
+fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_one() {
+    for (node, left) in [
+        ("repair", Interrupted::Unchanged),
+        ("repair", Interrupted::Committed),
+        ("repair", Interrupted::Running),
+        ("build", Interrupted::Unchanged),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let run = world.store.start_run(ticket, "test-host").unwrap();
+        for (kind, state) in [
+            (JobKind::Questions, Some(JobState::Succeeded)),
+            (JobKind::Build, Some(JobState::Succeeded)),
+            (JobKind::Check, Some(JobState::Failed)),
+            (
+                JobKind::Build,
+                (left != Interrupted::Running).then_some(JobState::Succeeded),
+            ),
+        ] {
+            let job = world.store.new_job(run, ticket, kind).unwrap();
+            if let Some(state) = state {
+                world
+                    .store
+                    .finish_job(job.id, state, &empty_report(&world), None)
+                    .unwrap();
+            }
+        }
+        for event in [
+            Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: world.worktree(ticket),
+            },
+            Event::QuestionsAsked {
+                job: JobId(1),
+                questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
+                node: None,
+            },
+            Event::Built {
+                job: JobId(2),
+                commit: sha("A"),
+                node: None,
+            },
+            Event::CheckFailed {
+                job: JobId(3),
+                commit: sha("A"),
+                tests: vec!["widgets::holds_three".to_string()],
+                running: None,
+                log: "check.log".to_string(),
+                named: true,
+            },
+        ] {
+            append(&world, ticket, &event);
+        }
+        place_at(&world, ticket, node, "t1534 repair the widget");
+        world.git.set_head(match left {
+            Interrupted::Committed => sha("B"),
+            _ => sha("A"),
+        });
+
+        let started = run_from_here(&world, ticket);
+
+        let record = world.record(ticket);
+        let kinds: Vec<JobKind> = started.iter().map(|(kind, _)| *kind).collect();
+        // The commit no record names is taken as a head no job made, so its
+        // repair is a fix job.
+        let expected: &[JobKind] = match left {
+            Interrupted::Unchanged => &[JobKind::Build, JobKind::Check],
+            Interrupted::Committed => &[JobKind::Fix, JobKind::Check],
+            Interrupted::Running => &[JobKind::Build, JobKind::Build, JobKind::Check],
+        };
+        assert!(
+            kinds.starts_with(expected),
+            "{node} {left:?}: {kinds:?} {record:?}"
+        );
+        let brief = &started[expected.len() - 2].1;
+        assert!(brief.contains("t1534 repair the widget"), "{brief}");
+        let jobs = world.jobs.started();
+        let sent = jobs.iter().rfind(|job| job.repair.is_some()).unwrap();
+        let tests = &sent.repair.as_ref().unwrap().tests;
+        assert_eq!(tests, &["widgets::holds_three"], "{node} {left:?}");
+        // The event names the placed repair, the first job after the four.
+        let events = world.store.events(ticket).unwrap();
+        let repaired = events.iter().find(|e| e.name == "check.repaired").unwrap();
+        assert_eq!(repaired.payload["job"], 5, "{node} {left:?}: {record:?}");
     }
 }
 

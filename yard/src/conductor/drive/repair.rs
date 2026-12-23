@@ -54,20 +54,22 @@ impl Conductor<'_> {
             .iter()
             .filter(|job| job.kind == JobKind::Check)
             .map(|job| job.id);
-        let mut after = checked.fold(failure.job, JobId::max);
-        // A placed repair names no failed job, and its head may have no check
-        // since the job that made it: only a job from after the placement is
-        // that repair (t-1534).
-        if failure.job == JobId(0) {
-            after = self.placed_after(ticket.id, facts)?.max(after);
-        }
-        let recovered = jobs
+        let checked = checked.fold(failure.job, JobId::max);
+        // A repair or build the ticket was placed at is a job from after the
+        // placement, whether its head's check failed or has no result: an
+        // earlier one that finished unrecorded is not it (t-1534).
+        let placed = failure.job == JobId(0) || self.placed_repair_owed(ticket, facts);
+        let placed_after = match placed {
+            true => self.placed_after(ticket.id, facts)?,
+            false => JobId(0),
+        };
+        let newest = jobs
             .into_iter()
             .rev()
-            .find(|job| job.kind == kind && job.id > after);
-        let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
-        let recovered = recovered
-            .filter(|job| job.state == Some(JobState::Succeeded))
+            .find(|job| job.kind == kind && job.id > checked);
+        let running = newest.as_ref().is_some_and(|job| job.state.is_none());
+        let recovered = newest
+            .filter(|job| job.id > placed_after && job.state == Some(JobState::Succeeded))
             .filter(|job| !self.asked_question(job.id));
         if !running
             && recovered.is_none()
@@ -162,6 +164,9 @@ impl Conductor<'_> {
                     return Ok(self.append(ticket.id, &event)?);
                 }
                 match state {
+                    // Left running from before the placement: waited on, so
+                    // no job starts beside it, and the placed one follows.
+                    JobState::Succeeded if job <= placed_after => continue,
                     JobState::Succeeded => break job,
                     _ => return Err(self.job_failed(Step::Check, &spec, job, result)?),
                 }
@@ -606,6 +611,20 @@ impl Conductor<'_> {
     /// with none, `None`.
     pub(super) fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         Ok(self.main_read(ticket)?.0)
+    }
+
+    /// Whether the ticket was placed at a job node a failed check's repair
+    /// answers, its repair or its build, and no repair has ended since.
+    fn placed_repair_owed(&self, ticket: &Ticket, facts: &Facts) -> bool {
+        use crate::conductor::pipeline::{Brief, NodeType};
+        let nodes = &self.shape(ticket).pipeline.nodes;
+        let placed = nodes
+            .iter()
+            .find(|node| facts.placed.as_ref() == Some(&node.name));
+        !facts.placed_repaired
+            && placed.is_some_and(|node| {
+                matches!(node.kind, NodeType::Job(Brief::Repair | Brief::Build))
+            })
     }
 
     /// The newest job from before the ticket's last placement, `JobId(0)` with
