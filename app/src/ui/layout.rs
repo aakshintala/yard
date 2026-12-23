@@ -56,6 +56,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
+    display_names::set(home::nav_now(st));
     post_actions::show(st);
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();

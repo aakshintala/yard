@@ -68,7 +68,19 @@ const TEST_MONO: &[u8] = include_bytes!("../../tests/fonts/IBMPlexMono-Regular.t
 /// fixed. Every test's runtime is made here, so the switch is off before any text is laid out.
 pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
     rune::text::set_system_fonts(false);
-    let mut rt = app.headless_runtime(size, Env::new(false, 2.0));
+    set_fonts(app.headless_runtime(size, Env::new(false, 2.0)))
+}
+
+/// [`headless`] as a launch runs it: the app's `on_ready` runs too, after the first frame.
+pub(crate) fn launched(app: App<State>, size: (f32, f32)) -> Runtime<State> {
+    rune::text::set_system_fonts(false);
+    let mut rt = set_fonts(app.headless_runtime_with_on_ready(size, Env::new(false, 2.0)));
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn set_fonts(mut rt: Runtime<State>) -> Runtime<State> {
     let mono = rt.add_font(TEST_MONO);
     let mono = mono.first().expect("the test monospace font loads");
     rt.set_font_families("Inter", mono);
@@ -313,6 +325,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
         "text-file",
+        "sheet-id",
         "file-bar",
         "file-name",
         "file-browser",
@@ -482,6 +495,10 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "chip-in",
         "chip-from",
         "search-list",
+        "search-named-head",
+        "named-channel-flaky-tests",
+        "named-role-flywheel",
+        "search-named-rule",
         "search-loading",
         "search-empty",
         "search-more",

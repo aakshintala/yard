@@ -331,6 +331,7 @@ fn a_press_on_the_notification_of_a_record_opens_needs_you_on_its_card() {
             let press = Press {
                 thread: None,
                 confirm: Some("D-132-1".into()),
+                device: None,
             };
             super::super::notify::pressed(st, press);
         });

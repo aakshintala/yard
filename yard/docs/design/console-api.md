@@ -21,7 +21,7 @@ The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup 
 The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
 
 - the app enrols a passkey from a one-time code and adds one from Settings ("Add a device");
-- every screen this document describes is reachable in the app, and its posts and threads are acted on there as on the page (reply, quote, forward, rename, move, summarise, unsubscribe).
+- every screen this document describes is reachable in the app, and its posts and threads are acted on there as on the page (reply, quote, forward, rename, move, summarise, subscribe or unsubscribe).
 
 The page's notifications are not a condition: the owner receives none from it today.
 
@@ -757,7 +757,7 @@ Under it, System shows "Blocked on a ticket, last 7 days" from `blocked[]`: bloc
 
 Every write is `POST` with `Content-Type: application/json`. `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants. The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status. The app shows `text` or `error` in a toast and refetches. In fixtures mode the app sends nothing and shows "fixtures: nothing was sent".
 
-Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write.
+Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write. `POST /api/app-reports` is no topic write of the owner's: its post is from `yardd` (The app's reports).
 
 | Endpoint | Body | Effect |
 |---|---|---|
@@ -766,6 +766,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `post` from `owner` to `{name}`, which opens a thread; an alias of `POST /api/topics` with `to`. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>", a list of roles, or null, "tags": [], "continues": <topic id> or null}` | Starts a thread (The board, The owner as a participant). `to` with `work` is refused with 400, and an unknown role is 400 with nothing written. `continues` names a thread the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may carry, and an `event` in the old thread says where it continues |
 | `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "seen": <post id>, "to": <role> or null}` | `reply_to` names the post the reply quotes, a post in the same thread, else 400. `to` is sent only inside a Direct conversation, as the thread's `direct_role`; `yardd` stores any post in a standing topic as addressed to its role whatever `to` says, so an old client's reply with no `to` is narrowed too (t-1147), and a `to` on a reply in any other thread is refused. `seen` is the newest post of the thread the owner had read, as `yard post --seen` (contracts.md, Board). While the thread holds a later post that is not an `event` and not the owner's own, 409 `{"error": "stale", "newer": [...], "seen": <newest id>}`, `newer` the posts after `seen` in the JSON shape of `yard read --topic`, and nothing is written. A `seen` that names no post or one in another thread is 400. The console does not send `seen` yet |
+| `POST /api/app-reports` | `{"id": "...", "text": "..."}` | The app's report of how it ended: a thread from `yardd`, not from the owner (The app's reports). A session write. Replies `{"ok": true, "text": "Report taken", "topic": <id>}`; 400 for an empty `id` or one over 64 bytes, an empty `text` or any other field; 409 while `[console] app_reports` is not set |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/topics/{id}/title` | `{"title": "..."}` | `yard topic rename` by `owner`. 400 `title` when empty, over 120 bytes or more than one line |
 | `POST /api/posts/{id}/edit` | `{"at": <revision>, "text": "..."}` | Replaces only the owner's eligible post text. Session write; Post edits defines protection, conflicts and history |
@@ -808,7 +809,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -965,7 +966,7 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
 
 ### Who gets a post
 
@@ -1175,10 +1176,24 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 
 | Item | Rule |
 |---|---|
-| Who reads it | `yardd` tags a role on the owner's reply in a thread whose root is from `yardd`, in this order: the role that handed the card on, when one did; else the taker of the ticket's open park, when the thread is about a parked ticket and the taker is a role; else the role named by `console.yardd_replies_to` |
+| Who reads it | `yardd` tags a role on the owner's reply in a thread whose root is from `yardd`, in this order: the role that handed the card on, when one did; else the taker of the ticket's open park, when the thread is about a parked ticket and the taker is a role; else the role named by `console.yardd_replies_to`. In the thread of an app's report it is the role the report was sent to (The app's reports) |
 | The setting | `console.yardd_replies_to`, an operating setting (settings.md): a role's name. Where it is not set, the role `unknown_filer` names, which every file has and which must be a role |
 | What the role does | It answers in the thread. It cannot answer the question for the owner: the owner's own answer on the card is still what unparks |
 | The question stays open | A reply in words does not answer a question. The card stays in Inbox's Needs you until the owner answers it or the park ends another way |
+
+### The app's reports
+
+The app reports a launch that ended badly (app.md, "How the app last ended"). Nobody wrote those words, so the report is `yardd`'s post and not the owner's (t-1488, D-1488-1). It asks for work from the role that looks after the app, so it is a post, unlike a notice that asks nothing.
+
+| Item | Rule |
+|---|---|
+| Route | `POST /api/app-reports` with `{"id", "text"}`, a session write. The request names no sender and no role |
+| Role | `[console] app_reports = "<role>"`, a configured role; another name is a config error. Unset, the route answers 409 naming the setting, and the app keeps the report until it is set |
+| The post | A `post` from `yardd` to that role, with no ticket, that opens a thread. Its headline is "Automatic report from the app" and the report's text is below it, so it is not held to the budget of `yardd`'s templates |
+| Once | An `id` already taken answers with its thread again and writes nothing, so the app sends again whenever it got no answer |
+| The role | It is woken as by any post to it, so one with `activations` on and no `max_tokens_per_day` is not started, and System says so (Who gets a post). Its brief shows `yardd` as the sender, with no owner mark |
+| The owner | No push and nothing in Needs you. The owner can read and reply to the thread; the reply goes to the same role. Nothing in the report is the owner's message, answer or approval: a report reading "yes" answers no question |
+| Older posts | Reports sent before this stay the owner's posts |
 
 ### Alerts a role acts on
 
@@ -1557,7 +1572,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
-| ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and Unsubscribe. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
+| ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and one of Unsubscribe or Subscribe: Unsubscribe while the owner is among the thread's subscribers, Subscribe while not. Either sends `POST /api/topics/{id}/unsubscribe` or `POST /api/topics/{id}/subscribe` and takes effect at once; the label changes only after the console takes the write, and a refused write leaves it and shows the refusal. A thread inside a Direct conversation (`direct_in` set) shows neither. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
 | No title | The bar shows no title. The title is in search results, notifications and Forward's picker, and Rename stays in ⋯ because those three show it |
 | The thread's first block | Holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them |
 
@@ -1775,7 +1790,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 
 ## Search
 
-One row per thread, with its best matching line and a count of matches: a thread has a title the owner knows it by, and one busy thread would otherwise fill the list. Three chips narrow it. Threads, tickets and sessions are searched, each a kind. Events are not a kind: they are many and are read by a role's query, not by eye.
+One row per thread, with its best matching line and a count of matches: a thread has a title the owner knows it by, and one busy thread would otherwise fill the list. Three chips narrow it. Threads, tickets and sessions are searched, each a kind, and the client also finds channels and roles by name ("Channels and roles" below). Events are not a kind: they are many and are read by a role's query, not by eye.
 
 ### What is searched and how
 
@@ -1794,14 +1809,15 @@ One row per thread, with its best matching line and a count of matches: a thread
 | Item | Rule |
 |---|---|
 | Where | Under 900px, Search in the bottom bar opens search over the whole screen with the box in focus; the field is a capsule, the shape of the other floating controls. From 900px, the search capsule in the left column and the shortcut Command-K (Control-K off the Mac) open a panel 640px wide at the top of the window |
-| Chips | Under the box. Kind: All, Conversations, Tickets, Sessions. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip. In and From do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only |
+| Chips | Under the box. Kind: All, Conversations, Tickets, Sessions, Channels and roles. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip. In and From do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only. With Channels and roles chosen they are not drawn and are ignored, and another Kind brings back what they were set to |
+| Channels and roles | A group under that heading, above the other results. It holds each channel, General and hidden ones included, and each role that has a word of its name starting with each word of the query, ignoring case and accents, and every other mark written over or under a letter, such as Arabic's vowel marks; a channel also matches by its slug, a role by its id. A channel's purpose is not searched. A channel or role whose shown name equals the query comes first, not one whose slug or id does, then the rest by latest activity. A row is the name, after the channel's sign or the role's mark, with "Hidden" where that holds. The client matches against the channels and roles it already holds from Home's read, so the group shows as the owner types, waits for no search and needs no route; until that read is in, it is absent. The 2-byte minimum holds. At most five show, then "Show all <n>". It shows with Kind on All and nothing chosen in In or From: an In set by the page search was opened from does not hide it until the owner makes a choice in In or From, and with both on Any it shows again. With Kind on Channels and roles it shows alone, every match, and no search is sent. With another Kind it does not show. A search that fails leaves it above the error |
 | A thread's row | The title; its place, with "Hidden" where that holds; the best matching line as "<Sender>: <text>", cut to 140 bytes around the first match; "<n> matches" above one; the time of its latest post. Matching words are bold |
 | A ticket's row | Its id and title, its state, and the matching line of the body when the title does not hold the words |
 | A session's row | The ticket's id and title, or the role's name for a run with no ticket; the event's kind; when; and the snippet, with the found words bold. It opens the run's page at event `n`, scrolled to it and marked |
-| Opening | A thread opens at its first matching post (beside the channel from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page |
-| Keys | From 900px, Down from the box to the rows, Up and Down through them, Return opens, Escape closes the panel and returns focus to where it was |
+| Opening | A thread opens at its first matching post (beside the channel from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page. A channel opens, and stays hidden if it was; a role opens the conversation with it, empty when there is none yet |
+| Keys | From 900px, Down from the box to the rows, Up and Down through them, the channels and roles first, Return opens, Escape closes the panel and returns focus to where it was |
 | While typing | The page asks 200 ms after the last key and drops an answer to an older query; under 2 bytes it asks nothing |
-| Nothing found | "No threads or tickets match", and which chips are set |
+| Nothing found | "Nothing matches", and which chips are set, only when no channel or role shows either |
 
 ### The reads
 
@@ -1911,7 +1927,7 @@ A role may set the name the owner sees in place of its id. The id (roles.d) stay
 | Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored. An alert that goes to a role first keeps ids until the owner's card of it is written, which has the names of that moment. The line that ends an alert follows the same rule: names on the owner's card, ids in the role's thread |
 | Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role, such as the owner's card of an alert a role handed on (the role is a member of its thread). A card's buttons name a role by its id |
 
-The app's own labels still show the id (app.md).
+The app shows the label too, and reads a name typed after `@` (app.md, Role names).
 
 ## Notifications
 
