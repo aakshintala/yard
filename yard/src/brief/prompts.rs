@@ -289,16 +289,6 @@ pub fn resume_prompt_shown(
     let unstarted = unstarted::part(store, name, role, subject, &rendered, last.read_at)?;
     let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
     text.extend(unstarted.map(|part| part.text));
-    text += &hold(headlines(
-        store,
-        name,
-        room,
-        &about,
-        Some(last.session),
-        Some(last.shown_seq),
-        &corrected,
-    )?)
-    .text;
     let new_decisions: std::collections::BTreeSet<(u8, i64)> = written
         .iter()
         .filter_map(|(kind, id, _)| match kind.as_str() {
@@ -307,7 +297,7 @@ pub fn resume_prompt_shown(
             _ => None,
         })
         .collect();
-    text += &hold(decisions(
+    let decided = hold(decisions(
         store,
         role,
         &about,
@@ -315,6 +305,24 @@ pub fn resume_prompt_shown(
         &owners,
     )?)
     .text;
+    let since = Since {
+        seq: last.shown_seq,
+        at: store.activation(last.id)?.started_at,
+    };
+    // The headlines give nothing the rest of the prompt does.
+    let given = format!("{text}{decided}");
+    text += &hold(headlines(
+        store,
+        name,
+        room,
+        &about,
+        Some(last.session),
+        Some(since),
+        &corrected,
+        &given,
+    )?)
+    .text;
+    text += &decided;
     let rendered = part("Subject").to_string() + &brief.owners.texts().join("\n");
     text += &changed_lessons(store, name, role, subject, &rendered, &written)?;
     text += &met_part(store, name, role)?;
@@ -339,7 +347,7 @@ pub(crate) fn met_part(store: &Store, name: &str, role: &Role) -> Result<String,
 }
 
 /// The root of the thread `subject`'s posts are in, if it has one.
-fn thread_of(store: &Store, subject: Subject) -> Result<Option<i64>, BriefError> {
+pub(super) fn thread_of(store: &Store, subject: Subject) -> Result<Option<i64>, BriefError> {
     Ok(match (subject.kind, subject.id) {
         (SubjectKind::Topic, Some(id)) => Some(id),
         // A park's topic is where its posts are.

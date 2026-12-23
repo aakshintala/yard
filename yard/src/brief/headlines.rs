@@ -1,79 +1,121 @@
 //! Headlines and write lines for a role’s sessions.
 
+use std::collections::BTreeSet;
+
 use super::*;
+use crate::store::WriteKind;
 
 /// One headline: the write's kind and id, its ticket or topic, its age and
-/// the first 150 bytes of its text, on one line.
+/// the first 150 bytes of its text, on one line. A ticket action has no id
+/// and no text.
 fn headline(write: &crate::store::Write, now: Timestamp) -> String {
-    let place = match (write.ticket, write.topic) {
+    let age = crate::store::age_words(now.0 - write.at.0);
+    if write.kind == WriteKind::Action {
+        return format!("- {}{}, {age} ago\n", write.what, place(write));
+    }
+    format!(
+        "- {} {}{}, {age} ago: {}\n",
+        write.what,
+        write.name,
+        place(write),
+        crate::cli::escape(&first_bytes(write.text.trim(), HEADLINE_TEXT_MAX))
+    )
+}
+
+fn place(write: &crate::store::Write) -> String {
+    match (write.ticket, write.topic) {
         (Some(ticket), _) => format!(" on {ticket}"),
         (None, Some(topic)) => format!(" in topic P-{topic}"),
         (None, None) => String::new(),
-    };
-    format!(
-        "- {} {}{place}, {} ago: {}\n",
-        write.what,
-        write.name,
-        crate::store::age_words(now.0 - write.at.0),
-        crate::cli::escape(&first_bytes(write.text.trim(), HEADLINE_TEXT_MAX))
-    )
+    }
 }
 
 /// One write as `yard read --by` lists it: its headline with the whole
 /// text.
 pub fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
-    let place = match (write.ticket, write.topic) {
-        (Some(ticket), _) => format!(" on {ticket}"),
-        (None, Some(topic)) => format!(" in topic P-{topic}"),
-        (None, None) => String::new(),
-    };
+    let age = crate::store::age_words(now.0 - write.at.0);
+    let at = when(write.at);
+    if write.kind == WriteKind::Action {
+        return format!("{at} {}{}, {age} ago", write.what, place(write));
+    }
     format!(
-        "{} {} {}{place}, {} ago: {}",
-        when(write.at),
+        "{at} {} {}{}, {age} ago: {}",
         write.what,
         write.name,
-        crate::store::age_words(now.0 - write.at.0),
+        place(write),
         crate::cli::escape(write.text.trim())
     )
 }
 
+/// Where a boundary prompt's headlines start: after the session's cursor,
+/// and for ticket actions, which keep no such cursor, at or after the start
+/// of the activation it last ran.
+pub(super) struct Since {
+    pub seq: i64,
+    pub at: Option<Timestamp>,
+}
+
 /// The headlines part (section 10, Headlines): one line per write of the
-/// role's other sessions than `session`, after `after` when given; in a
-/// full brief (no `after`) the newest writes, journal lines left out
-/// because the journal part carries them. Writes on the subject's ticket
-/// first, then on tickets joined to it by a blocker edge, then in its repo,
-/// then the rest, newest first within each; whole lines within
-/// `budget`, what the unstarted posts leave of `headlines_max_bytes`, then
-/// the left-out line. `skip` names writes shown
+/// role's other sessions than `session`, after `after` when given; whole
+/// lines within `budget`, what the unstarted posts leave of
+/// `headlines_max_bytes`, then the left-out line. `skip` names writes shown
 /// elsewhere in the prompt.
+///
+/// For a subject with a ticket or a topic: only what is on them, newest
+/// first, being decisions, topics opened, replies and the ticket actions
+/// that change what happens next, less what `shown`, the prompt's other
+/// parts, gives already. A ticket of split work also has the decisions on
+/// the tickets a blocker edge joins to it, ahead of the rest. For any other
+/// subject: every write but a reply,
+/// journal lines left out of a full brief because the journal part carries
+/// them, those in its repo first.
+#[allow(clippy::too_many_arguments)] // one brief and one boundary prompt call it
 pub(super) fn headlines(
     store: &Store,
     name: &str,
     budget: usize,
     about: &About,
     session: Option<i64>,
-    after: Option<i64>,
-    skip: &std::collections::BTreeSet<String>,
+    after: Option<Since>,
+    skip: &BTreeSet<String>,
+    shown: &str,
 ) -> Result<Part, BriefError> {
-    let joined = match about.ticket {
-        Some(ticket) => store.joined_tickets(ticket)?,
-        None => Vec::new(),
-    };
-    let mut writes: Vec<crate::store::Write> = store
-        .role_writes(name, session, after)?
-        .into_iter()
-        .filter(|write| after.is_some() || write.kind != crate::store::WriteKind::Journal)
-        .filter(|write| !skip.contains(&write.name))
-        .collect();
-    let group = |write: &crate::store::Write| -> u8 {
-        match write.ticket {
-            Some(ticket) if Some(ticket) == about.ticket => 0,
-            Some(ticket) if joined.contains(&ticket) => 1,
-            _ if write.repo.is_some() && write.repo == about.repo => 2,
-            _ => 3,
+    let seq = after.as_ref().map(|since| since.seq);
+    let mut writes: Vec<crate::store::Write>;
+    if about.ticket.is_some() || about.thread.is_some() {
+        let parts = match about.ticket {
+            Some(ticket) if store.is_split_work(ticket)? => store.joined_tickets(ticket)?,
+            _ => Vec::new(),
+        };
+        let of_part = |write: &crate::store::Write| {
+            write.kind == WriteKind::Decision
+                && write.ticket.is_some_and(|ticket| parts.contains(&ticket))
+        };
+        writes = store.role_posts(name, session, seq)?;
+        writes.retain(|write| {
+            (about.ticket.is_some() && write.ticket == about.ticket)
+                || (about.thread.is_some() && write.topic == about.thread)
+                || of_part(write)
+        });
+        if let Some(ticket) = about.ticket {
+            let since = after.as_ref().and_then(|since| since.at);
+            writes.extend(store.role_actions(name, session, Some(ticket), since)?);
         }
-    };
-    writes.sort_by_key(|write| (group(write), std::cmp::Reverse(write.seq)));
+        let given = given(shown);
+        writes.retain(|write| match write.kind {
+            WriteKind::Action => !listed_event(shown, write),
+            _ => !given.contains(write.name.as_str()),
+        });
+        writes.sort_by_key(|write| (!of_part(write), std::cmp::Reverse((write.at, write.seq))));
+    } else {
+        writes = store.role_writes(name, session, seq)?;
+        writes.retain(|write| after.is_some() || write.kind != WriteKind::Journal);
+        writes.sort_by_key(|write| {
+            let elsewhere = write.repo.is_none() || write.repo != about.repo;
+            (elsewhere, std::cmp::Reverse(write.seq))
+        });
+    }
+    writes.retain(|write| !skip.contains(&write.name));
     let now = store.now();
     let entries: Vec<String> = writes.iter().map(|write| headline(write, now)).collect();
     let left_out = |n: usize| {
@@ -88,6 +130,31 @@ pub(super) fn headlines(
         )
     };
     Ok(fit(HEADLINES, &entries, budget, "None.\n", left_out).0)
+}
+
+/// The posts and decisions `text` gives: the name at the head of each entry
+/// or one-line listing.
+fn given(text: &str) -> BTreeSet<&str> {
+    text.lines()
+        .filter_map(|line| {
+            let head = line
+                .strip_prefix("### ")
+                .or_else(|| line.strip_prefix("- "))?;
+            let name = head.split([' ', ',', ':']).next()?;
+            (name.starts_with("P-") || name.starts_with("D-")).then_some(name)
+        })
+        .collect()
+}
+
+/// Whether `text` lists the event a ticket action is, as a subject part
+/// lists a ticket's events.
+fn listed_event(text: &str, action: &crate::store::Write) -> bool {
+    let event = format!("{} {}: ", when(action.at), action.name);
+    text.lines().any(|line| {
+        line.strip_prefix("- E-")
+            .and_then(|line| line.split_once(' '))
+            .is_some_and(|(_, rest)| rest.starts_with(&event))
+    })
 }
 
 /// `entries`, each ending in a blank line, within `room` bytes: the first

@@ -248,12 +248,18 @@ fn a_compacted_chain_joins_the_open_alert_with_all_its_writes_and_the_next_run_i
     assert!(told.contains(&text), "{told}");
     // The role's next activation on other work is told of the writes
     // themselves, newest first to its budget.
-    let other = h.post("surveyor", ROLE, PostKind::Post, None);
+    h.store
+        .add_repeating_commitment(ROLE, "every:1h", "look at the queue", 30, Some(1))
+        .unwrap();
+    h.clock.advance(Duration::from_secs(3_600));
+    h.store.fire_due().unwrap();
     h.tick();
     h.tick();
-    let ask = format!("Settle topic P-{other}:");
     let started = h.jobs.started();
-    let told = started.iter().find(|job| job.brief.contains(&ask)).unwrap();
+    let told = started
+        .iter()
+        .rfind(|job| job.brief.contains("look at the queue"))
+        .unwrap();
     let told = &told.brief;
     let wrote = told.split("## What your other sessions wrote").nth(1);
     let wrote = wrote.unwrap().split("\n## ").next().unwrap();

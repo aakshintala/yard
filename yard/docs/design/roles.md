@@ -579,11 +579,17 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
 1. `briefs/activation.md`: how an activation works, which commands it uses, what it posts and does not post, and when to stop. Same for every role.
 2. The charter, standing rules included.
 3. The live `always` lessons (section 2c).
-4. The open and fired commitments, and the `met` ones not yet listed (section 2a).
+4. The open and fired commitments, and the `met` ones not yet listed (section 2a). A fired one, and one on the subject's ticket or topic, is given whole. Every other open one is one line: its id, trigger, ticket and the first 80 characters of its text. When a line cut a text short, the part ends with `yard commitment list --role <role>` for the full text (t-1472).
 5. The live lessons whose scope matches the subject (section 2c).
 6. The subject: a topic's posts in order, where an owner post sent as its own message has only its id and "Given below, in the owner's own message" (section 10, "The owner's words"); a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
 7. Decisions (newest first by time; two entries of one time order a `decisions` row ahead of a post, then the later record first): first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
-8. The factory now, one line each: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; blocker edges on the subject's ticket; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it.
+8. The factory now, one line each. For a subject with no ticket, and for a status note's pack, the whole list: tickets running, with step and host; parked tickets, with reason, taker and age; open wait conditions (parks.md); each repo's main, with any failed check named; each host's caps and what is in use; and the role's last 10 activations, with subject and how each ended. A long session carried this in its head, and wrongly at times: it launched a ticket that was already running. A fresh activation has none of it unless the brief says it. For a subject with a ticket, only what bears on it (t-1472, D-1472-1):
+   - the ticket's own running or parked line, and its open blockers;
+   - each open wait condition about the ticket, its repo, or a host it is on or marked for;
+   - its repo's main line, only while main is red or merges are held;
+   - its host's line, only while the host is disconnected, paused or low on disk; a ticket with no host yet has none;
+   - of the role's last 10 activations, those on this ticket;
+   - one line of counts for the rest (running, parked and waiting tickets, hosts connected of all, open conditions elsewhere), ending "yard status for the rest". With nothing else, the part is this line.
 9. The ask: what settles this subject.
 
 **For your information** (t-1464, D-1464-1) comes just before part 7a, when there is something to list. It holds the posts in threads that reached the role and whose `yard post --fyi` kept it from being started (console-api.md, Informing a role), and that no run of the role has been shown; section 10 says when one has been. The status note's brief and the self-improvement run's have no such list and mark nothing in it shown, so the posts wait for the role's next other run. A post that started no run for another reason (no daily budget, a live session attached) is not listed, nor is any post in a stand-up's topic, `--fyi` or not.
@@ -892,11 +898,11 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 1 | `briefs/activation.md` | 8,500, fixed | 2,125 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
-| 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
+| 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Fired and on-subject ones whole, other open ones one line (section 3, part 4). Whole entries to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
 | 6 | Subject, returning-subject block included | 27,800 (`subject_max_bytes`) | 6,950 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a major decision its ratifier has not ratified (section 2b): it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
-| 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
+| 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8, narrowed to the subject's ticket when it has one. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. Shared with section 3's "For your information" list, which comes first and takes up to 2,000 bytes, at most two thirds of a lower `headlines_max_bytes`; the headlines get what is left, all of it when there is no list. The budget and the total are unchanged. The `improve` brief has neither: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
@@ -1150,11 +1156,19 @@ What the owner's words do:
 
 ### Headlines
 
-A headline is one line for one write by another session of the same role: its kind, id, ticket or topic, age, and the first 150 bytes of its text. Writes that get a headline: a decision, a journal line, a commitment added, done or dropped, a lesson added, rescoped or retired, and a topic opened. A reply does not.
+A headline is one line for one write by another session of the same role: its kind, id, ticket or topic, age, and the first 150 bytes of its text. A ticket action has no id and no text.
 
-- Order: writes on the session's ticket first, then on tickets joined to it by a blocker edge, then in the same repo, then the rest; newest first within each.
-- In a boundary prompt: every such write after the session's `shown_seq`.
-- Budget: `headlines_max_bytes` (default 3,000). Whole lines to the budget, then "<n> writes left out; `yard read --by <role> --since <time>`".
+For a subject with a ticket or a topic, a headline is given only for a write on that ticket or topic, so the role's other business is not paid for in every brief (t-1472, D-1472-1):
+
+- Kept: decisions, topics opened, replies, and the ticket actions that change what happens next: answer, settle, unpark, a moved park, place, a hold or its release, block and unblock, edit, split, approve and close.
+- Not kept: journal lines, commitment and lesson writes (the brief has parts for them), and labels, milestones and notes.
+- An entry the prompt already gives elsewhere, such as a decision or a ticket event in the subject's part, is not repeated.
+- Order: newest first. A ticket of split work, one with a `ticket.split` record, also has the decisions on the tickets joined to it by a blocker edge, ahead of the rest.
+
+A subject with neither a ticket nor a topic has nothing to match a write to, so it keeps headlines for the role's other business: every decision, journal line, commitment added, done or dropped, lesson added, rescoped or retired, and topic opened; no reply and no ticket action. Writes in the subject's repo come first, newest first within each.
+
+- In a boundary prompt: the writes above that came after the session's `shown_seq`. A ticket action is listed from the start of the activation the session last ran.
+- Budget: `headlines_max_bytes` (default 3,000), less what "For your information" takes (section 6, the 7a row). Whole lines to the budget, then "<n> writes left out; `yard read --by <role> --since <time>`", which also lists replies and ticket actions.
 - In a full brief, the headlines are the newest writes to the budget, journal lines left out because the journal part carries them.
 - The detail is pulled: `yard read --post <id>`, `yard journal show <id>`, `yard commitment show <id>`, `yard lesson show <id>`.
 
