@@ -45,6 +45,11 @@ pub(crate) struct Posted {
     /// The runs on the head, each `[run, attempt]`.
     pub runs: Vec<(i64, u32)>,
     pub failures: Failures,
+    /// The tests in `failures` (failed and flaky) by the run that failed
+    /// them, `[run, attempt, tests]`, a run that failed none left out: which
+    /// run's new attempt is a rerun of a test (D-1520-1). Empty in an older
+    /// record.
+    pub failed_in: Vec<(i64, u32, Vec<TestId>)>,
     /// main's failing tests at `main_commit`.
     pub main_failing: Vec<TestId>,
     /// The runs on main's `main_commit`, each `[run, attempt]`: a rerun of
@@ -257,6 +262,7 @@ impl Decider<'_> {
         let failures = match reused {
             Some(last) => {
                 posted.runner_seconds = last.runner_seconds.clone();
+                posted.failed_in = last.failed_in.clone();
                 last.failures.clone()
             }
             None => {
@@ -270,7 +276,16 @@ impl Decider<'_> {
                         })
                         .collect();
                     posted.runner_seconds.sort();
-                    ci::read_failures(&reads, &gate.test_jobs)
+                    let failures = ci::read_failures(&reads, &gate.test_jobs)?;
+                    for (read, run) in reads.iter().zip(&runs) {
+                        let one = std::slice::from_ref(read);
+                        let own = ci::read_failures(one, &gate.test_jobs)?;
+                        let tests: Vec<TestId> = own.tests.into_iter().chain(own.flaky).collect();
+                        if !tests.is_empty() {
+                            posted.failed_in.push((run.run.run, run.run.attempt, tests));
+                        }
+                    }
+                    Ok(failures)
                 });
                 match read {
                     Ok(failures) => failures,
