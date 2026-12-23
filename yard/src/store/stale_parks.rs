@@ -24,7 +24,7 @@ mod backup;
 
 use rusqlite::{OptionalExtension, params};
 
-use super::cards::{Card, cap, duration_words, key_line};
+use super::cards::{Card, duration_words, key_line};
 use super::posts::{OWNER, PostKind, answered_by};
 use super::{Park, Post, Store, StoreError, TicketState};
 
@@ -177,12 +177,15 @@ impl Store {
     /// stands. An alert that went to `backup` first ends by an action of the
     /// taker or the backup as D-1370-1 counts it ([`Store::acted_on_park`]);
     /// any other, when the taker's clock restarted.
+    /// Roles are marked ([`super::Labels::marks`]): the line is worded for
+    /// each thread it is written in.
     fn resolve_why(
         &self,
         park: &Park,
         alerted: i64,
         backup: Option<&str>,
     ) -> Result<Option<String>, StoreError> {
+        let marks = super::Labels::marks();
         if self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
@@ -194,13 +197,13 @@ impl Store {
         if wait.open {
             return Ok(Some(format!(
                 "{} waits on the owner's answer on the ticket.",
-                cap(&park.taker)
+                marks.start(&park.taker)
             )));
         }
         if let Some(backup) = backup {
             for role in [park.taker.as_str(), backup] {
                 if self.acted_on_park(park.ticket, role, alerted)? {
-                    return Ok(Some(format!("{} acted on the park.", cap(role))));
+                    return Ok(Some(format!("{} acted on the park.", marks.start(role))));
                 }
             }
             // The owner held the move for a while between two passes.
@@ -212,7 +215,10 @@ impl Store {
         } else {
             let declared_wait = self.declared_park_wait(park)?;
             if self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted {
-                return Ok(Some(format!("{} acted on the park.", cap(&park.taker))));
+                return Ok(Some(format!(
+                    "{} acted on the park.",
+                    marks.start(&park.taker)
+                )));
             }
         }
         // The clock restarted: the park alerts again after its full limit.
@@ -222,7 +228,7 @@ impl Store {
             .then(|| {
                 format!(
                     "The alert that {} kept failing ended, so the park's clock restarted.",
-                    cap(&park.taker)
+                    marks.start(&park.taker)
                 )
             }))
     }

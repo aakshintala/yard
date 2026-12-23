@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::cards::cap;
 use super::commitments::YARDD;
+use super::posts::OWNER;
 use super::{Store, StoreError};
 
 /// The most characters a display name may have.
@@ -126,6 +127,21 @@ impl Store {
         Ok(Labels {
             names: self.role_names()?,
             marks: false,
+        })
+    }
+
+    /// `text`, built with [`Labels::marks`], as `yardd` writes it in the
+    /// thread of `root`: with the labels as they stand in a card to the
+    /// owner, and with ids in a thread that a role reads.
+    pub(super) fn worded_for(&self, root: i64, text: &str) -> Result<String, StoreError> {
+        if !is_marked(text) {
+            return Ok(text.to_string());
+        }
+        let owners = self.post(root)?.addressee == OWNER
+            && (self.subscribers(root)?.iter()).all(|name| name == OWNER || name == YARDD);
+        Ok(match owners {
+            true => self.labels()?.word(text),
+            false => Labels::default().word(text),
         })
     }
 

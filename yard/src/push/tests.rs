@@ -483,6 +483,31 @@ fn a_notification_calls_a_role_by_its_display_name() {
         phone.open(&got[0]),
         json!({ "role": "Lantern", "title": "Lantern", "thread": standing })
     );
+    // So is a record to confirm there.
+    bench.switches(|s| s.replies = false);
+    bench.pass(Duration::from_secs(60));
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: None,
+                topic: Some(standing),
+                text: "Spend up to the plan.",
+                recorded_by: "flywheel",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                keep_list: Some(crate::store::KeepItem::Spend),
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "Lantern", "title": "Lantern", "thread": standing })
+    );
 }
 
 /// One notification per thread in 60 seconds.

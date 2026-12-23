@@ -569,10 +569,11 @@ impl Store {
         })
     }
 
-    /// Close topic `root` from `yardd` with `text` when it is open.
+    /// Close topic `root` from `yardd` with `text` when it is open, worded
+    /// for who reads it ([`Store::worded_for`]).
     pub(super) fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
         if self.refuse_settled(root).is_ok() {
-            self.resolve_topic(root, YARDD, Some(text))?;
+            self.resolve_topic(root, YARDD, Some(&self.worded_for(root, text)?))?;
         }
         Ok(())
     }
@@ -715,9 +716,10 @@ impl Store {
             "UPDATE role_alerts SET ended_at = ?2, closed_by = ?3 WHERE id = ?1",
             params![alert.id, self.now().0, by],
         )?;
-        let line = text
-            .filter(|text| !text.trim().is_empty())
-            .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
+        let line = text.filter(|text| !text.trim().is_empty()).map_or_else(
+            || format!("{} closed this", Labels::marks().start(by)),
+            str::to_string,
+        );
         // The primary's topic, when a copy's holder closed the alert. A card
         // for several alerts closes with the last of them.
         let owner = self.owner_card_done(alert.owner)?;

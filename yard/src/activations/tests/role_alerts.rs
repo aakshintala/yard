@@ -894,6 +894,58 @@ fn an_alert_a_role_hands_on_has_ids_in_the_owners_card() {
     }
 }
 
+/// The line that ends an alert calls the role by its name on the owner's
+/// card, and by its id in a thread a role reads: the alert's own, and the
+/// card a role handed on.
+#[test]
+fn the_line_that_ends_an_alert_names_the_role_to_the_owner_only() {
+    for handed in [false, true] {
+        let (h, alert) = capped();
+        h.clock.advance(Duration::from_secs(60 * 60));
+        let card = match handed {
+            true => h.store.hand_alert(alert.id, "switchyard", "look").unwrap(),
+            false => h.store.alert_owner_quiet(60).unwrap().remove(0),
+        };
+        h.clock.advance(DAY);
+        h.store.close_token_caps().unwrap();
+        let back = |name: &str| Some(format!("A new day began: {name} may work again"));
+        assert_eq!(closing(&h, alert.id), back("Flywheel"));
+        let name = if handed { "Flywheel" } else { "Lantern" };
+        assert_eq!(closing(&h, card.id), back(name));
+    }
+}
+
+#[test]
+fn a_role_that_runs_well_again_or_closes_its_alert_is_named_to_the_owner_only() {
+    let roles = [ROLE, "surveyor", "switchyard"];
+    for closed in [false, true] {
+        let h = harness("");
+        h.store.waiter_opened("switchyard", None).unwrap();
+        h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+        h.store
+            .set_role_name("switchyard", "Signal Box", &roles)
+            .unwrap();
+        let key = format!("activation-failed {ROLE} post:1");
+        let alert = raise(&h, AlertKind::ActivationFailed, &key, None);
+        h.clock.advance(Duration::from_secs(60 * 60));
+        let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        let (to_role, to_owner) = match closed {
+            true => {
+                h.store.resolve_topic(alert.id, "switchyard", None).unwrap();
+                (None, "Signal Box closed this")
+            }
+            false => {
+                h.store.end_failing(ROLE).unwrap();
+                (Some("Flywheel ran well again"), "Lantern ran well again")
+            }
+        };
+        if to_role.is_some() {
+            assert_eq!(closing(&h, alert.id).as_deref(), to_role);
+        }
+        assert_eq!(closing(&h, card.id).as_deref(), Some(to_owner));
+    }
+}
+
 /// So does each line of a card that holds several alerts.
 #[test]
 fn a_batch_of_alerts_has_the_names_of_when_it_is_written() {

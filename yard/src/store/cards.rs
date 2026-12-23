@@ -576,14 +576,16 @@ impl Store {
     /// clearing line `text` in it as an `event` from `yardd`, which takes the
     /// alert out of Needs you and leaves the thread open for replies
     /// (console-api.md, "When it ends": resolving closes nothing). Nothing
-    /// when none is open. Returns the event.
+    /// when none is open. The line is worded for who reads the thread
+    /// ([`Store::worded_for`]). Returns the event.
     pub fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         let Some(root) = self.open_card(key)? else {
             return Ok(None);
         };
         let root = self.post(root)?;
-        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        let text = self.worded_for(root.id, text)?;
+        let event = self.topic_event(&root, Some(root.id), text)?;
         self.conn.execute(
             "UPDATE posts SET detail = ?2 WHERE id = ?1",
             params![event.id, RESOLVED_DETAIL],
@@ -1011,8 +1013,8 @@ pub fn token_cap_card(
 }
 
 /// The line that closes a token-cap card when the UTC day turns.
-pub fn tokens_back(role: &str) -> String {
-    format!("A new day began: {} may work again", cap(role))
+pub fn tokens_back(role: &str, labels: &Labels) -> String {
+    format!("A new day began: {} may work again", labels.start(role))
 }
 
 /// How an activation ended, in words.
@@ -1386,7 +1388,7 @@ pub(crate) mod tests {
             text += &format!(
                 "\n{}\n{}",
                 host_back("lane-host", false),
-                tokens_back("builder")
+                tokens_back("builder", &Labels::default())
             );
             text += &format!("\n{}", wait_cleared("ci-queued:o/r", 45 * 60_000));
             // A stop's `Next:` line names its command ("A stop's notice").

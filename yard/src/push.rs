@@ -359,6 +359,15 @@ fn named(store: &Store, notice: Option<Notice>) -> Result<Option<Notice>, StoreE
     Ok(Some(notice))
 }
 
+/// `title`, of the topic of root `root`, as a notification says it: a
+/// standing topic's title is its role's id, so say the role's label.
+fn labelled_title(store: &Store, root: i64, title: String) -> Result<String, StoreError> {
+    Ok(match store.standing_role(root)? {
+        Some(role) if title == role => store.labels()?.label(&role).to_string(),
+        _ => title,
+    })
+}
+
 fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
     // The one `event` that sends: a role still failing after an hour.
     let reminder = post.kind == PostKind::Event
@@ -409,11 +418,7 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     // inside one is sent with that thread's headline and opens it.
     let (title, root) = match store.dm_thread(post.id)? {
         Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
-        // A standing topic's title is its role's id: say the role's label.
-        _ => match store.standing_role(root)? {
-            Some(role) if topic.title() == role => (store.labels()?.label(&role).to_string(), root),
-            _ => (topic.title(), root),
-        },
+        _ => (labelled_title(store, root, topic.title())?, root),
     };
     let title = if reminder { post.body.clone() } else { title };
     let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
@@ -1036,6 +1041,7 @@ fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>
     };
     let topic = store.topic(thread)?;
     let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
+    let title = labelled_title(store, topic.root.id, title)?;
     Ok(Some(Notice::in_thread(
         Why::NeedsYou,
         role,
