@@ -4,7 +4,8 @@
 //! has sign-in.
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
-//! the cap is closed unanswered. One request per connection, answered with
+//! the cap is closed unanswered. A heavy read leaves that count once its
+//! reader is known, for a cap of its own ([`heavy`]). One request per connection, answered with
 //! `Connection: close`. `GET` and `HEAD` read; under `/api/` a read runs
 //! only past [`Console::reader`]: the owner's session or a role's token, a
 //! job's token on the session log's reads alone (401 `sign_in` with no
@@ -39,7 +40,7 @@ use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{JobId, TicketId, Timestamp};
 
-/// Connections served at once.
+/// Connections served at once, the heavy reads ([`heavy::MAX_OPEN`]) apart.
 pub const MAX_CONNECTIONS: usize = 16;
 /// Of those, the `wait` commands of `POST /v1/command` served at once. A wait
 /// holds its connection for minutes, so the rest stay free for the console
@@ -124,6 +125,23 @@ pub struct Console {
 /// Bind the console's TCP listener.
 pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr)
+}
+
+/// One connection's count against [`MAX_CONNECTIONS`], given back once.
+struct Slot(Option<Arc<AtomicUsize>>);
+
+impl Slot {
+    fn leave(&mut self) {
+        if let Some(open) = self.0.take() {
+            open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.leave();
+    }
 }
 
 struct Answer {
@@ -322,7 +340,7 @@ impl Console {
                 console.shared.drops.note(&peer, &reason);
                 continue;
             }
-            let (us, ours) = (console.clone(), open.clone());
+            let (us, mut slot) = (console.clone(), Slot(Some(open.clone())));
             let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
@@ -332,18 +350,20 @@ impl Console {
                 let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                 let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                 let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                us.connection(&stream, &names, &waits);
-                ours.fetch_sub(1, Ordering::SeqCst);
+                us.connection(&stream, &names, &waits, &mut slot);
+                // Before the stream closes, so a client that saw its answer
+                // end finds the slot free.
+                slot.leave();
             });
+            // The closure that was not run gave its slot back as it dropped.
             if let Err(error) = spawned {
-                open.fetch_sub(1, Ordering::SeqCst);
                 let reason = format!("no thread for its connection: {error}");
                 console.shared.drops.note(&peer, &reason);
             }
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
+    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize, slot: &mut Slot) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         timing::start();
@@ -476,6 +496,9 @@ impl Console {
             && host
                 .as_ref()
                 .is_some_and(|host| names.association.contains(host));
+        // A heavy read's own place, held until its answer is written.
+        let heavy = api_read && heavy::is(path);
+        let mut place = None;
         let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             dropped("421: its Host names no address of the console");
             Answer::error(421, api)
@@ -516,6 +539,9 @@ impl Console {
         {
             dropped("403: its Origin is not the console's");
             Answer::error(403, api)
+        } else if heavy && !self.leave_for_heavy(&mut place, slot) {
+            dropped(&format!("503: {} heavy reads are open", heavy::MAX_OPEN));
+            writes::Refusal::coded(503, "busy", "too many large reads at once, retry").answer()
         } else {
             self.route(&Request {
                 method: &method,
@@ -543,6 +569,20 @@ impl Console {
         {
             eprintln!("yardd: {line}");
         }
+    }
+
+    /// Move a connection from the shared count to the heavy reads' own, as it
+    /// may wait long for its turn; `false`, moving nothing, when that is full.
+    fn leave_for_heavy<'a>(
+        &'a self,
+        place: &mut Option<heavy::Place<'a>>,
+        slot: &mut Slot,
+    ) -> bool {
+        *place = self.shared.heavy.place();
+        if place.is_some() {
+            slot.leave();
+        }
+        place.is_some()
     }
 
     fn route(&self, request: &Request<'_>) -> Answer {
@@ -682,7 +722,7 @@ impl Console {
             return answer;
         }
         // Held until the answer is built (`heavy`).
-        let turn = heavy::turn(path);
+        let turn = heavy::is(path).then(|| self.shared.heavy.turn());
         if turn.is_some() {
             timing::mark("turn");
         }
@@ -1950,7 +1990,7 @@ mod activity;
 mod builds;
 mod files;
 mod fuel;
-mod heavy;
+pub(super) mod heavy;
 mod passkey;
 mod phases;
 mod post_edits;

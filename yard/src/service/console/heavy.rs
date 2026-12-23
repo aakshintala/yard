@@ -1,28 +1,75 @@
 //! The reads that build a large answer run a few at a time, and give back
 //! what they freed (t-1495).
 //!
-//! Holds: Which `GET`s are heavy and how many run at once.
+//! Holds: Which `GET`s are heavy, how many run at once and how many may be
+//! open.
 //!
 //! Edit it for: A read that takes tens of MB to answer, or the number that
-//! may run together.
+//! may run or be open together.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 
 /// Each takes about 30 MB while it is built, on a database of 1,500 tickets
 /// and 20,000 posts: with no bound the peak follows the number of clients.
 /// Four keep `yardd` under its peak limit ([`crate::memory::PEAK_LIMIT_MB`]).
-const AT_ONCE: usize = 4;
+pub(super) const AT_ONCE: usize = 4;
+
+/// Heavy reads open at once, those waiting for a turn among them. They are
+/// counted apart from [`super::MAX_CONNECTIONS`], so a burst of them takes
+/// no connection from the rest of the console.
+pub(super) const MAX_OPEN: usize = 16;
 
 const HEAVY: [&str; 4] = ["/api/tickets", "/api/system", "/api/inbox", "/api/topics"];
 
-static READS: Gate = Gate::new(AT_ONCE);
+/// Whether a `GET` of `path` is a heavy read.
+pub(super) fn is(path: &str) -> bool {
+    HEAVY.contains(&path)
+}
 
-/// Wait for a turn to build the answer to a `GET` of `path`; `None` at once
-/// for a path that is not heavy. Dropping it also gives freed memory back to
-/// the kernel ([`crate::memory::trim`]). Drop it when the answer is built, before it
-/// is written, so a slow client holds no turn.
-pub(super) fn turn(path: &str) -> Option<Turn<'static>> {
-    HEAVY.contains(&path).then(|| READS.enter())
+/// The heavy reads one `yardd` is answering.
+pub struct Reads {
+    open: AtomicUsize,
+    turns: Gate,
+}
+
+impl Default for Reads {
+    fn default() -> Reads {
+        Reads {
+            open: AtomicUsize::new(0),
+            turns: Gate::new(AT_ONCE),
+        }
+    }
+}
+
+impl Reads {
+    /// Count one more heavy read as open until the place is dropped; `None`
+    /// at once when [`MAX_OPEN`] are.
+    pub(super) fn place(&self) -> Option<Place<'_>> {
+        let place = Place(&self.open);
+        (self.open.fetch_add(1, Ordering::SeqCst) < MAX_OPEN).then_some(place)
+    }
+
+    /// Wait for a turn to build a heavy answer. Dropping it also gives freed
+    /// memory back to the kernel ([`crate::memory::trim`]). Drop it when the
+    /// answer is built, before it is written, so a slow client holds no turn.
+    pub(super) fn turn(&self) -> Turn<'_> {
+        self.turns.enter()
+    }
+
+    #[cfg(test)]
+    pub(super) fn open(&self) -> usize {
+        self.open.load(Ordering::SeqCst)
+    }
+}
+
+/// One open heavy read.
+pub(super) struct Place<'a>(&'a AtomicUsize);
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct Gate {
@@ -87,8 +134,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_heavy_reads_take_a_turn() {
-        assert!(turn("/api/inbox").is_some());
-        assert!(turn("/api/nav").is_none());
+    fn only_the_large_reads_are_heavy() {
+        assert!(is("/api/inbox"));
+        assert!(!is("/api/nav"));
+    }
+
+    #[test]
+    fn a_read_over_the_open_cap_gets_no_place_until_one_ends() {
+        let reads = Reads::default();
+        let mut held: Vec<_> = (0..MAX_OPEN).map(|_| reads.place().unwrap()).collect();
+        assert!(reads.place().is_none());
+        assert_eq!(reads.open(), MAX_OPEN);
+        held.pop();
+        assert!(reads.place().is_some());
     }
 }

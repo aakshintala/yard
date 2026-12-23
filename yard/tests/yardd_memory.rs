@@ -156,14 +156,23 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
             let listen = &listen;
             scope.spawn(move || {
                 for turn in 0..24 {
-                    get(listen, paths[(client + turn) % paths.len()]);
+                    let path = paths[(client + turn) % paths.len()];
+                    let answer = get(listen, path);
+                    assert!(answer.starts_with("HTTP/1.1 200"), "{path}: {answer:.300}");
                 }
             });
         }
     });
-    std::thread::sleep(Duration::from_secs(5));
 
-    let own = status_kb(pid, "RssAnon:") / 1024;
+    // The last answers are freed just after their clients have read them.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let own = loop {
+        let own = status_kb(pid, "RssAnon:") / 1024;
+        if own < 150 || Instant::now() >= deadline {
+            break own;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
     let peak = status_kb(pid, "VmHWM:") / 1024;
     assert!(
         own < 150 && peak < 300,
