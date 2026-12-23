@@ -674,6 +674,31 @@ fn hide_is_under_more_on_a_channel_and_sends_hidden() {
     assert_eq!(sent(&fake, "/hidden"), [json!({ "hidden": true })]);
 }
 
+#[test]
+fn a_channels_top_has_a_hash_before_the_name_and_the_more_glyph() {
+    for (size, hash) in [(crate::ui_tests::PHONE, "# "), (WIDE, "#")] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home_on(&fake, size);
+        crate::ui_tests::tap(&mut rt, "channel-flaky-tests");
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
+        );
+        rt.frame(1.0 / 60.0);
+        let name = read_with(&mut rt, |st| match st.top() {
+            Screen::Channel(c) => c.place.title(),
+            _ => String::new(),
+        });
+        let title = format!("{hash}{name}");
+        assert!(
+            texts(&rt).contains(&title),
+            "no {title:?}: {:?}",
+            texts(&rt)
+        );
+        crate::ui::icons::assert_glyph(&rt, "channel-more", "More");
+    }
+}
+
 /// The channel `flaky-tests` open from Home, its nav read.
 fn flaky(fake: &Arc<Fake>) -> Runtime<State> {
     let mut rt = home_on(fake, WIDE);

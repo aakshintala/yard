@@ -46,8 +46,8 @@ home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#202020 label="Reports"
 side-settings "" 5 756 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
 main "" 300 28 332 772 bg=#c0c0c0 ink=#202020
 channel "" 301 36 322 756 bg=#c0c0c0 ink=#202020
-- "General" 317 52 63 21 bg=#c0c0c0 ink=#202020
-channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#c0c0c0 ink=#606060
+- "#General" 317 52 74 21 bg=#c0c0c0 ink=#202020
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
 channel-shelf "" 563 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
 channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
 - "Reply" 324 412 29 12 bg=#c0c0c0 ink=#c0c0c0
