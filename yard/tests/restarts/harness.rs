@@ -151,8 +151,9 @@ impl Yard {
         hermetic::no_rustc_wrapper(&root);
         let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
         // One host that runs in yardd: no worker, so no worker token and no
-        // listener for one, as yardd_start.rs. A tick a second, so a case
-        // sees each restart's first passes; its lanes disk is not guarded.
+        // listener for one, as yardd_start.rs. A tick a second, and a second
+        // before a pass that waited runs again (a minute in production), so
+        // a case sees each restart's passes; its lanes disk is not guarded.
         // No repo is configured, so yardd syncs none from GitHub: each
         // lane's repo is one yardd knows only from its tickets, and its
         // builds take the defaults' check settings.
@@ -164,6 +165,7 @@ impl Yard {
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
             .replace("tick_secs = 30", "tick_secs = 1")
+            .replace("wait_secs = 60", "wait_secs = 1")
             .replace("builds = 1\n", &format!("builds = {builds}\n"))
             .replace(
                 "# [[hosts.lane-host.disks]]\n# path = \"/var\"\n# min_free_gb = 10\n",
@@ -256,6 +258,10 @@ impl Yard {
             .unwrap();
         self.started_at = log.metadata().unwrap().len();
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
+        command.env(
+            "YARD_TEST_START_SPACING_MS",
+            crate::START_SPACING.as_millis().to_string(),
+        );
         for (name, value) in env {
             command.env(name, value);
         }

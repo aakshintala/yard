@@ -113,6 +113,8 @@ pub(super) struct Taken {
     /// [`START_SPACING`] after it. A check starts as it takes its slot; a
     /// `yard slot run` when its guard claims the slot.
     last_start: Option<i128>,
+    /// A shorter [`START_SPACING`], for the restart suite ([`test_spacing`]).
+    spacing: Option<Duration>,
     /// The clock the start spacing is read on; the system's when none is
     /// set. A test sets a fake one.
     clock: Option<Arc<dyn Clock>>,
@@ -124,6 +126,17 @@ pub(super) struct Taken {
     /// The build slot each ticket's last build took, which its next prefers
     /// (ci-throughput.md section 5). In memory only.
     last_slot: HashMap<TicketId, u32>,
+}
+
+/// The restart suite's spacing (t-1530): `YARD_TEST_START_SPACING_MS`, so
+/// its real yardd does not wait out [`START_SPACING`] in real time. Debug
+/// builds only.
+fn test_spacing() -> Option<Duration> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let ms = std::env::var_os("YARD_TEST_START_SPACING_MS")?;
+    Some(Duration::from_millis(ms.to_str()?.parse().ok()?))
 }
 
 /// How often a waiting build asks again who is a red main's fix, when no
@@ -158,11 +171,12 @@ impl Taken {
         if !gauges.spaces_starts() {
             return None;
         }
+        let spacing = self.spacing.unwrap_or(START_SPACING);
         if !self.unclaimed.is_empty() {
-            return Some(START_SPACING);
+            return Some(spacing);
         }
         let since = self.monotonic().as_nanos() as i128 - self.last_start?;
-        let left = START_SPACING.as_nanos() as i128 - since;
+        let left = spacing.as_nanos() as i128 - since;
         u64::try_from(left)
             .ok()
             .filter(|left| *left > 0)
@@ -353,7 +367,10 @@ impl BuildSlots {
     pub fn new(cap: u32) -> BuildSlots {
         BuildSlots {
             cap: AtomicU32::new(cap),
-            taken: Mutex::new(Taken::default()),
+            taken: Mutex::new(Taken {
+                spacing: test_spacing(),
+                ..Taken::default()
+            }),
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
         }
