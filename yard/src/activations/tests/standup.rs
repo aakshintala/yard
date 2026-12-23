@@ -744,6 +744,29 @@ fn an_owner_post_in_a_closed_standup_starts_the_chair_or_the_tagged_role() {
     }
 }
 
+/// D-1464-1: `--fyi` wins over the start the owner's post in a stand-up
+/// makes, and no brief lists the post: a stand-up's posts never are.
+#[test]
+fn an_owner_post_in_a_standup_neither_starts_nor_is_listed_to_the_role_its_fyi_names() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root.id),
+        body: "Only so you know.".to_string(),
+    };
+    let fyi = [ROLE.to_string()];
+    h.store
+        .write_post_fyi(&new, &[], &fyi, (None, None), None, None, &[])
+        .unwrap();
+    assert!(owner_runs(&h, root.id).is_empty());
+    let read_at = h.store.write_seq().unwrap();
+    assert!(h.store.unshown_fyi(ROLE, read_at).unwrap().is_empty());
+}
+
 #[test]
 fn the_cost_table_counts_the_standups_tokens_apart_from_the_improve_runs() {
     let mut h = two("");

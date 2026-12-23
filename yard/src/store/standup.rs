@@ -869,6 +869,7 @@ impl Store {
     #[cfg(test)]
     pub(crate) fn turn_message(&self, root: Option<i64>, to: &str) -> Result<Post, StoreError> {
         self.insert_post(Post {
+            fyi: Vec::new(),
             id: 0,
             at: self.now(),
             sender: YARDD.to_string(),
@@ -1048,6 +1049,7 @@ impl Store {
             body: super::headed(&format!("Stand-up {name}: your turn as chair"), &body),
             topic: Some(root),
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
@@ -1214,6 +1216,7 @@ impl Store {
             ),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
@@ -1816,6 +1819,7 @@ impl Store {
                 ),
                 topic: None,
                 tags: Vec::new(),
+                fyi: Vec::new(),
                 decision: None,
                 detail: None,
                 card: None,

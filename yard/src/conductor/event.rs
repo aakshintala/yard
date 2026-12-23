@@ -1153,6 +1153,11 @@ pub enum Event {
         rule: String,
         #[serde(default)]
         commit: Option<CommitSha>,
+        /// For a job that lost Fiber's hub: the id of the session it left
+        /// behind, when the stop before the retry failed, so that session
+        /// may still be running (`docs/design/parks.md`, section 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_still_run: Option<String>,
     },
     /// The start of a job that picks no model (a check): `revision` is the
     /// ticket revision its brief was built from, read in the transaction that

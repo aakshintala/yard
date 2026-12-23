@@ -338,6 +338,22 @@ impl Runner {
         Ok(Answer::Value(answers.into()))
     }
 
+    pub(super) fn stop_session(
+        &self,
+        key: &str,
+        session: &str,
+        within_ms: u64,
+    ) -> Result<Answer, PortError> {
+        let stopped = self.live(key).stop_session(
+            &JobHandle(key.to_string()),
+            session,
+            Duration::from_millis(within_ms),
+        )?;
+        let stopped =
+            serde_json::to_value(stopped).map_err(|e| failed(format!("session stop: {e}")))?;
+        Ok(Answer::Value(stopped))
+    }
+
     /// A job that ended, with the nonce and head of its order beside the
     /// fields of [`Ended`] when the review runner holds it: `yardd` writes a
     /// receipt from it for a job that ended while it was down.
