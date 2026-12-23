@@ -9,24 +9,24 @@ needs-recorded "" 0 76 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role rec
 - "An answer a role recorded in your name waits for you to confirm." 16 84 358 40 bg=#e0e0e0 ink=#202020
 - "Dismiss" 331 171 41 12 bg=#e0e0e0 ink=#808080
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 140 250 60 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 50 202 250 12 bg=#e0e0e0 ink=#606060
+- "Switchyard in Direct" 50 202 250 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 310 171 64 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 331 261 41 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 230 253 60 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 50 292 253 12 bg=#e0e0e0 ink=#606060
+- "Surveyor in Direct" 50 292 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 313 261 61 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 331 341 41 12 bg=#e0e0e0 ink=#808080
 swipe-215-content "" 0 312 390 70 bg=#e0e0e0 ink=#202020
 - "t-38 parked twice on the same step: merge conflict after updating from main." 50 320 253 40 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 50 362 253 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 50 362 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 313 341 61 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 331 401 41 12 bg=#e0e0e0 ink=#808080
 - "t-61 has waited 3 hours for a lane" 50 390 253 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 50 412 253 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 50 412 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 313 401 61 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 331 451 41 12 bg=#e0e0e0 ink=#808080
 - "Fiber's main is red" 50 440 253 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 50 462 253 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 50 462 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 313 451 61 12 bg=#e0e0e0 ink=#808080
 inbox-unread "Unread" 0 482 390 28 bg=#e0e0e0 ink=#808080
 unread-50 "" 0 510 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
