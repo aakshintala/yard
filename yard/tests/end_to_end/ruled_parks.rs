@@ -409,9 +409,15 @@ fn stop_check(world: &World, ticket: TicketId, nth: u32) {
     let wait = || {
         if stopping.replace(false) {
             let by = Some("admin".to_string());
-            yard::cli::stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
-                Ok(yard::cli::JobStop::Stopped)
-            })
+            yard::cli::stop_jobs(
+                &world.store,
+                ticket,
+                &by,
+                "testing",
+                Default::default(),
+                None,
+                &|_| Ok(yard::cli::JobStop::Stopped),
+            )
             .unwrap();
         }
         Ok(())
