@@ -41,6 +41,7 @@ fn ended(log: &Log, now: i64) -> Option<String> {
     (!words.is_empty()).then(|| words.join(" · "))
 }
 
+/// How many failed is said only when every command says whether it did.
 fn commands(events: &[Event]) -> Option<String> {
     let tools = || events.iter().filter(|e| e.kind == "tool");
     let n = tools().count();
@@ -48,34 +49,35 @@ fn commands(events: &[Event]) -> Option<String> {
         return None;
     }
     let mut words = format!("{} command{}", grouped(n as u64), if n == 1 { "" } else { "s" });
-    let told: Vec<bool> = tools().filter_map(|e| e.meta.get("failed").and_then(Value::as_bool)).collect();
-    if !told.is_empty() {
-        match told.iter().filter(|f| **f).count() {
-            0 => words.push_str(", none failed"),
-            failed => words.push_str(&format!(", {} failed", grouped(failed as u64))),
-        }
+    let told: Option<Vec<bool>> = tools().map(|e| e.meta.get("failed").and_then(Value::as_bool)).collect();
+    match told.map(|told| told.into_iter().filter(|f| *f).count()) {
+        None => {}
+        Some(0) => words.push_str(", none failed"),
+        Some(failed) => words.push_str(&format!(", {} failed", grouped(failed as u64))),
     }
     Some(words)
 }
 
 /// The four kinds of `usage` added up. `call1_usage` is the first call's share of the same
-/// tokens, so it is not added.
+/// tokens, so it is not added. A kind that any `usage` event leaves out isn't known, nor is a
+/// total or a share that needs it.
 fn tokens(events: &[Event]) -> Option<String> {
     let sum = |name: &str| {
-        events
-            .iter()
-            .filter(|e| e.kind == "usage")
-            .filter_map(|e| number(&e.meta, name))
-            .reduce(u64::saturating_add)
+        let counts = events.iter().filter(|e| e.kind == "usage").map(|e| number(&e.meta, name));
+        counts.collect::<Option<Vec<u64>>>()?.into_iter().reduce(u64::saturating_add)
+    };
+    let add = |counts: &[Option<u64>]| {
+        let known = counts.iter().copied().collect::<Option<Vec<u64>>>()?;
+        known.into_iter().reduce(u64::saturating_add)
     };
     let [input, output, read, write] = ["input", "output", "cache_read", "cache_write"].map(sum);
-    let all = [input, output, read, write].into_iter().flatten().reduce(u64::saturating_add)?;
-    let mut words = format!("{} token{}", grouped(all), if all == 1 { "" } else { "s" });
-    let side = [input, read, write].into_iter().flatten().fold(0, u64::saturating_add);
-    if let Some(read) = read.filter(|_| side > 0) {
-        words.push_str(&format!(", {:.0}% read from cache", read as f64 * 100.0 / side as f64));
-    }
-    Some(words)
+    let all = add(&[input, output, read, write])
+        .map(|all| format!("{} token{}", grouped(all), if all == 1 { "" } else { "s" }));
+    let share = read
+        .zip(add(&[input, read, write]).filter(|side| *side > 0))
+        .map(|(read, side)| format!("{:.0}% read from cache", read as f64 * 100.0 / side as f64));
+    let words: Vec<String> = all.into_iter().chain(share).collect();
+    (!words.is_empty()).then(|| words.join(", "))
 }
 
 /// "95,000".
@@ -164,10 +166,30 @@ mod tests {
         assert!(of(vec![json!({"kind": "call1_usage", "meta": {"input": 5}})]).is_empty());
         assert!(of(vec![usage(json!({}))]).is_empty());
         assert_eq!(of(vec![tool(json!({"name": "Bash"}))]), ["1 command"], "whether it failed isn't known");
-        assert_eq!(of(vec![usage(json!({"output": 1200}))]), ["1,200 tokens"], "no input side, no share");
         let zeros = json!({"input": 0, "output": 7, "cache_read": 0, "cache_write": 0});
-        assert_eq!(of(vec![usage(zeros)]), ["7 tokens"]);
-        assert_eq!(of(vec![usage(json!({"input": 10}))]), ["10 tokens"], "the cache's part isn't known");
+        assert_eq!(of(vec![usage(zeros)]), ["7 tokens"], "no input side, no share");
+    }
+
+    #[test]
+    fn failures_are_counted_only_when_every_command_says_whether_it_failed() {
+        let of = |events| commands(&log(json!({}), events).events).unwrap();
+        let unsaid = || tool(json!({"name": "Bash"}));
+        assert_eq!(of(vec![tool(json!({"failed": false})), unsaid()]), "2 commands");
+        assert_eq!(of(vec![tool(json!({"failed": true})), unsaid()]), "2 commands");
+    }
+
+    #[test]
+    fn tokens_and_their_share_are_given_only_when_every_count_they_need_is_known() {
+        let of = |events| tokens(&log(json!({}), events).events);
+        let whole = || usage(json!({"input": 100, "output": 10, "cache_read": 300, "cache_write": 0}));
+        assert_eq!(of(vec![whole()]).unwrap(), "410 tokens, 75% read from cache");
+        assert_eq!(of(vec![usage(json!({"input": 100, "cache_read": 50}))]), None, "cache_write isn't known");
+        assert_eq!(of(vec![usage(json!({"output": 1200}))]), None);
+        let no_write = usage(json!({"input": 100, "output": 10, "cache_read": 300}));
+        assert_eq!(of(vec![whole(), no_write]), None, "one event lacks a count");
+        // The share does not need the output.
+        let no_output = usage(json!({"input": 100, "cache_read": 300, "cache_write": 0}));
+        assert_eq!(of(vec![whole(), no_output]).unwrap(), "75% read from cache");
     }
 
     #[test]

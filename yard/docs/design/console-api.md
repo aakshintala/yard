@@ -2279,8 +2279,8 @@ The totals come from the run and the events the page holds. A total that isn't k
 
 - How it ended and how long it took: `run.outcome` as "Done", "Failed" or "Stopped", the Runs tab's words, or "Running" and the time so far, brought up to date by each refresh. A run that ended with no outcome (an activation) has its time alone. The end event's status and limit are on its own line, not here (D-1570-1).
 - Its cost, from `run.cost_usd`.
-- The commands and how many failed: "24 commands, 2 failed", or "none failed".
-- The tokens, all four kinds of every `usage` event added up, and the share read from cache: cache read over input, cache read and cache write. With no input side there is no share. `call1_usage` is the first call's part of `usage`, so it is not added.
+- The commands and how many failed: "24 commands, 2 failed", or "none failed". When any command does not say whether it failed, the number of commands is alone.
+- The tokens, all four kinds of every `usage` event added up, and the share read from cache: cache read over input, cache read and cache write. With no input side there is no share. A kind that any `usage` event leaves out is not known, so a total or share that needs it is left out. `call1_usage` is the first call's part of `usage`, so it is not added.
 
 Then its events in order, each with its time. `usage` and `call1_usage` are not listed.
 

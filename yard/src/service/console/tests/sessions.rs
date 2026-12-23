@@ -4,6 +4,7 @@
 
 use super::passkey::{enrolled_with, request};
 use super::*;
+use crate::ports::job_runner::JobState;
 use crate::service::actor;
 
 const BUILD: &str = "yard_lane_testtokenforthebuildjob";
@@ -73,6 +74,9 @@ fn the_session_routes_apply_the_readers_by_token() {
     assert_eq!(value["events"][1]["meta"]["result"], "zebrafile");
     assert_eq!(value["run"]["host"], "lane-host");
     assert_eq!(value["run"]["repo"], "example/widgets");
+    // Its job still runs, so it has no outcome and no end.
+    assert_eq!(value["run"].get("outcome"), Some(&Value::Null));
+    assert_eq!(value["run"].get("ended_at"), Some(&Value::Null));
     let value: Value = serde_json::from_str(body(&owner(&format!("{events}?after=0")))).unwrap();
     assert_eq!(value["events"].as_array().unwrap().len(), 1);
     let value: Value = serde_json::from_str(body(&owner(search))).unwrap();
@@ -121,4 +125,12 @@ fn the_session_routes_apply_the_readers_by_token() {
     // A write to a route is 405.
     let answer = request(addr, Some(&phone.session), "POST", &events, "{}", None);
     assert_ne!(status(&answer), "200", "{answer}");
+
+    // Once the job ends, the run says how.
+    world
+        .store
+        .finish_job(earlier.id, JobState::Failed, "log", None)
+        .unwrap();
+    let value: Value = serde_json::from_str(body(&owner(&events))).unwrap();
+    assert_eq!(value["run"]["outcome"], "failed");
 }
