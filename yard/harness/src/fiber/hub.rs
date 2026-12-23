@@ -30,6 +30,7 @@ use std::time::{Duration, Instant};
 mod commands;
 use commands::*;
 pub use commands::{cancel_command, prompt_command, steer_command};
+pub(super) use commands::{close_now_command, subscribe_command, subscribe_summary_command};
 
 /// A socket path is limited to 103 bytes on macOS.
 const MAX_SOCKET_PATH: usize = 103;

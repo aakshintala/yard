@@ -17,12 +17,14 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::commitments::format_at;
-use super::lessons::{Subject, SubjectKind};
+use super::lessons::{Subject, SubjectKind, Wake};
 use super::posts::OWNER;
 use super::{PostKind, Store, StoreError, parsed};
 use crate::types::{TicketId, Timestamp};
 
 mod attach;
+mod concerns;
+pub use concerns::PostReach;
 mod end;
 pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;
@@ -448,25 +450,36 @@ impl Store {
         Ok(used.saturating_add(helpers).max(0) as u64)
     }
 
-    /// End a queued alert batch that has no current members at launch.
-    pub fn skip_empty_alert_activation(&self, id: i64) -> Result<bool, StoreError> {
+    /// End a queued alert or reminder batch that has no current members at
+    /// launch.
+    pub fn skip_empty_batch_activation(&self, id: i64) -> Result<bool, StoreError> {
         let tx = self.transaction()?;
         let row = self.activation(id)?;
         let subject = row.subject()?;
-        if row.state != ActivationState::Queued || subject.kind != SubjectKind::Alerts {
+        let reminders = subject.wake == Some(Wake::Reminders);
+        if row.state != ActivationState::Queued
+            || !(subject.kind == SubjectKind::Alerts || reminders)
+        {
             return Ok(false);
         }
         let Some(batch) = subject.id else {
             return Ok(false);
         };
-        if !self.current_alert_batch_members(batch)?.is_empty() {
+        let empty = match reminders {
+            true => self.current_reminders(batch)?.is_empty(),
+            false => self.current_alert_batch_members(batch)?.is_empty(),
+        };
+        if !empty {
             return Ok(false);
         }
         self.conn.execute(
             "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1 AND state = 'queued'",
             params![id, self.now().0],
         )?;
-        self.end_alert_batch(batch)?;
+        match reminders {
+            true => self.end_reminder_batch(batch)?,
+            false => self.end_alert_batch(batch)?,
+        }
         tx.commit()?;
         Ok(true)
     }
@@ -795,6 +808,9 @@ impl Store {
                     && let Some(batch) = subject.id
                 {
                     self.end_alert_batch(batch)?;
+                }
+                if self.is_reminder_run(subject)? {
+                    self.end_reminder_run(subject, EndReason::Stopped)?;
                 }
                 self.conn.execute(
                     "UPDATE activations SET state = 'ended', end_reason = 'stopped', ended_at = ?2

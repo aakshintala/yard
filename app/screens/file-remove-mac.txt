@@ -80,7 +80,7 @@ thread-place "General" 710 52 48 20 bg=#c0c0c0 ink=#404040 label="General"
 thread-more "" 902 40 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#c0c0c0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
-thread-posts "" 628 89 464 447 bg=#a0a0a0 ink=#202020
+thread-posts "" 628 89 464 447 bg=#c0c0c0 ink=#202020
 thread-top "" 644 37 432 16 bg=#c0c0c0 ink=#a0a0a0
 - "Wed 2 Dec 2026" 816 65 88 12 bg=#c0c0c0 ink=#c0c0c0
 - "Design" 682 93 43 20 bg=#c0c0c0 ink=#202020

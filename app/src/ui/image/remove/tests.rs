@@ -12,7 +12,7 @@ use crate::fixtures::Fake;
 use crate::ui::thread::Read;
 use crate::ui::thread::tests::{opened, with_files};
 use crate::ui::{Screen, State};
-use crate::ui_tests::{MAC, PHONE, compare, has, press, rect, tap, texts, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, press, rect, tap, texts, until};
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
     for _ in 0..n {
@@ -215,6 +215,9 @@ fn a_file_removed_elsewhere_on_an_entry_shows_as_removed_with_only_the_channel_o
 fn the_question_names_the_file_on_the_mac() {
     let fake = Arc::new(Fake::console());
     let mut rt = post(&fake);
+    // The wide picture is read and decoded off the UI thread. Until it is, its placeholder
+    // colour wins the post's background in the drawing, so wait for the decoded picture.
+    until(&mut rt, |_| crate::ui::image::loaded(KEPT, 7));
     right_click(&mut rt, "file-8");
     tap(&mut rt, "menu-remove-file");
     frames(&mut rt, 2);

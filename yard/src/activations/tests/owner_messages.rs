@@ -16,7 +16,12 @@ fn say(h: &Harness, sender: &str, reply_to: Option<i64>, body: &str) -> i64 {
         reply_to,
         body: body.to_string(),
     };
-    h.store.new_post(&new).unwrap().id
+    // Another role's reply names the role, to start it (t-1465).
+    let tags = match reply_to {
+        Some(_) if sender == "surveyor" => vec![ROLE.to_string()],
+        _ => Vec::new(),
+    };
+    h.store.new_post_tagged(&new, &tags).unwrap().id
 }
 
 fn owner_messages(spec: &JobSpec) -> Vec<String> {
@@ -501,11 +506,11 @@ fn a_typed_yes_to_a_confirm_card_says_the_record_is_not_confirmed() {
     };
     let decision = h.store.record_owner_said_with(&said, &terms).unwrap();
     let name = decision.name();
-    let now = h.store.now();
-    let labels = h.store.labels().unwrap();
-    let mut card =
-        crate::store::cards::recorded_answer_card(ROLE, said.text, said.said_at, now, &labels);
-    card.detail = Some(name.clone());
+    let card = crate::store::cards::Card {
+        first: "Lantern recorded an answer as yours".into(),
+        detail: Some(name.clone()),
+        ..Default::default()
+    };
     let card = h
         .store
         .write_card(PostKind::Post, "owner", None, None, &card)

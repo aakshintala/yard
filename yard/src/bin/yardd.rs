@@ -25,7 +25,18 @@ fn main() -> ExitCode {
         let code = yard::ports::job_runner::supervise::main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    // The child that compresses a backup, so its memory is not yardd's.
+    if args
+        .first()
+        .is_some_and(|arg| arg == yard::store::COMPRESS_ARG)
+    {
+        return ExitCode::from(yard::store::compress_main(&args[1..]));
+    }
     yard::memory::give_back_freed();
+    if let Err(error) = yard::store::compress_in_a_child() {
+        let _ = writeln!(std::io::stderr(), "yardd: finding its own binary: {error}");
+        return ExitCode::FAILURE;
+    }
     match yard::service::main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

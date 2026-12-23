@@ -223,12 +223,12 @@ fn a_timeout_or_failed_ticketless_firing_restarts_by_resuming_its_job() {
                     .script(JobKind::Activation, JobState::Failed, JobOutput::None)
             }),
         }
+        h.store.start_yardd_run_of("before").unwrap();
         let commitment = h
             .store
-            .add_commitment(ROLE, "in:5m", "water the plants", 30)
+            .add_commitment(ROLE, "deploy:done", "water the plants", 30)
             .unwrap();
-        h.clock.advance(Duration::from_secs(6 * 60));
-        h.store.fire_due().unwrap();
+        h.store.start_yardd_run_of("after").unwrap();
         let [first] = h.tick().try_into().unwrap();
         assert_eq!(h.row(first).ticket, None);
         assert_eq!(h.row(first).subject, format!("due:{}", commitment.id));
@@ -557,7 +557,8 @@ fn a_resume_prompt_over_its_budget_keeps_the_first_and_the_newest_post_and_count
     };
     let ids: Vec<i64> = (0..9)
         .map(|n| {
-            let post = h.store.new_post_with(&big(n), &[], (None, None), None);
+            let tags = [ROLE.to_string()];
+            let post = h.store.new_post_with(&big(n), &tags, (None, None), None);
             post.unwrap().id
         })
         .collect();

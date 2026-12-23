@@ -317,7 +317,7 @@ pub enum DecisionCommand {
     /// Record an answer the owner gave in this role's session as the
     /// owner's (kind `owner_session`), on a ticket or a board topic. Of two
     /// owner answers on one subject, the one the owner said later holds.
-    /// yardd reports each record to the owner, who can retract it.
+    /// The owner can retract it under Settings on the console.
     Record {
         /// The owner's words, quoted, with nothing added.
         #[arg(long)]
@@ -893,6 +893,12 @@ pub enum CommitmentCommand {
         /// starts no run.
         #[arg(long, conflicts_with = "repeat")]
         even_if_closed: bool,
+        /// Start a run as soon as it fires, for one real deadline: at: or
+        /// in: only. Without it, at:, in: and every: wait for the role's
+        /// next 10-minute sweep and share one run.
+        #[arg(long)]
+        #[serde(default)]
+        on_time: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

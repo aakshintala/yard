@@ -48,9 +48,9 @@ main "" 300 28 900 772 bg=#000000 ink=#e0e0e0
 system "" 300 36 892 756 bg=#000000 ink=#e0e0e0
 - "System" 316 52 61 21 bg=#000000 ink=#e0e0e0
 - "running" 385 52 47 20 bg=#000000 ink=#e0e0e0
-system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
-- "✓" 334 94 10 12 bg=#40e080 ink=#000000
-- "Yard is running." 354 89 806 21 bg=#000000 ink=#e0e0e0
+system-head "" 300 89 892 55 bg=#000000 ink=#e0e0e0
+- "✓" 334 102 10 12 bg=#40e080 ink=#000000
+- "Yard is running." 354 97 806 21 bg=#000000 ink=#e0e0e0
 - "✓" 334 127 10 12 bg=#40e080 ink=#000000
 - "yardd up 6 h 20 min" 351 127 104 12 bg=#000000 ink=#e0e0e0
 - "✓" 469 127 10 12 bg=#40e080 ink=#000000
@@ -59,144 +59,45 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "backup 0 min ago" 575 127 93 12 bg=#000000 ink=#e0e0e0
 - "✓" 683 127 10 12 bg=#40e080 ink=#000000
 - "2 machines connected" 699 127 118 12 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 156 828 12 bg=#000000 ink=#c0c0c0
-- "Nothing needs attention." 344 196 804 20 bg=#000000 ink=#e0e0e0
-- "Machines" 332 244 65 21 bg=#000000 ink=#e0e0e0
-- "2 connected" 405 249 755 12 bg=#000000 ink=#e0e0e0
-- "box" 344 285 384 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 344 311 64 12 bg=#000000 ink=#c0c0c0
-- "Builds" 344 329 64 12 bg=#000000 ink=#c0c0c0
-- "Jobs" 344 347 64 12 bg=#000000 ink=#c0c0c0
-- "Disk" 344 365 64 14 bg=#000000 ink=#c0c0c0
-- "✓" 418 366 10 12 bg=#40e080 ink=#000000
-- "180 GB free" 435 366 61 12 bg=#000000 ink=#e0e0e0
-- "Memory" 344 385 64 14 bg=#000000 ink=#c0c0c0
-- "✓" 418 386 10 12 bg=#40e080 ink=#000000
-- "39 GB free" 435 386 56 12 bg=#000000 ink=#e0e0e0
-- "Worker" 344 405 64 12 bg=#000000 ink=#c0c0c0
-- "0.1.0, 4 threads" 416 405 224 12 bg=#000000 ink=#e0e0e0
-- "mac" 764 285 384 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 764 311 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 836 311 16 12 bg=#000000 ink=#c0c0c0
-- "Builds" 764 329 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 836 329 16 12 bg=#000000 ink=#c0c0c0
-- "Jobs" 764 347 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 836 347 16 12 bg=#000000 ink=#c0c0c0
-- "Disk" 764 365 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 836 365 224 12 bg=#000000 ink=#c0c0c0
-- "Memory" 764 383 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 836 383 224 12 bg=#000000 ink=#c0c0c0
-- "Worker" 764 401 64 12 bg=#000000 ink=#c0c0c0
-- "0.1.0, 2 threads" 836 401 224 12 bg=#000000 ink=#e0e0e0
-- "Work" 332 447 35 21 bg=#000000 ink=#e0e0e0
-- "2 running, 0 parked, 0 waiting" 375 451 524 12 bg=#000000 ink=#e0e0e0
-- "Running 2" 920 447 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 1008 447 55 20 bg=#000000 ink=#e0e0e0
-- "Waiting 0" 1090 447 58 20 bg=#000000 ink=#e0e0e0
-- "t-41" 332 485 44 12 bg=#000000 ink=#e0e0e0
-- "Console 45: System: what is running" 386 481 655 20 bg=#000000 ink=#e0e0e0
-- "building" 1051 485 41 12 bg=#000000 ink=#e0e0e0
-- "box" 1102 485 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 1131 485 29 12 bg=#000000 ink=#e0e0e0
-- "t-49" 332 515 44 12 bg=#000000 ink=#e0e0e0
-- "Console 46: System: the page" 386 511 650 20 bg=#000000 ink=#e0e0e0
-- "in review" 1046 515 46 12 bg=#000000 ink=#e0e0e0
-- "box" 1102 515 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 1131 515 29 12 bg=#000000 ink=#e0e0e0
-- "Fuel" 332 551 28 21 bg=#000000 ink=#e0e0e0
-- "0 of 2 run out before their reset" 368 556 792 12 bg=#000000 ink=#e0e0e0
-- "Claude" 332 581 90 20 bg=#000000 ink=#e0e0e0
-- "58% left" 432 585 64 12 bg=#000000 ink=#e0e0e0
-- "now" 506 590 134 12 bg=#000000 ink=#c0c0c0
-- "reset" 640 590 26 12 bg=#000000 ink=#c0c0c0
-- "lasts, 17% to spare" 676 585 97 12 bg=#000000 ink=#e0e0e0
-- "resets Mon 09:00" 783 585 92 12 bg=#000000 ink=#e0e0e0
-- "Codex" 332 610 90 20 bg=#000000 ink=#e0e0e0
-- "44% left" 432 614 64 12 bg=#000000 ink=#e0e0e0
-- "lasts, 32% to spare" 676 614 100 12 bg=#000000 ink=#e0e0e0
-- "resets Fri 00:00" 786 614 82 12 bg=#000000 ink=#e0e0e0
-- "Fix rounds by cause, last 7 days" 332 646 213 21 bg=#000000 ink=#e0e0e0
-- "Cause" 332 675 644 12 bg=#000000 ink=#e0e0e0
-- "Rounds" 984 675 84 12 bg=#000000 ink=#e0e0e0
-- "Share" 1076 675 84 12 bg=#000000 ink=#e0e0e0
-- "spec gap" 332 695 57 20 bg=#000000 ink=#e0e0e0
-- "2.0" 984 695 84 20 bg=#000000 ink=#e0e0e0
-- "50%" 1076 695 84 20 bg=#000000 ink=#e0e0e0
-- "regression" 332 725 65 20 bg=#000000 ink=#e0e0e0
-- "1.0" 984 725 84 20 bg=#000000 ink=#e0e0e0
-- "25%" 1076 725 84 20 bg=#000000 ink=#e0e0e0
-- "implementation" 332 755 94 20 bg=#000000 ink=#e0e0e0
-- "0.7" 984 755 84 20 bg=#000000 ink=#e0e0e0
-- "17%" 1076 755 84 20 bg=#000000 ink=#e0e0e0
-- "test gap" 332 785 50 20 cut by the foot ink=#feffffff
-- "0.3" 984 785 84 20 cut by the foot ink=#feffffff
-- "8%" 1076 785 84 20 cut by the foot ink=#feffffff
-- "Over 3 tickets merged." 332 815 828 12 empty
-- "Where waiting went, last 7 days" 332 843 212 21 empty
-- "Reason" 332 872 276 12 empty
-- "Tickets" 616 872 84 12 empty
-- "Total" 708 872 84 12 empty
-- "Median" 800 872 84 12 empty
-- "90th percentile" 892 872 84 12 empty
-- "Most at once" 984 872 84 12 empty
-- "Holding a lane" 1076 872 84 12 empty
-- "lane cap on box" 332 892 98 20 empty
-- "1" 616 892 84 20 empty
-- "167.3 h" 708 892 84 20 empty
-- "167.3 h" 800 892 84 20 empty
-- "167.3 h" 892 892 84 20 empty
-- "1" 984 892 84 20 empty
-- "0 min" 1076 892 84 20 empty
-- "job cap on box" 332 922 91 20 empty
-- "1" 616 922 84 20 empty
-- "15 min" 708 922 84 20 empty
-- "15 min" 800 922 84 20 empty
-- "15 min" 892 922 84 20 empty
-- "1" 984 922 84 20 empty
-- "15 min" 1076 922 84 20 empty
-- "Not recorded" 332 952 81 20 empty
-- "0 min" 708 952 84 20 empty
-- "Parked, held and blocked tickets are in the parks report." 332 982 828 12 empty label="Parked, held and blocked tickets are in the parks report."
-- "Blocked on a ticket, last 7 days" 332 1010 206 21 empty
-- "Blocking ticket" 332 1039 460 24 empty
-- "State" 800 1039 84 24 empty
-- "Tickets" 892 1039 84 24 empty
-- "Total" 984 1039 84 24 empty
-- "Only blocker (upper bound)" 1076 1039 84 24 empty
-- "t-5" 332 1071 15 20 empty
-- "Stuck" 355 1071 35 20 empty
-- "open" 800 1071 84 20 empty
-- "1" 892 1071 84 20 empty
-- "30 min" 984 1071 84 20 empty
-- "30 min" 1076 1071 84 20 empty
-- "Merged with no help, last 7 days: 2 of 3" 332 1109 263 21 empty
-- "No park and no hand between claim and merge." 332 1138 828 12 empty
-- "Parks, last 7 days" 332 1166 117 21 empty
-- "Reason" 332 1195 460 12 empty
-- "Parks" 800 1195 84 12 empty
-- "Median" 892 1195 84 12 empty
-- "90th percentile" 984 1195 84 12 empty
-- "Repeated" 1076 1195 84 12 empty
-- "ci failed" 332 1215 48 20 empty
-- "1" 800 1215 84 20 empty
-- "20 min" 892 1215 84 20 empty
-- "20 min" 984 1215 84 20 empty
-- "0%" 1076 1215 84 20 empty
-- "questions" 332 1245 60 20 empty
-- "1" 800 1245 84 20 empty
-- "30 min" 892 1245 84 20 empty
-- "30 min" 984 1245 84 20 empty
-- "0%" 1076 1245 84 20 empty
-- "Wait conditions, last 7 days" 332 1283 182 21 empty
-- "Condition" 332 1312 552 12 empty
-- "Opened" 892 1312 84 12 empty
-- "Time open" 984 1312 84 12 empty
-- "Most tickets" 1076 1312 84 12 empty
-- "github" 332 1332 39 20 empty
-- "1" 892 1332 84 20 empty
-- "15 min" 984 1332 84 20 empty
-- "1" 1076 1332 84 20 empty
-- "host:box" 332 1362 53 20 empty
-- "1" 892 1362 84 20 empty
-- "15 min" 984 1362 84 20 empty
-- "2" 1076 1362 84 20 empty
+system-tab-bar "" 300 144 892 48 bg=#000000 ink=#e0e0e0
+system-tabs "" 332 144 828 48 bg=#000000 ink=#e0e0e0 label="System"
+system-tab-overview "" 332 152 69 32 bg=#000000 ink=#e0e0e0 label="Overview"
+- "Overview" 342 162 49 12 bg=#000000 ink=#e0e0e0
+system-tab-work "" 405 152 60 32 bg=#000000 ink=#e0e0e0 label="Work 2"
+- "Work" 415 162 27 12 bg=#000000 ink=#e0e0e0
+- "2" 448 162 7 12 bg=#000000 ink=#e0e0e0
+system-tab-machines "" 469 152 84 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
+- "Machines" 479 162 51 12 bg=#000000 ink=#e0e0e0
+- "2" 536 162 7 12 bg=#000000 ink=#e0e0e0
+system-tab-fuel "" 557 152 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
+- "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
+- "2" 595 162 7 12 bg=#000000 ink=#e0e0e0
+system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
+system-panel "" 300 192 892 401 bg=#000000 ink=#e0e0e0 label="Machines"
+- "Machines" 332 212 65 21 bg=#000000 ink=#e0e0e0
+- "2 connected" 405 217 755 12 bg=#000000 ink=#e0e0e0
+- "box" 344 253 23 20 bg=#000000 ink=#e0e0e0
+- "connected" 375 257 55 12 bg=#000000 ink=#e0e0e0
+- "Lanes" 344 279 64 12 bg=#000000 ink=#c0c0c0
+- "Builds" 344 297 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 344 315 64 12 bg=#000000 ink=#c0c0c0
+- "Disk" 344 333 64 14 bg=#000000 ink=#c0c0c0
+- "✓" 418 334 10 12 bg=#40e080 ink=#000000
+- "180 GB free" 435 334 61 12 bg=#000000 ink=#e0e0e0
+- "Memory" 344 353 64 14 bg=#000000 ink=#c0c0c0
+- "✓" 418 354 10 12 bg=#40e080 ink=#000000
+- "39 GB free" 435 354 56 12 bg=#000000 ink=#e0e0e0
+- "mac" 344 403 26 20 bg=#000000 ink=#e0e0e0
+- "connected" 378 407 55 12 bg=#000000 ink=#e0e0e0
+- "Lanes" 344 429 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 416 429 16 12 bg=#000000 ink=#c0c0c0
+- "Builds" 344 447 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 416 447 16 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 344 465 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 416 465 16 12 bg=#000000 ink=#c0c0c0
+- "Disk" 344 483 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 416 483 644 12 bg=#000000 ink=#c0c0c0
+- "Memory" 344 501 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 416 501 644 12 bg=#000000 ink=#c0c0c0
+- "Check times by repo" 332 543 137 21 bg=#000000 ink=#e0e0e0
+- "▸" 475 543 9 20 bg=#000000 ink=#c0c0c0

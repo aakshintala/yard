@@ -330,6 +330,29 @@ pub(crate) mod tests {
         assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
     }
 
+    #[test]
+    fn a_reload_takes_yards_own_repo_with_no_restart() {
+        let dir = TempDir::new("reload", "own-repo");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        write(&dir, |text| {
+            text.replacen(
+                "\n[service]\n",
+                "\n[service]\nown_repo = \"example/widgets\"\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => {
+                assert_eq!(output.value, json!({"changed": ["service.own_repo"]}))
+            }
+            Response::Error(error) => panic!("{error}"),
+        }
+        let own = live.get().service.own_repo.clone();
+        assert_eq!(own.as_deref(), Some("example/widgets"));
+    }
+
     /// `rerun_failed_checks` changes on a reload, no restart, and the next
     /// pass's conductor config carries it.
     #[test]

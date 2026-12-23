@@ -31,7 +31,10 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
         ],
     )
     .unwrap();
-    assert!(root.notes.is_empty(), "{:?}", root.notes);
+    assert_eq!(
+        root.notes,
+        ["starts: none; reads later: flywheel, switchyard"]
+    );
     let stored = world.store.post(root.text.parse().unwrap()).unwrap();
     // The first name for older readers; every name a tag.
     assert_eq!(stored.addressee, "flywheel");
@@ -528,4 +531,86 @@ fn fyi_is_refused_for_the_default_ratifier_of_a_major_decision() {
     assert_eq!(stored.addressee, "flywheel");
     assert_eq!(stored.fyi, ["switchyard"]);
     assert_eq!(queued().len(), 1, "{:?}", queued());
+}
+
+#[test]
+fn a_roles_post_prints_whom_it_starts_and_who_reads_it_later() {
+    let mut world = World::new("starts-reads-later");
+    world.activate_flywheel();
+    let post = |world: &World, args: &[&str]| {
+        let args = ["post"].iter().chain(args).copied().collect::<Vec<_>>();
+        world.yard_as("surveyor", &args)
+    };
+    let root = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--to",
+            "flywheel",
+            "--to",
+            "switchyard",
+            "--kind",
+            "post",
+            "--text",
+            "hi",
+        ],
+    )
+    .unwrap();
+    let named = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--reply-to",
+            &root.text,
+            "--to",
+            "flywheel",
+            "--kind",
+            "post",
+            "--text",
+            "yours",
+            "--json",
+        ],
+    )
+    .unwrap();
+    assert_eq!(named.notes, ["starts: flywheel; reads later: switchyard"]);
+    assert_eq!(named.value["starts"], serde_json::json!(["flywheel"]));
+    assert_eq!(
+        named.value["reads_later"],
+        serde_json::json!(["switchyard"])
+    );
+    let nobody = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--reply-to",
+            &root.text,
+            "--kind",
+            "post",
+            "--text",
+            "ok",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        nobody.notes,
+        ["starts: none; reads later: flywheel, switchyard"]
+    );
+    // The owner's post is not told either.
+    let owners = world
+        .yard(&[
+            "post",
+            "--from",
+            "owner",
+            "--reply-to",
+            &root.text,
+            "--kind",
+            "post",
+            "--text",
+            "go",
+        ])
+        .unwrap();
+    assert!(owners.notes.is_empty(), "{:?}", owners.notes);
 }

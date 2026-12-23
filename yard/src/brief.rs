@@ -20,6 +20,7 @@ mod headlines;
 mod lessons;
 mod owner;
 mod prompts;
+mod reminders;
 mod unstarted;
 
 use decisions::decisions;
@@ -32,10 +33,11 @@ use headlines::{Since, first_and_newest, headlines};
 pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 pub use lessons::matched_lessons;
 pub(crate) use lessons::met_line;
-use lessons::{always, commitments, matched};
+use lessons::{always, commitments, live_commitments, matched};
 pub use owner::{OwnerMessage, Owners};
 pub(crate) use prompts::met_part;
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
+pub use reminders::reminders_over;
 pub(crate) use unstarted::UNSTARTED_PART;
 
 use crate::config::authority::AUTHORITY_TITLE;
@@ -530,7 +532,7 @@ pub fn build_carrying(
         hold(always_part),
     ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
-    parts.push(hold(commitments(store, name, role, &about)?));
+    parts.push(hold(commitments(store, name, role, subject, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let mut shown_event = None;
     let subject_part = hold(match &note {
@@ -559,9 +561,17 @@ pub fn build_carrying(
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket, turn)?;
-    let none = std::collections::BTreeSet::new();
     // What the parts above give, which the headlines do not repeat.
     let mut given: String = parts.iter().map(|part| part.text.as_str()).collect();
+    // A reminder batch lists its members in its subject and names no other
+    // live reminder, one the role lately added included.
+    let skip = match subject.wake {
+        Some(Wake::Reminders) => live_commitments(store, name)?
+            .iter()
+            .map(|commitment| commitment.name())
+            .collect(),
+        _ => std::collections::BTreeSet::new(),
+    };
     // The posts that did not start the role take their room out of the
     // headlines' (D-1464-1), and are not listed beside themselves.
     let mut rendered = posts.clone();
@@ -578,7 +588,7 @@ pub fn build_carrying(
         &about,
         session.as_ref().map(|session| session.id),
         None,
-        &none,
+        &skip,
         &given,
     )?));
     let key = match &session {
@@ -663,6 +673,11 @@ fn restore_subject(
         _ => None,
     };
     let mut root = None;
+    // A reminder batch's list is in no other part, so it is put back whole.
+    let header_max = match subject.wake {
+        Some(Wake::Reminders) => role.subject_max_bytes,
+        _ => SUBJECT_HEADER_MAX,
+    };
     let header = match (about.ticket, about.topic) {
         (Some(ticket), _) => {
             let ticket = store.ticket(ticket)?;
@@ -701,7 +716,7 @@ fn restore_subject(
                 .find(|part| part.name == "Subject")
                 .map_or("", |part| part.text.as_str());
             let body = part.strip_prefix(&heading("Subject")).unwrap_or(part);
-            cut_entry(body, SUBJECT_HEADER_MAX)
+            cut_entry(body, header_max)
         }
     };
     let budget = role.restore_posts_max_bytes;
@@ -763,7 +778,7 @@ fn restore_subject(
     let text = format!("{}\n\n", text.trim_end());
     Ok(Part {
         name: "Subject",
-        budget: SUBJECT_HEADER_MAX + budget + heading("Subject").len(),
+        budget: header_max + budget + heading("Subject").len(),
         text,
     })
 }
@@ -1194,6 +1209,13 @@ fn subject_part(
                 format!("events left out; `yard events {}`", ticket.id),
             )
         }
+        SubjectKind::Due if subject.wake == Some(Wake::Reminders) => (
+            reminders::lead(id),
+            reminders::entries(store, id)?,
+            // A start leaves these to the next sweep first
+            // (`reminders_over`), so only a preview prints this.
+            "reminders left out; they wait for the next sweep".to_string(),
+        ),
         SubjectKind::Due if subject.wake.is_some() => {
             let (_, text) = store.woken_by(subject)?;
             let text = match (subject.wake, owners.stand_in(id)) {
@@ -1795,6 +1817,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
         ),
         // A repeating commitment stays open through its fires: `done` is
         // refused, and a clean exit settles the fire.
+        SubjectKind::Due if subject.wake == Some(Wake::Reminders) => reminders::ASK.to_string(),
         SubjectKind::Due if repeating => format!(
             "A repeating commitment of yours fired ({}){ticket}: do what its `due` post asks. \
              Stop once you have acted, or when it needs nothing: a clean exit settles this fire \

@@ -10,6 +10,7 @@ mod alert_answers;
 mod attach;
 mod callers;
 mod compaction;
+mod concerns;
 mod cost;
 mod declared;
 mod edit;
@@ -25,6 +26,7 @@ mod owner_messages;
 mod pass;
 mod post_edits;
 mod prompt_cache;
+mod reminders;
 mod resume;
 mod role_alerts;
 mod sessions;
@@ -97,7 +99,16 @@ impl Harness {
             reply_to,
             body: "hello".to_string(),
         };
-        self.store.new_post(&new).unwrap().id
+        // A role's reply starts the role only when it concerns it (t-1465):
+        // another role's names it here.
+        let tags: Vec<String> = match reply_to {
+            Some(_) if ![ROLE, "owner", "yardd"].contains(&sender) => vec![ROLE.to_string()],
+            _ => Vec::new(),
+        };
+        self.store
+            .write_post_fyi(&new, &tags, &[], (None, None), None, None, &[])
+            .unwrap()
+            .id
     }
 
     /// `post` on `ticket`: a root, or a reply to `reply_to`.

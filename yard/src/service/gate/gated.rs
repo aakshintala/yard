@@ -292,6 +292,15 @@ impl JobRunner for Gated<'_> {
         self.jobs.hub_answers(job, within)
     }
 
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.jobs.stop_session(job, session, within)
+    }
+
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.jobs.can_resume(job)
     }
