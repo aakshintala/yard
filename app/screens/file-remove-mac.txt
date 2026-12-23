@@ -75,11 +75,11 @@ compose-send "" 549 642 44 44 bg=#808080 ink=#c0c0c0 label="Send"
 rail "" 628 28 472 692 bg=#c0c0c0 ink=#202020
 thread "" 628 36 464 676 bg=#c0c0c0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#c0c0c0 ink=#202020
-back "" 644 40 44 44 bg=#c0c0c0 ink=#202020 label="Back"
-thread-heading "Thread" 696 52 58 21 bg=#c0c0c0 ink=#202020
-thread-place "General" 762 52 48 20 bg=#c0c0c0 ink=#404040 label="General"
+thread-heading "Thread" 644 52 58 21 bg=#c0c0c0 ink=#202020
+thread-place "General" 710 52 48 20 bg=#c0c0c0 ink=#404040 label="General"
+thread-more "" 902 40 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#c0c0c0 ink=#202020
-thread-more "" 1032 40 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
+thread-close "" 1032 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#a0a0a0 ink=#202020
 thread-top "" 644 37 432 16 bg=#c0c0c0 ink=#a0a0a0
 - "Wed 2 Dec 2026" 816 65 88 12 bg=#c0c0c0 ink=#c0c0c0
