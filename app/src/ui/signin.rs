@@ -286,8 +286,8 @@ pub fn restore(st: &mut State) {
     }
 }
 
-/// Sends how the last launch ended, if it left a report, as a new thread (app.md, "How the app
-/// last ended").
+/// Sends the reports of how earlier launches ended, if any wait (app.md, "How the app last
+/// ended").
 pub(super) fn send_ended(st: &mut State) {
     let (Some(origin), Some(dir)) = (st.kept(), st.ended.clone()) else {
         return;

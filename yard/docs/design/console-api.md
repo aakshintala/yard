@@ -736,7 +736,7 @@ Under it, System shows "Blocked on a ticket, last 7 days" from `blocked[]`: bloc
 
 Every write is `POST` with `Content-Type: application/json`. `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants. The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status. The app shows `text` or `error` in a toast and refetches. In fixtures mode the app sends nothing and shows "fixtures: nothing was sent".
 
-Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write.
+Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write. `POST /api/app-reports` is no topic write of the owner's: its post is from `yardd` (The app's reports).
 
 | Endpoint | Body | Effect |
 |---|---|---|
@@ -745,6 +745,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `post` from `owner` to `{name}`, which opens a thread; an alias of `POST /api/topics` with `to`. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>", a list of roles, or null, "tags": [], "continues": <topic id> or null}` | Starts a thread (The board, The owner as a participant). `to` with `work` is refused with 400, and an unknown role is 400 with nothing written. `continues` names a thread the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may carry, and an `event` in the old thread says where it continues |
 | `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "seen": <post id>, "to": <role> or null}` | `reply_to` names the post the reply quotes, a post in the same thread, else 400. `to` is sent only inside a Direct conversation, as the thread's `direct_role`; `yardd` stores any post in a standing topic as addressed to its role whatever `to` says, so an old client's reply with no `to` is narrowed too (t-1147), and a `to` on a reply in any other thread is refused. `seen` is the newest post of the thread the owner had read, as `yard post --seen` (contracts.md, Board). While the thread holds a later post that is not an `event` and not the owner's own, 409 `{"error": "stale", "newer": [...], "seen": <newest id>}`, `newer` the posts after `seen` in the JSON shape of `yard read --topic`, and nothing is written. A `seen` that names no post or one in another thread is 400. The console does not send `seen` yet |
+| `POST /api/app-reports` | `{"id": "...", "text": "..."}` | The app's report of how it ended: a thread from `yardd`, not from the owner (The app's reports). A session write. Replies `{"ok": true, "text": "Report taken", "topic": <id>}`; 400 for an empty `id` or one over 64 bytes, an empty `text` or any other field; 409 while `[console] app_reports` is not set |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/topics/{id}/title` | `{"title": "..."}` | `yard topic rename` by `owner`. 400 `title` when empty, over 120 bytes or more than one line |
 | `POST /api/posts/{id}/edit` | `{"at": <revision>, "text": "..."}` | Replaces only the owner's eligible post text. Session write; Post edits defines protection, conflicts and history |
@@ -787,7 +788,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -1152,10 +1153,24 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 
 | Item | Rule |
 |---|---|
-| Who reads it | `yardd` tags a role on the owner's reply in a thread whose root is from `yardd`, in this order: the role that handed the card on, when one did; else the taker of the ticket's open park, when the thread is about a parked ticket and the taker is a role; else the role named by `console.yardd_replies_to` |
+| Who reads it | `yardd` tags a role on the owner's reply in a thread whose root is from `yardd`, in this order: the role that handed the card on, when one did; else the taker of the ticket's open park, when the thread is about a parked ticket and the taker is a role; else the role named by `console.yardd_replies_to`. In the thread of an app's report it is the role the report was sent to (The app's reports) |
 | The setting | `console.yardd_replies_to`, an operating setting (settings.md): a role's name. Where it is not set, the role `unknown_filer` names, which every file has and which must be a role |
 | What the role does | It answers in the thread. It cannot answer the question for the owner: the owner's own answer on the card is still what unparks |
 | The question stays open | A reply in words does not answer a question. The card stays in Inbox's Needs you until the owner answers it or the park ends another way |
+
+### The app's reports
+
+The app reports a launch that ended badly (app.md, "How the app last ended"). Nobody wrote those words, so the report is `yardd`'s post and not the owner's (t-1488, D-1488-1). It asks for work from the role that looks after the app, so it is a post, unlike a notice that asks nothing.
+
+| Item | Rule |
+|---|---|
+| Route | `POST /api/app-reports` with `{"id", "text"}`, a session write. The request names no sender and no role |
+| Role | `[console] app_reports = "<role>"`, a configured role; another name is a config error. Unset, the route answers 409 naming the setting, and the app keeps the report until it is set |
+| The post | A `post` from `yardd` to that role, with no ticket, that opens a thread. Its headline is "Automatic report from the app" and the report's text is below it, so it is not held to the budget of `yardd`'s templates |
+| Once | An `id` already taken answers with its thread again and writes nothing, so the app sends again whenever it got no answer |
+| The role | It is woken as by any post to it, so one with `activations` on and no `max_tokens_per_day` is not started, and System says so (Who gets a post). Its brief shows `yardd` as the sender, with no owner mark |
+| The owner | No push and nothing in Needs you. The owner can read and reply to the thread; the reply goes to the same role. Nothing in the report is the owner's message, answer or approval: a report reading "yes" answers no question |
+| Older posts | Reports sent before this stay the owner's posts |
 
 ### Alerts a role acts on
 

@@ -10,6 +10,7 @@
 mod activation_host;
 mod activations;
 pub mod alerts;
+mod app_reports;
 mod archive;
 mod backup_copy;
 mod backup_events;

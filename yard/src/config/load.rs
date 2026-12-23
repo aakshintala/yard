@@ -309,6 +309,10 @@ impl Config {
                 .console
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
+            app_reports: self
+                .console
+                .as_ref()
+                .and_then(|console| console.app_reports.clone()),
             alerts: self.alerts.clone(),
             questions: self.questions.clone(),
             ratifiers: self.ratifiers(),
@@ -1213,6 +1217,13 @@ impl Config {
             {
                 return Err(serde::de::Error::custom(format!(
                     "[console] yardd_replies_to = {role:?} names no configured role"
+                )));
+            }
+            if let Some(role) = &console.app_reports
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] app_reports = {role:?} names no configured role"
                 )));
             }
             if console.workflow_diff_max_lines < 20 {
