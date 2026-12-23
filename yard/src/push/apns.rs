@@ -18,9 +18,11 @@
 //!   text or a command.
 //! - [`check_key`], [`seal`]: a device that registered a key (app.md,
 //!   Encrypted notifications; D-311-1) is also sent `{title, card_id,
-//!   origin}` encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
-//!   `mutable-content` so its extension shows the title. With no key, or when sealing fails, the payload is
-//!   the role-only one alone.
+//!   origin, subtitle, text}` encrypted to it by HPKE (RFC 9180, the `hpke`
+//!   crate), with `mutable-content` so its extension shows them. `text`, the
+//!   start of the message, is cut further where the payload would pass
+//!   [`PAYLOAD_MAX_BYTES`]. With no key, or when sealing fails, the payload
+//!   is the role-only one alone.
 
 use std::path::Path;
 use std::time::Duration;
@@ -30,6 +32,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use serde_json::json;
 
+use super::text::cut_words;
 use super::{Notice, TEST_TITLE, Why};
 use crate::config::Config;
 use crate::types::Timestamp;
@@ -47,6 +50,8 @@ pub const TOKEN_RENEW: Duration = Duration::from_secs(40 * 60);
 pub const SETTINGS: [&str; 4] = ["apns_key_file", "apns_key_id", "apns_team_id", "apns_topic"];
 /// The longest device token taken, in hex digits.
 const TOKEN_MAX_HEX: usize = 200;
+/// The most bytes Apple takes in a notification's payload.
+pub const PAYLOAD_MAX_BYTES: usize = 4096;
 /// HPKE's info string for a notification's plaintext (D-311-1).
 pub const HPKE_INFO: &[u8] = b"yard notification v1";
 
@@ -74,20 +79,36 @@ pub struct Sealed {
     pub ct: String,
 }
 
-/// `{title, card_id, origin}` of `notice` encrypted to `key` (D-311-1). The title
-/// is the thread's or, with none, the one the console's notification shows; the card id is the
-/// thread's id as a string, or null with no thread; the origin is this console's
-/// `[console] origin` as a browser writes it, or null with none (D-1124-2), naming the
-/// console that sent the notification.
+/// `{title, card_id, origin}` of `notice` encrypted to `key` (D-311-1), with
+/// `text` and `subtitle` where it has them (D-1505-1). The title is the
+/// thread's or, with none, the one the console's notification shows; the card
+/// id is the thread's id as a string, or null with no thread; the origin is
+/// this console's `[console] origin` as a browser writes it, or null with none
+/// (D-1124-2), naming the console that sent the notification. An app from
+/// before `text` shows the title as it did.
+///
+/// `text` is the start of the message. Empty, the app leaves the fixed line as
+/// it came. `subtitle` is the thread's title, left out with no text to show and
+/// when it repeats the role or the start of the text, so no line shows twice.
 pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, String> {
     use hpke::Serializable as _;
     let key = check_key(key)?;
-    let plain = json!({
+    let mut plain = json!({
         "title": notice.title,
         "card_id": notice.thread.map(|thread| thread.to_string()),
         "origin": origin.map(|o| crate::config::canonical_origin(o).map_or_else(|| o.to_owned(), |(origin, _)| origin)),
-    })
-    .to_string();
+    });
+    if let Some(text) = &notice.text {
+        plain["text"] = json!(text);
+        if let Some(subtitle) = notice
+            .subtitle
+            .as_deref()
+            .filter(|subtitle| !text.is_empty() && !repeats(subtitle, &notice.role, text))
+        {
+            plain["subtitle"] = json!(subtitle);
+        }
+    }
+    let plain = plain.to_string();
     let (enc, ct) = hpke::single_shot_seal::<Aead, Kdf, Kem>(
         &hpke::OpModeS::Base,
         &key,
@@ -100,6 +121,14 @@ pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, 
         enc: STANDARD.encode(enc.to_bytes()),
         ct: STANDARD.encode(ct),
     })
+}
+
+/// Whether `subtitle` is the role's name or the start of `text`, compared
+/// without case and outer spaces. A title cut with "…" is compared without it.
+fn repeats(subtitle: &str, role: &str, text: &str) -> bool {
+    let fold = |line: &str| line.trim().to_lowercase();
+    let subtitle = fold(subtitle);
+    subtitle == fold(role) || fold(text).starts_with(subtitle.trim_end_matches('…').trim_end())
 }
 
 /// The push host a device registered under `environment` is reached at.
@@ -390,6 +419,31 @@ pub struct To<'a> {
     pub now: Timestamp,
 }
 
+/// The payload for `to`, its message cut until the whole is within
+/// [`PAYLOAD_MAX_BYTES`].
+fn fitted(to: &To<'_>, notice: &Notice) -> Vec<u8> {
+    let mut notice = notice.clone();
+    loop {
+        let sealed = to.key.and_then(|key| {
+            seal(key, &notice, to.origin)
+                .inspect_err(|why| {
+                    eprintln!("yardd: notifications: {why}; sent the role-only line")
+                })
+                .ok()
+        });
+        let body = payload(&notice, to.badge, to.id, sealed.as_ref());
+        let over = body.len().saturating_sub(PAYLOAD_MAX_BYTES);
+        match &notice.text {
+            Some(text) if over > 0 && !text.is_empty() => {
+                // Base64 writes 3 bytes of the message as 4.
+                let max = text.len().saturating_sub(over * 3 / 4 + 8);
+                notice.text = Some(cut_words(text, max));
+            }
+            _ => return body,
+        }
+    }
+}
+
 /// The HTTP/2 request that carries `notice` to one device. A newer
 /// notification for a thread replaces the older on the device. A key that
 /// cannot be sealed to sends the role-only payload, and says so in the log
@@ -421,12 +475,7 @@ pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u
     if let Some(thread) = notice.thread {
         builder = builder.header("apns-collapse-id", format!("thread-{thread}"));
     }
-    let sealed = to.key.and_then(|key| {
-        seal(key, notice, to.origin)
-            .inspect_err(|why| eprintln!("yardd: notifications: {why}; sent the role-only line"))
-            .ok()
-    });
     builder
-        .body(payload(notice, to.badge, to.id, sealed.as_ref()))
+        .body(fitted(to, notice))
         .map_err(|error| format!("building the push: {error}"))
 }

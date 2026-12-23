@@ -1,6 +1,6 @@
 //! The notification key (app.md, Encrypted notifications; D-311-1): the P-256 key pair whose
 //! public half the app sends as `key` with its subscription, and the rule the notification
-//! extension follows to show the thread's title `yardd` sealed to it. Plain Rust, so both rules
+//! extension follows to show the thread's title and the message `yardd` sealed to it. Plain Rust, so both rules
 //! are tested on any host; where the private half is kept is a [`Store`], the Keychain on a
 //! device (`platform/keychain.rs`).
 //!
@@ -54,14 +54,23 @@ pub fn public(store: &dyn Store) -> Option<String> {
     Some(STANDARD.encode(pk.to_bytes()))
 }
 
-/// What `yardd` sealed: the title to show, the card the notification is about and the origin of
-/// the console that sent it (D-1124-2), which the buttons write to and no other.
+/// What `yardd` sealed: the thread's title, the card the notification is about, the origin of
+/// the console that sent it (D-1124-2), which the buttons write to and no other, and the start of
+/// the message with the subtitle to show over it (D-1505-1).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Sealed {
     pub title: String,
     pub card_id: Option<String>,
     #[serde(default)]
     pub origin: Option<String>,
+    /// The thread's title, when it is not said by the role or the text already. Sent only with
+    /// `text`.
+    #[serde(default)]
+    pub subtitle: Option<String>,
+    /// The start of the message: empty when there is nothing to say, none from a `yardd` from
+    /// before it and on the test.
+    #[serde(default)]
+    pub text: Option<String>,
 }
 
 /// What the extension shows for a notification whose user info holds `ct` and `enc`: what was
@@ -83,6 +92,8 @@ pub fn open(ct: Option<&str>, enc: Option<&str>, store: &dyn Store) -> Option<Se
 pub trait Content {
     /// The string in the user info under `key`; `None` when there is none or it is not a string.
     fn info(&self, key: &str) -> Option<String>;
+    /// Sets the line under the title.
+    fn set_subtitle(&mut self, subtitle: &str);
     /// Replaces the body.
     fn set_body(&mut self, body: &str);
     /// Adds `key` to the user info with `value`, keeping what else is there.
@@ -90,15 +101,26 @@ pub trait Content {
 }
 
 /// What the extension does to a notification: when its `ct` opens under the key in `store`, the
-/// body becomes the title and the card id and console origin, if it names them, join the user
-/// info, and this gives `true`. Otherwise the notification is left as it came, the role-only
+/// body becomes the start of the message, under the subtitle if it names one, and the card id and
+/// console origin, if it names them, join the user info, and this gives `true`. The title stays
+/// the role's name. With no `text` the body becomes the thread's title, and with an empty one the
+/// line stays as it came. When nothing opens the notification is left as it came, the role-only
 /// line (D-1152-1).
 pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     let (ct, enc) = (content.info("ct"), content.info("enc"));
     let Some(sealed) = open(ct.as_deref(), enc.as_deref(), store) else {
         return false;
     };
-    content.set_body(&sealed.title);
+    match sealed.text.as_deref() {
+        None => content.set_body(&sealed.title),
+        Some("") => {}
+        Some(text) => {
+            content.set_body(text);
+            if let Some(subtitle) = &sealed.subtitle {
+                content.set_subtitle(subtitle);
+            }
+        }
+    }
     if let Some(card) = &sealed.card_id {
         content.set_info("card_id", card);
     }
@@ -213,7 +235,9 @@ mod tests {
             Some(Sealed {
                 title: "Fix the flaky test".into(),
                 card_id: Some("42".into()),
-                origin: None
+                origin: None,
+                subtitle: None,
+                text: None
             })
         );
         let (ct, enc) = seal(&key, r#"{"title":"Test notification","card_id":null}"#);
@@ -270,11 +294,12 @@ mod tests {
         );
     }
 
-    /// A notification's content with its user info and body.
+    /// A notification's content with its user info, subtitle and body.
     #[derive(Default)]
     struct Fake {
         info: std::collections::HashMap<String, String>,
         body: Option<String>,
+        subtitle: Option<String>,
         /// What the notification's category is; the extension leaves it as it came.
         category: Option<String>,
     }
@@ -282,6 +307,9 @@ mod tests {
     impl Content for Fake {
         fn info(&self, key: &str) -> Option<String> {
             self.info.get(key).cloned()
+        }
+        fn set_subtitle(&mut self, subtitle: &str) {
+            self.subtitle = Some(subtitle.into());
         }
         fn set_body(&mut self, body: &str) {
             self.body = Some(body.into());
@@ -298,6 +326,7 @@ mod tests {
                 .map(|(k, v)| (k.to_owned(), v))
                 .into(),
             body: None,
+            subtitle: None,
             category: Some("other".into()),
         }
     }
@@ -328,12 +357,43 @@ mod tests {
             Some("9"),
             "the rest stays"
         );
+        assert_eq!(content.subtitle, None, "no `text`: as before");
         // A title with no card.
         let mut content = arrived(&key, r#"{"title":"T","card_id":null}"#);
         assert!(present(&mut content, &store));
         assert_eq!(content.body.as_deref(), Some("T"));
         assert_eq!(content.info("card_id"), None);
         assert_eq!(content.info("origin"), None);
+    }
+
+    #[test]
+    fn a_notification_with_text_shows_the_thread_under_the_role_and_the_message() {
+        let store = Memory::default();
+        let key = public(&store).unwrap();
+        let mut content = arrived(
+            &key,
+            r#"{"title":"Docs","card_id":"42","subtitle":"Docs","text":"Ready to ship."}"#,
+        );
+        assert!(present(&mut content, &store));
+        assert_eq!(content.subtitle.as_deref(), Some("Docs"));
+        assert_eq!(content.body.as_deref(), Some("Ready to ship."));
+        assert_eq!(content.info("card_id").as_deref(), Some("42"));
+        // `yardd` left the subtitle out.
+        let mut content = arrived(
+            &key,
+            r#"{"title":"Ship it?","card_id":"42","text":"Ship it?"}"#,
+        );
+        assert!(present(&mut content, &store));
+        assert_eq!(content.subtitle, None);
+        assert_eq!(content.body.as_deref(), Some("Ship it?"));
+        // Nothing to say: the line stays as it came, and a press still knows the card.
+        let mut content = arrived(&key, r#"{"title":"Docs","card_id":"42","text":""}"#);
+        assert!(present(&mut content, &store));
+        assert_eq!(
+            (content.subtitle.as_deref(), content.body.as_deref()),
+            (None, None)
+        );
+        assert_eq!(content.info("card_id").as_deref(), Some("42"));
     }
 
     #[test]
@@ -348,6 +408,7 @@ mod tests {
         assert_eq!(sealed.body, None, "no key that opens it");
         assert_eq!(sealed.category.as_deref(), Some("other"), "left as it came");
         // Garbled.
+        assert_eq!(sealed.subtitle, None);
         sealed.info.get_mut("ct").unwrap().insert(0, '!');
         assert!(!present(&mut sealed, &store));
         assert_eq!(sealed.body, None);

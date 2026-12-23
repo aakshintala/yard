@@ -1361,3 +1361,4 @@ fn a_question_in_a_hidden_channel_is_sent() {
 
 mod apns;
 mod h2_live;
+mod text;
