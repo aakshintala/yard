@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState};
+use crate::store::CommitmentState;
 
 /// The `met` line of `commitment` in the brief of the last job started.
 fn listed(h: &Harness, commitment: &crate::store::Commitment) -> usize {
@@ -87,4 +88,70 @@ fn a_reminder_added_even_if_closed_still_starts_a_run() {
         .unwrap();
     merge_and_close(&h, t1);
     let [_] = h.tick().try_into().unwrap();
+}
+
+/// F-6201, D-1475-1: the restart of a run that did not end cleanly is sent
+/// one line, and the met reminder after it; its clean end uses it up. A
+/// ticketless firing has no shared session, a park has one.
+#[test]
+fn a_one_line_restart_lists_a_met_reminder_again() {
+    for (state, park) in [
+        (JobState::Failed, true),
+        (JobState::Failed, false),
+        (JobState::Succeeded, true),
+    ] {
+        let case = format!("{state:?}, park {park}");
+        let mut h = harness("");
+        h.jobs.resumable();
+        let other = ticket(&h.store, "two", &[]).id;
+        let met = h
+            .store
+            .add_commitment(ROLE, &format!("ticket:{other}:parked"), "look again", 30)
+            .unwrap();
+        merge_and_close(&h, other);
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let due = match park {
+            true => {
+                h.park(t1);
+                None
+            }
+            false => {
+                let due = h.store.add_commitment(ROLE, "in:5m", "water", 30).unwrap();
+                h.clock.advance(Duration::from_secs(6 * 60));
+                h.store.fire_due().unwrap();
+                Some(due.id)
+            }
+        };
+        h.jobs.script(JobKind::Activation, state, JobOutput::None);
+        let [_] = h.tick().try_into().unwrap();
+        assert_eq!(listed(&h, &met), 1, "{case}");
+
+        let [retry] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(
+            !prompt.contains("This session last ran"),
+            "{case}: {prompt}"
+        );
+        assert!(
+            section(&prompt, "Commitments met").contains(&met.name()),
+            "{case}: {prompt}"
+        );
+        assert_eq!(h.store.unlisted_met(ROLE).unwrap().len(), 1, "{case}");
+
+        h.writing(Some(retry));
+        match due {
+            Some(id) => {
+                h.store
+                    .close_commitment(id, CommitmentState::Done, None)
+                    .unwrap();
+            }
+            None => h.end_all(&[t1]),
+        }
+        h.writing(None);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(retry).end_reason, Some(EndReason::Settled), "{case}");
+        assert!(h.store.unlisted_met(ROLE).unwrap().is_empty(), "{case}");
+    }
 }

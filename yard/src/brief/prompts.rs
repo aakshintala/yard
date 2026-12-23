@@ -306,18 +306,25 @@ pub fn resume_prompt_shown(
     .text;
     let rendered = part("Subject").to_string() + &brief.owners.texts().join("\n");
     text += &changed_lessons(store, name, role, subject, &rendered, &written)?;
-    // A resume sends no commitments part: what was met since goes on its own.
-    let met: Vec<String> = store.unlisted_met(name)?.iter().map(met_line).collect();
-    if !met.is_empty() {
-        let left_out =
-            |n| format!("{n} met commitments left out; `yard commitment list --state all`\n");
-        let budget = role.commitments_max_bytes;
-        text += &fit("Commitments met", &met, budget, "", left_out).0.text;
-    }
+    text += &met_part(store, name, role)?;
     for part_name in ["The factory now", "The ask"] {
         text += part(part_name);
     }
     Ok((text, shown_event, owners))
+}
+
+/// The `met` commitments of role `name` not yet listed, under their own
+/// heading; empty when there are none. A resume, by the boundary prompt or
+/// by one line, sends no commitments part, so these go on their own.
+pub(crate) fn met_part(store: &Store, name: &str, role: &Role) -> Result<String, BriefError> {
+    let met: Vec<String> = store.unlisted_met(name)?.iter().map(met_line).collect();
+    if met.is_empty() {
+        return Ok(String::new());
+    }
+    let left_out =
+        |n| format!("{n} met commitments left out; `yard commitment list --state all`\n");
+    let budget = role.commitments_max_bytes;
+    Ok(fit("Commitments met", &met, budget, "", left_out).0.text)
 }
 
 /// The root of the thread `subject`'s posts are in, if it has one.

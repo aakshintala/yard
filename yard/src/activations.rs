@@ -881,6 +881,16 @@ fn start(
         .map(|(run, _)| run.stable_hash.clone().unwrap_or_default());
     let attempt = match resume {
         Some((before, session, from)) => {
+            // A one-line prompt still carries the met commitments no cleanly
+            // ended run was told of (section 2a, D-1475-1).
+            let with_met = |line: String| -> Result<String, String> {
+                let met = crate::brief::met_part(store, &row.role, &role)
+                    .map_err(|error| error.to_string())?;
+                Ok(match met.is_empty() {
+                    true => line,
+                    false => format!("{line}\n\n{met}"),
+                })
+            };
             // Set when the session gets only the one line: it saw nothing new.
             let mut one_line = session.is_none().then(|| before.clone());
             let (prompt, listed, owners) = match session {
@@ -901,7 +911,7 @@ fn start(
                         }
                         None => Owners::default(),
                     };
-                    (owners.close(line), held_event, owners)
+                    (owners.close(with_met(line)?), held_event, owners)
                 }
                 Some(session) => {
                     // What the last run was sent while it ran is in its
@@ -959,7 +969,7 @@ fn start(
                     match line {
                         Some(line) if !unseen => {
                             one_line = Some(before.clone());
-                            (line, held_event, Owners::default())
+                            (with_met(line)?, held_event, Owners::default())
                         }
                         line => {
                             let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
