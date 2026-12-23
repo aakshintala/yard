@@ -17,6 +17,7 @@ pub(super) fn commitment_command(
             when,
             then,
             repeat,
+            even_if_closed,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
@@ -28,6 +29,9 @@ pub(super) fn commitment_command(
                     cap,
                     role_config.max_tokens_per_day,
                 )?,
+                false if *even_if_closed => {
+                    store.add_commitment_even_if_closed(role, when, then, cap)?
+                }
                 false => store.add_commitment(role, when, then, cap)?,
             }
         }
@@ -40,6 +44,7 @@ pub(super) fn commitment_command(
                     CommitmentState::Fired,
                     CommitmentState::Done,
                     CommitmentState::Dropped,
+                    CommitmentState::Met,
                 ],
                 None => &[CommitmentState::Open, CommitmentState::Fired],
                 Some(other) => {

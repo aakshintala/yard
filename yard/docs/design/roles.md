@@ -271,7 +271,12 @@ Rules:
 - `at:` (and `in:`) is for a deadline: a time that matters by itself, such as "at 09:00 send the day's report". It is not for "check whether X happened": a role that waits on a merge, a deploy, a job's end or a free host names that trigger, which fires when it happens, and does not wake on the clock to look (Evidence: 34 of the coordinator's 288 activations in a day, 12-19 to 12-20, came from `at:` checks like "at 03:00 check whether t-1165 merged and the live sha carries it" or "if job 24909 still has not ended, stop it", and 11 of them set another `at:` to look again; t-1270).
 - A ticket or post trigger fires in the same transaction as the write that matches it. The match runs inside the store call that appends the event or the post, so no write is missed and none fires twice.
 - `add` is refused when the trigger can no longer happen or has happened: the ticket is closed, the question answered, the alert resolved, the time is past, the job has ended or does not exist, the ticket of a `live:` closed unmerged, or it is live in the running build already. The error names the reason, so the role acts now instead. `live:` takes a closed ticket that merged.
-- When a ticket closes, each open commitment with a trigger on that ticket other than `closed` fires anyway, with the line "ticket closed before <trigger>". Nothing is left waiting on a ticket that is gone. A `live:` on a merged ticket stays open: its ticket goes live after it closes.
+- When a ticket closes, no commitment is left waiting on a ticket that is gone, and a reminder already met starts no run (t-1475, D-1468-1):
+  - One waiting on `closed`, `merged` or `live` fires as before, one not yet matched with the line "ticket closed before <trigger>". On a ticket closed unmerged, `merged` and `live:` fire this way. A `live:` on a merged ticket stays open: its ticket goes live after it closes.
+  - One waiting on anything else about the ticket (a park, a job's end, a post) becomes `met`: closed by `yardd` with "ticket closed before <trigger>", with no `due` post and no activation.
+  - One added with `--even-if-closed` fires with that line whatever it waits for.
+  - The rule covers commitments that were already open when it was built.
+- Each `met` commitment is one line of the role's next brief, in part 4, between the fired and the open ones; a resumed session's prompt carries it under "Commitments met". The line is used up only when an activation whose brief or prompt carried it ends `settled` or `waiting`; after any other end it shows again (D-1475-1). Two activations briefed before either ends may both show it.
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 
@@ -285,19 +290,21 @@ Table `commitments`:
 | `ticket` | Ticket the trigger names, or NULL |
 | `fire_at` | Ms, for `at:` triggers; NULL otherwise |
 | `text` | What to do, at most 400 bytes |
-| `state` | `open`, `fired`, `done`, `dropped` |
+| `state` | `open`, `fired`, `done`, `dropped`, `met` |
 | `repeat` | 1 when added with `--repeat`, else 0. A repeating commitment stays `open` through its fires |
 | `fires` | How many times it has fired |
+| `even_if_closed` | 1 when added with `--even-if-closed`, else 0 |
+| `listed_at` | For a `met` one, ms: when an activation whose brief listed it ended cleanly; NULL until then. Table `commitment_listings` (`activation`, `commitment`) holds which activations' briefs listed which |
 | `created_at`, `created_by` | Ms; the actor |
 | `activation` | Activation that added it, or NULL |
 | `fired_at`, `fired_post` | Ms; the `due` post |
-| `closed_at`, `closed_by`, `closed_text` | Set by `done` or `drop` |
+| `closed_at`, `closed_by`, `closed_text` | Set by `done` or `drop`, and by `yardd` for a `met` one |
 
 Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed]` | Adds an open commitment. Refused at `commitments_cap`. With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
@@ -571,7 +578,7 @@ An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` 
 1. `briefs/activation.md`: how an activation works, which commands it uses, what it posts and does not post, and when to stop. Same for every role.
 2. The charter, standing rules included.
 3. The live `always` lessons (section 2c).
-4. The open and fired commitments.
+4. The open and fired commitments, and the `met` ones not yet listed (section 2a).
 5. The live lessons whose scope matches the subject (section 2c).
 6. The subject: a topic's posts in order, where an owner post sent as its own message has only its id and "Given below, in the owner's own message" (section 10, "The owner's words"); a post; a ticket's title, done-when list, last 40 events and park report; a fired commitment and what matched it. For a returning subject, also the block in "A returning subject".
 7. Decisions (newest first by time; two entries of one time order a `decisions` row ahead of a post, then the later record first): first the 10 newest `ticket` decision posts and `decisions` rows that name the same ticket, a replaced one left out; then the 5 newest on tickets joined to it by a blocker edge in either direction, since a ruling on a shared cause binds the tickets around it; then the live `repo` decisions (section 2b) of the subject's repo, by any role, newest first. A `repo` decision appears only in the second group, whatever ticket it names, so one that is `recorded` or `replaced` is in neither. The subject's repo is its ticket's repo, or, for a `post` subject with no ticket, the post's `repo`. A subject with neither gets no decisions.
@@ -879,7 +886,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 1 | `briefs/activation.md` | 8,500, fixed | 2,125 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
-| 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
+| 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
 | 6 | Subject, returning-subject block included | 27,800 (`subject_max_bytes`) | 6,950 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a major decision its ratifier has not ratified (section 2b): it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |

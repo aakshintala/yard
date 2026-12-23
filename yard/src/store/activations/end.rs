@@ -404,6 +404,8 @@ impl Store {
         // (console-api.md, Alerts a role acts on).
         if matches!(reason, EndReason::Settled | EndReason::Waiting) {
             self.end_failing(&row.role)?;
+            // Any other end lists them again in the next brief (D-1475-1).
+            self.use_met_listings(id)?;
         }
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).

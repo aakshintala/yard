@@ -306,6 +306,14 @@ pub fn resume_prompt_shown(
     .text;
     let rendered = part("Subject").to_string() + &brief.owners.texts().join("\n");
     text += &changed_lessons(store, name, role, subject, &rendered, &written)?;
+    // A resume sends no commitments part: what was met since goes on its own.
+    let met: Vec<String> = store.unlisted_met(name)?.iter().map(met_line).collect();
+    if !met.is_empty() {
+        let left_out =
+            |n| format!("{n} met commitments left out; `yard commitment list --state all`\n");
+        let budget = role.commitments_max_bytes;
+        text += &fit("Commitments met", &met, budget, "", left_out).0.text;
+    }
     for part_name in ["The factory now", "The ask"] {
         text += part(part_name);
     }

@@ -12,7 +12,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies do not resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: file a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
-- `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines.
+- `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines. Ticket close ends most, unless `--even-if-closed`.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: say how this ends.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over about 10 minutes, nothing else to do: add `--keep` and end; its end starts you again.
