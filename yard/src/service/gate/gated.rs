@@ -94,6 +94,23 @@ impl Gated<'_> {
         }
     }
 
+    /// Fail when the record shows `yard job stop` stopped the job under `key`.
+    fn job_not_stopped(&self, spec: &JobSpec, key: &str) -> Result<(), PortError> {
+        let read = |error| failed(format!("reading the job's stop: {error}"));
+        let stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
+        if stopped.is_empty() {
+            return Ok(());
+        }
+        let jobs = self.store.jobs(spec.ticket).map_err(read)?;
+        match jobs
+            .iter()
+            .any(|job| job.key == key && stopped.contains(&job.id))
+        {
+            true => Err(stopped_job(spec.kind)),
+            false => Ok(()),
+        }
+    }
+
     /// Fail as a lost claim when the ticket's record shows a park or a spend
     /// stop with no release after it, as the owner's Stop leaves it: the pass
     /// finds the ticket stopped, with no park of its own and no error count.
@@ -534,6 +551,7 @@ impl Gated<'_> {
                 marks,
             ) {
                 Ok(taken) => number = Some(taken),
+                Err(HeldBack::Stopped) => return Err(stopped_job(spec.kind)),
                 Err(why) => {
                     if job {
                         self.slots.keep_job_waiter(spec.ticket);
@@ -646,23 +664,26 @@ impl Gated<'_> {
                 true => self.still_held(spec.ticket),
                 false => self.not_stopped(spec.ticket),
             };
-            ready.and_then(|()| {
-                // Minted only now, past the brake, the slot and the fence: a
-                // start refused or queued above leaves no token or audit row.
-                let token = self.lane_token(spec.ticket, key, spec.kind)?;
-                go(
-                    &JobSpec {
-                        token: Some(token),
-                        slot: number,
-                        // The cap `apply_caps` set above, as placement reads
-                        // it: a check divides its host's cores by it.
-                        builds: slot.then(|| self.slots.cap()),
-                        build_only,
-                        ..spec.clone()
-                    },
-                    route,
-                )
-            })
+            // Nor one `yard job stop` stopped since it asked for its slot.
+            ready
+                .and_then(|()| self.job_not_stopped(spec, key))
+                .and_then(|()| {
+                    // Minted only now, past the brake, the slot and the fence: a
+                    // start refused or queued above leaves no token or audit row.
+                    let token = self.lane_token(spec.ticket, key, spec.kind)?;
+                    go(
+                        &JobSpec {
+                            token: Some(token),
+                            slot: number,
+                            // The cap `apply_caps` set above, as placement reads
+                            // it: a check divides its host's cores by it.
+                            builds: slot.then(|| self.slots.cap()),
+                            build_only,
+                            ..spec.clone()
+                        },
+                        route,
+                    )
+                })
         };
         match started {
             Ok(handle) => {
@@ -748,4 +769,9 @@ impl Gated<'_> {
             review.forget_job_waiter(ticket);
         }
     }
+}
+
+/// The start of a job `yard job stop` stopped before it could start.
+fn stopped_job(kind: JobKind) -> PortError {
+    failed(format!("the {kind} job was stopped"))
 }

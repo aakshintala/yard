@@ -487,6 +487,16 @@ impl Shared {
         self.state.try_lock().ok()
     }
 
+    /// Take `key` out of every host's build queue for good
+    /// ([`gate::BuildSlots::withdraw`]); whether a slot is held under it.
+    pub fn withdraw_build(&self, key: &str) -> bool {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.values().fold(false, |held, slots| {
+            slots.withdraw(key);
+            held || slots.number(key).is_some()
+        })
+    }
+
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
         // Read before the slots' lock is taken, so no order of the two locks

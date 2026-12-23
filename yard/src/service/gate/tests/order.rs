@@ -149,6 +149,24 @@ fn a_stopped_check_is_dropped_at_once() {
 }
 
 #[test]
+fn a_withdrawn_wait_leaves_the_queue_and_the_others_keep_their_order() {
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.reserve("x", None);
+    let first = waiting(&slots, "first", check(), 1);
+    let stopped = waiting(&slots, "stopped", check(), 2);
+    let last = waiting(&slots, "last", check(), 3);
+    slots.withdraw("stopped");
+    assert_eq!(stopped.join().unwrap(), Err(HeldBack::Stopped));
+    assert_eq!(ask(&slots, "stopped", &check()), Err(HeldBack::Stopped));
+    slots.free_key("x");
+    assert_eq!(first.join().unwrap(), Ok(1));
+    slots.free_key("first");
+    assert_eq!(last.join().unwrap(), Ok(1));
+    slots.free_key("last");
+    assert_eq!(ask(&slots, "stopped", &check()), Err(HeldBack::Stopped));
+}
+
+#[test]
 fn an_absent_merge_check_keeps_the_slot_from_an_older_build() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);

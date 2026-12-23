@@ -878,14 +878,19 @@ impl Server {
                     }
                 };
                 let now = self.clock.now().0;
-                stop_jobs(&store, *ticket, by, why, state, &|key| {
+                // No start of the ticket runs between the stop of a job and
+                // its record, so a job waiting for a slot cannot slip by.
+                let _fence = self.shared.starts.stop(*ticket);
+                let output = stop_jobs(&store, *ticket, by, why, state, &|key| {
                     super::hosts::stop_or_lease(
                         self.lanes.stop_job(*ticket, key),
                         &self.config.get(),
                         &self.shared,
                         now,
                     )
-                })
+                });
+                super::pass::dequeue_stopped(&store, &self.shared, *ticket)?;
+                output
             }
             Command::Job {
                 command: JobCommand::Retool { job, to, why, by },
