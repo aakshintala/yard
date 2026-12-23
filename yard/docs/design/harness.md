@@ -351,7 +351,7 @@ The strip flags took about 1,300 tokens off the lane's own startup (24.2k to 22.
 
 Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k total cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million). The t-1175 sample after t-1164 measured 18.8k total cache-write tokens and $0.249 per fresh activation, meeting the $0.25 cost target. Neither total is a call-1 figure. UNVERIFIED: that call-1 cache writes average under 15k tokens; the coordinator will take a new 24-hour sample after the t-1297 migration deploy (D-1297-2).
 
-The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
+The default cache lifetime is 1 hour (D-1164-1, 2c). A role may choose 5 minutes with `prompt_cache = "5m"` (roles.md section 1), which sets `FORCE_PROMPT_CACHING_5M=1` on its Claude Code activations, fresh and resumed; unset or `"1h"` sets nothing. Claude Code 2.1.356, on a subscription login, reports every write as `ephemeral_5m_input_tokens` with the variable set, and its cost figure uses the lower rate. The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
 
 ### A status activation's prompt: the facts pack
 
@@ -375,6 +375,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | Where | What it says |
 |---|---|
 | spec 4.4 | Each step is a model job started by yard's own harness layer (this document) |
+| roles.md section 1 | The `prompt_cache` role key: `"5m"` sets `FORCE_PROMPT_CACHING_5M=1` on the role's Claude Code activations (this document's launch section) |
 | roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), from an activation, the chief or the owner token |
 | identities.md section 2 | The `owner` token, and who may run `yard job run` |
 | identities.md | A `--slot` helper's token, kind `yard_helper_` (section 1, With a build slot) |

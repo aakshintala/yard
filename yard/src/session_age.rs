@@ -115,6 +115,20 @@ pub struct LastTurn<'a> {
     /// When it ended; `None` for a session from before it was kept.
     pub at: Option<Timestamp>,
     pub size: Option<TranscriptSize>,
+    /// The cache lifetime the last turn's activation recorded (roles.md
+    /// section 1, `prompt_cache`, [`recorded_lifetime`]); `None` when it
+    /// recorded none, and the harness's TTL of [`NextTurn`] stands.
+    pub lifetime: Option<Duration>,
+}
+
+/// The cache lifetime a recorded `prompt_cache` setting names: five minutes
+/// for `5m`, an hour for `1h`. `None` for no record or another value.
+pub fn recorded_lifetime(setting: Option<&str>) -> Option<Duration> {
+    match setting? {
+        "5m" => Some(Duration::from_secs(5 * 60)),
+        "1h" => Some(Duration::from_secs(60 * 60)),
+        _ => None,
+    }
 }
 
 /// The session the next turn would run in.
@@ -176,7 +190,8 @@ pub fn decide(last: &LastTurn<'_>, next: &NextTurn<'_>) -> Verdict {
     if last.harness != next.harness {
         return Verdict::Fresh(FreshWhy::Harness);
     }
-    let ttl_ms = u64::try_from(next.ttl.as_millis()).unwrap_or(u64::MAX);
+    let ttl = last.lifetime.unwrap_or(next.ttl);
+    let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
     let warm = last.at.is_some_and(|at| {
         let age = next.now.0.saturating_sub(at.0);
         u64::try_from(age).is_ok_and(|age| age < ttl_ms)
@@ -205,6 +220,7 @@ mod tests {
                 tokens,
                 estimated: false,
             }),
+            lifetime: None,
         }
     }
 
@@ -277,6 +293,36 @@ mod tests {
         to.ttl = Duration::from_secs(UNMEASURED_TTL_MINUTES * 60);
         let verdict = decide(&last("model-a", 0, Some(200_000)), &to);
         assert_eq!(verdict, Verdict::Handoff);
+    }
+
+    #[test]
+    fn a_recorded_five_minute_lifetime_decides_the_resume_not_the_current_setting() {
+        assert_eq!(
+            recorded_lifetime(Some("5m")),
+            Some(Duration::from_secs(300))
+        );
+        assert_eq!(
+            recorded_lifetime(Some("1h")),
+            Some(Duration::from_secs(3600))
+        );
+        assert_eq!(recorded_lifetime(Some("10m")), None);
+        assert_eq!(recorded_lifetime(None), None);
+        // Recorded as 5m, the cache is cold at six minutes: a large
+        // transcript starts fresh, though the harness TTL is an hour.
+        let mut five = last("model-a", 0, Some(200_000));
+        five.lifetime = recorded_lifetime(Some("5m"));
+        assert_eq!(decide(&five, &next("model-a", 6 * MIN)), Verdict::Handoff);
+        // Four minutes is still warm.
+        assert_eq!(decide(&five, &next("model-a", 4 * MIN)), Verdict::Resume);
+        // Recorded as 1h, or nothing recorded, the harness TTL stands.
+        let mut hour = last("model-a", 0, Some(200_000));
+        hour.lifetime = recorded_lifetime(Some("1h"));
+        assert_eq!(decide(&hour, &next("model-a", 6 * MIN)), Verdict::Resume);
+        let unrecorded = last("model-a", 0, Some(200_000));
+        assert_eq!(
+            decide(&unrecorded, &next("model-a", 6 * MIN)),
+            Verdict::Resume
+        );
     }
 
     #[test]
