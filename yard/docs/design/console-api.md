@@ -113,6 +113,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `topics[].from` | string | The root's sender | posts.sender |
 | `topics[].to` | string | The root's addressee | posts.addressee |
 | `topics[].ticket` | string or null | The ticket it is about | posts.ticket of the root |
+| `topics[].ticket_title` | string or null | That ticket's current title; null with no ticket, or one the console cannot read (app.md, The ticket a thread is about) | tickets.title |
 | `topics[].label` | string | Short label: the repo when there is a ticket, else a few words | question body `topic`; for a post, the ticket's repo or `note` |
 | `topics[].keep_list` | bool | It asks approval for a keep-list matter | question body; `false` for a post |
 | `topics[].title` | string | The stored title when one is set; else, for a role's standing topic, the role's name (its root is `yardd`'s note and is never a title, t-1257); else the question in one sentence, or the root's first line | topics' title; standing_topics; question body `title`; the root's body |
@@ -143,6 +144,7 @@ Inbox's two sections. Fixture: `fixtures/inbox.json`.
 | `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
 | `needs[].place`, `unread[].place` | string | Where the thread is placed, as the thread read's `place`: `#<slug>` for a channel, `Direct` for a role's standing topic, `Direct · <role>` for a thread inside one, the role's name for an unchannelled split or another Direct thread, else `General` | works, standing_topics, direct_splits, subscriptions |
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
+| `needs[].ticket_title`, `unread[].ticket_title` | string or null | As in needs-you | tickets.title |
 | `unread[].last.by` | string | The newest post's sender; for a standing topic, its newest unread post's | posts.sender |
 | `unread[].last.line` | string | The newest post's first line; for a standing topic, its newest unread post's | posts.body |
 | `unread[].last_id` | integer | The post `last` is: for a standing topic its newest unread post, which Inbox opens the conversation scrolled to when it is a top-level message | posts.id |
@@ -211,7 +213,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].replies`, `topics[].last` | | As in needs-you | As in needs-you |
-| `topics[].ticket` | string or null | As in needs-you | As in needs-you |
+| `topics[].ticket`, `topics[].ticket_title` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line | posts.body |
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
@@ -241,7 +243,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `replies`, `last`, `subscribers`, `last_id`, `last_from` | | As in the thread list | As there |
-| `ticket`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
+| `ticket`, `ticket_title`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
 | `ticket_repo` | string or null | The repo, `<owner>/<name>`, of the thread's ticket; null for a thread about none. The app sends a bare `PR #<n>` there (app.md, Links in a post) | the ticket |
 | `question` | object or null | The structured body of a question's root; `null` for any other root | the root's body |
 | `question.context` | string[] | Facts the owner needs | question body |
@@ -305,6 +307,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `role` | string | The role | the path |
 | `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none | posts |
 | `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].root_edited`, `topics[].root_files`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
+| `topics[].ticket`, `topics[].ticket_title` | string or null | As in the thread list. A thread's entry names its ticket with them (app.md, The ticket a thread is about) | posts.ticket, tickets.title |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since`, so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
@@ -1536,7 +1539,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
 | ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and Unsubscribe. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
 | No title | The bar shows no title. The title is in search results, notifications and Forward's picker, and Rename stays in ⋯ because those three show it |
-| The thread's first block | Holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them |
+| The thread's first block | Holds only "About <ticket>: <title>", a link to the ticket, and the "Continues" and "Continued in" lines, when the thread has them (app.md, The ticket a thread is about) |
 
 ### The thread
 

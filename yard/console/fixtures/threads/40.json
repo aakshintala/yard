@@ -177,6 +177,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "title": "Schedule the maintenance window this week?",
   "to": "owner",

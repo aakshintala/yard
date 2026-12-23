@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "design",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "identities",
   "keep_list": false,

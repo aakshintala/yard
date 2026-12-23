@@ -36,6 +36,7 @@
         "switchyard"
       ],
       "ticket": null,
+      "ticket_title": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "to": "owner",
       "triage_note": false,
@@ -75,6 +76,7 @@
         "owner"
       ],
       "ticket": "t-58",
+      "ticket_title": "Tab order",
       "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "to": "flywheel",
       "triage_note": false,
@@ -114,6 +116,7 @@
         "switchyard"
       ],
       "ticket": null,
+      "ticket_title": null,
       "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "to": "switchyard",
       "triage_note": false,
@@ -155,6 +158,7 @@
         "owner"
       ],
       "ticket": null,
+      "ticket_title": null,
       "title": "Can t-55 go before t-56? It is the smaller change.",
       "to": "flywheel",
       "triage_note": false,
@@ -198,6 +202,7 @@
         "surveyor"
       ],
       "ticket": "t-49",
+      "ticket_title": "Renamed panes",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "to": "owner",
       "triage_note": false,
@@ -239,6 +244,7 @@
         "owner"
       ],
       "ticket": "t-38",
+      "ticket_title": "Split the panes",
       "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner",
       "triage_note": false,
@@ -280,6 +286,7 @@
         "surveyor"
       ],
       "ticket": null,
+      "ticket_title": null,
       "title": "Is t-58 small enough to skip a plan?",
       "to": "surveyor",
       "triage_note": false,
@@ -319,6 +326,7 @@
         "switchyard"
       ],
       "ticket": null,
+      "ticket_title": null,
       "title": "Should lanes on the Mac pause while it runs on battery?",
       "to": "owner",
       "triage_note": false,

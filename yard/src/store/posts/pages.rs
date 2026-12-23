@@ -30,7 +30,8 @@ pub(crate) struct DirectTopic {
 
 impl Store {
     /// Load a keyed Direct page in five indexed statements, rather than a
-    /// separate set of lookups for every row. Standing topics use their
+    /// separate set of lookups for every row. A page whose roots name a
+    /// ticket takes one more, for the titles. Standing topics use their
     /// richer thread marks and are handled separately by the caller.
     pub(crate) fn direct_topics(&self, roots: &[i64]) -> Result<Vec<DirectTopic>, StoreError> {
         let ids = serde_json::to_string(roots)?;
@@ -72,6 +73,25 @@ impl Store {
             let (root, title, key, post, at, triage) = row?;
             facts.insert(root, (title, key, post.zip(at), triage));
         }
+        let named: Vec<i64> = root_posts
+            .iter()
+            .filter_map(|root| root.ticket.map(|ticket| ticket.0))
+            .collect();
+        let mut ticket_titles: HashMap<i64, String> = HashMap::new();
+        if !named.is_empty() {
+            for row in self
+                .conn
+                .prepare(&format!(
+                    "SELECT id, title FROM tickets WHERE id IN ({select})"
+                ))?
+                .query_map([serde_json::to_string(&named)?], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+            {
+                let (ticket, title) = row?;
+                ticket_titles.insert(ticket, title);
+            }
+        }
         let mut reacted = HashMap::new();
         for row in self
             .conn
@@ -99,6 +119,7 @@ impl Store {
             .into_iter()
             .filter_map(|root| {
                 let id = root.id;
+                let ticket = root.ticket;
                 let (title, key, read, triage_note) = facts.remove(&id)?;
                 let mut topic = Topic::new(
                     root,
@@ -106,6 +127,7 @@ impl Store {
                     subscriptions.remove(&id).unwrap_or_default(),
                 );
                 topic.stored_title = title;
+                topic.ticket_title = ticket.and_then(|t| ticket_titles.get(&t.0).cloned());
                 Some(DirectTopic {
                     topic,
                     key,

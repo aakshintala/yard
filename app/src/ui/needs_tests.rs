@@ -1129,6 +1129,11 @@ fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_
         !shown.iter().any(|t| t.contains("standing topic")),
         "{shown:?}"
     );
+    // The last row is under the fold.
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 2000.0));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
     click(&mut rt, "unread-80");
     until(
         &mut rt,

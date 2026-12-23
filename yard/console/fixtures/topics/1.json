@@ -236,6 +236,7 @@
   },
   "ticket": "t-49",
   "ticket_repo": "example/fiber",
+  "ticket_title": "Renamed panes",
   "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
   "to": "owner",
   "triage_note": false,

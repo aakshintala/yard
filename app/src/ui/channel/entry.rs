@@ -10,7 +10,7 @@ use crate::client::thread::Post;
 use crate::ui::post_actions::At;
 use crate::client::nav::Nav;
 use crate::client::topics::Row;
-use crate::ui::{Fit as _, State};
+use crate::ui::{Fit as _, State, about};
 
 /// "2 Dec", the day of `at` in the device's zone.
 pub(super) fn day(at: i64) -> String {
@@ -206,6 +206,13 @@ pub(super) fn entry_with(
         .min_w(0.0)
         .gap(4.0)
         .child(head)
+        .children(
+            about::words(r.ticket.as_deref(), r.ticket_title.as_deref())
+                .zip(r.ticket.clone())
+                .map(|(words, ticket)| {
+                    about::link(format!("about-{}", r.id), ticket, words, false, k, phone)
+                }),
+        )
         .child(if root_is_foot { foot(root) } else { root });
     if r.root_edited {
         let mark = crate::ui::thread::history::mark(r.id, r.id, k, phone);

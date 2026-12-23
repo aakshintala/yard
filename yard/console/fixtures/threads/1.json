@@ -6,6 +6,7 @@
   "from": "coordinator",
   "to": "owner",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "eval",
   "keep_list": false,

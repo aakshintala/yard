@@ -6,6 +6,7 @@
   "from": "coordinator",
   "to": "all",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "yard",
   "keep_list": false,

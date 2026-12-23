@@ -172,6 +172,9 @@ pub struct Thread {
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
     #[serde(default)]
     pub ticket_repo: Option<String>,

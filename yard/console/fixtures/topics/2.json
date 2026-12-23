@@ -151,6 +151,7 @@
   },
   "ticket": null,
   "ticket_repo": null,
+  "ticket_title": null,
   "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "to": "owner",
   "triage_note": false,

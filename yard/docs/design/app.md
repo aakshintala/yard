@@ -419,6 +419,16 @@ An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut
 
 The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, is drawn the same way: "Direct"'s title, the role's name or the thread's headline, never the root. `yardd` names a standing topic once, by its role, with place "Direct", and a thread inside it by its own headline with place "Direct · <role>" (console-api.md, the thread read); its root comes as an empty `root_text`. The app draws what `yardd` sends and matches no root text: every live server sends these fields (t-1257). The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
 
+## The ticket a thread is about
+
+A thread whose root names a ticket says which, as "About t-1484: <title>". The title is the ticket's current one, `ticket_title` beside `ticket` in the reads (console-api.md); the app reads nothing more for it. With no ticket the line is not drawn. With a ticket whose title the console cannot read, the open thread reads "About t-1484.", not a link, and entries show no line.
+
+- In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
+- A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket, and pressing elsewhere on the entry opens the thread. A reply drawn under its root does not repeat it.
+- An Inbox row, in Needs you and in Unread, draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
+
+At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).

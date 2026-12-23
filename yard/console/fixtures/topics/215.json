@@ -90,6 +90,7 @@
   },
   "ticket": "t-38",
   "ticket_repo": "example/fiber",
+  "ticket_title": "Split the panes",
   "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "to": "owner",
   "triage_note": false,

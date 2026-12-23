@@ -143,6 +143,7 @@ fn summary_with(
         "from": root.sender,
         "to": root.addressee,
         "ticket": root.ticket.map(|ticket| ticket.to_string()),
+        "ticket_title": topic.ticket_title,
         "label": label,
         "keep_list": question.as_ref().is_some_and(|question| question.keep_list),
         "title": title,

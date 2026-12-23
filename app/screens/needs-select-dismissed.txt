@@ -12,28 +12,30 @@ needs-recorded "" 0 76 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role rec
 - "2 Dec 05:40" 310 171 64 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 82 230 221 60 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 82 292 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 261 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 0 312 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 328 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 82 372 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 82 394 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 383 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 0 414 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 430 63 20 bg=#e0e0e0 ink=#606060
-inbox-unread "Unread" 0 466 390 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 0 494 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 502 358 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 516 358 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 558 358 12 bg=#e0e0e0 ink=#606060
-- "General" 16 586 358 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 16 600 358 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 16 622 358 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 16 650 358 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 16 664 358 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 16 686 358 12 bg=#e0e0e0 ink=#606060
-- "Direct" 16 714 358 12 bg=#e0e0e0 ink=#808080
-- "Design" 16 728 358 20 bg=#e0e0e0 ink=#202020
-- "Design: Filed t-1166: the Inbox row." 16 750 358 12 bg=#e0e0e0 ink=#606060
+owed-about-1 "About t-49: Renamed panes" 82 306 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 268 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 0 326 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 342 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 82 386 221 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 82 408 221 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 82 422 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 404 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 0 442 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 458 63 20 bg=#e0e0e0 ink=#606060
+inbox-unread "Unread" 0 494 390 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 0 522 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 530 358 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 544 358 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 586 358 12 bg=#e0e0e0 ink=#606060
+- "General" 16 614 358 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 16 628 358 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 16 650 358 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 16 678 358 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 16 692 358 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 16 714 358 12 bg=#e0e0e0 ink=#606060
+- "Direct" 16 742 358 12 bg=#e0e0e0 ink=#808080
+- "Design" 16 756 358 20 bg=#e0e0e0 ink=#202020
+- "Design: Filed t-1166: the Inbox row." 16 778 358 12 bg=#e0e0e0 ink=#e0e0e0
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 294 804 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

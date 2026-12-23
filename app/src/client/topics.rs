@@ -135,6 +135,12 @@ pub struct Row {
     pub repliers: Vec<String>,
     #[serde(default)]
     pub unread: bool,
+    /// The ticket its root is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
 }
 
 impl Row {
