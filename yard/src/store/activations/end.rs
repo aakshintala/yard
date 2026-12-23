@@ -512,18 +512,16 @@ impl Store {
                         self.continue_card(&post, &more)?;
                     }
                     if !attached {
-                        let retry = self.insert_activation(
+                        // A restart is of the same stand-up (section 4).
+                        self.insert_activation(
                             &row.role,
                             subject,
                             row.ticket,
                             row.uncapped,
                             YARDD,
                             Some(id),
+                            row.standup,
                         )?;
-                        // A restart is of the same stand-up (section 4).
-                        if let Some(standup) = row.standup {
-                            self.set_standup(retry, standup)?;
-                        }
                     }
                     // The restart reads the new event too.
                     follow_up = false;
@@ -531,11 +529,15 @@ impl Store {
             }
         }
         if follow_up && !attached {
-            let next =
-                self.insert_activation(&row.role, subject, row.ticket, false, YARDD, None)?;
-            if let Some(standup) = row.standup {
-                self.set_standup(next, standup)?;
-            }
+            self.insert_activation(
+                &row.role,
+                subject,
+                row.ticket,
+                false,
+                YARDD,
+                None,
+                row.standup,
+            )?;
         }
         // A run's lesson changes with no stand-up, and an objection's
         // exchange (section 4).

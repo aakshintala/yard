@@ -239,7 +239,7 @@ impl Store {
             |row| row.get(0),
         )?;
         let subject = Subject::of(SubjectKind::Status, Some(note));
-        self.insert_activation(role, subject, None, false, by, None)
+        self.insert_activation(role, subject, None, false, by, None, None)
     }
 
     /// Start `repo`'s status note now (`yard status --note <repo>`): refused,
