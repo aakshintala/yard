@@ -82,6 +82,16 @@ pub(super) fn work_count(sys: &client::System) -> usize {
     sys.running.len() + parked(sys).len() + ready(sys).len()
 }
 
+/// "<n> running, <m> parked, <k> waiting": Work's heading and Overview's Work line.
+pub(super) fn work_summary(sys: &client::System) -> String {
+    format!(
+        "{} running, {} parked, {} waiting",
+        sys.running.len(),
+        parked(sys).len(),
+        ready(sys).len()
+    )
+}
+
 /// Work: the three counts and a switch between the lists, Running first.
 pub(super) fn work(
     s: &System,
@@ -187,12 +197,7 @@ pub(super) fn work(
             }
         }
     }
-    let summary = format!(
-        "{} running, {} parked, {} waiting",
-        sys.running.len(),
-        parked.len(),
-        ready.len()
-    );
+    let summary = work_summary(sys);
     section(
         "system-work",
         "Work",
