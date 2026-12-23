@@ -106,6 +106,9 @@ jobs:
       run:
         working-directory: yard
     steps:
+      # For the slow-job warning, the last step.
+      - working-directory: .
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -291,6 +294,12 @@ jobs:
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
             "$lib" --exact --nocapture \
             worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment
+      # Past 80% of timeout-minutes, a warning with the job's time and ten
+      # slowest tests (t-1530). always(), so a failed or cancelled job warns too.
+      - if: ${{ always() }}
+        run: >-
+          python3 scripts/slow-job-warning.py --started "$JOB_STARTED"
+          --limit-minutes 35 --junit target/nextest/ci/junit.xml
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
@@ -307,6 +316,9 @@ jobs:
       run:
         working-directory: yard
     steps:
+      # For the slow-job warning, the last step.
+      - working-directory: .
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -384,3 +396,9 @@ jobs:
           path: |
             yard/target/nextest/ci/junit.xml
             yard/target/nextest/ci/binaries.json
+      # Past 80% of timeout-minutes, a warning with the job's time and ten
+      # slowest tests (t-1530). always(), so a failed or cancelled job warns too.
+      - if: ${{ always() }}
+        run: >-
+          python3 scripts/slow-job-warning.py --started "$JOB_STARTED"
+          --limit-minutes 35 --junit target/nextest/ci/junit.xml

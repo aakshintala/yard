@@ -549,6 +549,10 @@ impl Store {
 
     /// A private database in memory, for tests.
     pub fn in_memory(clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        if let Some(store) = template::in_memory(&clock) {
+            return store;
+        }
         Store::prepare(Connection::open_in_memory()?, clock)
     }
 

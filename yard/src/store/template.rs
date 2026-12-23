@@ -1,9 +1,12 @@
-//! Test stores copied from one migrated template (t-853).
+//! Test stores copied from one migrated template (t-853, t-1530).
 //!
 //! In a test build, [`Store::open`] and [`Store::open_backed_up`] given a path
-//! with no file at it copy this process's template there instead of running
-//! every migration on a new file. The template is migrated once, with the
-//! clock at [`TEMPLATE_AT`]; a copy has the times the migrations recorded
+//! with no file at it copy the template there instead of running every
+//! migration on a new file, and [`Store::in_memory`] restores it into memory.
+//! The template is kept beside the test binary, named for that build of it,
+//! so every process running it shares one: nextest gives each test its own
+//! process. A rebuild makes a new one and removes the old. It is migrated
+//! with the clock at [`TEMPLATE_AT`]; a copy has the times the migrations recorded
 //! rewritten to the opening clock's, so it holds what a store migrated at
 //! that time holds (tested below). A path that cannot be written is left to
 //! SQLite to report, as before.
@@ -13,8 +16,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::UNIX_EPOCH;
 
-use super::Store;
+use rusqlite::{Connection, MAIN_DB, backup::Progress};
+
+use super::{Store, StoreError};
+use crate::ports::clock::Clock;
 use crate::ports::clock::fake::FakeClock;
 use crate::types::Timestamp;
 
@@ -55,35 +62,110 @@ pub(super) fn seed(path: &Path, now: Timestamp) -> bool {
     linked
 }
 
+/// A store in memory holding the template, its migrations' times the
+/// clock's. `None` when there is no template or it cannot be read.
+pub(super) fn in_memory(clock: &Arc<dyn Clock>) -> Option<Result<Store, StoreError>> {
+    let mut conn = Connection::open_in_memory().ok()?;
+    conn.restore(MAIN_DB, template()?, None::<fn(Progress)>)
+        .ok()?;
+    retime_on(&conn, clock.now()).ok()?;
+    Some(Store::prepare(conn, clock.clone()))
+}
+
 /// Set the times the migrations recorded in the store at `path` to `now`.
 fn retime(path: &Path, now: Timestamp) -> rusqlite::Result<()> {
-    let conn = rusqlite::Connection::open(path)?;
+    let conn = Connection::open(path)?;
     conn.pragma_update(None, "synchronous", "OFF")?;
+    retime_on(&conn, now)?;
+    conn.close().map_err(|(_, error)| error)
+}
+
+fn retime_on(conn: &Connection, now: Timestamp) -> rusqlite::Result<()> {
     let tx = conn.unchecked_transaction()?;
     for sql in TIMED {
         tx.execute(sql, [now.0])?;
     }
-    tx.commit()?;
-    // Closing checkpoints the WAL into the file and removes it, so the
-    // linked file is whole on its own.
-    conn.close().map_err(|(_, error)| error)
+    tx.commit()
 }
 
-/// This process's template: a store migrated at [`TEMPLATE_AT`], closed.
-/// `None` when it could not be made.
+/// The template: a store migrated at [`TEMPLATE_AT`], closed. `None` when it
+/// could not be made.
 fn template() -> Option<&'static Path> {
     static TEMPLATE: OnceLock<Option<PathBuf>> = OnceLock::new();
-    TEMPLATE
-        .get_or_init(|| {
-            let dir = crate::testing::temp_path("store-template");
-            std::fs::create_dir_all(&dir).ok()?;
-            let path = dir.join("template.db");
-            let clock = Arc::new(FakeClock::new(TEMPLATE_AT));
-            let store = Store::prepare(Store::connect(&path).ok()?, clock).ok()?;
-            drop(store);
-            Some(path)
-        })
-        .as_deref()
+    TEMPLATE.get_or_init(|| shared().or_else(own)).as_deref()
+}
+
+/// The template every process of this test binary shares, beside it.
+fn shared() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let built = std::fs::metadata(&exe).ok()?;
+    let nanos = built.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    let binary = exe.file_name()?.to_str()?;
+    let prefix = format!("{binary}.template-");
+    let name = format!("{prefix}{}-{}.db", nanos.as_nanos(), built.len());
+    let path = exe.with_file_name(&name);
+    if !path.exists() {
+        remove_others(exe.parent()?, &prefix, &name);
+        make(&path)?;
+    }
+    Some(path)
+}
+
+/// Remove the templates, whole or partly made, of earlier builds of a binary.
+fn remove_others(dir: &Path, prefix: &str, current: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .is_some_and(|name| name.starts_with(prefix) && !name.starts_with(current))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// A template for this process alone, when the shared one cannot be made.
+fn own() -> Option<PathBuf> {
+    let dir = crate::testing::temp_path("store-template");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("template.db");
+    make(&path)?;
+    Some(path)
+}
+
+/// Put a migrated store at `path`, unless one is there. It is made under a
+/// name of this process's and renamed into place, so processes making it at
+/// once each leave a whole file.
+fn make(path: &Path) -> Option<()> {
+    if path.exists() {
+        return Some(());
+    }
+    let mut part = path.file_name()?.to_os_string();
+    part.push(format!(
+        ".{}-{}",
+        std::process::id(),
+        super::next_instance()
+    ));
+    let part = path.with_file_name(part);
+    let made = migrate_new(&part).is_some() && std::fs::rename(&part, path).is_ok();
+    if !made {
+        let _ = std::fs::remove_file(&part);
+    }
+    made.then_some(())
+}
+
+fn migrate_new(path: &Path) -> Option<()> {
+    let clock = Arc::new(FakeClock::new(TEMPLATE_AT));
+    let store = Store::prepare(Store::connect(path).ok()?, clock).ok()?;
+    // Out of WAL, so the one file is the whole store and a database in
+    // memory can take its pages; `Store::connect` puts a copy back in WAL.
+    store
+        .conn
+        .pragma_update(None, "journal_mode", "DELETE")
+        .ok()
 }
 
 #[cfg(test)]
@@ -173,7 +255,7 @@ mod tests {
         // A file already there is left alone.
         assert!(!seed(&first, Timestamp(3_000)));
         assert!(applied_at(&first).iter().all(|at| *at == 1_000));
-        // One template for the process: the same file both times.
+        // One template: the same file both times.
         assert_eq!(template(), template());
         assert!(template().is_some());
     }
@@ -205,9 +287,79 @@ mod tests {
     }
 
     #[test]
+    fn a_template_already_made_is_not_migrated_again() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = crate::testing::TempDir::new("store-template", "made");
+        let path = dir.join("template.db");
+        make(&path).unwrap();
+        let first = std::fs::metadata(&path).unwrap();
+        make(&path).unwrap();
+        let second = std::fs::metadata(&path).unwrap();
+        assert_eq!(
+            (first.ino(), first.mtime_nsec()),
+            (second.ino(), second.mtime_nsec())
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn only_the_templates_of_other_builds_are_removed() {
+        let dir = crate::testing::TempDir::new("store-template", "others");
+        let keep = ["yard-1.template-2.db", "yard-1.template-2.db.9-0", "yard-1"];
+        let gone = ["yard-1.template-1.db", "yard-1.template-1.db.9-0"];
+        for name in keep.iter().chain(&gone) {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        remove_others(&dir, "yard-1.template-", "yard-1.template-2.db");
+        assert!(keep.iter().all(|name| dir.join(name).exists()));
+        assert!(!gone.iter().any(|name| dir.join(name).exists()));
+    }
+
+    #[test]
+    fn a_store_in_memory_holds_what_a_migrated_one_holds() {
+        let dir = crate::testing::TempDir::new("store-template", "memory");
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let restored = in_memory(&clock).unwrap().unwrap();
+        let migrated = dir.join("migrated.db");
+        drop(Store::prepare(Store::connect(&migrated).unwrap(), clock).unwrap());
+        let copy = dir.join("restored.db");
+        restored
+            .conn
+            .execute("VACUUM INTO ?1", [copy.to_str().unwrap()])
+            .unwrap();
+        assert_eq!(dump(&copy), dump(&migrated));
+    }
+
+    #[test]
     fn a_path_whose_directory_is_missing_is_still_refused() {
         let dir = crate::testing::TempDir::new("store-template", "missing");
         let path = dir.join("no-such-dir/yard.db");
         assert!(Store::open(&path, Arc::new(FakeClock::new(Timestamp(5)))).is_err());
+    }
+
+    /// nextest runs every test in its own process, so a template kept per
+    /// process is migrated again by every test that opens a store (t-1530).
+    #[test]
+    fn a_second_test_process_reuses_the_migrated_template() {
+        const CHILD: &str = "YARD_TEMPLATE_TEST_CHILD";
+        const MARK: &str = "template at ";
+        let ours = template().unwrap().display().to_string();
+        if crate::testing::opt_in(CHILD).is_some() {
+            println!("\n{MARK}{ours}");
+            return;
+        }
+        let name = "store::template::tests::a_second_test_process_reuses_the_migrated_template";
+        let child = crate::testing::command(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture", "--test-threads=1"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(child.status.success(), "{child:?}");
+        let out = String::from_utf8(child.stdout).unwrap();
+        let theirs = out
+            .lines()
+            .find_map(|line| line.strip_prefix(MARK))
+            .unwrap();
+        assert_eq!(ours, theirs, "each process migrates its own template");
     }
 }
