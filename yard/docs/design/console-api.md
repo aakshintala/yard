@@ -40,7 +40,7 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 ## Rules
 
 - `yardd` serves the console's static files and this API on the tailnet, under one origin: `/` for the files, `/api/` for the endpoints.
-- `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. One path is the exception: `GET` and `HEAD` of `/.well-known/apple-app-site-association` are also answered when `Host` is the `[console] rp_id` host, bare or on port 443. A device fetches that file from the `rp_id` host on port 443, since an associated domain cannot name a port, so when `origin` names another port the owner forwards that one path from 443 and it arrives with that `Host` (`app.md`, Sign-in). The file is public and read-only, so the rebinding guard protects nothing on it; every other path, and any other method on this one, keeps the check. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections.
+- `yardd` answers only a request whose `Host` names the console: the listen address, `localhost` on its port, or the host of `[console] origin`. Anything else gets 421, so a page on another name that rebinds its DNS to the console's address reads nothing; to the browser such a request is same-origin, so CORS and the content-type rule below do not stop it. One path is the exception: `GET` and `HEAD` of `/.well-known/apple-app-site-association` are also answered when `Host` is the `[console] rp_id` host, bare or on port 443. A device fetches that file from the `rp_id` host on port 443, since an associated domain cannot name a port, so when `origin` names another port the owner forwards that one path from 443 and it arrives with that `Host` (`app.md`, Sign-in). The file is public and read-only, so the rebinding guard protects nothing on it; every other path, and any other method on this one, keeps the check. A write also needs `Origin` to be one of those origins, or it gets 403. A client has 5 seconds to send its whole request and 5 more to read the answer, so slow clients cannot hold the 16 connections (the four large reads have 16 of their own: Memory, below).
 - Every read under `/api/` needs a reader, the owner's session or a bearer token, whose scope decides what it reads: 401 `sign_in` without one, 403 `forbidden` for a token that does not reach the read (Passkey, Every read wants a reader). The tailnet alone is no reader.
 - Every response is one JSON object. Every field in the tables below is always present; an empty value is `null` or `[]`, never a missing key. `yard/console/contract.sh` (run by `console/check.sh`, and alone by PR CI and the lane check when this page, `app.md` or the fixtures change) holds the fixtures to this.
 - A table row whose Meaning or Source says "not built (t-<n>)" names a field ahead of its code: `contract.sh` skips it, so neither the fixture nor the response has it yet, and ticket t-<n> removes the mark and adds the field to the fixture.
@@ -50,6 +50,7 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 - "Today" means since 00:00 on `yardd`'s clock.
 - Lists come newest first, except where a table says otherwise.
 - Refresh: the app polls every 10 seconds, and every 5 seconds while a thread is open on screen (in the native app, only the thread on top of the screens: a thread another screen covers reads nothing, and reads at once when it is on top again, t-1095), so a role's post shows without a reload. It fetches the endpoints behind what is on screen and what the left column's counts need. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes place. It redraws only when a response changed, and never over text the owner is typing: in a thread it redraws the posts and leaves the box alone. Polling a handful of small reads is cheap, where server-sent events or a websocket need a second code path in `yardd`.
+- Memory (t-1495, D-1495-1): `yardd` holds under 150 MB of its own after an hour, with a peak under 300 MB. `GET /api/tickets`, `/api/system`, `/api/inbox` and `/api/topics` each take about 30 MB while their answer is built, so four at most are built at once and the rest wait their turn. These reads are counted apart from the console's 16 connections, from when their reader is known until their answer is written, so a burst of them leaves every other read and write its connection; at most 16 are open at once, waiting ones included, and one more is answered 503 `busy` at once. A turn ends before the answer is written, and ending it gives the pages of freed memory back to the kernel (`malloc_trim`, with glibc). With glibc, `yardd` also fixes the allocator's mmap and trim thresholds at 128 KiB as it starts, since left to move it kept hundreds of MB it had freed. `yard doctor` prints `yardd`'s memory now and its peak since start, `warn` over a limit, and exits 0 for it: on Linux now is `RssAnon` and the peak `VmHWM`, which counts file pages too (about 33 MB on the live service); on a Mac both are the footprint.
 - Slow reads: `yardd` logs a read of `/api/` that takes longer than a second, with how long each part took (the request, the session check, the read's store open, its queries and, for System, the state lock, the hosts and the totals, then serialising the reply, then the write to the socket), so the part that is slow is measured on the live store rather than guessed (t-1178, `console/timing.rs`).
 - Text entry: every place the owner writes is a plain `<textarea>`, with no autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written post is kept in `localStorage` under `yard.draft.<topic id>` (a new thread's under `yard.draft.note.<role>`) on every `input` event, restored when the thread opens again, and cleared when yardd accepts the write. So switching to another thread and back keeps it.
 - Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`, `detail`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today.
@@ -232,6 +233,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line | posts.body |
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
+| `topics[].standup` | object or null | For a stand-up's thread, what its entry and thread show (Stand-ups); `null` off a stand-up | standups, posts |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -280,6 +282,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
+| `posts[].folded` | bool | In a stand-up's thread, the post goes under the row "What the roles wrote" (Stand-ups); `false` on every other post | standups, posts |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread (D-998-1) | posts.reply_to, read |
@@ -428,6 +431,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `park.reason` | string | Why | `parked`.reason, in words |
 | `park.seen` | string | What the conductor saw | `parked`.seen |
 | `park.who` | string or null | Who has it: the park's taker, a role or the owner, by name. A moved park names the one it moved to; `null` when no park topic is open | the open `park` topic's addressee |
+| `park.unparks` | string or null | `unparks when <trigger>`, on a park a `yard job stop --until` holds (parks.md section 2); `null` on any other | the stop's pending trigger |
 | `blocked_by[]` | array | The tickets this one waits on, `{ticket, title, state}`: `state` is that ticket's `group` as `tickets[]` gives it (`null` for one that is itself blocked and unclaimed). Open ones first, then by id; `[]` with none | deps (`blocked_by`) |
 | `blocks[]` | array | The tickets that wait on this one, in the same form and order | deps (`ticket_id`) |
 | `question` | integer or null | The open question topic about this ticket, if any | posts (as in needs-you) |
@@ -579,7 +583,7 @@ A role's row is one of its `decision` or `alert` posts, and yardd's own alert po
 
 ### GET /api/status
 
-The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since}`), `lanes` (`{in_use, cap}`, the lane cap's count) and `builds`. Any reader but a job's token (Passkey, Every read wants a reader). Fixture: `fixtures/status.json`.
+The whole `yard status` payload (contracts.md, Service): `host`, `paused`, `red`, `running`, `parked` (the ids this host holds that are stopped), `parks` (every parked ticket as `{ticket, reason, taker, since, unparks}`), `lanes` (`{in_use, cap}`, the lane cap's count) and `builds`. Any reader but a job's token (Passkey, Every read wants a reader). Fixture: `fixtures/status.json`.
 
 ### GET /api/system
 
@@ -1029,7 +1033,40 @@ The owner can take an alert out of Needs you without its cause ending, and a que
 
 ### Unread
 
-The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A turn message never counts (Turn messages), and in a stand-up only a post for the owner does (Stand-ups). A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+
+### Turn messages
+
+A turn message is a post from `yardd` to one role that only tells it to take a turn. Its writer marks it (`posts.turn`) as it stores it; no read matches text. The templates of this kind (D-1512-1):
+
+| Template | Where it is written |
+|---|---|
+| The message that asks a session chair to take its turn on a stand-up, in the stand-up's thread | roles.md section 4 |
+| A due promise | roles.md section 2a |
+| The notice that someone reacted to a role's post: the app already shows the reaction on the post | Reactions |
+
+Everything that carries news is not one: a ledger outcome, a triage notice, a repeated-conflict report, alerts, parks and stopped jobs. A new template is visible unless its author marks it. Posts stored before the mark existed stay as they are.
+
+A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification. A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread. A visible post that quotes one has a null `quote`. A thread whose root is a turn message reads as starting with its first post that is neither one nor an `event`: `kind`, `at`, `from`, `to`, `title` and every `root_*` field, its `reactions` and its search line are that post's, and `replies` counts the posts after it. `id`, `ticket` and `label` stay the thread's own, and a title set by a rename still titles it and is found by search. Roles' inboxes, activations and `yard read` give it as any post.
+
+### Stand-ups
+
+A stand-up's thread (roles.md section 4) opens on the chair's summary, with what the roles wrote to each other folded (D-1503-1, D-1512-1).
+
+A post in it is for the owner when it is the summary, is to `owner` (a reply's `--to` is a tag) or replies to one of the owner's posts. Only those, when the owner did not write them, make the thread unread or send a notification: the reports and the roles' discussion do neither. The summary is sent as a thread entering Needs you is, under that switch, though the thread is not in Needs you. The chair resolves the stand-up right after the summary, so its close hides no unread post. A close with no summary gives no unread mark and no notification; a summary that arrives after the close gives both.
+
+`posts[].folded` is true for a post written before the summary (every post while there is none) that is not the owner's and not for the owner. The root is one of them. A post after the summary is never folded.
+
+`standup` on a thread entry and on `GET /api/topics/{id}`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `summary` | object or null | `{id, at, sender, text}` of the summary; null until there is one |
+| `line` | string | What the entry shows, below |
+| `folded` | integer | How many posts are folded, the root counted as one |
+| `ended_without_summary` | bool | Closed with no summary. The app draws the line "This stand-up ended without a summary." where the summary would be; while open with no summary it draws the waiting line |
+
+A stand-up's entry reads the same wherever the thread is listed: a channel, Home, Inbox and search results. `standup.line`, `headline`, `last`, `root_text` and `last_from` give the newest post for the owner written since the summary, the summary included (`last_from` its sender; `root_text` its whole text, cut as any root's). Before there is one it is "The roles are reading each other's reports. A summary follows.", and once closed without one "This stand-up ended without a summary.", with `last_from` the root's sender. With no summary, a post to the owner since the open, or since the close once closed, shows in place of the line. `last_id`, `last_at` and the list's order still follow the newest post. The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 
 ### Channels
 
@@ -1523,7 +1560,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. The thread's bar keeps Expand there: pressing it changes only the button, to "Collapse thread", and the thread stays by itself when the window widens. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 
@@ -1578,7 +1615,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. In the app, a thread inside a Direct conversation also has Move, before ⋯ (app.md, Direct). The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
@@ -1953,6 +1990,7 @@ The console is installed on the owner's phone from the browser, and an installed
 | | Anything in a thread the owner has unsubscribed from |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
+| A stand-up's summary, and a post for the owner in a stand-up (Stand-ups) | A turn message, a stand-up's reports and the roles' discussion |
 
 Each of the two kinds has a switch in the console, under Settings, "Notifications". Both start on. A third, "Every reply in my threads", starts off.
 

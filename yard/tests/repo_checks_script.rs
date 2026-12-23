@@ -123,6 +123,20 @@ fn check_job_has_35_minutes() {
     assert!(workflow.contains("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35 "));
 }
 
+/// The macOS suite now takes 27 to 35 minutes on main, and a cancelled job
+/// gives no verdict (t-1538).
+#[test]
+fn check_macos_job_has_50_minutes() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    let job = workflow.split("\n  check-macos:\n").nth(1).unwrap();
+    let limit = job
+        .lines()
+        .find(|line| line.contains("timeout-minutes:"))
+        .unwrap();
+    assert_eq!(limit.trim(), "timeout-minutes: 50");
+}
+
 /// The files the text checks read, as paths under `yard/`.
 const READ: &[&str] = &[
     "deploy/INSTALL.md",

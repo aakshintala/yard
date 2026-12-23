@@ -74,10 +74,10 @@ compose-send "" 553 722 44 44 bg=#808080 ink=#c0c0c0 label="Send"
 rail "" 632 28 568 772 bg=#c0c0c0 ink=#202020
 thread "" 632 36 560 756 bg=#c0c0c0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#c0c0c0 ink=#202020
-back "" 648 40 44 44 bg=#c0c0c0 ink=#202020 label="Back"
-thread-heading "Thread" 700 52 58 21 bg=#c0c0c0 ink=#202020
-thread-place "Coordinator" 766 52 73 20 bg=#c0c0c0 ink=#404040 label="Coordinator"
-- "Expand" 1118 52 46 20 bg=#c0c0c0 ink=#202020
+thread-heading "Thread" 648 52 58 21 bg=#c0c0c0 ink=#202020
+thread-place "Coordinator" 714 52 73 20 bg=#c0c0c0 ink=#404040 label="Coordinator"
+- "Expand" 1066 52 46 20 bg=#c0c0c0 ink=#202020
+thread-close "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#c0c0c0 ink=#202020
 thread-top "" 648 34 528 16 bg=#c0c0c0 ink=#a0a0a0
 - "Wed 2 Dec 2026" 868 62 88 12 bg=#c0c0c0 ink=#c0c0c0

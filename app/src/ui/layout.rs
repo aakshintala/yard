@@ -248,7 +248,7 @@ fn wide(
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
-    split::set_fits(st.widths.beside(width), solo(st));
+    split::set_solo(solo(st));
     // The side pane is its card and the room right of it (`CARD_GAP`); the widths are the cards'.
     // A ticket's card is always beside its list; a thread's only while the window has room.
     let side_card = side.map_or(0.0, |s| {

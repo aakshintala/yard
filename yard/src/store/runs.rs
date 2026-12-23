@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -484,6 +484,27 @@ impl Store {
             params![job.0, host],
         )?;
         Ok(())
+    }
+
+    /// Record the findings a verify job is started with, before the runner
+    /// is asked to start it (t-1529).
+    pub fn set_job_sent(&self, job: JobId, findings: &[FindingId]) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET sent_findings = ?2 WHERE id = ?1",
+            params![job.0, serde_json::to_string(findings)?],
+        )?;
+        Ok(())
+    }
+
+    /// The findings recorded by [`Store::set_job_sent`]; none for a job that
+    /// is no verify, or from before they were recorded.
+    pub fn job_sent(&self, job: JobId) -> Result<Option<Vec<FindingId>>, StoreError> {
+        let sent: Option<String> = self.conn.query_row(
+            "SELECT sent_findings FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?;
+        Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
     /// Record the runner's name for a job it has started.

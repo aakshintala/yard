@@ -466,6 +466,15 @@ impl Conductor<'_> {
             true => self.retried(spec, job, state, &result, no_result, cut)?,
             false => None,
         };
+        // A job that lost Fiber's hub is retried only once the hub answers.
+        // A hub that stays down parks the ticket with no `job.retried`, so
+        // the retry is not spent.
+        if matches!(&retried, Some(Event::JobRetried { rule, .. }) if rule == NO_VERDICT)
+            && lost_hub::lost_hub(&result)
+            && !self.wait_for_hub(step, spec, job, &handle, &key)?
+        {
+            return Err(self.park_hub_down(step, spec, job, state, result));
+        }
         match &retried {
             Some(event) => {
                 let (name, payload) = event.to_row().map_err(StoreError::Json)?;
@@ -712,7 +721,12 @@ impl Conductor<'_> {
                 JobOutput::Reading { reading } => Some(reading.clone()),
                 _ => None,
             };
-            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            // What the job was started with: a pass that takes it up after a
+            // settle builds a spec without the settled ones.
+            let sent = match self.store.job_sent(job)? {
+                Some(sent) => sent,
+                None => spec.findings.iter().map(|finding| finding.id).collect(),
+            };
             let output = match kind {
                 JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
                 _ => reviewer_forms::review_output(&handoff.form),
@@ -752,8 +766,7 @@ impl Conductor<'_> {
                     failed,
                 },
                 Ok(output) => output,
-                // Checked when the job ended: a form that no longer reads,
-                // such as one sent findings closed since, is no output.
+                // Checked when the job ended, against the same findings.
                 Err(_) => JobOutput::None,
             };
             return Ok((state, result, None));
@@ -869,8 +882,8 @@ impl Conductor<'_> {
     /// `None` unless it failed without reaching a model, or ended its turn
     /// with no result recorded (`no_result`), or was cut
     /// short with no end recorded (`cut`), or is a reviewer or verify job
-    /// whose turn the harness ended failed with no verdict (`no_verdict`),
-    /// and its kind has had no retry under that rule on this head. Each rule
+    /// whose turn the harness ended failed with no verdict, or that lost
+    /// Fiber's hub (`no_verdict`), and its kind has had no retry under that rule on this head. Each rule
     /// counts its own retry, but `no_result`, `cut` and `no_verdict` share
     /// one: any of them spends it. A code-writing job whose context filled up
     /// is retried once under `context_full`, and that retry gets no other.
@@ -929,9 +942,11 @@ impl Conductor<'_> {
                         // A reviewer or verify job whose turn the harness
                         // ended failed with no verdict gets one more turn on
                         // the same commit (`docs/design/parks.md`, section 1).
+                        // One that lost the hub says so in its error output,
+                        // with its text empty.
                         None if is_reviewer(spec.kind)
                             && matches!(result.output, JobOutput::None)
-                            && ended_without_verdict(&text)
+                            && (ended_without_verdict(&text) || lost_hub::lost_hub(result))
                             && self.store.handoff(job)?.is_none() =>
                         {
                             NO_VERDICT
@@ -1010,7 +1025,7 @@ impl Conductor<'_> {
     /// What a failed wait on `job` halts with: a wait for a host that
     /// registered again without the job (D-857-1), else [`Self::lost_or`].
     #[inline(never)]
-    fn wait_failed(
+    pub(super) fn wait_failed(
         &self,
         step: Step,
         spec: &JobSpec,
@@ -1118,6 +1133,10 @@ impl Conductor<'_> {
         // verify that resumes its reviewer starts fresh in the same case,
         // and records nothing of the lane's session.
         let lane = spec.kind != JobKind::Verify;
+        if spec.kind == JobKind::Verify {
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            self.store.set_job_sent(job.id, &sent)?;
+        }
         if let Some(from) = &spec.lane.resume {
             let news = spec.lane.news.clone().unwrap_or_default();
             match self
