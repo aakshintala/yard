@@ -58,7 +58,7 @@ pub struct Ticket {
     builder: bool,
     /// The decisions whose question is shown, by id.
     asked: Vec<String>,
-    room: tabs::Room,
+    room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
 }
@@ -131,7 +131,7 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         tab,
         builder: false,
         asked: Vec::new(),
-        room: tabs::Room::default(),
+        room: super::tabbed::Room::default(),
         card,
     };
     super::push(st, Screen::Ticket(page));

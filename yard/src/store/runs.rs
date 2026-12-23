@@ -507,6 +507,24 @@ impl Store {
         Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
     }
 
+    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// refuses one, across a restart too. One it already recorded stands
+    /// (t-1537).
+    pub fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE jobs SET verdict_closed = 1 WHERE id = ?1", [job.0])?;
+        Ok(())
+    }
+
+    /// Whether [`Store::close_verdict`] was called for `job`.
+    pub(super) fn verdict_closed(&self, job: JobId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT verdict_closed FROM jobs WHERE id = ?1",
+            [job.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Record the runner's name for a job it has started.
     pub fn set_job_handle(&self, job: JobId, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(

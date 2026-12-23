@@ -421,6 +421,11 @@ title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]
+# Optional. Which of [repos] is yard's own: the repo `yard deploy` reads.
+# With one repo served it is that one; with several, `yard deploy start` is
+# refused until this names it. A build from before this key refuses a config
+# that holds it.
+# own_repo = "example/widgets"
 # The Unix socket the CLI talks to yardd on.
 socket = "yardd.sock"
 # The host, from [hosts], yardd runs conductor passes on.

@@ -421,6 +421,11 @@ fn a_running_row_of_system_opens_its_ticket() {
     rt.update(|st, _| super::super::system::open(st));
     until(&mut rt, |_| true);
     let start = std::time::Instant::now();
+    while !has(&rt, "system-tab-work") {
+        assert!(start.elapsed().as_secs() < 10, "{:?}", texts(&rt));
+        rt.frame(1.0 / 60.0);
+    }
+    click(&mut rt, "system-tab-work");
     while !has(&rt, "running-t-41") {
         assert!(start.elapsed().as_secs() < 10, "{:?}", texts(&rt));
         rt.frame(1.0 / 60.0);

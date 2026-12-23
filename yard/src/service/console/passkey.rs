@@ -356,6 +356,7 @@ impl Console {
                 // The shelf: anyone may put, pin or remove (console-api.md,
                 // The channel's shelf).
                 | Target::Shelve(_)
+                | Target::ShelveDirect(_)
                 | Target::ShelfPin(_)
                 | Target::ShelfItem(_)
                 | Target::Unshelve(_)

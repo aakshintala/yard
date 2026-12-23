@@ -150,6 +150,15 @@ fn serving(name: &str, more: &str) -> World {
 }
 
 impl World {
+    /// Serve `example/gears` too, with `[service] own_repo` as `own`.
+    fn serve_two(&mut self, own: Option<&str>) {
+        let mut config = (*self.server.config.get()).clone();
+        let second = config.repos["example/widgets"].clone();
+        config.repos.insert("example/gears".to_string(), second);
+        config.service.own_repo = own.map(str::to_string);
+        self.server.config = config.into();
+    }
+
     fn connect(&mut self, host: &str) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -351,13 +360,148 @@ fn start_refuses_a_host_it_cannot_leave_out_or_reach() {
 }
 
 #[test]
-fn start_refuses_when_yardd_serves_several_repos() {
-    let mut world = serving(
-        "repos",
-        "\n[repos.\"example/gears\"]\nbase_branch = \"main\"\nrole = \"flywheel\"\ncheck = \"true\"\n",
-    );
+fn start_refuses_when_yardd_serves_several_repos_and_none_is_named_as_yards() {
+    let mut world = world("repos");
+    world.serve_two(None);
+    let said = ["more than one repo", "[service] own_repo", "yard.toml"];
+    world.refuses(&["start"], &said);
+    world.refuses(&["start", GREEN], &said);
+    // The hand step for units does not say which repo is yard's.
+    world.refuses(&["start", "--units-by-hand"], &said);
+    let error = world.deploy(&["pick"]).unwrap_err();
+    assert!(error.contains("[service] own_repo"), "{error}");
+}
+
+#[test]
+fn start_runs_with_yards_own_repo_named_and_another_served() {
+    let mut world = unconnected("own-repo");
+    let text = crate::config::testing::text("yard.db").replacen(
+        "\n[service]\n",
+        "\n[service]\nworker_listen = \"127.0.0.1:0\"\nown_repo = \"example/gears\"\n",
+        1,
+    ) + "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n\
+         \n[repos.\"example/gears\"]\nbase_branch = \"main\"\nrole = \"flywheel\"\ncheck = \"true\"\n";
+    let config = Config::parse(&text, world.dir.path()).expect("the config names yard's own repo");
+    world.server.config = config.into();
     world.connect("lane-b");
-    world.refuses(&["start"], &["more than one repo", "INSTALL.md"]);
+    world.deploy(&["start"]).unwrap();
+    assert_eq!(world.repo.compared.lock().unwrap()[0], "example/gears");
+}
+
+#[test]
+fn start_of_a_named_commit_runs_with_two_repos_served() {
+    let mut world = world("own-repo-sha");
+    world.serve_two(Some("example/gears"));
+    let started = world.deploy(&["start", GREEN]).unwrap();
+    assert_eq!(started.value["sha"], GREEN);
+    assert_eq!(world.repo.compared.lock().unwrap()[0], "example/gears");
+}
+
+#[test]
+fn pick_reads_yards_own_repo_and_a_named_one_wins() {
+    let mut world = world("own-repo-pick");
+    world.serve_two(Some("example/gears"));
+    let picked = world.deploy(&["pick"]).unwrap();
+    assert_eq!(picked.value["sha"], GREEN);
+    let config = world.server.config.get();
+    let repo_of = crate::service::deploy_pick::repo_of;
+    assert_eq!(repo_of(&config, None).unwrap(), "example/gears");
+    let named = repo_of(&config, Some("example/widgets")).unwrap();
+    assert_eq!(named, "example/widgets");
+}
+
+#[test]
+fn a_config_whose_own_repo_is_not_served_is_refused() {
+    let text = crate::config::testing::text("yard.db").replacen(
+        "\n[service]\n",
+        "\n[service]\nown_repo = \"example/gears\"\n",
+        1,
+    );
+    let dir = crate::testing::TempDir::new("deploy-start", "own-repo-unserved");
+    let error = Config::parse(&text, dir.path()).unwrap_err().to_string();
+    for said in ["[service] own_repo", "example/gears", "[repos]"] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
+}
+
+/// A lane host left out of a kept deploy is ordered the build before, whose
+/// fallback fetches from yard's own repo.
+#[test]
+fn a_lane_hosts_order_carries_a_token_for_yards_own_repo() {
+    let mut world = unconnected("own-repo-order");
+    let left = ["lane-b".to_string()];
+    let deploy = world
+        .store
+        .begin_deploy_without(RUNNING, &left, &left, None)
+        .unwrap()
+        .unwrap();
+    let conn = rusqlite::Connection::open(world.dir.path().join("yard.db")).unwrap();
+    conn.execute("UPDATE deploys SET step = 'workers'", [])
+        .unwrap();
+    assert!(world.store.confirm_deploy(deploy.id).unwrap());
+    assert!(world.store.end_deploy(deploy.id, "done").unwrap());
+    let order = |world: &World| {
+        let config = world.server.config.get();
+        let tokens = crate::ports::github::live::TokenCache::default();
+        let helpers = &world.server.shared.helpers;
+        let (order, _) = helpers.refusing(&config, &world.store, &tokens, "lane-b", None);
+        order.expect("an order for the host left out")
+    };
+
+    world.serve_two(None);
+    assert!(order(&world).token.is_none());
+    world.serve_two(Some("example/gears"));
+    assert!(order(&world).token.is_some());
+    let asked = world.server.shared.helpers.asked_for();
+    assert_eq!(asked.as_deref(), Some("example/gears"));
+}
+
+/// `[service] own_repo` changes or goes while a deploy runs, and yardd starts
+/// again. The deploy is a rollback at its workers step, whose order to a host
+/// that connects carries a token.
+#[test]
+fn a_running_deploy_keeps_the_own_repo_it_started_with() {
+    let mut world = world("own-repo-kept");
+    world.serve_two(Some("example/gears"));
+    world.deploy(&["start"]).unwrap();
+    let started = world.store.deploy().unwrap().unwrap();
+    assert_eq!(started.own_repo.as_deref(), Some("example/gears"));
+    assert!(world.store.end_deploy(started.id, "stopped").unwrap());
+
+    let hosts = ["lane-b".to_string()];
+    let own = world.server.config.get().own_repo().map(str::to_string);
+    let deploy = world
+        .store
+        .begin_rollback(RUNNING, &hosts, &[], own.as_deref())
+        .unwrap()
+        .unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, DeployStep::Workers)
+        .unwrap();
+    let helper = world.server.shared.helpers.own();
+    let answer = serde_json::json!({
+        "id": format!("{}-1", deploy.name()), "action": "previous", "commit": RUNNING,
+        "outcome": "installed", "reason": null, "running": RUNNING, "from": null, "to": null,
+    });
+    std::fs::write(helper.result_file(), answer.to_string()).unwrap();
+    let tokens = crate::ports::github::live::TokenCache::default();
+    for now in [Some("example/widgets"), None] {
+        world.serve_two(now);
+        // A yardd that starts now remembers nothing of the deploy.
+        let helpers = crate::service::deploy::Helpers::default();
+        helpers.set(helper.clone(), &RUNNING[..12], "ghs_x");
+        let config = world.server.config.get();
+        let (order, _) = helpers.refusing(&config, &world.store, &tokens, "lane-b", None);
+        assert!(order.expect("an order").token.is_some(), "{now:?}");
+        assert_eq!(helpers.asked_for().as_deref(), Some("example/gears"));
+    }
+    // The next deploy takes the config's.
+    assert!(world.store.end_deploy(deploy.id, "stopped").unwrap());
+    world.serve_two(Some("example/widgets"));
+    world.deploy(&["start"]).unwrap();
+    let next = world.store.deploy().unwrap().unwrap();
+    assert_eq!(next.own_repo.as_deref(), Some("example/widgets"));
 }
 
 #[test]

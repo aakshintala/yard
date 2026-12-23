@@ -172,6 +172,9 @@ pub struct Thread {
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
     #[serde(default)]
     pub ticket_repo: Option<String>,
@@ -197,6 +200,32 @@ pub struct Thread {
     /// first, for its rail.
     #[serde(default)]
     pub shelf: Vec<super::shelf::Item>,
+    /// On a stand-up's thread, what stands at its head (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub standup: Option<Standup>,
+}
+
+/// The `standup` of a stand-up's thread.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Standup {
+    /// The chair's summary; none until there is one.
+    #[serde(default)]
+    pub summary: Option<StandupSummary>,
+    /// How many posts go under "What the roles wrote".
+    #[serde(default)]
+    pub folded: u64,
+    /// Closed with no summary.
+    #[serde(default)]
+    pub ended_without_summary: bool,
+}
+
+/// The post that is a stand-up's summary.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StandupSummary {
+    pub id: u64,
+    /// Newer than the thread's read mark.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
@@ -217,6 +246,16 @@ pub struct Summary {
 }
 
 impl Thread {
+    /// The post a list entry's text is from: the one the entry names (`Row::text_post`), as a
+    /// stand-up's does; else the thread's first. None for a stand-up's entry that names none.
+    pub fn entry_post(self, named: Option<u64>) -> Option<Post> {
+        match named {
+            Some(id) => self.posts.into_iter().find(|p| p.id == id),
+            None if self.standup.is_none() => self.posts.into_iter().next(),
+            None => None,
+        }
+    }
+
     /// Whether the summary has text and covers the newest post.
     pub fn summary_current(&self) -> bool {
         self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
@@ -292,6 +331,9 @@ impl Thread {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: u64,
+    /// Under a stand-up's row "What the roles wrote" (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub folded: bool,
     /// Its reactions, each emoji with who used it, in the order first used.
     #[serde(default)]
     pub reactions: Vec<super::reactions::Reaction>,
@@ -343,6 +385,12 @@ pub struct Post {
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
     pub thread: Option<u64>,
+    /// The ticket the post itself names, and that ticket's current title (app.md, The ticket a
+    /// thread is about).
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// Which text of the post this is: 1, and one more for each edit.
     #[serde(default)]
     pub revision: u64,

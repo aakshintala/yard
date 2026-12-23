@@ -14,7 +14,8 @@ use serde_json::{Value, json};
 use crate::store::OWNER;
 use crate::store::{
     ANSWER_MAX_BYTES, DecisionKind, Edited, NewPost, NewWork, Post, PostKind, Pressed,
-    QuestionBody, QuestionCard, Store, StoreError, SummaryLimits, WorkEdit, check_title,
+    QuestionBody, QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit,
+    check_title,
 };
 use crate::types::TicketId;
 
@@ -91,6 +92,9 @@ pub enum Target {
     /// `POST /api/works/{slug}/shelf`, or with `None` `/api/general/shelf`:
     /// put a ticket or a link on a channel's shelf. A session write.
     Shelve(Option<String>),
+    /// `POST /api/direct/{role}/shelf`: put a ticket or a link on a role's
+    /// Direct shelf. A session write.
+    ShelveDirect(String),
     /// `POST /api/shelf/{id}/pin`: pin or unpin an item. A session write.
     ShelfPin(String),
     /// `/api/shelf/{id}`, which only `DELETE` writes: the route makes a
@@ -131,6 +135,7 @@ impl Target {
         match (base, action) {
             ("works", "hidden") => Some(Target::Hidden(id)),
             ("works", "shelf") => Some(Target::Shelve(Some(id))),
+            ("direct", "shelf") => Some(Target::ShelveDirect(id)),
             ("shelf", "pin") => Some(Target::ShelfPin(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
@@ -302,7 +307,7 @@ impl From<StoreError> for Refusal {
             StoreError::Shelf { code, reason } => {
                 let status = match *code {
                     "duplicate" => 409,
-                    "work" | "missing" => 404,
+                    "work" | "role" | "missing" => 404,
                     _ => 400,
                 };
                 return Refusal::coded(status, code, reason);
@@ -802,7 +807,11 @@ pub fn run(
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
         Target::Work(slug) => edit_write(store, slug, body),
-        Target::Shelve(work) => super::shelf::put(store, work.as_deref(), body),
+        Target::Shelve(work) => super::shelf::put(store, work.as_deref().into(), body),
+        Target::ShelveDirect(role) => {
+            super::shelf::configured(roles, role)?;
+            super::shelf::put(store, ShelfPlace::Direct(role), body)
+        }
         Target::ShelfPin(id) => super::shelf::pin(store, id, body),
         Target::Unshelve(id) => super::shelf::remove(store, id, body),
         Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),

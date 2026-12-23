@@ -67,6 +67,11 @@ pub enum TicketCommand {
     /// The next `yard run` posts the note on the issue and closes it.
     Close(TicketCloseArgs),
 
+    /// Open again a closed flake ticket that noted a failure of its test
+    /// without reopening (`docs/design/move.md`, section 4a). It starts
+    /// again at diagnose.
+    Reopen(TicketReopenArgs),
+
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
     Tier(TicketTierArgs),
@@ -149,6 +154,13 @@ pub struct PostArgs {
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub to: Vec<String>,
+    /// A configured role to inform without starting it: it is subscribed to
+    /// the thread and sent the post, and its next run's brief lists it.
+    /// Repeat for each. Not a name `--to` gives, and not `owner`. On a topic
+    /// root or a reply; a root still needs `--to`.
+    #[arg(long)]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub fyi: Vec<String>,
     /// question, answer, decision, alert or post, the kinds a role or the
     /// owner writes. A reply is a post with `--reply-to`; the kinds
     /// `report`, `note` and `reply` are gone. Only yardd writes due, park

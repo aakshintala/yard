@@ -72,6 +72,30 @@ fn rollback_records_a_rollback_to_the_build_before() {
 }
 
 #[test]
+fn rollback_runs_with_two_repos_and_yards_own_named() {
+    let mut world = deployed("rollback-own-repo");
+    world.serve_two(Some("example/gears"));
+    world.deploy(&["rollback"]).unwrap();
+    assert!(world.store.deploy().unwrap().unwrap().rollback);
+    assert_eq!(world.repo.compared.lock().unwrap()[0], "example/gears");
+}
+
+/// A build from before `[service] own_repo` refuses the key, so going back to
+/// it means taking the key out first.
+#[test]
+fn rollback_runs_with_two_repos_and_no_key_once_the_hand_step_is_done() {
+    let mut world = deployed("rollback-no-key");
+    world.serve_two(None);
+    world.stays(
+        &[],
+        &["[service] own_repo", "INSTALL.md", "--units-by-hand"],
+    );
+    world.deploy(&["rollback", "--units-by-hand"]).unwrap();
+    assert!(world.store.deploy().unwrap().unwrap().rollback);
+    assert!(world.repo.compared.lock().unwrap().is_empty());
+}
+
+#[test]
 fn rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age() {
     let world = deployed("rollback-migration");
     world.migrate();

@@ -12,7 +12,7 @@ use crate::ports::git::Git;
 use crate::ports::github::GitHub;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, Usage,
 };
 use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -1027,6 +1027,15 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
         self.held().hub_answers(job, within)
+    }
+
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.held().stop_session(job, session, within)
     }
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held().send(job, text)
