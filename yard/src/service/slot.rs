@@ -161,8 +161,6 @@ pub fn take_run(
             NEXT.fetch_add(1, Ordering::Relaxed)
         ),
     };
-    // An ask cut short of the usual wait ends at the run's cap: its last.
-    let last = bound < TAKE_WAIT;
     let settings = config.repos.get(&repo);
     let timeout = settings.map_or_else(
         || config.check_timeout(),
@@ -216,15 +214,10 @@ pub fn take_run(
             });
             Ok(output(value, format!("slot {slot} of {host}")))
         }
-        Err(held) => {
-            if last || gone() {
-                host_slots.release(&key);
-            }
-            Ok(output(
-                json!({ "held": held.cause(), "why": held.to_string() }),
-                format!("waiting for a build slot: {held}"),
-            ))
-        }
+        Err(held) => Ok(output(
+            json!({ "held": held.cause(), "why": held.to_string() }),
+            format!("waiting for a build slot: {held}"),
+        )),
     }
 }
 
@@ -1017,6 +1010,36 @@ mod tests {
         assert_eq!(first.value["key"], format!("{job}{MARK}17-4"));
         assert_eq!(ask("17-4").value["slot"], first.value["slot"]);
         assert_ne!(ask("a b").value["key"], format!("{job}{MARK}a b"));
+    }
+
+    /// A run can end at its cap on an ask of the full length whose answer
+    /// was delivered, and say nothing: a rerun at once has its job's place.
+    #[test]
+    fn a_rerun_at_once_after_a_full_length_last_ask_keeps_the_jobs_place() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let (id, job) = lane(&store, &config.service.host);
+        let slots = shared.slots(&config.service.host);
+        slots.reserve("x", None);
+        let ask = |run: &str, bound: Duration, gone: &mut dyn FnMut() -> bool| {
+            take_run(&config, &store, &shared, id, &job, Some(run), bound, gone)
+                .unwrap()
+                .value
+        };
+        // One yes ends the wait where its bound would, without the 30 s; the
+        // caller is there for the answer.
+        let mut ends = [true].into_iter();
+        let last = ask("1-1", TAKE_WAIT, &mut || ends.next().unwrap_or(false));
+        assert_eq!(last["held"], "full");
+        let check = Need {
+            retry_secs: 60,
+            ..Need::default()
+        };
+        assert!(slots.take("check", Duration::ZERO, &check).is_err());
+        slots.free_key("x");
+        let again = ask("2-1", Duration::ZERO, &mut never());
+        assert_eq!(again["slot"], 1, "{again}");
     }
 
     /// The reproduction of t-1224: `yard slot run -- true` from a helper

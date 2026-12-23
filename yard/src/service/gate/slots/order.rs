@@ -9,21 +9,23 @@ use crate::types::Priority;
 const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
 /// How long a `yard slot run`'s job keeps its place with no ask (D-1509-1).
 const PLACE_KEPT: Duration = Duration::from_secs(300);
-/// A run asks again at once while it lives: one not heard for this long is
-/// over, and the next run of its job takes its place.
-const RUN_GONE: Duration = Duration::from_secs(5);
 /// How long past its next expected ask a yardd check keeps its rank
 /// (D-1509-1).
 const AWAY_PAST: Duration = Duration::from_secs(30);
 
-/// A take's place in the order, kept until its key gets a slot.
+/// A take's place in the order, kept until its key gets a slot: for a `yard
+/// slot run`, until its guard claims the slot.
 pub(super) struct Place {
-    /// When it first began to wait, on the slots' clock.
-    pub(super) began: Duration,
+    /// When it first began to wait, on the slots' clock. A run may rank by an
+    /// older wait of its job ([`Taken::turn`]).
+    began: Duration,
+    /// Its number among the places made: of two runs, which came first.
+    arrival: u64,
     /// When it last stopped asking; read only while it is not waiting.
     left: Duration,
-    /// Its run said this ask was its last.
-    released: bool,
+    /// Another run of its job got a slot since it last asked: the place is
+    /// its own still, if it lives and asks again, and no other run's.
+    spent: bool,
     /// A yardd check whose wait ran out: its need, and until when a slot it
     /// would get stays free for it.
     away: Option<(Need, Duration)>,
@@ -46,49 +48,69 @@ fn goes_before(a: &Need, b: &Need) -> bool {
 }
 
 impl Taken {
-    /// `key` starts to wait at `now`: when its wait began. A new run of a
-    /// job takes the place of that job's run that is over.
-    pub(super) fn arrive(&mut self, key: &str, now: Duration) -> Duration {
-        let waiting = &self.waiting;
-        self.places.retain(|key, place| {
-            let kept = match job_of(key) {
-                Some(_) => PLACE_KEPT,
-                None => WAIT_KEPT,
-            };
-            waiting.contains_key(key) || now.saturating_sub(place.left) < kept
+    /// `key` starts to wait at `now`, in the place it has or a new one.
+    pub(super) fn arrive(&mut self, key: &str, now: Duration) {
+        let recent = |place: &Place| now.saturating_sub(place.left) < PLACE_KEPT;
+        // A job's place lasts while any run of the job asks.
+        let asking: BTreeSet<String> = self
+            .places
+            .iter()
+            .filter(|(other, place)| self.present(other) || recent(place))
+            .filter_map(|(other, _)| job_of(other).map(str::to_string))
+            .collect();
+        let (waiting, unclaimed) = (&self.waiting, &self.unclaimed);
+        self.places.retain(|other, place| {
+            waiting.contains_key(other)
+                || unclaimed.contains_key(other)
+                || match job_of(other) {
+                    Some(_) if place.spent => recent(place),
+                    Some(job) => asking.contains(job),
+                    None => now.saturating_sub(place.left) < WAIT_KEPT,
+                }
         });
-        if !self.places.contains_key(key) {
-            let before = job_of(key).and_then(|job| {
-                self.places
-                    .iter()
-                    .filter(|(other, place)| self.over(job, other, place, now))
-                    .max_by_key(|(_, place)| place.left)
-                    .map(|(other, _)| other.clone())
-            });
-            let began = before
-                .and_then(|other| self.places.remove(&other))
-                .map_or(now, |place| place.began);
-            let place = Place {
-                began,
-                left: now,
-                released: false,
-                away: None,
-            };
-            self.places.insert(key.to_string(), place);
-        }
-        let Some(place) = self.places.get_mut(key) else {
-            return now;
-        };
-        place.released = false;
+        self.arrivals += 1;
+        let arrival = self.arrivals;
+        let place = self.places.entry(key.to_string()).or_insert(Place {
+            began: now,
+            arrival,
+            left: now,
+            spent: false,
+            away: None,
+        });
+        place.spent = false;
         place.away = None;
-        place.began
     }
 
-    /// Whether `other` is the place of a run of `job` that is over.
-    fn over(&self, job: &str, other: &str, place: &Place, now: Duration) -> bool {
-        job_of(other) == Some(job)
-            && !self.waiting.contains_key(other)
-            && (place.released || now.saturating_sub(place.left) >= RUN_GONE)
+    /// Whether the run under `key` waits for a slot, or has one its guard
+    /// has not claimed.
+    fn present(&self, key: &str) -> bool {
+        self.waiting.contains_key(key) || self.unclaimed.contains_key(key)
+    }
+
+    /// The wait `key` ranks by. The first run present of a job ranks by the
+    /// oldest unserved wait of the job's runs that are not; any other run by
+    /// its own. Read anew each time and never moved from one run to another:
+    /// yardd cannot tell a run that is over from one that is late to ask, and
+    /// a late one that asks again has its place as before.
+    pub(super) fn turn(&self, key: &str) -> Option<Duration> {
+        let own = self.places.get(key)?;
+        let Some(job) = job_of(key) else {
+            return Some(own.began);
+        };
+        let mut oldest = own.began;
+        for (other, place) in &self.places {
+            if other == key || job_of(other) != Some(job) {
+                continue;
+            }
+            if self.present(other) {
+                if place.arrival < own.arrival {
+                    return Some(own.began);
+                }
+            } else if !place.spent {
+                oldest = oldest.min(place.began);
+            }
+        }
+        Some(oldest)
     }
 
     /// `key`'s ask ended at `now` with no slot. A yardd check, which asks
@@ -104,28 +126,73 @@ impl Taken {
         }
     }
 
-    /// `key` got its slot: its place ends, and so does that of any run of
-    /// its job that is over.
+    /// `key` got its slot at `now`. A check's place ends; a run's when its
+    /// guard claims the slot ([`Taken::claimed`]).
     pub(super) fn served(&mut self, key: &str, now: Duration) {
-        self.places.remove(key);
-        if let Some(job) = job_of(key) {
-            let over: Vec<String> = self
-                .places
-                .iter()
-                .filter(|(other, place)| self.over(job, other, place, now))
-                .map(|(other, _)| other.clone())
-                .collect();
-            for other in over {
-                self.places.remove(&other);
+        if job_of(key).is_none() {
+            self.places.remove(key);
+        } else if let Some(place) = self.places.get_mut(key) {
+            place.left = now;
+        }
+    }
+
+    /// The guard of the run under `key` claimed its slot: the job's place
+    /// ends. A run of the job that is late to ask keeps it for itself alone.
+    pub(super) fn claimed(&mut self, key: &str) {
+        let turn = self.turn(key);
+        let (Some(job), Some(turn)) = (job_of(key), turn) else {
+            return;
+        };
+        let Some(own) = self.places.remove(key) else {
+            return;
+        };
+        let (waiting, unclaimed) = (&self.waiting, &self.unclaimed);
+        for (other, place) in &mut self.places {
+            let present = waiting.contains_key(other) || unclaimed.contains_key(other);
+            if job_of(other) == Some(job) && !present && !place.spent {
+                place.spent = true;
+                // Only a run before this one had the place it was served by.
+                if place.arrival < own.arrival {
+                    place.began = place.began.min(turn);
+                }
             }
         }
     }
 
-    /// The run under `key` asks no more.
-    pub(super) fn release(&mut self, key: &str) {
-        if let Some(place) = self.places.get_mut(key) {
-            place.released = true;
+    /// `key` ended, was stopped or gave its slot back at `now`. A check waits
+    /// no longer; a run whose guard never claimed the slot was not served.
+    pub(super) fn ended(&mut self, key: &str, now: Duration) {
+        if job_of(key).is_none() {
+            self.places.remove(key);
+        } else if self.keys.contains_key(key)
+            && let Some(place) = self.places.get_mut(key)
+        {
+            place.left = now;
         }
+    }
+
+    /// The absent checks a slot is kept for at `now`, with their needs.
+    pub(super) fn absent(&self, now: Duration) -> impl Iterator<Item = (&String, &Need)> {
+        self.places.iter().filter_map(move |(key, place)| {
+            let (need, until) = place.away.as_ref()?;
+            (now < *until).then_some((key, need))
+        })
+    }
+
+    /// Rank the absent check under `key` by its fix status and mark as read
+    /// again; whether either changed.
+    pub(super) fn refresh_absent(&mut self, key: &str, fix: bool, mark: Mark) -> bool {
+        let Some((need, _)) = self
+            .places
+            .get_mut(key)
+            .and_then(|place| place.away.as_mut())
+        else {
+            return false;
+        };
+        let (marked, level) = mark.unwrap_or((need.marked, need.level));
+        let changed = (need.fix, need.marked, need.level) != (fix, marked, level);
+        (need.fix, need.marked, need.level) = (fix, marked, level);
+        changed
     }
 
     /// Why `key`'s build may not take a free slot now: a rule of
@@ -142,7 +209,7 @@ impl Taken {
         if let Some(why) = self.held(cap, need) {
             return Some(why);
         }
-        let began = self.places.get(key)?.began;
+        let began = self.turn(key)?;
         let mut ahead: Vec<(&Need, Duration)> = self
             .places
             .iter()
@@ -156,11 +223,12 @@ impl Taken {
                     },
                 };
                 // A waiting build of a higher rank is what `held` looks at.
+                let turn = self.turn(other)?;
                 let first = match goes_before(waits, need) {
                     true => absent,
-                    false => !goes_before(need, waits) && place.began < began,
+                    false => !goes_before(need, waits) && turn < began,
                 };
-                (first && self.held(cap, waits).is_none()).then_some((waits, place.began))
+                (first && self.held(cap, waits).is_none()).then_some((waits, turn))
             })
             .collect();
         ahead.sort_by_key(|(waits, began)| (!waits.fix, !waits.first, *began));

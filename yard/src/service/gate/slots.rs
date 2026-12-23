@@ -74,6 +74,8 @@ pub(super) struct Taken {
     /// wait recorded for a build is all of it (repos.md section 6). In memory
     /// only.
     places: HashMap<String, order::Place>,
+    /// How many takes have arrived, to number each new place.
+    arrivals: u64,
     /// How many reads of who is a fix have begun, and the newest of them
     /// whose result was applied: a read that began before an applied one is
     /// stale and is dropped (t-686).
@@ -185,6 +187,8 @@ impl Taken {
 
     /// Give back the slot `key` holds.
     fn give_back(&mut self, key: &str) {
+        let now = self.monotonic();
+        self.ended(key, now);
         self.unclaimed.remove(key);
         self.keys.remove(key);
         self.numbers.remove(key);
@@ -941,7 +945,7 @@ impl BuildSlots {
         }
         taken.queued += 1;
         let now = taken.monotonic();
-        let began = taken.arrive(key, now);
+        taken.arrive(key, now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -961,6 +965,8 @@ impl BuildSlots {
                 let others: Vec<(String, Need)> = taken
                     .waiting
                     .iter()
+                    // An absent check's rank follows the state too (t-1509).
+                    .chain(taken.absent(taken.monotonic()))
                     .map(|(other, waits)| (other.clone(), waits.clone()))
                     .collect();
                 taken.reads_begun += 1;
@@ -993,6 +999,7 @@ impl BuildSlots {
                         break;
                     }
                     let Some(waits) = taken.waiting.get_mut(&other) else {
+                        changed |= taken.refresh_absent(&other, fix, mark);
                         continue;
                     };
                     if other == key {
@@ -1051,6 +1058,7 @@ impl BuildSlots {
                     let number = taken.preferred_free(&need);
                     match self.keep(key, number, &need) {
                         Ok(()) => {
+                            let began = taken.turn(key).unwrap_or(now);
                             taken.served(key, now);
                             self.waited(key, now.saturating_sub(began));
                             break Ok(number);
@@ -1111,12 +1119,6 @@ impl BuildSlots {
         granted
     }
 
-    /// The `yard slot run` under `key` asks no more: the next run of its job
-    /// takes its place in the order at once.
-    pub fn release(&self, key: &str) {
-        self.lock().release(key);
-    }
-
     /// Give the slot `key` holds back unless its guard claims it within
     /// `within`: for a hold restored with the end it was kept with.
     pub fn lend(&self, key: &str, within: Duration) {
@@ -1166,6 +1168,7 @@ impl BuildSlots {
             // group's pid, its running): the next build waits from the
             // latest, also for a hold a restart found already claimed.
             taken.unclaimed.remove(key);
+            taken.claimed(key);
             taken.started();
         }
         Ok(true)
@@ -1256,8 +1259,8 @@ impl BuildSlots {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
         taken.ambiguous.remove(key);
-        // What ended or was stopped waits no longer.
-        taken.places.remove(key);
+        let now = taken.monotonic();
+        taken.ended(key, now);
         let job = taken.jobs.remove(key).is_some();
         taken.numbers.remove(key);
         taken.unclaimed.remove(key);

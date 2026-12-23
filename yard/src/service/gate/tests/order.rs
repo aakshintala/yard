@@ -51,14 +51,58 @@ const QUEUED: Result<u32, HeldBack> = Err(HeldBack::Queued {
     ticket: Some(TicketId(1)),
 });
 
+/// Both wait while the slot is held. The older's look at the freed slot is
+/// stopped until the later has looked and been refused.
 #[test]
 fn of_two_equal_builds_waiting_the_earlier_gets_the_slot_the_later_polls_for_first() {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::mpsc;
     let slots = Arc::new(BuildSlots::new(1));
     slots.reserve("x", None);
-    let older = waiting(&slots, "older", check(), 1);
+    let freed = Arc::new(AtomicBool::new(false));
+    let (go, stopped) = mpsc::channel::<()>();
+    let older = {
+        let (slots, freed) = (slots.clone(), freed.clone());
+        std::thread::spawn(move || {
+            // Read before each try for a free slot, outside the slots' lock.
+            let mut passed = false;
+            let mut fix_now = |_: &Need| {
+                if freed.load(Ordering::SeqCst) && !passed {
+                    stopped.recv().unwrap();
+                    passed = true;
+                }
+                false
+            };
+            slots.take_refreshing(
+                "older",
+                FOREVER,
+                &check(),
+                &|_| {},
+                &mut || false,
+                &mut fix_now,
+            )
+        })
+    };
+    slots.until_queued(1);
+    let (tell, told) = mpsc::channel();
+    let later = {
+        let slots = slots.clone();
+        std::thread::spawn(move || {
+            let noted = |why: &HeldBack| tell.send(Err(why.clone())).unwrap();
+            let got = slots.take_noting("later", FOREVER, &check(), &noted);
+            let _ = tell.send(got.clone());
+            got
+        })
+    };
+    slots.until_queued(2);
+    assert_eq!(told.recv().unwrap(), Err(HeldBack::Full));
+    freed.store(true, Ordering::SeqCst);
     slots.free_key("x");
-    assert!(ask(&slots, "later", &check()).is_err());
+    assert_eq!(told.recv().unwrap(), QUEUED);
+    go.send(()).unwrap();
     assert_eq!(older.join().unwrap(), Ok(1));
+    slots.free_key("older");
+    assert_eq!(later.join().unwrap(), Ok(1));
 }
 
 #[test]
@@ -142,7 +186,6 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);
     assert!(ask(&slots, "j.slot.1", &run()).is_err());
-    slots.release("j.slot.1");
     clock.advance(Duration::from_secs(100));
     assert!(ask(&slots, "older-check", &check()).is_err());
     let again = waiting(&slots, "j.slot.2", run(), 1);
@@ -150,13 +193,12 @@ fn a_rerun_keeps_the_place_of_its_jobs_last_ask() {
     assert!(ask(&slots, "older-check", &check()).is_err());
     assert_eq!(again.join().unwrap(), Ok(1));
 
-    // A run that was killed, and said nothing, is over once it asks no more.
+    // At once, too: yardd is not told that a run is over.
     let (slots, clock) = timed(1);
     slots.reserve("x", None);
     assert!(ask(&slots, "j.slot.1", &run()).is_err());
     clock.advance(Duration::from_secs(1));
     assert!(ask(&slots, "check", &check()).is_err());
-    clock.advance(Duration::from_secs(10));
     slots.free_key("x");
     // The check ranks behind the job's place, which keeps no slot free.
     assert_eq!(ask(&slots, "j.slot.2", &run()), Ok(1));
@@ -167,7 +209,6 @@ fn a_jobs_place_ends_five_minutes_after_its_last_ask() {
     let (slots, clock) = timed(1);
     slots.reserve("x", None);
     assert!(ask(&slots, "j.slot.1", &run()).is_err());
-    slots.release("j.slot.1");
     clock.advance(Duration::from_secs(300));
     assert!(ask(&slots, "check", &check()).is_err());
     clock.advance(Duration::from_secs(1));
@@ -185,8 +226,132 @@ fn of_two_runs_of_one_job_the_second_joins_at_the_back() {
     clock.advance(Duration::from_secs(1));
     assert!(ask(&slots, "check", &check()).is_err());
     clock.advance(Duration::from_secs(1));
+    let first = waiting(&slots, "j.slot.1", run(), 1);
     assert!(ask(&slots, "j.slot.2", &run()).is_err());
     slots.free_key("x");
+    assert!(ask(&slots, "j.slot.2", &run()).is_err());
+    assert_eq!(first.join().unwrap(), Ok(1));
+    // Served, the job's place is over: the second is behind the check.
+    assert_eq!(slots.claim("j.slot.1", None), Ok(true));
+    slots.free_key("j.slot.1");
     assert_eq!(ask(&slots, "j.slot.2", &run()), QUEUED);
+}
+
+/// yardd cannot tell a late run from one that is over: a second run has the
+/// job's place only while the first does not ask, however long that is.
+#[test]
+fn a_run_late_to_ask_has_its_place_back_from_a_second_run() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "j.slot.1", &run()).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "check", &check()).is_err());
+    clock.advance(Duration::from_secs(60));
+    assert!(ask(&slots, "j.slot.2", &run()).is_err());
+    let first = waiting(&slots, "j.slot.1", run(), 1);
+    slots.free_key("x");
+    assert!(ask(&slots, "j.slot.2", &run()).is_err());
+    assert_eq!(first.join().unwrap(), Ok(1));
+    // The job's place ended with that slot: the second is behind the check.
+    assert_eq!(slots.claim("j.slot.1", None), Ok(true));
+    slots.free_key("j.slot.1");
+    assert_eq!(ask(&slots, "j.slot.2", &run()), QUEUED);
+}
+
+/// A slot the second run got meanwhile does not cost the late first its
+/// place, and leaves none for a third.
+#[test]
+fn a_late_run_keeps_its_place_though_a_second_run_was_served() {
+    let served = || {
+        let (slots, clock) = timed(1);
+        slots.reserve("x", None);
+        assert!(ask(&slots, "j.slot.1", &run()).is_err());
+        clock.advance(Duration::from_secs(1));
+        assert!(ask(&slots, "check", &check()).is_err());
+        clock.advance(Duration::from_secs(10));
+        slots.free_key("x");
+        assert_eq!(ask(&slots, "j.slot.2", &run()), Ok(1));
+        assert_eq!(slots.claim("j.slot.2", None), Ok(true));
+        slots.free_key("j.slot.2");
+        slots
+    };
+    assert_eq!(ask(&served(), "j.slot.1", &run()), Ok(1));
+    assert_eq!(ask(&served(), "j.slot.3", &run()), QUEUED);
+}
+
+/// A slot that came after the run's cap goes back unclaimed: the job was not
+/// served, and its rerun has the place.
+#[test]
+fn a_slot_given_back_unclaimed_does_not_end_the_jobs_place() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "j.slot.1", &run()).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "check", &check()).is_err());
+    slots.free_key("x");
     assert_eq!(ask(&slots, "j.slot.1", &run()), Ok(1));
+    slots.free_key("j.slot.1");
+    assert_eq!(ask(&slots, "j.slot.2", &run()), Ok(1));
+}
+
+/// The place lasts while the job asks, whichever of its runs did.
+#[test]
+fn a_jobs_place_outlasts_five_minutes_of_reruns() {
+    let (slots, clock) = timed(1);
+    slots.reserve("x", None);
+    assert!(ask(&slots, "j.slot.1", &run()).is_err());
+    clock.advance(Duration::from_secs(1));
+    assert!(ask(&slots, "check", &check()).is_err());
+    clock.advance(Duration::from_secs(200));
+    assert!(ask(&slots, "j.slot.2", &run()).is_err());
+    clock.advance(Duration::from_secs(200));
+    // The check is back, so it is in the order and not only absent.
+    assert!(ask(&slots, "check", &check()).is_err());
+    slots.free_key("x");
+    assert_eq!(ask(&slots, "j.slot.3", &run()), Ok(1));
+}
+
+/// An absent check's rank is read again as a waiting build's is: main turned
+/// green, or its mark was removed, while it was away.
+#[test]
+fn an_absent_check_loses_a_rank_its_ticket_no_longer_has() {
+    let fix = Need {
+        fix: true,
+        ..check()
+    };
+    let marked = Need {
+        marked: true,
+        ..check()
+    };
+    for (absent, later) in [
+        (
+            fix,
+            Need {
+                first: true,
+                ..check()
+            },
+        ),
+        (marked, check()),
+    ] {
+        let ask_later = |still: bool| {
+            let (slots, clock) = timed(1);
+            slots.reserve("x", None);
+            // The later build began first, so only the rank is in its way.
+            assert!(ask(&slots, "later", &later).is_err());
+            clock.advance(Duration::from_secs(1));
+            assert!(ask(&slots, "absent", &absent).is_err());
+            slots.free_key("x");
+            slots.take_refreshing_marked(
+                "later",
+                Duration::ZERO,
+                &later,
+                &|_| {},
+                &mut || false,
+                &mut |asked| asked.fix && still,
+                &mut |asked| Some((asked.marked && still, asked.level)),
+            )
+        };
+        assert_eq!(ask_later(true), QUEUED);
+        assert_eq!(ask_later(false), Ok(1));
+    }
 }
