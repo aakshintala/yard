@@ -451,15 +451,20 @@ fn the_ticket_read_says_when_a_pending_until_unparks_the_park() {
     world.store.claim(id, "lane", lease).unwrap();
     let payload = json!({"step": "build", "reason": "stopped", "seen": "stopped", "logs": []});
     world.store.append_event(id, "parked", &payload).unwrap();
+    let path = format!("/api/tickets/{id}");
+    let read = || -> Value {
+        let session = Some(reader(&world));
+        let answer = request(world.addr, session, "GET", &path, "", None);
+        serde_json::from_str(body(&answer)).unwrap()
+    };
+    let value = read();
+    assert_eq!(value["park"].get("unparks"), Some(&Value::Null), "{value}");
     let until = world
         .store
         .check_until(id, "surveyor", "host:a:free", &["a".to_string()])
         .unwrap();
     world.store.set_until(id, "surveyor", &until).unwrap();
-    let path = format!("/api/tickets/{id}");
-    let session = Some(reader(&world));
-    let answer = request(world.addr, session, "GET", &path, "", None);
-    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    let value = read();
     assert_eq!(
         value["park"]["unparks"], "unparks when host:a:free",
         "{value}"

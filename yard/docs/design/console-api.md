@@ -427,7 +427,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `park.reason` | string | Why | `parked`.reason, in words |
 | `park.seen` | string | What the conductor saw | `parked`.seen |
 | `park.who` | string or null | Who has it: the park's taker, a role or the owner, by name. A moved park names the one it moved to; `null` when no park topic is open | the open `park` topic's addressee |
-| `park.unparks` | string, absent without one | `unparks when <trigger>`, on a park a `yard job stop --until` holds (parks.md section 2) | the stop's pending trigger |
+| `park.unparks` | string or null | `unparks when <trigger>`, on a park a `yard job stop --until` holds (parks.md section 2); `null` on any other | the stop's pending trigger |
 | `blocked_by[]` | array | The tickets this one waits on, `{ticket, title, state}`: `state` is that ticket's `group` as `tickets[]` gives it (`null` for one that is itself blocked and unclaimed). Open ones first, then by id; `[]` with none | deps (`blocked_by`) |
 | `blocks[]` | array | The tickets that wait on this one, in the same form and order | deps (`ticket_id`) |
 | `question` | integer or null | The open question topic about this ticket, if any | posts (as in needs-you) |

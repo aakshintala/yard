@@ -1473,11 +1473,10 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
         }),
         _ => Value::Null,
     };
-    // Only a park a `yard job stop --until` holds carries it.
-    if park.is_object()
-        && let Some(trigger) = store.pending_until(read.ticket.id)?
-    {
-        park["unparks"] = json!(format!("unparks when {trigger}"));
+    // Null but on a park a `yard job stop --until` holds.
+    if park.is_object() {
+        let until = store.pending_until(read.ticket.id)?;
+        park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
     }
     Ok(park)
 }
