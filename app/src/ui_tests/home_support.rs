@@ -45,6 +45,7 @@ impl Fetch for Owing {
         let mut body: serde_json::Value =
             serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
         let first = body["topics"][0].clone();
+        body["recorded_answers"] = serde_json::json!([]);
         body["topics"] = (1..=self.0)
             .map(|i| {
                 let mut t = first.clone();

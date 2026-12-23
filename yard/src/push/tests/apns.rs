@@ -164,6 +164,23 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
         open(&sent, &private),
         json!({ "title": "Test notification", "card_id": null, "origin": null })
     );
+
+    // A record to confirm: the question asked is sealed, and the record's
+    // name rides in the clear so a press opens its card.
+    let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
+    let record = record_on(&bench, ticket);
+    let got = bench.tick();
+    let sent = payload(&got[0]);
+    assert_eq!(clear_text(&sent), "surveyor needs you");
+    assert_eq!(sent["confirm"], record.name());
+    assert_eq!(
+        open(&sent, &private),
+        json!({
+            "title": "Needs you to confirm an answer: May I rotate the key?",
+            "card_id": null,
+            "origin": null,
+        })
+    );
 }
 
 /// With `[console] origin` set, the sealed text names it as a browser writes it (D-1124-2).
@@ -306,9 +323,9 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
     assert!(got[0].headers.get("apns-collapse-id").is_none());
     assert!(!sent.to_string().contains("box"));
 
-    // A record to confirm that names no thread: no ticket, no words.
+    // A record to confirm that names no thread: its name, and no words.
     let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
-    record_on(&bench, ticket);
+    let record = record_on(&bench, ticket);
     let got = bench.tick();
     let sent = payload(&got[0]);
     assert_eq!(
@@ -316,6 +333,7 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         json!({ "title": "surveyor", "body": "needs you" })
     );
     assert!(sent.get("thread").is_none(), "{sent}");
+    assert_eq!(sent["confirm"], record.name());
     assert!(
         !sent.to_string().contains("rotate") && !sent.to_string().contains(&ticket.to_string())
     );

@@ -27,14 +27,26 @@ pub enum Allowed {
 /// The longest label a device has (console-api.md, `devices[].label`).
 pub const LABEL_MAX: usize = 40;
 
-/// What a press on a notification says of it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// What a press on a notification says of it, and so what it opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Press {
     /// The thread it is about ([`thread_of`]); `None` opens the app at home.
     pub thread: Option<u64>,
+    /// The record that waits to be confirmed, by its decision: its confirm card in Needs you,
+    /// which the press opens in the thread's place (`confirm` in the user info).
+    pub confirm: Option<String>,
     /// The id of the device registration it was sent to, which `yardd` sends as a string in the
     /// user info, `device`; `None` in one sent before it did.
     pub device: Option<u64>,
+}
+
+impl From<Option<u64>> for Press {
+    fn from(thread: Option<u64>) -> Press {
+        Press {
+            thread,
+            ..Press::default()
+        }
+    }
 }
 
 impl Press {
@@ -42,6 +54,7 @@ impl Press {
     pub fn of(id: &str, thread: Option<&str>, device: Option<&str>) -> Press {
         Press {
             thread: thread_of(id, thread),
+            confirm: None,
             device: device.and_then(|d| d.trim().parse().ok()),
         }
     }
@@ -67,10 +80,14 @@ pub fn allowed_of(p: rune_notify::Permission) -> Allowed {
     }
 }
 
-/// What the system's click says: [`Press::of`] its id and its `thread` and `device` fields.
+/// What the system's click says: [`Press::of`] its id and its `thread` and `device` fields, and
+/// its `confirm` field.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub fn thread_of_click(c: &rune_notify::Click) -> Press {
-    Press::of(&c.id, c.get("thread"), c.get("device"))
+pub fn press_of(c: &rune_notify::Click) -> Press {
+    Press {
+        confirm: c.get("confirm").map(str::to_owned),
+        ..Press::of(&c.id, c.get("thread"), c.get("device"))
+    }
 }
 
 /// Reads the permission through `read`, `rune_notify::permission` or `request_permission`, and
@@ -91,7 +108,7 @@ fn on_press_via(
     install: impl FnOnce(Box<dyn Fn(rune_notify::Click) + Send + Sync>),
     pressed: impl Fn(Press) + Send + Sync + 'static,
 ) {
-    install(Box::new(move |c| pressed(thread_of_click(&c))));
+    install(Box::new(move |c| pressed(press_of(&c))));
 }
 
 /// The push address as `yardd` takes it: lower-case hex.
@@ -233,14 +250,17 @@ thread_local! {
 #[cfg(test)]
 pub fn click(info: &[(&str, &str)]) {
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    let press = thread_of_click(&rune_notify::Click {
+    let press = press_of(&rune_notify::Click {
         id: String::new(),
         info: info.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
     });
     #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let press = {
         let field = |name: &str| info.iter().find(|f| f.0 == name).map(|f| f.1);
-        Press::of("", field("thread"), field("device"))
+        Press {
+            confirm: field("confirm").map(str::to_owned),
+            ..Press::of("", field("thread"), field("device"))
+        }
     };
     ON_PRESS.with(|p| p.borrow().as_ref().expect("an app set the press handler")(press));
 }
@@ -400,6 +420,7 @@ mod tests {
             Press::of("A1B2", Some("412"), Some("9")),
             Press {
                 thread: Some(412),
+                confirm: None,
                 device: Some(9),
             }
         );
@@ -407,6 +428,7 @@ mod tests {
             Press::of("thread-412", None, None),
             Press {
                 thread: Some(412),
+                confirm: None,
                 device: None,
             },
             "one sent before `yardd` named the device"
@@ -470,16 +492,21 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
         };
-        let to = |thread, device| Press { thread, device };
+        let to = |thread, device| Press {
+            thread,
+            confirm: None,
+            device,
+        };
         assert_eq!(
-            thread_of_click(&press("A1B2", &[("thread", "412"), ("device", "9")])),
+            press_of(&press("A1B2", &[("thread", "412"), ("device", "9")])),
             to(Some(412), Some(9))
         );
-        assert_eq!(
-            thread_of_click(&press("thread-412", &[])),
-            to(Some(412), None)
-        );
-        assert_eq!(thread_of_click(&press("A1B2", &[])), to(None, None));
+        assert_eq!(press_of(&press("thread-412", &[])), to(Some(412), None));
+        assert_eq!(press_of(&press("A1B2", &[])), to(None, None));
+        // A record that waits names its decision, with its thread when it has one.
+        let confirm = press_of(&press("A1B2", &[("confirm", "D-131-1")]));
+        assert_eq!(confirm.confirm.as_deref(), Some("D-131-1"));
+        assert_eq!(confirm.thread, None);
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]

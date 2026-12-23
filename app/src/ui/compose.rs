@@ -7,6 +7,9 @@
 //! moves with the text around it and is lost when its name is deleted or changed. A name typed
 //! after Escape, or pasted, is plain text: the text is never read again for names.
 //!
+//! A role is written by its display name, else its id (app.md, Role names). The iPhone's plain
+//! box keeps the name as typed or picked, and the send writes `@<id>` for it.
+//!
 //! Where the thread it starts goes is where the box stands, unless the text names somewhere else.
 
 use crate::ui::Fit as _;
@@ -17,7 +20,8 @@ use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 use serde::{Deserialize, Serialize};
 
 use super::attach::Attached;
-use super::rich;
+use super::display_names::{self, Display, Typed};
+use super::{links, rich};
 use crate::client::nav::Nav;
 use crate::client::topics::{NewThread, To};
 
@@ -55,11 +59,18 @@ struct Pick {
     named: Named,
     /// The byte where its token starts.
     at: usize,
+    /// What the text holds for it, when that is not `named`'s token: a role's display name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<String>,
 }
 
 impl Pick {
+    fn token(&self) -> String {
+        self.written.clone().unwrap_or_else(|| self.named.token())
+    }
+
     fn span(&self) -> Range<usize> {
-        self.at..self.at + self.named.token().len()
+        self.at..self.at + self.token().len()
     }
 }
 
@@ -96,6 +107,8 @@ pub struct Choice {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Names {
     pub roles: Vec<String>,
+    /// The roles' display names.
+    pub display: Display,
     /// Current channels: pieces of work, then streams, each `(slug, name)`.
     pub channels: Vec<(String, String)>,
     /// Hidden channels and finished pieces of work, listed only once letters are typed.
@@ -123,6 +136,7 @@ impl Names {
         }
         Names {
             roles,
+            display: nav.display_names(),
             channels,
             hidden,
         }
@@ -144,6 +158,8 @@ pub struct Draft {
     /// Where the box stands, and so where its message goes when the text names nowhere else:
     /// a channel, or a role's page. It is never written into the text.
     start: Option<Named>,
+    /// The names of the last edit or key, which a pick from the panel is written with.
+    names: Names,
 }
 
 impl Draft {
@@ -155,6 +171,7 @@ impl Draft {
             picks: Vec::new(),
             panel: None,
             start: None,
+            names: Names::default(),
         }
     }
 
@@ -210,7 +227,22 @@ impl Draft {
         d.edit = saved
             .markdown
             .as_deref()
-            .map(|md| rich::from_markdown(md, &[]))
+            .map(|md| {
+                let mut e = rich::from_markdown(md, &[]);
+                // The Markdown writes a pill as `@<id>`: a role written by name takes its name
+                // back first, so the text is the kept one and the picks stand where they did.
+                let mut picks: Vec<&Pick> = saved.picks.iter().collect();
+                picks.sort_by_key(|p| p.at);
+                for p in picks {
+                    if let (Some(role), Some(written)) = (p.named.role(), &p.written) {
+                        let id = p.named.token();
+                        if e.text.get(p.at..).is_some_and(|t| t.starts_with(&id)) {
+                            e.replace_with_pill(p.at..p.at + id.len(), role, written);
+                        }
+                    }
+                }
+                e
+            })
             .filter(|e| e.text == saved.text)
             .unwrap_or_else(|| TextEdit::new(saved.text.clone()));
         d.edit.set_caret(saved.text.len());
@@ -219,8 +251,10 @@ impl Draft {
         d.picks = d.live().into_iter().cloned().collect();
         if d.edit.is_rich() {
             for p in d.picks.clone() {
-                if let Some(role) = p.named.role() {
-                    let token = p.named.token();
+                if let Some(role) = p.named.role()
+                    && p.written.is_none()
+                {
+                    let token = p.token();
                     d.edit
                         .replace_with_pill(p.at..p.at + token.len(), role, &token);
                 }
@@ -263,7 +297,14 @@ impl Draft {
         let mut at = start;
         let mut words = format!("{reference} ");
         if let Some(name) = t[start..].strip_prefix('@') {
-            let name_end = start + 1 + name.find(|c: char| !word(c)).unwrap_or(name.len());
+            // A picked name may hold spaces.
+            let picked = self
+                .live()
+                .iter()
+                .find(|p| p.at == start)
+                .map(|p| p.span().end);
+            let name_end = picked
+                .unwrap_or_else(|| start + 1 + name.find(|c: char| !word(c)).unwrap_or(name.len()));
             let rest = &t[name_end..];
             at = name_end + (rest.len() - rest.trim_start().len());
             if at == name_end {
@@ -307,13 +348,29 @@ impl Draft {
     fn whole(&self, p: &Pick) -> bool {
         let t = &self.edit.text;
         let span = p.span();
-        t.get(span.clone()) == Some(p.named.token().as_str())
-            && !t[span.end..].chars().next().is_some_and(word)
+        // A pick written as something other than its id was made by a display name.
+        let named = p.written.is_some();
+        t.get(span.clone()) == Some(p.token().as_str())
+            && !t[span.end..]
+                .chars()
+                .next()
+                .is_some_and(|c| display_names::runs_on(c, named))
     }
 
     /// The picks whose names are still whole in the text, in the order they stand.
     fn live(&self) -> Vec<&Pick> {
-        let mut out: Vec<&Pick> = self.picks.iter().filter(|p| self.whole(p)).collect();
+        // The plain box writes a display name as an id only where it is a mention, so a name
+        // picks only there too (D-1448-1).
+        let mentions = match self.edit.is_rich() {
+            true => Vec::new(),
+            false => links::mentions(&self.edit.text),
+        };
+        let mut out: Vec<&Pick> = self
+            .picks
+            .iter()
+            .filter(|p| self.whole(p))
+            .filter(|p| self.edit.is_rich() || p.written.is_none() || mentions.contains(&p.at))
+            .collect();
         out.sort_by_key(|p| p.at);
         out
     }
@@ -329,9 +386,10 @@ impl Draft {
     pub fn changed(&mut self, names: &Names, new_thread: bool) {
         if self.edit.is_rich() {
             // Typed Markdown becomes marks; `@role` stays this box's own pick.
-            rich::typed(&mut self.edit, &self.last, &[], None);
+            rich::typed(&mut self.edit, &self.last, &[], &Default::default(), None);
         }
-        self.follow_text(names, new_thread, true);
+        self.names = names.clone();
+        self.follow_text(new_thread, true);
     }
 
     /// `changed` for text put in as it stands (a paste): nothing in it is read as typed. A paste,
@@ -339,10 +397,11 @@ impl Draft {
     /// rest typed is text, and a pasted `@` starts no name.
     pub fn pasted(&mut self, names: &Names, new_thread: bool) {
         self.panel = None;
-        self.follow_text(names, new_thread, false);
+        self.names = names.clone();
+        self.follow_text(new_thread, false);
     }
 
-    fn follow_text(&mut self, names: &Names, new_thread: bool, typed: bool) {
+    fn follow_text(&mut self, new_thread: bool, typed: bool) {
         let now = self.edit.text.clone();
         if now == self.last {
             return self.follow_caret();
@@ -372,27 +431,43 @@ impl Draft {
             }
             return;
         }
-        self.follow_caret();
+        if self.query().is_none() {
+            self.panel = None;
+        }
         if inserted.chars().count() > 1
             && let Some(panel) = &mut self.panel
         {
             panel.pasted = true;
         }
-        // A whole name typed and then a space picks it. A pasted one does not.
-        let typed_space = inserted == " " && old_end == start;
-        let (Some(at), Some(query)) = (
-            self.panel.as_ref().map(|p| p.at),
+        // A whole name typed and then what ends it picks it. A pasted one does not.
+        let one_typed = old_end == start && inserted.chars().count() == 1;
+        let (Some((sign, at, pasted)), Some(query)) = (
+            self.panel.as_ref().map(|p| (p.sign, p.at, p.pasted)),
             self.query().map(str::to_owned),
         ) else {
             return;
         };
+        if sign == '@' {
+            let (roles, display) = (&self.names.roles, &self.names.display);
+            let found = (one_typed && !pasted)
+                .then(|| display_names::typed(&query, roles, display, false, false));
+            if let Some(Typed::Role(m)) = found {
+                let (role, len, named) = (m.id.to_owned(), m.len, m.named);
+                self.panel = None;
+                self.take(at, role, len, named);
+            } else if !display_names::open(&query, roles, display) {
+                self.panel = None;
+            }
+            return;
+        }
         if let Some(name) = query.strip_suffix(' ')
-            && typed_space
-            && self.panel.as_ref().is_some_and(|p| !p.pasted)
+            && one_typed
+            && inserted == " "
+            && !pasted
             && !name.is_empty()
             && !name.contains(char::is_whitespace)
             && let Some(c) = self
-                .choices(names)
+                .choices(&self.names)
                 .into_iter()
                 .find(|c| c.named.token()[1..].eq_ignore_ascii_case(name))
         {
@@ -404,10 +479,66 @@ impl Draft {
         }
     }
 
+    /// Picks the role typed after the `@` at `at`: `len` bytes of name, or of its id. The plain
+    /// box keeps a display name as typed; the Mac's makes its pill.
+    fn take(&mut self, at: usize, role: String, len: usize, named: bool) {
+        let end = at + 1 + len;
+        let typed = self.edit.text[at..end].to_owned();
+        let tag = Named::Tag(role);
+        if self.edit.is_rich() {
+            if named && !rich::name_counts(&self.edit, at) {
+                return;
+            }
+            let spaced = self.edit.text[end..].starts_with(' ');
+            self.write(tag, at..end + usize::from(spaced), spaced);
+            return;
+        }
+        let token = tag.token();
+        if !named && typed != token {
+            self.splice(at..end, &token);
+        }
+        let written = (named && typed != token).then_some(typed);
+        self.record(tag, at, written);
+    }
+
+    /// The caret has left the name after an open `@`, or the text is being sent: the longest
+    /// name or id there is picked.
+    fn settle(&mut self) {
+        let Some(panel) = self.panel.take() else {
+            return;
+        };
+        if panel.sign != '@' || panel.pasted {
+            return;
+        }
+        let Some(after) = self
+            .edit
+            .text
+            .get(panel.at..)
+            .and_then(|t| t.strip_prefix('@'))
+        else {
+            return;
+        };
+        let line = after.split('\n').next().unwrap_or_default();
+        let (roles, display) = (&self.names.roles, &self.names.display);
+        if let Typed::Role(m) = display_names::typed(line, roles, display, false, true) {
+            let (role, len, named) = (m.id.to_owned(), m.len, m.named);
+            self.take(panel.at, role, len, named);
+        }
+    }
+
     /// Closes the panel when the caret has left its name, or the sign that opened it is gone.
     fn follow_caret(&mut self) {
-        if self.query().is_none() {
-            self.panel = None;
+        let Some(panel) = &self.panel else {
+            return;
+        };
+        let left = match self.query() {
+            None => true,
+            Some(q) => {
+                panel.sign == '@' && !display_names::open(q, &self.names.roles, &self.names.display)
+            }
+        };
+        if left {
+            self.settle();
         }
     }
 
@@ -472,33 +603,50 @@ impl Draft {
         self.last = t;
     }
 
-    /// Writes `named` and a space over `range`, and records the pick. A role is tagged or copied,
-    /// never both, and a thread is in one channel: an earlier pick of the same role, or of any
-    /// channel, is removed with its text.
+    /// Writes `named` and a space over `range`, and records the pick.
     fn put(&mut self, named: Named, range: Range<usize>) {
-        let token = named.token();
+        self.write(named, range, true);
+    }
+
+    /// `put`, with the space after the name when `space`.
+    fn write(&mut self, named: Named, range: Range<usize>, space: bool) {
+        let token = match named.role() {
+            Some(role) => display_names::mention(role, &self.names.display),
+            None => named.token(),
+        };
         let (prefix, offset) = match named {
             Named::Copy(_) => ("cc ", 3),
             _ => ("", 0),
         };
-        self.splice(range.clone(), &format!("{prefix}{token} "));
+        let after = if space { " " } else { "" };
+        self.splice(range.clone(), &format!("{prefix}{token}{after}"));
+        let at = range.start + offset;
         if self.edit.is_rich()
             && let Some(role) = named.role()
         {
             // On the Mac a role is a pill (app.md, The box on the Mac), sent as its `@role`.
-            let at = range.start + offset;
+            let caret = self.edit.focus;
             self.edit
                 .replace_with_pill(at..at + token.len(), role, &token);
-            self.edit.set_caret(at + token.len() + 1);
+            self.edit.set_caret(caret);
         }
+        let written = (token != named.token()).then_some(token);
+        self.record(named, at, written);
+    }
+
+    /// Records a pick standing at `at`. A role is tagged or copied, never both, and a thread is
+    /// in one channel: an earlier pick of the same role, or of any channel, is removed with its
+    /// text.
+    fn record(&mut self, named: Named, at: usize, written: Option<String>) {
         self.picks.push(Pick {
             named: named.clone(),
-            at: range.start + offset,
+            at,
+            written,
         });
         let replaced: Vec<Pick> = self
             .live()
             .into_iter()
-            .filter(|p| p.at != range.start + offset)
+            .filter(|p| p.at != at)
             .filter(|p| match (&p.named, &named) {
                 (Named::Channel(_), Named::Channel(_)) => true,
                 (a, b) => a.role().is_some() && a.role() == b.role() && a != b,
@@ -536,7 +684,7 @@ impl Draft {
             return names
                 .roles
                 .iter()
-                .filter(|r| starts(r))
+                .filter(|r| display_names::listed(r, &names.display, &q))
                 .map(|r| Choice {
                     named: Named::Tag(r.clone()),
                     shown: super::home::name(r),
@@ -584,6 +732,7 @@ impl Draft {
     /// A key while the panel is open: Escape closes it, Enter and Tab pick the marked row, Up and Down
     /// move the mark. Returns whether the key was the panel's.
     pub fn key(&mut self, names: &Names, ev: &KeyEvent) -> bool {
+        self.names = names.clone();
         let rows = self.choices(names);
         let Some(panel) = self.panel.as_mut() else {
             return false;
@@ -605,6 +754,50 @@ impl Draft {
             _ => return false,
         }
         true
+    }
+
+    /// Picks a name still waiting for its end, as Send does.
+    pub fn finish(&mut self, names: &Names) {
+        self.names = names.clone();
+        self.settle();
+    }
+
+    /// The new thread as it is sent, with the nav's names of now: a name still waiting for its
+    /// end is picked, and the plain box's display names are written as ids.
+    pub fn sending(&self, names: &Names) -> NewThread {
+        let mut d = self.clone();
+        d.finish(names);
+        if !d.edit.is_rich() {
+            d.reread();
+        }
+        let mut new = d.new_thread();
+        if !d.edit.is_rich() {
+            new.text = links::mentions_to_ids(&new.text, &names.roles, &names.display);
+        }
+        new
+    }
+
+    /// Reads each pick made by a display name again, with the nav's names of now, so it names
+    /// who the text sent does (D-1448-1). A name that is no role's any more picks nobody.
+    fn reread(&mut self) {
+        let (text, names) = (&self.edit.text, &self.names);
+        self.picks.retain_mut(|p| {
+            let Some(written) = &p.written else {
+                return true;
+            };
+            if text.get(p.at..p.at + written.len()) != Some(written.as_str()) {
+                return true;
+            }
+            let rest = &text[p.at + 1..];
+            let Some(m) = display_names::longest(rest, &names.roles, &names.display, true) else {
+                return false;
+            };
+            if let Named::Tag(role) | Named::Copy(role) = &mut p.named {
+                *role = m.id.to_owned();
+                p.written = Some(text[p.at..p.at + 1 + m.len].to_owned());
+            }
+            true
+        });
     }
 
     /// The new thread the text and its picks give ("Where a new thread goes").
@@ -666,7 +859,7 @@ impl Default for Draft {
 }
 
 /// Where `new` differs from `old`: the common start, and the end of the changed part in each.
-fn diff(old: &str, new: &str) -> (usize, usize, usize) {
+pub(super) fn diff(old: &str, new: &str) -> (usize, usize, usize) {
     let mut start = old
         .bytes()
         .zip(new.bytes())
@@ -822,6 +1015,7 @@ mod tests {
     fn names() -> Names {
         Names {
             roles: vec!["surveyor".into(), "switchyard".into(), "flywheel".into()],
+            display: Display::new(),
             channels: vec![
                 ("eval".into(), "Evaluation".into()),
                 ("general".into(), "A work called general".into()),
@@ -874,6 +1068,99 @@ mod tests {
                 mods: Default::default(),
             },
         )
+    }
+
+    /// `night` shown as "Night", `design` as "Night Owl".
+    fn owls() -> Names {
+        Names {
+            roles: vec!["night".into(), "design".into()],
+            display: [
+                ("night".to_owned(), "Night".to_owned()),
+                ("design".to_owned(), "Night Owl".to_owned()),
+            ]
+            .into(),
+            ..names()
+        }
+    }
+
+    /// The Mac's box.
+    fn rich_box() -> Draft {
+        let mut d = Draft::new();
+        d.edit = rich::rich(d.edit);
+        d
+    }
+
+    fn owl_typed(d: &mut Draft, s: &str) {
+        for c in s.chars() {
+            d.edit.insert(&c.to_string());
+            d.changed(&owls(), true);
+        }
+    }
+
+    #[test]
+    fn a_role_typed_by_its_display_name_is_sent_as_its_id() {
+        for (words, kept, sent, tag) in [
+            ("@Night Owl hi", "@Night Owl hi", "@design hi", "design"),
+            ("@night owl, hi", "@night owl, hi", "@design, hi", "design"),
+            ("@Night ok", "@Night ok", "@night ok", "night"),
+            ("@Night, hi", "@Night, hi", "@night, hi", "night"),
+            // Sent while the panel still waits for a longer name.
+            ("@Night", "@Night", "@night", "night"),
+        ] {
+            for start in [Draft::new(), rich_box()] {
+                let rich = start.edit.is_rich();
+                let mut d = start;
+                owl_typed(&mut d, words);
+                let new = d.sending(&owls());
+                assert_eq!(new.to, Some(To::One(tag.into())), "{words} {rich}");
+                assert_eq!(new.text, sent, "{words} {rich}");
+                if !rich {
+                    assert_eq!(d.text(), kept, "{words}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_partial_display_name_names_nobody() {
+        let mut d = Draft::new();
+        owl_typed(&mut d, "@Nigh hi");
+        let new = d.sending(&owls());
+        assert_eq!(new.to, None);
+        assert_eq!(new.text, "@Nigh hi");
+    }
+
+    #[test]
+    fn a_picked_display_name_is_kept_with_the_draft() {
+        for start in [Draft::new(), rich_box()] {
+            let rich = start.edit.is_rich();
+            let mut d = start;
+            owl_typed(&mut d, "@des");
+            d.pick(Named::Tag("design".into()));
+            assert_eq!(d.text(), "@Night Owl ", "{rich}");
+            owl_typed(&mut d, "hi");
+
+            let d = Draft::restored(d.saved());
+            assert_eq!(d.text(), "@Night Owl hi", "{rich}");
+            assert_eq!(d.named(), [Named::Tag("design".into())], "{rich}");
+            assert_eq!(d.sending(&owls()).text, "@design hi", "{rich}");
+        }
+    }
+
+    #[test]
+    fn a_hyphen_or_an_underscore_ends_a_display_name() {
+        for mark in ['-', '_'] {
+            for start in [Draft::new(), rich_box()] {
+                let rich = start.edit.is_rich();
+                let mut d = start;
+                owl_typed(&mut d, &format!("@Night Owl{mark} hi"));
+                let new = d.sending(&owls());
+                // The text goes as markdown, which escapes an underscore in the Mac's box.
+                let text = format!("@design{mark} hi");
+                assert_eq!(new.text.replace('\\', ""), text, "{rich} {mark}");
+                assert_eq!(new.to, Some(To::One("design".into())), "{rich} {mark}");
+            }
+        }
     }
 
     #[test]
@@ -1238,6 +1525,73 @@ mod tests {
         assert_eq!(back.text(), "#eval @surveyor hi");
         let n = back.new_thread();
         assert!(n.work.is_none() && n.to.is_none());
+    }
+
+    #[test]
+    fn a_display_name_after_a_letter_or_in_code_picks_nobody() {
+        for words in ["a@Night Owl hi", "`@Night Owl `", "`@Night Owl`"] {
+            for start in [Draft::new(), rich_box()] {
+                let rich = start.edit.is_rich();
+                let mut d = start;
+                owl_typed(&mut d, words);
+                let new = d.sending(&owls());
+                // The Mac's box has no code until the closing mark is typed: a name before
+                // it is a pill there, as the id is.
+                if rich && words == "`@Night Owl `" {
+                    let mut id = rich_box();
+                    owl_typed(&mut id, "`@design `");
+                    assert_eq!(new.to, id.sending(&owls()).to);
+                    continue;
+                }
+                assert_eq!((new.to, new.tags), (None, vec![]), "{words} {rich}");
+                if !rich {
+                    assert_eq!(new.text, words);
+                }
+            }
+        }
+        // The Mac's code block.
+        let mut d = rich_box();
+        owl_typed(&mut d, "```@Night Owl hi");
+        assert!(
+            !d.text().contains('`'),
+            "the fence made a block: {}",
+            d.text()
+        );
+        let new = d.sending(&owls());
+        assert_eq!((new.to, new.tags), (None, vec![]));
+        // A name picked from the list after a letter.
+        let mut d = Draft::new();
+        owl_typed(&mut d, "a@");
+        if d.panel.is_some() {
+            d.pick(Named::Tag("design".into()));
+        }
+        assert_eq!(d.sending(&owls()).to, None);
+    }
+
+    #[test]
+    fn a_role_renamed_before_send_is_read_by_the_names_at_the_send() {
+        let renamed = |night: Option<&str>| {
+            let mut display = vec![("design".to_owned(), "Heron".to_owned())];
+            display.extend(night.map(|n| ("night".to_owned(), n.to_owned())));
+            Names {
+                display: display.into_iter().collect(),
+                ..owls()
+            }
+        };
+        // Nobody holds the name any more: it is text.
+        let mut d = Draft::new();
+        owl_typed(&mut d, "@Night Owl hi");
+        let now = renamed(None);
+        d.finish(&now);
+        let new = d.sending(&now);
+        assert_eq!((new.to, new.tags), (None, vec![]));
+        assert_eq!(new.text, "@Night Owl hi");
+        // Another role holds it: that role is addressed.
+        let mut d = Draft::new();
+        owl_typed(&mut d, "@Night Owl hi");
+        let new = d.sending(&renamed(Some("Night Owl")));
+        assert_eq!(new.to, Some(To::One("night".into())));
+        assert_eq!(new.text, "@night hi");
     }
 
     #[test]

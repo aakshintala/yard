@@ -7,6 +7,7 @@ use rune_kit::{ButtonVariant, Kit};
 use super::{Channel, Place, Read, Screen, State, find, home, load, top_shown};
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Row};
+use crate::ui::compose::Names;
 
 impl Channel {
     /// The loaded threads that are unread, in the order drawn: the rows, and in a Direct
@@ -311,13 +312,24 @@ impl All {
     }
 }
 
-/// A read of the nav that lands while Mark all read is out, or that was out when it answered,
+/// A read of the nav gives the open page its roles. One that lands while Mark all read is out, or that was out when it answered,
 /// leaves its channel's row in the left column as the channel shows it: the nav cannot tell
 /// the threads the press cleared from a post that came since, the channel's own read can.
 pub(in crate::ui) fn nav_landed(st: &mut State) {
+    let nav = home::nav_now(st).cloned();
     let Some(c) = find(st) else {
         return;
     };
+    // The posts are drawn with the new names and pictures. Only the roles are taken: the rest of
+    // this read may be older than what the page has since been told, as after Hide. A nav that
+    // names no role takes none away, as in a thread.
+    if let Some(nav) = nav
+        && let Some(shown) = c.nav.as_mut()
+        && !nav.roles.is_empty()
+    {
+        shown.roles = nav.roles;
+        c.names = Names::of(shown);
+    }
     if c.all.is_none() && !c.nav_hold {
         return;
     }

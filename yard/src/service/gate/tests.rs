@@ -704,10 +704,11 @@ fn two_builds_admitted_at_once_against_memory_for_one_start_one_and_hold_the_oth
         .0;
     let freed = slots.number(started);
     slots.free_key(started);
-    // The freed slot's number goes to the next build.
+    // The freed slot's number goes to the next build: the one that waited.
+    let other = if started == "b1" { "b2" } else { "b1" };
     assert_eq!(
         slots
-            .take("b3", Duration::ZERO, &need("big", 8_000, 0))
+            .take(other, Duration::ZERO, &need("big", 8_000, 0))
             .ok(),
         freed
     );
@@ -1192,6 +1193,8 @@ fn a_reserved_build_keeps_its_repo_ceiling_and_memory_promise() {
         Err(HeldBack::Memory { .. })
     ));
     slots.free_key("l1");
+    // The held one ended: a check still waiting would have its memory kept.
+    slots.free_key("l2");
     assert_eq!(
         slots.take("s1", Duration::ZERO, &need("small", 2_000, 0)),
         Ok(1)
@@ -1222,6 +1225,7 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 }
 
 mod jobs;
+mod order;
 mod test_slots;
 
 /// A repo paused while its build runs (settings.md, "A pause for one repo"):

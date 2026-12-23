@@ -361,25 +361,39 @@ fn forget(st: &mut State) {
     take_back(st, all);
 }
 
-/// A press on a notification: its thread, or Home when it names none. A thread's id means
-/// something only to the console that sent it, and a press that may be another console's opens
-/// Home rather than that id on the wrong one. A notification names the device registration it was
-/// sent to: it is this console's when that id is one kept for it and none kept for another console
-/// (each console counts its own ids, D-1504-1). One sent before `yardd` named it is this
-/// console's only while no device of another console is kept.
-pub(super) fn pressed(st: &mut State, press: Press) {
+/// A press on a notification: the confirm card of the record it names, in Needs you; else its
+/// thread, or Home when it names none. An id means something only to the console that sent it,
+/// and a press that may be another console's opens Home rather than that id on the wrong one. A
+/// notification names the device registration it was sent to: it is this console's when that id
+/// is one kept for it and none kept for another console (each console counts its own ids,
+/// D-1504-1). One sent before `yardd` named it is this console's only while no device of another
+/// console is kept.
+pub(super) fn pressed(st: &mut State, press: impl Into<Press>) {
+    let Press {
+        thread,
+        confirm,
+        device,
+    } = press.into();
     system::to_front();
+    super::answers::forget(st);
     let here = st.kept();
     let all = kept(st);
     let ours = |k: &Kept| Some(&k.origin) == here.as_ref();
-    let from_here = match press.device {
+    let from_here = match device {
         Some(device) => {
             all.iter().any(|k| k.id == device && ours(k))
                 && !all.iter().any(|k| k.id == device && !ours(k))
         }
         None => all.iter().all(ours),
     };
-    match (press.thread, here) {
+    if let Some(decision) = confirm.filter(|_| from_here && here.is_some()) {
+        super::answers::show(st, decision);
+        super::home::open_needs(st);
+        // The record is newer than the last read may be: its card comes with this one.
+        super::home::refresh(st);
+        return;
+    }
+    match (thread, here) {
         (Some(id), Some(origin)) if from_here => super::thread::open(st, origin, id, String::new()),
         _ => super::home::go_home(st),
     }
@@ -448,6 +462,7 @@ mod tests {
     fn unnamed(thread: Option<u64>) -> Press {
         Press {
             thread,
+            confirm: None,
             device: None,
         }
     }
@@ -456,6 +471,7 @@ mod tests {
     fn named(device: u64) -> Press {
         Press {
             thread: Some(10),
+            confirm: None,
             device: Some(device),
         }
     }
@@ -996,7 +1012,7 @@ mod tests {
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
         };
-        rt.update(|st, _| pressed(st, system::thread_of_click(&click)));
+        rt.update(|st, _| pressed(st, system::press_of(&click)));
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::Thread(t) if t.id == 10),

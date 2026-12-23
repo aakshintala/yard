@@ -277,8 +277,13 @@ pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     }
 }
 
-/// A role's name as the page writes it.
+/// A role's name as the page writes it: its display name, else its id capitalised.
 pub fn name(role: &str) -> String {
+    super::display_names::shown(role).unwrap_or_else(|| id_name(role))
+}
+
+/// [`name`] with no display name: for text that is stored, which a later name must not be left in.
+pub fn id_name(role: &str) -> String {
     match role {
         "owner" => "You".into(),
         "yardd" => "Yard".into(),
@@ -456,6 +461,11 @@ pub(super) fn cancel_inbox(st: &mut State) {
     }
 }
 
+/// Whether Inbox was asked for and opens once Home's read lands.
+pub(super) fn inbox_wanted(st: &mut State) -> bool {
+    find(st).is_some_and(|home| home.want_inbox)
+}
+
 /// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
 /// reads again and opens Inbox when the read lands; a read that fails opens nothing.
 pub(crate) fn open_needs(st: &mut State) {
@@ -472,6 +482,7 @@ pub(crate) fn open_needs(st: &mut State) {
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
     let mut screen = needs::Needs::new(owed, nav);
+    screen.recorded = n.recorded_answers.clone();
     screen.unread = lists.unread.clone();
     screen.unread_pending = home.unread_pending;
     super::open_place(st, Screen::Needs(screen));

@@ -95,6 +95,7 @@ pub mod cards;
 pub mod compose;
 mod destination_picker;
 mod dialog_surface;
+mod display_names;
 mod emoji;
 pub mod enrol;
 mod hide;
@@ -129,6 +130,8 @@ pub use layout::{open_about, view};
 pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
 use nav::{rail, rail_covers, solo, thread, ticket_card};
 
+#[cfg(test)]
+mod display_names_tests;
 #[cfg(test)]
 mod find_lint_tests;
 #[cfg(test)]
@@ -305,6 +308,9 @@ pub struct State {
     spare_swipe: rune_kit::SwipeState<u64>,
     /// Needs you's Dismiss writes: kept here so a write outlives the screen that sent it.
     dismissals: needs::Writes,
+    /// What the owner is doing with Needs you's confirm cards, kept here so a write out outlives
+    /// the screen that sent it.
+    confirms: answers::Cards,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -398,6 +404,7 @@ impl State {
             Credentials::system()
         };
         image::forget(handle.as_ref());
+        image::share::sweep_at_start();
         attach::thumb::start(attach::dir(prefs.path()));
         State {
             passkey: platform::passkey(handle.as_ref()),
@@ -430,6 +437,7 @@ impl State {
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
             dismissals: Default::default(),
+            confirms: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,

@@ -126,6 +126,13 @@ impl LiveJobRunner {
                     job.compact_window_tokens.to_string(),
                 ),
             ];
+            // The five-minute cache is set for this run only; `1h` is Claude Code's
+            // own default and sets nothing (roles.md section 1).
+            if job.prompt_cache.as_deref() == Some("5m") {
+                order
+                    .env
+                    .push(("FORCE_PROMPT_CACHING_5M".to_string(), "1".to_string()));
+            }
             return Ok(order);
         }
         // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
