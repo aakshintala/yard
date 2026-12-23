@@ -12,6 +12,7 @@ pub mod pin;
 pub mod placed;
 pub mod reading;
 pub mod remote;
+pub mod scans;
 pub mod slots;
 pub mod split;
 pub mod supervise;
@@ -1065,6 +1066,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.reported_tokens(job)
     }
 
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.held.hub_answers(job, within)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held.send(job, text)
     }
@@ -1184,6 +1189,16 @@ pub trait JobRunner {
     ) -> Result<Option<u32>, PortError> {
         let _ = (job, ended);
         Ok(None)
+    }
+
+    /// Whether Fiber's hub that the ended job `job` connected to answers
+    /// now, on the host and as the user it ran on. Asked once, and a hub
+    /// silent for `within` does not answer: the conductor asks again before
+    /// it retries a job that lost the hub (`docs/design/parks.md`, section
+    /// 1). A runner with no hub to ask says it does.
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let _ = (job, within);
+        Ok(true)
     }
 
     /// Give the running session of `job` the message `text`

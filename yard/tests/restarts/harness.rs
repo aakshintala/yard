@@ -37,6 +37,9 @@ pub struct Yard {
     /// Where the log of the current start begins, in bytes.
     started_at: u64,
     lanes: std::cell::Cell<u32>,
+    /// The process whose run the builds are for. A freer whose owner is gone
+    /// ends, as a run killed part way leaves none to drop its freer.
+    pub owner: u32,
 }
 
 /// One lane: a claimed ticket with a running build job, the lane's token
@@ -185,6 +188,7 @@ impl Yard {
             daemon: None,
             started_at: 0,
             lanes: std::cell::Cell::new(0),
+            owner: std::process::id(),
         }
     }
 
@@ -393,9 +397,10 @@ impl Yard {
         let freer_file = marks.join(format!("{}-{n}.freer", lane.job));
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yard"));
         command.env("YARD_TEST_FREER_PID", &freer_file);
-        if socket {
-            command.env("YARD_CONFIG", self.root.join("yard.toml"));
-        } else {
+        command.env("YARD_TEST_OWNER_PID", self.owner.to_string());
+        // The config names the root, so the freer can see the root's removal.
+        command.env("YARD_CONFIG", self.root.join("yard.toml"));
+        if !socket {
             command.env("YARD_URL", &self.url);
         }
         let child = command

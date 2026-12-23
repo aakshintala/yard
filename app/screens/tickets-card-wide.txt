@@ -143,34 +143,32 @@ ticket-put-shelf "" 1151 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 ticket-block "" 848 159 528 44 bg=#e0e0e0 ink=#202020
 - "○" 860 171 12 20 bg=#e0e0e0 ink=#808080 label="Ready"
 - "Ready, next on the box" 882 171 482 20 bg=#e0e0e0 ink=#202020
-ticket-facts "" 848 219 528 100 bg=#e0e0e0 ink=#202020
-- "State" 860 231 96 20 bg=#e0e0e0 ink=#606060
-- "○" 968 231 12 20 bg=#e0e0e0 ink=#808080 label="Ready"
-- "Ready" 986 231 39 20 bg=#e0e0e0 ink=#202020
-- "Milestone" 860 259 96 20 bg=#e0e0e0 ink=#606060
-- "v0.5" 968 259 396 20 bg=#e0e0e0 ink=#202020 label="v0.5"
-- "Filed" 860 287 96 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 968 287 396 20 bg=#e0e0e0 ink=#202020
-- "Problem" 848 347 55 21 bg=#e0e0e0 ink=#202020
-- "Copy mode cannot select across a wrapped line." 848 376 528 22 bg=#e0e0e0 ink=#202020
-- "After this" 848 406 528 12 bg=#e0e0e0 ink=#606060
-- "A selection runs across wrapped lines as one line." 848 426 528 22 bg=#e0e0e0 ink=#202020
-- "Activity" 848 476 51 21 bg=#e0e0e0 ink=#202020
-- "1 step, 0 failures" 907 481 469 12 bg=#e0e0e0 ink=#606060
-- "◉" 848 509 9 20 bg=#e0e0e0 ink=#202020 label="now"
-- "Filed" 865 509 30 20 bg=#e0e0e0 ink=#202020
-- "Ready, next on the box" 902 513 385 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1295 513 64 12 bg=#e0e0e0 ink=#808080
-- "▾" 1367 509 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 05:40" 872 541 64 20 bg=#e0e0e0 ink=#808080
-- "Filed" 944 541 432 20 bg=#e0e0e0 ink=#606060
-- "Sessions" 848 589 60 21 bg=#e0e0e0 ink=#202020
-- "0" 916 594 460 12 bg=#e0e0e0 ink=#606060
-- "No sessions yet." 848 618 528 20 bg=#e0e0e0 ink=#606060
-- "Blocks" 848 666 45 21 bg=#e0e0e0 ink=#202020
-- "1 open" 901 671 475 12 bg=#e0e0e0 ink=#606060
-- "Holds up" 848 695 528 12 bg=#e0e0e0 ink=#606060
-- "⊖" 848 719 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "t-51" 874 719 23 20 bg=#e0e0e0 ink=#202020
-- "Blocked" 905 719 471 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 848 203 528 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 848 211 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 858 221 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 922 211 69 32 bg=#e0e0e0 ink=#202020 label="Activity 1"
+- "Activity" 932 221 39 12 bg=#e0e0e0 ink=#202020
+- "1" 977 221 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 995 211 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 1005 221 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 1070 211 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 1080 221 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 832 251 560 541 bg=#e0e0e0 ink=#202020
+- "What changes" 848 271 118 23 bg=#e0e0e0 ink=#202020
+- "A selection runs across wrapped lines as one line." 848 302 528 22 bg=#e0e0e0 ink=#202020
+- "Problem" 848 352 68 23 bg=#e0e0e0 ink=#202020
+- "Copy mode cannot select across a wrapped line." 848 383 528 22 bg=#e0e0e0 ink=#202020
+- "Details" 848 433 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 848 464 528 163 bg=#e0e0e0 ink=#202020
+- "State" 848 473 112 22 bg=#e0e0e0 ink=#606060
+- "○" 972 474 12 20 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Ready" 990 473 44 22 bg=#e0e0e0 ink=#202020
+- "Milestone" 848 514 112 22 bg=#e0e0e0 ink=#606060
+- "v0.5" 972 514 404 22 bg=#e0e0e0 ink=#202020 label="v0.5"
+- "Filed" 848 555 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40, by Surveyor" 972 555 404 22 bg=#e0e0e0 ink=#202020
+- "Holds up" 848 596 112 22 bg=#e0e0e0 ink=#606060
+- "⊖" 972 597 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "t-51" 998 596 27 22 bg=#e0e0e0 ink=#202020
+- "Blocked" 1033 596 343 22 bg=#e0e0e0 ink=#202020
 ticket-handle "" 824 28 8 772 bg=#e0e0e0 ink=#e0e0e0 label="Resize the ticket"

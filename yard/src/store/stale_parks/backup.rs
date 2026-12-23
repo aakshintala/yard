@@ -274,7 +274,7 @@ impl Store {
     /// Whether `role` acted on the park of `ticket` at or after `since`, as
     /// D-1370-1 counts it: one of [`ACTIONS`], or a ruling. Any other record,
     /// a note, a post or a declared wait does not count.
-    pub(super) fn acted_on_park(
+    pub(in crate::store) fn acted_on_park(
         &self,
         ticket: TicketId,
         role: &str,

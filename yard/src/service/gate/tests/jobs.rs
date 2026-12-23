@@ -994,7 +994,8 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::Test { .. }
         | HeldBack::MainFix { .. }
         | HeldBack::Queued { .. }
-        | HeldBack::Marked { .. } => held.cause(),
+        | HeldBack::Marked { .. }
+        | HeldBack::Stopped => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
     let mut words = Vec::new();

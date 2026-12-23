@@ -119,7 +119,7 @@ fn a_recorded_stopped_job_whose_dir_was_removed_ends_lost_through_the_live_runne
     };
     let stopped = |why: &str| {
         let by = Some("role".to_string());
-        stop_jobs_cli(&store, ticket, &by, why, None, &stop).unwrap()
+        stop_jobs_cli(&store, ticket, &by, why, Default::default(), None, &stop).unwrap()
     };
 
     stopped("lost in the restart");

@@ -280,6 +280,84 @@ fn dropping_a_build_stops_its_url_freer() {
     );
 }
 
+/// A run stopped part way runs no drop, so a freer it started must end by
+/// itself once the test's directory is gone, a URL's freer too.
+#[test]
+fn a_url_freer_ends_when_its_tests_directory_is_gone() {
+    let mut yard = Yard::new("freer-gone", 1, |text| text);
+    yard.start();
+    let lane = yard.lane();
+    let mut build = started(&yard, &lane);
+    yard.kill();
+    build.release();
+    assert_eq!(build.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(10),
+            || !build.child.freer_pids().is_empty(),
+            || ()
+        ),
+        "no freer was recorded"
+    );
+    let pids = build.child.freer_pids();
+    std::fs::remove_dir_all(&*yard.root).unwrap();
+    let ended = yard.wait_for(
+        Duration::from_secs(25),
+        || pids.iter().all(|&pid| !freer_support::alive(pid)),
+        || (),
+    );
+    // The pid file went with the directory, so the build's drop cannot find
+    // the freer: kill it here, so a failure leaves none.
+    for &pid in pids.iter().filter(|&&pid| freer_support::alive(pid)) {
+        // SAFETY: only pids this test's guard recorded are signalled.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    assert!(ended, "freer outlived its test's directory: {pids:?}");
+}
+
+/// A run killed part way runs no drop and leaves its root behind, so its
+/// freer must end once the run that started it is gone, though the root
+/// remains and the config still loads.
+#[test]
+fn a_url_freer_ends_when_its_test_run_is_killed() {
+    let mut yard = Yard::new("freer-killed", 1, |text| text);
+    let mut owner = hermetic::command("sleep").arg("600").spawn().unwrap();
+    yard.owner = owner.id();
+    yard.start();
+    let lane = yard.lane();
+    let mut build = started(&yard, &lane);
+    yard.kill();
+    build.release();
+    assert_eq!(build.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(10),
+            || !build.child.freer_pids().is_empty(),
+            || ()
+        ),
+        "no freer was recorded"
+    );
+    let pids = build.child.freer_pids();
+    owner.kill().unwrap();
+    owner.wait().unwrap();
+    let ended = yard.wait_for(
+        Duration::from_secs(25),
+        || pids.iter().all(|&pid| !freer_support::alive(pid)),
+        || (),
+    );
+    // The root stays, so the build's drop cannot be what ends the freer:
+    // kill any left here, so a failure leaves none.
+    for &pid in pids.iter().filter(|&&pid| freer_support::alive(pid)) {
+        // SAFETY: only pids this test's guard recorded are signalled.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    assert!(ended, "freer outlived the run that started it: {pids:?}");
+}
+
 /// After a restart, a second build gets the host's only slot within
 /// `within` (the spacing between build starts and the freer's 10 s
 /// between asks fit in it), the holds never over the cap; then it ends and

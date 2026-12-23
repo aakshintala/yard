@@ -6,7 +6,7 @@
 //! always drawn.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::{El, Live, ScrollPos, TextStyle, el, text};
 use rune_kit::Kit;
@@ -26,11 +26,10 @@ pub struct Card {
     /// The line's key: the two cards beside each other need two.
     pub key: &'static str,
     pub line: Live<f32>,
-    /// Which of the pane's scrolling areas are scrolled, one bit each ([`follow`] and
-    /// [`follow_beside`]): the line shows while any is.
-    scrolled: Arc<AtomicU8>,
-    /// Which of those areas the view being built draws; [`Card::settle`] reads and clears it.
-    seen: Arc<AtomicU8>,
+    /// Whether the pane's scrolling content ([`follow`]) is scrolled: the line shows while it is.
+    scrolled: Arc<AtomicBool>,
+    /// Whether the view being built draws that content; [`Card::settle`] reads and clears it.
+    seen: Arc<AtomicBool>,
 }
 
 impl Card {
@@ -43,14 +42,13 @@ impl Card {
         }
     }
 
-    /// Called once the pane's view is built: an area it did not draw (the facts rail a narrower
-    /// page folds inline, a pane replaced by another) is no longer scrolled, so its bit is
-    /// dropped and the line follows what is drawn. An area that is drawn reports its own offset
-    /// in the frame that draws it.
+    /// Called once the pane's view is built: content it did not draw (a pane replaced by
+    /// another) is no longer scrolled, so the line follows what is drawn. Content that is drawn
+    /// reports its own offset in the frame that draws it.
     pub fn settle(&self) {
-        let seen = self.seen.swap(0, Ordering::Relaxed);
+        let seen = self.seen.swap(false, Ordering::Relaxed);
         let now = self.scrolled.fetch_and(seen, Ordering::Relaxed) & seen;
-        self.line.set(if now != 0 { 1.0 } else { 0.0 });
+        self.line.set(if now { 1.0 } else { 0.0 });
     }
 }
 
@@ -135,27 +133,15 @@ pub fn words(title: El, quiet: Option<El>) -> El {
 /// `scroll`, a pane's scrolling content, shows the line under the header while it is scrolled.
 /// It adds to the observers the pane already has.
 pub fn follow(scroll: El, device: &Device) -> El {
-    track(scroll, device, 1)
-}
-
-/// [`follow`] for a second area that scrolls beside the first, as a ticket's facts do.
-pub fn follow_beside(scroll: El, device: &Device) -> El {
-    track(scroll, device, 2)
-}
-
-fn track(scroll: El, device: &Device, bit: u8) -> El {
     match &device.card {
         Some(card) => {
             let line = card.line.clone();
             let held = card.scrolled.clone();
-            card.seen.fetch_or(bit, Ordering::Relaxed);
+            card.seen.store(true, Ordering::Relaxed);
             scroll.chain_scroll_offset(move |at: ScrollPos| {
-                let now = if at.offset[1] > 0.0 {
-                    held.fetch_or(bit, Ordering::Relaxed) | bit
-                } else {
-                    held.fetch_and(!bit, Ordering::Relaxed) & !bit
-                };
-                line.set(if now != 0 { 1.0 } else { 0.0 });
+                let now = at.offset[1] > 0.0;
+                held.store(now, Ordering::Relaxed);
+                line.set(if now { 1.0 } else { 0.0 });
             })
         }
         None => scroll,

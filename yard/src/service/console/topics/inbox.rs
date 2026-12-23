@@ -42,11 +42,14 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     }
     let mut unread = Vec::new();
     for thread in &all {
-        if thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id) {
+        if listed(thread, &owed) {
             let last = thread.last();
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
-            value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
+            value["last"] = match thread.standup {
+                Some(_) => json!({ "by": value["last_from"], "line": value["headline"] }),
+                None => json!({ "by": last.sender, "line": thread.line_of(last) }),
+            };
             direct(store, thread, true, &mut value)?;
             unread.push((last.at, last.id, value));
         }
@@ -54,6 +57,58 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     unread.sort_by_key(|(at, id, _)| Reverse((*at, *id)));
     let unread: Vec<Value> = unread.into_iter().map(|(_, _, row)| row).collect();
     Ok(json!({ "needs": needs, "unread": unread }))
+}
+
+/// Whether Unread lists `thread`: unread, and not among the Needs you rows, `owed`.
+fn listed(thread: &Thread, owed: &BTreeSet<i64>) -> bool {
+    thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id)
+}
+
+/// `POST /api/seen?in=inbox`: move the `reads` row of every thread Unread lists to its newest
+/// post at or before `through`, in one transaction, so a later post stays unread. A mark also
+/// clears every reaction up to now (D-1521-1). Returns the threads whose row moved or whose
+/// reaction mark cleared, so a repeat returns 0.
+pub fn mark(store: &Store, through: i64) -> Result<usize, StoreError> {
+    store.joined(|| {
+        let all = live_threads(store)?;
+        let fill = needs_you_with(store, &all)?;
+        let owed: BTreeSet<i64> = fill["topics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["id"].as_i64())
+            .collect();
+        let mut marked = 0;
+        for thread in all.iter().filter(|thread| listed(thread, &owed)) {
+            let root = thread.topic.root.id;
+            let target = std::iter::once(&thread.topic.root)
+                .chain(&thread.topic.replies)
+                .map(|post| post.id)
+                .filter(|id| *id <= through)
+                .max();
+            // A thread of a standing topic may be behind the conversation's own mark.
+            let moved = target.is_some_and(|target| {
+                thread.read.is_none_or(|(post, _)| post < target)
+                    || thread
+                        .dm
+                        .iter()
+                        .any(|dm| dm.threads.values().any(|post| *post < target))
+            });
+            if !moved && !thread.reaction_unread() {
+                continue;
+            }
+            // With no post that old, the row's post stays and only its time moves.
+            let target = target.unwrap_or(0);
+            store.mark_read(root, target)?;
+            // Each thread inside a standing topic is read too (D-998-1).
+            let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
+            for top in BTreeSet::from_iter(tops) {
+                store.mark_read(*top, target)?;
+            }
+            marked += 1;
+        }
+        Ok(marked)
+    })
 }
 
 /// Marks an entry of a role's standing topic with the owner: `direct_role`, the role, and

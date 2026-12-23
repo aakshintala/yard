@@ -31,6 +31,7 @@
     "Buffered events replay oldest first when it returns",
     "No event is written twice"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "mac",
   "id": "t-44",
@@ -73,6 +74,7 @@
     "jobs": 0,
     "cost_usd": 0.0,
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -98,6 +100,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Replay a Mac lane's events after a network break",
   "tone": "normal",
   "rounds": 1,

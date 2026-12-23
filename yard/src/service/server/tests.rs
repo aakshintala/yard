@@ -1020,6 +1020,13 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     let shared = Shared::new(1);
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert_eq!(value["dropped_events"], 0);
+    // `yard doctor` prints these (`cli::doctor::memory`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(
+        value["memory"]["now_bytes"].as_u64() > Some(0)
+            && value["memory"]["peak_bytes"].as_u64() > Some(0),
+        "{value}"
+    );
     assert!(!text.contains("dropped unparseable"), "{text}");
 
     let id = crate::store::testing::ticket(&store, "bad", &[]).id;

@@ -156,6 +156,14 @@ pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteEr
     picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
 }
 
+/// `POST <origin>/api/seen?in=inbox`: marks every thread of the Inbox's Unread list read, up
+/// to the post `through`.
+pub fn seen_inbox(fetch: &dyn Fetch, origin: &str, through: u64) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in=inbox");
+    let body = serde_json::json!({ "through": through }).to_string();
+    picture::write(fetch, Method::Json, &url, body.as_bytes()).map(|_| ())
+}
+
 /// `to` of a new thread: one role, or several.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum To {

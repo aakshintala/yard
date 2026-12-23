@@ -136,6 +136,7 @@ impl Store {
         if let Some(last) = last
             && last.as_deref() != Some(version)
         {
+            self.meet_until("deploy:done")?;
             let matched = format!(
                 "deploy: {} -> {version}",
                 last.as_deref().unwrap_or("unknown")
@@ -181,6 +182,7 @@ impl Store {
             }
         }
         if let Some(ticket) = ticket {
+            self.meet_job_ended(ticket)?;
             for commitment in self.open_one_shot("ticket:%:job_ended")? {
                 if Trigger::parse(&commitment.trigger).ok() == Some(Trigger::TicketJobEnded(ticket))
                 {
@@ -460,6 +462,7 @@ impl Store {
                     == Some(Trigger::HostFree(host.to_string()))
             })
             .collect();
+        self.meet_until(&format!("host:{host}:free"))?;
         if waiting.is_empty() {
             return Ok(());
         }

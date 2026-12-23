@@ -25,12 +25,14 @@
   "fixes_main_by": null,
   "fixes_main_why": null,
   "group": "flight",
+  "has_done_when": true,
   "host": "box",
   "id": "t-41",
   "intro": "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.",
   "issue": 5277,
   "issue_url": "https://github.com/example/fiber/issues/5277",
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "labels": [],
   "merge_hold": {
     "by": "flywheel",
@@ -176,6 +178,7 @@
   "shelves": [],
   "spend": {
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "cost_usd": 0.0,
     "estimated_usd": 0.0,
     "jobs": 0,

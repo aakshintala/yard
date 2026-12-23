@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 
 use serde_json::{Value, json};
 
-use super::{Thread, cut};
+use super::{Thread, cut, standup};
 use crate::service::console::files::percent_decode;
 use crate::store::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, OWNER, Store, StoreError, TicketHit, TopicHit,
@@ -280,21 +280,29 @@ fn topic_json(
     let best = hit
         .best
         .and_then(|id| topic.replies.iter().find(|post| post.id == id))
-        .unwrap_or(&topic.root);
+        .unwrap_or(topic.shown_root());
     // A standing topic's root is `yardd`'s note: it reads as the title,
     // matched or not (t-1257).
     let text = match hit.best {
-        _ if thread.hides(best) => topic.title(),
+        _ if thread.hides(best) => topic.shown_title(),
         Some(id) if id == best.id => store
             .match_line(id, words)?
             .unwrap_or_else(|| thread.line_of(best)),
         _ => thread.line_of(best),
     };
+    // A stand-up reads here as its entry does everywhere (D-1512-1).
+    let (best, text) = match thread.standup {
+        Some(state) => {
+            let (shown, line) = standup::line(state, topic);
+            (shown.unwrap_or(topic.shown_root()), line)
+        }
+        None => (best, text),
+    };
     let (text, _) = cut(&text, LINE_MAX);
     Ok(json!({
         "kind": "topic",
         "id": topic.root.id,
-        "title": topic.title(),
+        "title": topic.shown_title(),
         "place": place,
         "matches": hit.posts.len(),
         "line": {"post": best.id, "sender": best.sender, "text": text, "at": best.at.0},

@@ -74,6 +74,10 @@ pub(super) struct Taken {
     /// wait recorded for a build is all of it (repos.md section 6). In memory
     /// only.
     places: HashMap<String, order::Place>,
+    /// The keys `yard job stop` took out of the queue: none waits or is given
+    /// a slot again. A key names one job, so none is used twice. In memory
+    /// only; after a restart the gate reads the stop from the record.
+    withdrawn: HashSet<String>,
     /// How many takes have arrived, to number each new place.
     arrivals: u64,
     /// How many reads of who is a fix have begun, and the newest of them
@@ -952,6 +956,9 @@ impl BuildSlots {
         let mut asked = Instant::now();
         let mut synced = false;
         let mut taken = self.lock();
+        if taken.withdrawn.contains(key) {
+            return Err(HeldBack::Stopped);
+        }
         if let Some(number) = taken.numbers.get(key).copied() {
             // A run asking again never heard of its grant: its time to claim
             // the slot starts over.
@@ -1064,6 +1071,10 @@ impl BuildSlots {
                 need.fix = waits.fix;
                 need.marked = waits.marked;
                 need.level = waits.level;
+            }
+            // Stopped while it waited: it leaves the queue with no slot.
+            if taken.withdrawn.contains(key) {
+                break Err(HeldBack::Stopped);
             }
             let now = taken.monotonic();
             let why = match taken.held_in_turn(self.cap(), key, &need, now) {
