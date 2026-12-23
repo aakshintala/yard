@@ -57,12 +57,19 @@ fn decision_entry(
     // A reader's list gives a record's state, what was asked, what it
     // covers and its life.
     let held = answer.map(|answer| format!(" ({})", answer.state.word()));
+    let only = answer
+        .filter(|answer| answer.record.recorder_only)
+        .map(|_| {
+            let recorder = decision.recorded_by.as_deref().unwrap_or_default();
+            format!("; {}", crate::store::recorder_only_note(recorder))
+        });
     let life = answer.map(|answer| {
         format!(
-            " [asked: {}; covers: {}; life: {}]",
+            " [asked: {}; covers: {}; life: {}{}]",
             answer.record.asked_line(),
             answer.record.covers_line(),
-            answer.record.life_line()
+            answer.record.life_line(),
+            only.unwrap_or_default()
         )
     });
     Entry {
@@ -77,6 +84,21 @@ fn decision_entry(
             decision.text,
             life.unwrap_or_default()
         ),
+    }
+}
+
+/// A recorder-only record as another role reads it: one line with none of
+/// its words, sorted as the record is.
+fn withheld_entry(
+    withheld: &crate::store::Withheld,
+    ticket: TicketId,
+    (at, row): (Timestamp, i64),
+) -> Entry {
+    Entry {
+        at,
+        rank: (1, row),
+        ticket,
+        text: withheld.line(),
     }
 }
 
@@ -115,11 +137,26 @@ fn decision_post_entry(
     }
 }
 
+/// Who a list of a ticket's decisions is for.
+#[derive(Clone, Copy)]
+enum Reader<'a> {
+    /// The activation brief of this role.
+    Brief(&'a str),
+    /// The caller of `yard read --decisions`.
+    Caller,
+}
+
 /// The decisions of `ticket`, newest first. For a brief, only those that
 /// count: an owner answer recorded in session while it holds, with a later
-/// console answer that replaced it in its place. For `all`, a reader's list,
-/// every owner answer on the ticket, each marked as holding or replaced.
-fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entry>, StoreError> {
+/// console answer that replaced it in its place, and a record for its
+/// recorder only whole to that role and as one line to `Reader::Brief`'s
+/// other roles. For `Reader::Caller`, a reader's list, every owner answer on
+/// the ticket, each marked as holding or replaced.
+fn ticket_entries(
+    store: &Store,
+    ticket: TicketId,
+    reader: Reader<'_>,
+) -> Result<Vec<Entry>, StoreError> {
     let mut entries: Vec<Entry> = Vec::new();
     for post in store.ticket_decision_posts(ticket)? {
         let mut entry = decision_post_entry(&post, ticket, &post.sender, None);
@@ -135,8 +172,32 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
         |decision: &Decision| times.get(&decision.n).copied().unwrap_or((Timestamp(0), 0));
     // A team decision no second role has ratified is a proposal, not yet a
     // ruling (spec 4.8): it is not shown, so it cannot displace one that is.
-    if all {
-        let (console, session) = store.ticket_owner_answers(ticket)?;
+    let (console, session) = store.ticket_owner_answers(ticket)?;
+    if let Reader::Brief(role) = reader {
+        let (settled, console) = store.holding_decisions(ticket)?;
+        entries.extend(
+            console
+                .iter()
+                .map(|post| decision_post_entry(post, ticket, "the owner on the console", None)),
+        );
+        for decision in settled {
+            entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
+        }
+        for answer in session
+            .iter()
+            .filter(|answer| answer.record.recorder_only && answer.holds)
+        {
+            let decision = &answer.decision;
+            entries.push(match decision.recorded_by.as_deref() == Some(role) {
+                true => decision_entry(decision, ticket, recorded(decision), Some(answer)),
+                false => withheld_entry(
+                    &crate::store::Withheld::of(decision),
+                    ticket,
+                    recorded(decision),
+                ),
+            });
+        }
+    } else {
         entries.extend(console.iter().map(|answer| {
             decision_post_entry(
                 &answer.post,
@@ -146,12 +207,11 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
             )
         }));
         entries.extend(session.iter().map(|answer| {
-            decision_entry(
-                &answer.decision,
-                ticket,
-                recorded(&answer.decision),
-                Some(answer),
-            )
+            let at = recorded(&answer.decision);
+            match store.withheld(answer) {
+                Some(withheld) => withheld_entry(&withheld, ticket, at),
+                None => decision_entry(&answer.decision, ticket, at, Some(answer)),
+            }
         }));
         // A decision post's minted id is carried by the post (t-1231).
         let posted = store.posted_decisions(ticket)?;
@@ -162,16 +222,6 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
             {
                 entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
             }
-        }
-    } else {
-        let (settled, console) = store.holding_decisions(ticket)?;
-        entries.extend(
-            console
-                .iter()
-                .map(|post| decision_post_entry(post, ticket, "the owner on the console", None)),
-        );
-        for decision in settled {
-            entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
         }
     }
     Entry::newest_first(&mut entries);
@@ -184,12 +234,12 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
 fn ticket_groups(
     store: &Store,
     ticket: TicketId,
-    all: bool,
+    reader: Reader<'_>,
 ) -> Result<(Vec<Entry>, Vec<Entry>), StoreError> {
-    let same = ticket_entries(store, ticket, all)?;
+    let same = ticket_entries(store, ticket, reader)?;
     let mut joined = Vec::new();
     for other in store.joined_tickets(ticket)? {
-        joined.extend(ticket_entries(store, other, all)?);
+        joined.extend(ticket_entries(store, other, reader)?);
     }
     Entry::newest_first(&mut joined);
     Ok((same, joined))
@@ -200,7 +250,7 @@ fn ticket_groups(
 /// marked as holding or replaced: what part 7's "decisions left out" line
 /// sends a role to read.
 pub fn ticket_decision_lines(store: &Store, ticket: TicketId) -> Result<Vec<String>, StoreError> {
-    let (same, joined) = ticket_groups(store, ticket, true)?;
+    let (same, joined) = ticket_groups(store, ticket, Reader::Caller)?;
     Ok(same
         .into_iter()
         .chain(joined)
@@ -254,7 +304,10 @@ pub fn topic_decision_lines(store: &Store, post: i64) -> Result<Vec<String>, Sto
         .collect();
     entries.extend(session.iter().map(|(answer, recorded)| {
         let ticket = answer.decision.ticket.unwrap_or(none);
-        decision_entry(&answer.decision, ticket, *recorded, Some(answer))
+        match store.withheld(answer) {
+            Some(withheld) => withheld_entry(&withheld, ticket, *recorded),
+            None => decision_entry(&answer.decision, ticket, *recorded, Some(answer)),
+        }
     }));
     Entry::newest_first(&mut entries);
     Ok(entries.into_iter().map(|entry| entry.text).collect())
@@ -330,6 +383,7 @@ pub(crate) fn repo_entry(decision: &RepoDecision) -> String {
 /// those.
 pub(super) fn decisions(
     store: &Store,
+    role_name: &str,
     role: &Role,
     about: &About,
     new: Option<&std::collections::BTreeSet<(u8, i64)>>,
@@ -360,7 +414,7 @@ pub(super) fn decisions(
     // Each entry with its ticket, or none for a `repo` decision.
     let mut entries: Vec<(Option<TicketId>, String)> = Vec::new();
     if let Some(ticket) = about.ticket {
-        let (mut same, mut joined) = ticket_groups(store, ticket, false)?;
+        let (mut same, mut joined) = ticket_groups(store, ticket, Reader::Brief(role_name))?;
         same.retain(|entry| fresh(&entry.rank));
         joined.retain(|entry| fresh(&entry.rank));
         tickets.push((ticket, same.len()));

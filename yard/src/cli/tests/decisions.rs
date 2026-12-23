@@ -1513,6 +1513,98 @@ fn a_record_needs_its_terms_and_is_used_and_ended() {
     );
 }
 
+/// t-1452: a keep-list record for its recorder alone reads whole to the
+/// recorder and admin, and as one line with no words to another role, in
+/// every form of `read --decisions` and in `--json`; `use` by another role
+/// is refused with the same sentence.
+#[test]
+fn a_recorder_only_record_gives_another_role_one_line_and_no_words() {
+    const NOTE: &str = "for surveyor only; another role needs a confirmed record";
+    let world = World::new("recorder-only");
+    crate::store::testing::ticket(&world.store, "One", &[]);
+    let record = |subject: &[&str]| {
+        let mut args = vec![
+            "decision",
+            "record",
+            "--owner-said",
+            "Yes, the ZEBRA key.",
+            "--asked",
+            "May I rotate the ZEBRA key?",
+            "--covers",
+            "the ZEBRA key",
+            "--life",
+            "once",
+            "--keep-list",
+            "credentials",
+            "--by",
+            "surveyor",
+        ];
+        args.extend_from_slice(subject);
+        world.yard(&args).unwrap()
+    };
+    let on_ticket = record(&["--ticket", "t-1"]);
+    assert!(on_ticket.text.contains("holds"), "{}", on_ticket.text);
+    let on_topic = record(&["--title", "Rotate a key"]);
+    let topic = on_topic.value["topic"].as_i64().unwrap().to_string();
+    let on_topic = format!("D-P{topic}-1");
+
+    let forms: [(&[&str], &str); 4] = [
+        (&["--ticket", "t-1"], "D-1-1"),
+        (&["--topic", &topic], &on_topic),
+        (&["--for", "surveyor"], "D-1-1"),
+        (&["--owner"], "D-1-1"),
+    ];
+    for (form, id) in forms {
+        let mut args = vec!["read", "--decisions"];
+        args.extend_from_slice(form);
+        let other = world.yard_as("flywheel", &args).unwrap();
+        let json = other.value.to_string();
+        for read in [&other.text, &json] {
+            assert!(!read.contains("ZEBRA"), "{form:?}: {read}");
+            assert!(read.contains(id) && read.contains(NOTE), "{form:?}: {read}");
+        }
+        for whole in [
+            world.yard_as("surveyor", &args).unwrap(),
+            world.yard(&args).unwrap(),
+        ] {
+            assert!(whole.text.contains("ZEBRA"), "{form:?}: {}", whole.text);
+        }
+    }
+    // The thread it opened, which every role reads, carries no words either.
+    let thread = world
+        .yard_as("flywheel", &["read", "--topic", &topic])
+        .unwrap();
+    assert!(!thread.text.contains("ZEBRA"), "{}", thread.text);
+
+    let use_by =
+        |role: &str| world.yard(&["decision", "use", "D-1-1", "--did", "rotated", "--by", role]);
+    let refused = use_by("flywheel").unwrap_err().to_string();
+    assert!(refused.contains(NOTE), "{refused}");
+    use_by("surveyor").unwrap();
+}
+
+/// The help of `decision record` states the question-first rule and when a
+/// keep-list record waits.
+#[test]
+fn the_help_of_decision_record_states_the_keep_list_rule() {
+    let mut root = Cli::command();
+    let decision = root.find_subcommand_mut("decision").unwrap();
+    let record = decision.find_subcommand_mut("record").unwrap();
+    let help = record.render_long_help().to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        "For break-glass use",
+        "one question that names the exact action and its target",
+        "do not ask twice",
+        "in loose words, ask once and wait for the yes",
+        "After a \"yes, but\", change the plan and ask again",
+        "the exact question they said yes to",
+        "When `--for` names another role it is pending",
+    ] {
+        assert!(help.contains(said), "{said}\n{help}");
+    }
+}
+
 /// A console answer a later answer in session replaces is marked
 /// `replaced` in `read --decisions`, and the session answer `holds`.
 #[test]
