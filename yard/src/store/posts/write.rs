@@ -479,6 +479,8 @@ impl Store {
             }
             (PostKind::Post, Some(_))
                 if let Some(root) = &thread
+                    // A note that closes a question approves nothing.
+                    && self.closing_note.borrow().is_none()
                     && let Some(said) = super::super::major::verdict_line(&new.body) =>
             {
                 let said = said.map_err(StoreError::Board)?;
@@ -514,10 +516,9 @@ impl Store {
                         tagged.push(reader);
                     }
                 }
-                (
-                    dm.clone().unwrap_or_else(|| "all".to_string()),
-                    Some(root.id),
-                )
+                // The note that closes a question is to its asker.
+                let to = dm.clone().or_else(|| self.closing_note.borrow().clone());
+                (to.unwrap_or_else(|| "all".to_string()), Some(root.id))
             }
             (_, reply_to) => {
                 if let Some(id) = reply_to {
@@ -771,7 +772,7 @@ impl Store {
     /// to; else the taker of the open park of the thread's
     /// ticket when that is a role; else `[console] yardd_replies_to`, else
     /// `unknown_filer`.
-    fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
+    pub(in crate::store) fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
         if let Some(role) = self.handed_by(root.id)? {
             return Ok(role);
         }

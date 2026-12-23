@@ -388,3 +388,26 @@ fn the_asking_role_withdraws_its_own_question_and_no_other_can() {
         .to_string();
     assert!(error.contains("--why"), "{error}");
 }
+
+/// `yard read` puts yard's line before the note that closed a question, and
+/// the owner's post keeps only their words.
+#[test]
+fn a_read_says_a_note_that_closed_a_question_is_no_answer() {
+    let world = World::new("card-close-note");
+    let posted = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
+    let id = posted.value["id"].as_i64().unwrap();
+    let note = world.store.close_with_note(id, "Neither.", &[]).unwrap().id;
+    let line = "The owner closed your question without choosing an option. This is not an answer \
+                or an approval.";
+    let said = escape(&format!("{line}\nNeither."));
+    for args in [
+        ["read", "--topic", &id.to_string()],
+        ["read", "--for", "surveyor"],
+    ] {
+        let read = world.yard(&args).unwrap();
+        assert!(read.text.contains(&said), "{args:?}: {}", read.text);
+    }
+    let read = world.yard(&["read", "--id", &note.to_string()]).unwrap();
+    assert!(read.text.contains(line), "{}", read.text);
+    assert_eq!(world.store.post(note).unwrap().body, "Neither.");
+}

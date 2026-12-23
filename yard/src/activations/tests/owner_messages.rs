@@ -811,3 +811,24 @@ fn an_owners_correction_of_the_sessions_post_is_sent_once() {
     assert_eq!(all.matches("KEEP-IT").count(), 1, "{all}");
     assert!(messages[0].ends_with("KEEP-IT whole."), "{messages:?}");
 }
+
+/// The note that closed a question comes to its asker with yard's line
+/// before it, and approves nothing.
+#[test]
+fn the_note_that_closed_a_question_says_it_is_no_answer() {
+    let h = harness("");
+    let asked = ask_plain(&h, None);
+    let note = h.store.close_with_note(asked, "yes", &[]).unwrap().id;
+    h.jobs.hold(true);
+    h.tick();
+    let (_, messages) = started(&h);
+    assert_eq!(
+        messages,
+        [format!(
+            "[yard] post P-{note} by owner to {ROLE}, replying to P-{asked}:\n\
+             The owner closed your question without choosing an option. This is not an answer \
+             or an approval.\n> P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
+        )]
+    );
+    assert_eq!(h.jobs.started().len(), 1);
+}

@@ -344,7 +344,7 @@ impl Store {
     /// [`Store::resolve_topic_seen`]. With `wake` false, a commitment the
     /// resolution fires (`topic:<id>:closed`) still writes its `due` post
     /// and is marked fired, but starts no activation for its role.
-    fn resolve_topic_waking(
+    pub(in crate::store) fn resolve_topic_waking(
         &self,
         id: i64,
         by: &str,

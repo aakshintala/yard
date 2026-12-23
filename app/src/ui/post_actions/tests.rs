@@ -315,11 +315,12 @@ fn a_right_click_more_and_the_menu_key_open_one_menu() {
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
     assert!(mac.iter().all(|k| has(&rt, k)), "{:?}", keys(&rt));
-    // Quote only with text selected; Forward is on the bar, not in the menu.
-    assert!(!has(&rt, "menu-quote") && !has(&rt, "menu-forward"));
+    // Quote only with text selected; Forward comes after Reply, as on the iPhone.
+    assert!(!has(&rt, "menu-quote") && has(&rt, "menu-forward"));
     let shown: Vec<String> = texts(&rt);
     let at = |w: &str| shown.iter().position(|t| t == w).unwrap();
-    assert!(at("Reply") < at("Copy text") && at("Copy text") < at("Copy link"));
+    assert!(at("Reply") < at("Forward") && at("Forward") < at("Copy text"));
+    assert!(at("Copy text") < at("Copy link"));
     assert!(at("Copy link") < at("Share…"));
     press(&mut rt, Key::Escape);
     frames(&mut rt, 2);
@@ -1321,6 +1322,347 @@ fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
     ] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_an_unread_row_opens_the_threads_menu() {
+    let mut rt = home_ready(WIDE);
+    inbox(&mut rt);
+    let [x, y, w, h] = rect(&rt, "unread-50");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+}
+
+/// The Inbox at `size`, with the Unread entries and the Needs you topics served in place of the
+/// fixtures, each a JSON list.
+fn inbox_served(size: (f32, f32), unread: &str, topics: &str) -> Runtime<State> {
+    inbox_served_with(size, unread, topics).0
+}
+
+/// As [`inbox_served`], and the fake, for the writes a test makes.
+fn inbox_served_with(size: (f32, f32), unread: &str, topics: &str) -> (Runtime<State>, Arc<Fake>) {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        format!(r#"{{"needs": [], "unread": {unread}}}"#),
+    );
+    fake.serve(
+        "/api/needs-you",
+        format!(r#"{{"alerts": [], "recorded_answers": [], "topics": {topics}}}"#),
+    );
+    let mut rt = crate::ui_tests::runtime(&fake, crate::ui_tests::kept(KEPT), size);
+    rt.update(|st, _| crate::ui::home::refresh(st));
+    until(&mut rt, crate::ui_tests::home_and_beside_settled(size.0));
+    inbox(&mut rt);
+    frames(&mut rt, 60);
+    (rt, fake)
+}
+
+/// An Unread entry: a channel thread (`role` empty), a role's Direct conversation (`thread`
+/// null) or a thread inside one (`thread` its id and title).
+fn unread_entry(id: u64, role: &str, thread: &str) -> String {
+    let (place, direct_role) = match role {
+        "" => ("#console", "null".to_owned()),
+        r => ("Direct", format!("\"{r}\"")),
+    };
+    format!(
+        r#"{{"id": {id}, "kind": "thread", "title": "Row {id}", "place": "{place}",
+        "work": null, "last_at": 1796219000000, "root_text": "A root.",
+        "last": {{"by": "surveyor", "line": "A line."}},
+        "direct_role": {direct_role}, "direct_thread": {thread}}}"#
+    )
+}
+
+/// A Needs you topic: a channel thread (`role` empty), a role's Direct conversation or a thread
+/// inside one, as [`unread_entry`].
+fn owed_entry(id: u64, role: &str, thread: &str) -> String {
+    let (place, direct_role) = match role {
+        "" => ("#console", "null".to_owned()),
+        r => ("Direct", format!("\"{r}\"")),
+    };
+    format!(
+        r#"{{"id": {id}, "title": "Owed {id}", "asked_by": "surveyor", "last_at": 1796219000000,
+        "work": null, "place": "{place}", "kind": "question", "direct_role": {direct_role},
+        "direct_thread": {thread}}}"#
+    )
+}
+
+/// Waits until the open row menu's own read of its thread has landed: its follow row, which is
+/// disabled until then, is `key` and takes a press.
+fn follow_read(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..2_000 {
+        if crate::ui_tests::element(rt, key).is_some_and(|e| !e.disabled) {
+            return;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("no enabled {key}: {:?}", keys(rt));
+}
+
+const THREAD_IN_DIRECT: &str = r#"{"id": 420, "title": "A thread in Direct"}"#;
+
+#[test]
+fn on_the_mac_a_right_click_on_an_unread_channel_row_opens_its_full_menu() {
+    let unread = format!("[{}]", unread_entry(40, "", "null"));
+    let mut rt = inbox_served(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-40");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    follow_read(&mut rt, "thread-unsubscribe");
+    for k in [
+        "thread-rename",
+        "thread-move",
+        "thread-summarise",
+        "thread-unsubscribe",
+    ] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+    crate::ui_tests::compare(&mut rt, "inbox-unread-menu");
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_an_unread_conversation_row_opens_no_menu() {
+    let unread = format!("[{}]", unread_entry(41, "design", "null"));
+    let mut rt = inbox_served(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-41");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(
+        !has(&rt, "thread-move"),
+        "a conversation's row opened a menu: {:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_an_unread_thread_inside_a_conversation_offers_move_alone() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let mut rt = inbox_served(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-42");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    assert!(
+        !has(&rt, "thread-rename") && !has(&rt, "thread-summarise"),
+        "{:?}",
+        keys(&rt)
+    );
+    assert!(!has(&rt, "thread-unsubscribe"), "{:?}", keys(&rt));
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_an_unread_row_opens_the_threads_sheet() {
+    let unread = format!("[{}]", unread_entry(40, "", "null"));
+    let mut rt = inbox_served(PHONE, &unread, "[]");
+    long_press(&mut rt, "unread-40");
+    frames(&mut rt, 2);
+    for k in ["thread-rename", "thread-move"] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_an_unread_thread_inside_a_conversation_offers_move_alone() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let mut rt = inbox_served(PHONE, &unread, "[]");
+    long_press(&mut rt, "unread-42");
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    assert!(
+        !has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"),
+        "{:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_an_unread_conversation_row_opens_no_menu() {
+    let unread = format!("[{}]", unread_entry(41, "design", "null"));
+    let mut rt = inbox_served(PHONE, &unread, "[]");
+    long_press(&mut rt, "unread-41");
+    frames(&mut rt, 2);
+    assert!(
+        !has(&rt, "thread-move") && !has(&rt, "thread-actions-sheet"),
+        "a conversation's row opened a menu: {:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn move_from_an_unread_thread_inside_a_conversation_places_that_thread_not_the_conversation() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let (mut rt, fake) = inbox_served_with(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-42");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/topics/420/place"),
+        vec![(Method::Json, json!({"general": true}))],
+    );
+}
+
+#[test]
+fn a_read_elsewhere_while_the_menu_is_open_keeps_it_on_that_thread() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let (mut rt, fake) = inbox_served_with(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-42");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    // The thread is read elsewhere: the Unread entry leaves the Inbox while its menu is open.
+    fake.serve("/api/inbox", r#"{"needs": [], "unread": []}"#);
+    rt.update(|st, _| crate::ui::home::refresh(st));
+    frames(&mut rt, 120);
+    assert!(!has(&rt, "unread-42"), "the row stayed: {:?}", keys(&rt));
+    assert!(has(&rt, "thread-move"), "the menu closed: {:?}", keys(&rt));
+    crate::ui_tests::tap(&mut rt, "thread-move");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/topics/420/place"),
+        vec![(Method::Json, json!({"general": true}))],
+    );
+}
+
+/// A Needs you row for `key` in a fresh Inbox with `topics`, right clicked; returns the runtime.
+fn needs_you_right_click(topics: &str, key: &str) -> Runtime<State> {
+    let mut rt = inbox_served(WIDE, "[]", topics);
+    let [x, y, w, h] = rect(&rt, key);
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    rt
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
+    let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    // The owner does not follow thread 50, so its follow row is Subscribe.
+    follow_read(&mut rt, "thread-subscribe");
+    for k in ["thread-rename", "thread-move", "thread-summarise"] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_a_needs_you_conversation_row_opens_no_menu() {
+    let rt = needs_you_right_click(
+        &format!("[{}]", owed_entry(51, "design", "null")),
+        "owed-51",
+    );
+    assert!(
+        !has(&rt, "thread-move"),
+        "a conversation's row opened a menu: {:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_a_needs_you_thread_inside_a_conversation_offers_move_alone() {
+    let topic = owed_entry(52, "design", THREAD_IN_DIRECT);
+    let rt = needs_you_right_click(&format!("[{topic}]"), "owed-52");
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    assert!(
+        !has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"),
+        "{:?}",
+        keys(&rt)
+    );
+}
+
+/// A Needs you row for `key` in a fresh iPhone Inbox with `topics`, long pressed; returns the
+/// runtime.
+fn needs_you_long_press(topics: &str, key: &str) -> Runtime<State> {
+    let mut rt = inbox_served(PHONE, "[]", topics);
+    long_press(&mut rt, key);
+    frames(&mut rt, 2);
+    rt
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
+    let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    // The owner does not follow thread 50, so its follow row is Subscribe.
+    follow_read(&mut rt, "thread-subscribe");
+    for k in ["thread-rename", "thread-move", "thread-summarise"] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_needs_you_conversation_row_opens_no_menu() {
+    let rt = needs_you_long_press(
+        &format!("[{}]", owed_entry(51, "design", "null")),
+        "owed-51",
+    );
+    assert!(
+        !has(&rt, "thread-move") && !has(&rt, "thread-actions-sheet"),
+        "a conversation's row opened a menu: {:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_needs_you_thread_inside_a_conversation_offers_move_alone() {
+    let topic = owed_entry(52, "design", THREAD_IN_DIRECT);
+    let (mut rt, fake) = inbox_served_with(PHONE, "[]", &format!("[{topic}]"));
+    long_press(&mut rt, "owed-52");
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    for k in [
+        "thread-rename",
+        "thread-summarise",
+        "thread-subscribe",
+        "thread-unsubscribe",
+    ] {
+        assert!(!has(&rt, k), "{k}: {:?}", keys(&rt));
+    }
+    // The menu acts on the thread inside, not on the conversation.
+    crate::ui_tests::tap(&mut rt, "thread-move");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/topics/420/place"),
+        vec![(Method::Json, json!({"general": true}))],
+    );
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_a_post_offers_forward_and_opens_the_picker() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    let [x, y, w, h] = rect(&rt, "acts-91");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "menu-forward"), "no Forward: {:?}", keys(&rt));
+    crate::ui_tests::compare(&mut rt, "mac-post-menu");
+    crate::ui_tests::tap(&mut rt, "menu-forward");
+    frames(&mut rt, 2);
+    assert!(has(&rt, "forward-list"), "no picker: {:?}", keys(&rt));
+    // The picker is for post 91: the destination's draft quotes and links that post.
+    crate::ui_tests::tap(&mut rt, "forward-general");
+    frames(&mut rt, 4);
+    let text = read(&mut rt, |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Channel(c) => Some(c.draft.edit.text.clone()),
+            _ => None,
+        })
+    })
+    .expect("a channel is open");
+    assert!(
+        text.ends_with("/#inbox/topic/90/post/91)"),
+        "the picker forwarded another post: {text:?}"
+    );
 }
 
 #[test]

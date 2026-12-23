@@ -223,12 +223,12 @@ fn a_timeout_or_failed_ticketless_firing_restarts_by_resuming_its_job() {
                     .script(JobKind::Activation, JobState::Failed, JobOutput::None)
             }),
         }
+        h.store.start_yardd_run_of("before").unwrap();
         let commitment = h
             .store
-            .add_commitment(ROLE, "in:5m", "water the plants", 30)
+            .add_commitment(ROLE, "deploy:done", "water the plants", 30)
             .unwrap();
-        h.clock.advance(Duration::from_secs(6 * 60));
-        h.store.fire_due().unwrap();
+        h.store.start_yardd_run_of("after").unwrap();
         let [first] = h.tick().try_into().unwrap();
         assert_eq!(h.row(first).ticket, None);
         assert_eq!(h.row(first).subject, format!("due:{}", commitment.id));

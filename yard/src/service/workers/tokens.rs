@@ -2,7 +2,7 @@
 //! as yardd starts, saying whether a host's issued token is missing,
 //! expiring or expired, finding a live token in the store and comparing
 //! tokens in constant time. Edit this to change what makes a token usable or
-//! what is said of its state; how `register` proves one is in `workers.rs`.
+//! what is said of its state; how `register` proves one is in `register.rs`.
 
 use std::path::Path;
 

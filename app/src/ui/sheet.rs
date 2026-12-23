@@ -556,6 +556,16 @@ fn threads_tab(out: El, s: &Sheet, threads: Option<&Page>, k: &Kit) -> El {
             .font(k.ty.small)
             .color(k.c.text_muted);
         let row = home::press_row(format!("sheet-thread-{}", t.id), t.title.clone(), open);
+        // A row's menu as the Inbox's (app.md, A row in a list): none for a Direct conversation
+        // itself, Move alone for a thread inside one, the full menu otherwise (t-1517). `place` says
+        // which: a thread split out of a conversation has the role's name there, and is its own.
+        let row = match t.place.as_deref() {
+            Some("Direct") => row,
+            place => {
+                let inside = place.is_some_and(|p| p.starts_with("Direct · "));
+                home::with_thread_menu(row, t.id, t.title.clone(), inside)
+            }
+        };
         if stacked {
             row.child(col().w_full().gap(2.0).child(title.wrap()).child(at.wrap()))
         } else {

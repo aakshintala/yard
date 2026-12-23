@@ -14,6 +14,8 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+mod reminders;
+
 use super::activations::WakeOn;
 use super::posts::check_sender;
 use super::{
@@ -577,7 +579,7 @@ impl Store {
         text: &str,
         cap: u32,
     ) -> Result<Commitment, StoreError> {
-        self.add_one_shot(role, trigger, text, cap, false)
+        self.add_one_shot(role, trigger, text, cap, false, false)
     }
 
     /// [`Store::add_commitment`] for `--even-if-closed`: the close of its
@@ -589,7 +591,27 @@ impl Store {
         text: &str,
         cap: u32,
     ) -> Result<Commitment, StoreError> {
-        self.add_one_shot(role, trigger, text, cap, true)
+        self.add_one_shot(role, trigger, text, cap, true, false)
+    }
+
+    /// [`Store::add_commitment`] for `--on-time`: its fire starts a run at
+    /// once instead of waiting for the sweep. Refused for any trigger but
+    /// `at:` and `in:` (D-1476-1).
+    pub fn add_commitment_on_time(
+        &self,
+        role: &str,
+        trigger: &str,
+        text: &str,
+        cap: u32,
+        even_if_closed: bool,
+    ) -> Result<Commitment, StoreError> {
+        self.add_one_shot(role, trigger, text, cap, even_if_closed, true)
+    }
+
+    /// Refuse `--on-time` with `--repeat`, or with any trigger but `at:` and
+    /// `in:` (D-1476-1).
+    pub fn check_on_time(&self, trigger: &str) -> Result<(), StoreError> {
+        reminders::check_on_time(trigger, self.now())
     }
 
     fn add_one_shot(
@@ -599,9 +621,13 @@ impl Store {
         text: &str,
         cap: u32,
         even_if_closed: bool,
+        on_time: bool,
     ) -> Result<Commitment, StoreError> {
         check_sender(role)?;
         let now = self.now();
+        if on_time {
+            self.check_on_time(trigger)?;
+        }
         let mut written = resolve_in(trigger, now)?;
         let mut trigger = match Trigger::parse(&written) {
             // A due post matches no commitment: this one would never fire.
@@ -661,8 +687,8 @@ impl Store {
         let id: i64 = tx.query_row(
             "INSERT INTO commitments
              (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation,
-              even_if_closed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9) RETURNING id",
+              even_if_closed, on_time)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9, ?10) RETURNING id",
             params![
                 role,
                 written,
@@ -672,7 +698,8 @@ impl Store {
                 text_of(CommitmentState::Open)?,
                 now.0,
                 self.activation_of(role),
-                even_if_closed
+                even_if_closed,
+                on_time
             ],
             |row| row.get(0),
         )?;
@@ -763,22 +790,28 @@ impl Store {
     }
 
     /// The tokens of the activations a commitment's fires started, by its
-    /// id or by a fire's `due` post, which opens with the commitment's name:
+    /// id, by a fire's `due` post, which opens with the commitment's name, or
+    /// by a sweep's batch, whose tokens its members share equally:
     /// the sum of their `tokens_in`, `cache_read`, `cache_write` and `tokens_out`.
     pub fn commitment_tokens(&self, commitment: &Commitment) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT COALESCE(SUM(COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
-                                 + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0)), 0)
+            "SELECT COALESCE(SUM((COALESCE(tokens_in, 0) + COALESCE(cache_read, 0)
+                                 + COALESCE(cache_write, 0) + COALESCE(tokens_out, 0))
+                 / MAX(1, (SELECT count(*) FROM reminder_batch_members
+                           WHERE 'R-' || batch = subject_id))), 0)
              FROM activations
              WHERE role = ?1 AND subject_kind = 'due'
                AND (subject_id = ?2
+                    OR subject_id IN (SELECT 'R-' || batch FROM reminder_batch_members
+                                      WHERE commitment = ?4)
                     OR (subject_id LIKE 'F-%'
                         AND (SELECT body FROM posts WHERE id = CAST(substr(subject_id, 3) AS INTEGER))
                             LIKE ?3))",
             params![
                 commitment.role,
                 commitment.id.to_string(),
-                format!("%\n\n{}: %", commitment.name())
+                format!("%\n\n{}: %", commitment.name()),
+                commitment.id
             ],
             |row| row.get(0),
         )?)
@@ -996,7 +1029,9 @@ impl Store {
     }
 
     /// [`Store::fire_on_post`]; with `wake` false a fired commitment starts
-    /// no activation for its role (a withdrawn card starts none).
+    /// no activation for its role (a withdrawn card starts none). Nor does
+    /// the asker's own on the note that closes its question, which starts
+    /// the asker itself ([`Store::start_for_close_note`]).
     pub(super) fn fire_on_post_waking(&self, post: &Post, wake: bool) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM commitments
@@ -1020,6 +1055,9 @@ impl Store {
             (PostKind::Park, Some(ticket)) => self.own_stopper(ticket)?,
             _ => None,
         };
+        // The note that closes a question starts its asker once, on the
+        // thread: the asker's own commitment fires with no second start.
+        let started = self.closing_note.borrow().clone();
         for commitment in open {
             let Ok(trigger) = Trigger::parse(&commitment.trigger) else {
                 continue;
@@ -1036,7 +1074,7 @@ impl Store {
                     &commitment,
                     &format!("post: {}", post.id),
                     post.ticket,
-                    wake,
+                    wake && started.as_deref() != Some(commitment.role.as_str()),
                 )?;
             }
         }
@@ -1263,7 +1301,8 @@ impl Store {
             },
             _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
-        if wake {
+        // A timed reminder waits for the role's next sweep.
+        if wake && !self.wait_for_sweep(commitment.id, at)? {
             self.activate_on_fire(&commitment.role, subject, post.ticket)?;
         }
         Ok(Some(post))

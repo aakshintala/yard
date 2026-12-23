@@ -1,12 +1,13 @@
 //! The channel's shelf (`docs/design/console-api.md`, The channel's shelf,
 //! Contract): table `shelf_items`, one row per shelf and `ref`, and the
 //! rows `yardd` writes on its own: a `file` row for each file put on a post
-//! in a channel's thread, in the post's transaction, and a `ticket` row for
+//! in a thread, in the post's transaction, and a `ticket` row for
 //! a ticket an activation files from a thread, in the filing's transaction.
 //! Each row carries the thread's channel (null for General) and its root as
-//! `topic`. A Direct conversation (a role's standing topic) is in no
-//! channel, so nothing from it is shelved on its own; nor is a post in no
-//! thread.
+//! `topic`. A thread a role's Direct view shows puts them on that role's
+//! Direct shelf instead, and a post in no thread is shelved nowhere. Which
+//! shelf that is, and the rows that move with a placed thread, are
+//! `place`'s.
 //!
 //! A shelf is a channel's (`work`), a role's Direct shelf (`direct`) or
 //! General (neither): [`ShelfPlace`].
@@ -21,6 +22,8 @@ use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, StoreError, Ticket};
 use crate::types::{TicketId, Timestamp};
+
+mod place;
 
 /// The kind of a shelf item.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,43 +155,48 @@ fn row_item(row: &Row<'_>) -> rusqlite::Result<ShelfItem> {
 }
 
 impl Store {
-    /// The thread `post` is in and that thread's channel (`None` for
-    /// General), or `None` when the post is in no thread or in a Direct
-    /// conversation, which no shelf takes from.
-    fn shelf_place(&self, post: i64) -> Result<Option<(i64, Option<String>)>, StoreError> {
-        let root = match self.topic_root(post) {
-            Ok(root) => root.id,
-            Err(StoreError::NotInTopic(_) | StoreError::NoPost(_)) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        if self.is_standing_topic(root)? {
-            return Ok(None);
-        }
-        let work = self.work_of(root)?.map(|work| work.slug);
-        Ok(Some((root, work)))
-    }
-
-    /// Put a row on the shelf of `work`, unless one with `reference` is
-    /// there already. For the caller's transaction.
-    fn shelve(
+    /// Put a row on the shelf `place`, unless one with `reference` is there
+    /// already. For the caller's transaction.
+    fn shelve<'a>(
         &self,
-        work: Option<&str>,
+        place: impl Into<ShelfPlace<'a>>,
         kind: ShelfKind,
         reference: &str,
         title: &str,
         by: &str,
         topic: Option<i64>,
     ) -> Result<(), StoreError> {
+        self.shelve_at(
+            place.into(),
+            kind,
+            reference,
+            title,
+            (by, self.now()),
+            topic,
+        )
+    }
+
+    /// [`Store::shelve`] as added at `at`.
+    fn shelve_at(
+        &self,
+        place: ShelfPlace<'_>,
+        kind: ShelfKind,
+        reference: &str,
+        title: &str,
+        (by, at): (&str, Timestamp),
+        topic: Option<i64>,
+    ) -> Result<(), StoreError> {
+        let (work, direct) = place.columns();
         self.conn.execute(
-            "INSERT OR IGNORE INTO shelf_items (work, kind, ref, title, by, at, topic)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![work, kind.word(), reference, title, by, self.now().0, topic],
+            "INSERT OR IGNORE INTO shelf_items (work, kind, ref, title, by, at, topic, direct)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![work, kind.word(), reference, title, by, at.0, topic, direct],
         )?;
         Ok(())
     }
 
     /// The `file` row for file `file`, named `name`, that `by` put on post
-    /// `post`: on the shelf of the post's thread's channel. For the post's
+    /// `post`: on the shelf of the post's thread. For the post's
     /// transaction.
     pub(super) fn shelve_file(
         &self,
@@ -197,52 +205,37 @@ impl Store {
         name: &str,
         by: &str,
     ) -> Result<(), StoreError> {
-        let Some((root, work)) = self.shelf_place(post)? else {
+        let Some((topic, shelf)) = self.post_shelf(post)? else {
             return Ok(());
         };
         self.shelve(
-            work.as_deref(),
+            place::place_of(&shelf),
             ShelfKind::File,
             &file.to_string(),
             name,
             by,
-            Some(root),
+            Some(topic),
         )
     }
 
     /// The `ticket` row for `ticket`, filed by activation `activation`, when
-    /// that activation's subject is a post or topic in a channel's thread.
-    /// For the filing's transaction.
+    /// that activation's subject is a post or topic in a thread. For the
+    /// filing's transaction.
     pub(super) fn shelve_filed_ticket(
         &self,
         ticket: &Ticket,
         activation: i64,
     ) -> Result<(), StoreError> {
-        let subject: Option<(String, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT subject_kind, subject_id FROM activations WHERE id = ?1",
-                [activation],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        let post = match subject {
-            Some((kind, Some(id))) if kind == "post" || kind == "topic" => id.parse::<i64>().ok(),
-            _ => None,
-        };
-        let Some(post) = post else {
-            return Ok(());
-        };
-        let Some((root, work)) = self.shelf_place(post)? else {
+        let Some((topic, shelf)) = self.filed_from(activation)? else {
             return Ok(());
         };
         self.shelve(
-            work.as_deref(),
+            place::place_of(&shelf),
             ShelfKind::Ticket,
             &ticket.id.to_string(),
             &ticket.title,
             &ticket.filed_by,
-            Some(root),
+            Some(topic),
         )
     }
 
@@ -260,10 +253,13 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The items that came from the thread of root `root`, oldest first.
+    /// The items that came from the thread of root `root`, oldest first. A
+    /// standing topic's are those of each thread inside it too.
     pub fn shelf_of_topic(&self, root: i64) -> Result<Vec<ShelfItem>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM shelf_items WHERE topic = ?1 ORDER BY at, id"
+            "SELECT {COLUMNS} FROM shelf_items
+             WHERE topic = ?1 OR topic IN (SELECT id FROM posts WHERE topic = ?1)
+             ORDER BY at, id"
         ))?;
         let rows = statement.query_map([root], row_item)?;
         Ok(rows.collect::<Result<_, _>>()?)

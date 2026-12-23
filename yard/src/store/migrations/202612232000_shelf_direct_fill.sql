@@ -1,0 +1,3 @@
+-- What Direct already held goes on the roles' Direct shelves (console-api.md,
+-- The channel's shelf, D-1508-1). No schema change: the data step is in Rust
+-- (`Store::fill_direct_shelves`), in this migration's transaction.

@@ -137,6 +137,10 @@ pub(super) fn thread_summary_with(
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
         "headline": headline,
         "standup": standup::json(thread),
+        // Where the row's thread sits, so a row's menu can tell a conversation (none) from a
+        // thread inside one (Move alone) and one split out of it (the full menu) (t-1517).
+        "place": thread.place(),
+        "direct_role": thread.standing.clone().or_else(|| thread.split_role.clone()),
         "subscribers": topic.subscribers,
         "root_tags": first.tags,
         "triage_note": thread.triage_note,
