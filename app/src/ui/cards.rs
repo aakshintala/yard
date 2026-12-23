@@ -1330,6 +1330,22 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             list
         }
     };
+    // These four controls take the label as their accessible name only and draw nothing of it.
+    let unlabelled = match f {
+        Field::Text { .. } | Field::Date { .. } => true,
+        Field::Number { min, max, .. } => min.is_none() || max.is_none(),
+        _ => false,
+    };
+    let control = if unlabelled {
+        col()
+            .w_full()
+            .min_w(0.0)
+            .gap(6.0)
+            .child(small(label, k))
+            .child(control)
+    } else {
+        control
+    };
     el().key(fkey).w_full().min_w(0.0).child(control)
 }
 
@@ -1975,6 +1991,28 @@ mod tests {
                 "day": "2026-12-10", "warn": true, "host": "mac", "hosts": ["box"]}})
             ]
         );
+    }
+
+    #[test]
+    fn every_form_field_shows_its_label_as_text() {
+        let mut card = every_field();
+        card["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"key": "at", "type": "date", "time": true, "label": "Restart at"}));
+        card["values"]["at"] = json!("2026-12-10T09:00");
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(card.clone()));
+        let rt = opened(&fake, TALL, 10);
+        let shown = texts(&rt);
+        let missing: Vec<&str> = card["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["label"].as_str())
+            .filter(|label| !shown.iter().any(|t| t == label))
+            .collect();
+        assert!(missing.is_empty(), "labels not shown as text: {missing:?}");
     }
 
     #[test]
