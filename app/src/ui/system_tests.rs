@@ -903,11 +903,9 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
     rt.update(|st, _| st.channel_more = false);
     rt.frame(1.0 / 60.0);
     crate::ui_tests::tap(&mut rt, "channel-show");
-    let mut tries = 0;
-    while sent(&fake, "/hidden").is_empty() && tries < 200 {
-        rt.frame(1.0 / 60.0);
-        tries += 1;
-    }
+    // The write leaves on a thread of its own, which a busy host may be slow to run: wait by the
+    // clock, not by a count of frames.
+    until(&mut rt, |_| !sent(&fake, "/hidden").is_empty());
     assert_eq!(
         sent(&fake, "/api/works/flaky-tests/hidden"),
         [json!({ "hidden": false })]
