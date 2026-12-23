@@ -98,14 +98,16 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
             let owed = st.screens.iter().find_map(|(_, s)| match s {
                 Screen::Home(h) => match &h.read {
                     Read::Ready(l) => {
-                        Some((l.needs.clone()?.topics, l.nav.clone(), l.unread.clone()))
+                        let needs = l.needs.clone()?;
+                        Some((needs, l.nav.clone(), l.unread.clone()))
                     }
                     _ => None,
                 },
                 _ => None,
             });
-            let (owed, nav, unread) = owed.unwrap();
-            let mut screen = Needs::new(owed, nav);
+            let (needs, nav, unread) = owed.unwrap();
+            let mut screen = Needs::new(needs.topics, nav);
+            screen.recorded = needs.recorded_answers;
             screen.unread = unread;
             super::super::open_place(st, Screen::Needs(screen));
         });
@@ -1051,12 +1053,20 @@ fn count_line(rt: &mut Runtime<State>) -> String {
         st.screens
             .iter()
             .find_map(|(_, s)| match s {
-                Screen::Needs(n) => Some(counted(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss)),
+                Screen::Needs(n) => Some(counted(
+                    &n.owed,
+                    &n.recorded,
+                    n.unread.as_deref(),
+                    &n.nav,
+                    &n.dismiss,
+                )),
                 Screen::Home(h) => match &h.read {
                     Read::Ready(l) => {
                         let unread = l.unread.as_deref();
+                        let needs = l.needs.as_ref()?;
                         Some(counted(
-                            &l.needs.as_ref()?.topics,
+                            &needs.topics,
+                            &needs.recorded_answers,
                             unread,
                             &l.nav,
                             &h.dismiss,
@@ -1129,6 +1139,9 @@ fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_
         !shown.iter().any(|t| t.contains("standing topic")),
         "{shown:?}"
     );
+    // Under the fixture's confirm card, the row starts below the phone's window.
+    rt.update(|_, tx| tx.scroll_into_view_in("needs-list", "unread-80"));
+    rt.frame(1.0 / 60.0);
     click(&mut rt, "unread-80");
     until(
         &mut rt,

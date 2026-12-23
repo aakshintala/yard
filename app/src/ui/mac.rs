@@ -241,9 +241,10 @@ fn reply(st: &mut State, tx: &mut Tx) {
     thread::quote_last(st, tx);
 }
 
-/// The count the Dock icon shows: what needs the owner, with the answers on their way.
+/// The count the Dock icon shows: what needs the owner, which the nav's `needs_you` holds whole,
+/// each record that waits to be confirmed once.
 pub fn count(nav: &Nav) -> u32 {
-    nav.needs_you + nav.pending_answers
+    nav.needs_you
 }
 
 /// Shows `n` on the Dock icon, when it is not shown already.
@@ -495,15 +496,15 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_count_is_needs_you_with_the_answers_on_their_way() {
+    fn the_dock_count_takes_each_record_that_waits_once() {
         let mut nav: Nav = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
         assert_eq!(
             count(&nav),
-            5,
-            "nav.json: 4 need the owner, 1 answer on its way"
+            4,
+            "nav.json: 4 need the owner, 1 of them a record to confirm"
         );
-        nav.pending_answers = 0;
-        assert_eq!(count(&nav), 4);
+        nav.pending_answers = 2;
+        assert_eq!(count(&nav), 4, "needs_you holds them already");
     }
 
     fn home(fake: &Arc<Fake>) -> Runtime<State> {
@@ -521,8 +522,8 @@ mod tests {
     fn home_sets_the_dock_count_and_reads_on_while_the_window_is_closed() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake);
-        // nav.json: 4 need the owner, 1 answer on its way.
-        assert_eq!(read(&mut rt, |st| st.badge), Some(5));
+        // nav.json: 4 need the owner, 1 of them a record to confirm.
+        assert_eq!(read(&mut rt, |st| st.badge), Some(4));
         let started = read(&mut rt, |st| (st.closed, enabled(st)));
         let text = Enabled {
             larger: true,
@@ -549,9 +550,9 @@ mod tests {
     fn the_scheduled_read_while_closed_shows_a_changed_count_from_the_nav_alone() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake);
-        assert_eq!(platform::badges().last(), Some(&5), "Home set the count");
+        assert_eq!(platform::badges().last(), Some(&4), "Home set the count");
         rt.update(closed);
-        // The nav now says 2 need the owner and none are on their way.
+        // The nav now says 2 need the owner, no record among them.
         let nav = crate::fixtures::nav::NAV
             .replacen("\"needs_you\": 4", "\"needs_you\": 2", 1)
             .replacen("\"pending_answers\": 1", "\"pending_answers\": 0", 1);

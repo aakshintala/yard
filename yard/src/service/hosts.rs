@@ -2,6 +2,8 @@
 //! has been down `[service] host_alert_secs`, and `yard host forget`.
 //! See `docs/design/worker.md`, section 5.
 
+use std::collections::BTreeSet;
+
 use crate::conductor::{ConductorError, ParkReason};
 use crate::config::Config;
 use crate::dispatcher;
@@ -9,7 +11,7 @@ use crate::ports::PortError;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
-use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
+use crate::store::{EventRow, REVIEW_WORKER, Reason, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -35,6 +37,25 @@ fn open_where(
 /// The open tickets placed on `host`.
 pub fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     open_where(store, |events| dispatcher::placed(events) == Some(host))
+}
+
+/// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
+/// has it: a host check's ticket is placed elsewhere.
+pub fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+    let reason = Reason::Host.name();
+    let waits = store.open_waits()?.into_iter();
+    Ok(waits
+        .filter(|wait| wait.reason == reason && wait.host.as_deref() == Some(host))
+        .map(|wait| wait.ticket)
+        .collect())
+}
+
+/// The tickets an outage of `host` holds: those placed on it and those
+/// [`waiting_on`] it, each once.
+fn held_up_by(store: &Store, host: &str) -> Result<BTreeSet<TicketId>, StoreError> {
+    let mut held: BTreeSet<TicketId> = placed_on(store, host)?.into_iter().collect();
+    held.extend(waiting_on(store, host)?);
+    Ok(held)
 }
 
 /// Every ticket, open or closed, that `yard host forget` took from `host`.
@@ -167,8 +188,9 @@ pub fn check_worktree_removed(
 
 /// When `host` went down, in ms since the epoch. `None` for a connected or
 /// in-process host. A host whose worker has not connected since `yardd`
-/// started counts as down from that start when a ticket is placed on it,
-/// and shows `None` when none is (D-59-1).
+/// started counts as down from that start when its worker was refused or a
+/// ticket is placed on it or waits on it, and shows `None` otherwise
+/// (D-59-1, D-1471-1).
 pub fn down_since(
     store: &Store,
     config: &Config,
@@ -181,7 +203,12 @@ pub fn down_since(
     if let Some(at) = shared.workers.down_since(host) {
         return Ok(Some(at));
     }
-    Ok((!placed_on(store, host)?.is_empty()).then(|| shared.workers.started()))
+    let refused = shared
+        .workers
+        .sent(host)
+        .is_some_and(|sent| sent.refused.is_some());
+    let down = refused || !held_up_by(store, host)?.is_empty();
+    Ok(down.then(|| shared.workers.started()))
 }
 
 /// When the review worker went down, as [`down_since`] for a host: `None`
@@ -327,7 +354,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         }
         let waiting = match is_review {
             true => 0,
-            false => placed_on(store, host)
+            false => held_up_by(store, host)
                 .map(|tickets| tickets.len())
                 .unwrap_or(0),
         };
