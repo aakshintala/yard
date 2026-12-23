@@ -95,6 +95,7 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
@@ -172,6 +173,7 @@ impl Store {
                         body,
                         topic: Some(topic.root.id),
                         tags: Vec::new(),
+                        fyi: Vec::new(),
                         decision: None,
                         detail: Some(super::DISMISSED_DETAIL.to_string()),
                         card: None,
@@ -387,6 +389,7 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: Some(RESOLVED_DETAIL.to_string()),
             card: None,
@@ -527,14 +530,16 @@ impl Store {
 
     fn topic_with(&self, root: Post, replies: Vec<Post>) -> Result<Topic, StoreError> {
         let subscriptions = self.subscriptions(root.id)?;
-        let title = self.conn.query_row(
-            "SELECT COALESCE(p.title, s.role) FROM posts p
-             LEFT JOIN standing_topics s ON s.topic = p.id WHERE p.id = ?1",
+        let (title, ticket_title) = self.conn.query_row(
+            "SELECT COALESCE(p.title, s.role), t.title FROM posts p
+             LEFT JOIN standing_topics s ON s.topic = p.id
+             LEFT JOIN tickets t ON t.id = p.ticket WHERE p.id = ?1",
             [root.id],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let mut topic = Topic::new(root, replies, subscriptions);
         topic.stored_title = title;
+        topic.ticket_title = ticket_title;
         Ok(topic)
     }
 

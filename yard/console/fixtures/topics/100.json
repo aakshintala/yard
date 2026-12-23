@@ -49,6 +49,8 @@
       "tags": [],
       "text": "Can t-55 go before t-56? It is the smaller change.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -77,6 +79,8 @@
       "tags": [],
       "text": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     }
   ],
@@ -136,6 +140,7 @@
   },
   "ticket": null,
   "ticket_repo": null,
+  "ticket_title": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
   "to": "flywheel",
   "triage_note": false,

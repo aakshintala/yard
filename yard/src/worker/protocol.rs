@@ -342,6 +342,15 @@ pub enum Message {
         key: String,
         within_ms: u64,
     },
+    /// yardd: stop the Fiber session `session` that the job under `key`
+    /// started, on the hub it connected to, within `within_ms`. The reply is
+    /// a `SessionStop` (`docs/design/parks.md`, section 1).
+    StopSession {
+        id: u64,
+        key: String,
+        session: String,
+        within_ms: u64,
+    },
     /// yardd: give the running session of the job under `key` the message
     /// `text` (`docs/design/harness.md` section 2). The worker writes it to
     /// the job's supervisor itself, on its `ctl` socket, and never through
@@ -559,6 +568,7 @@ impl Message {
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
             | Message::HubAnswers { id, .. }
+            | Message::StopSession { id, .. }
             | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
@@ -591,6 +601,7 @@ impl Message {
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
             | Message::HubAnswers { id, .. }
+            | Message::StopSession { id, .. }
             | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }

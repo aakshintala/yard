@@ -36,7 +36,8 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView, Usage,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView,
+    SessionStop, Usage,
 };
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
@@ -93,6 +94,7 @@ pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
 mod conditions;
 mod context_full;
+mod diagnosis_test;
 mod dispatch;
 mod filing;
 mod fix_cancel;

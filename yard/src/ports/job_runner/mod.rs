@@ -558,6 +558,24 @@ impl Description {
     }
 }
 
+/// What came of stopping the session a lost job left behind
+/// ([`JobRunner::stop_session`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionStop {
+    /// Whether the session is known to run no more.
+    pub stopped: bool,
+    /// The session's tokens over its whole life, the job's own among them, as
+    /// far as they could be read.
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_write_tokens: Option<u64>,
+}
+
 /// What a job's record says it used. A field the record lacks is `None`:
 /// unknown, never 0.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1070,6 +1088,15 @@ impl JobRunner for FreshJobs<'_> {
         self.held.hub_answers(job, within)
     }
 
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.held.stop_session(job, session, within)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held.send(job, text)
     }
@@ -1199,6 +1226,21 @@ pub trait JobRunner {
     fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
         let _ = (job, within);
         Ok(true)
+    }
+
+    /// Stop the Fiber session `session` that the ended job `job` started, on
+    /// the hub [`Self::hub_answers`] asks, giving it `within`, and read its
+    /// tokens. Only that session is stopped, never the hub
+    /// (`docs/design/parks.md`, section 1). A runner with no hub to ask
+    /// cannot say the session stopped.
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        let _ = (job, session, within);
+        Ok(SessionStop::default())
     }
 
     /// Give the running session of `job` the message `text`

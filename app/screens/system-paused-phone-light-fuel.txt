@@ -2,127 +2,44 @@ system "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "System" 68 14 50 21 bg=#e0e0e0 ink=#202020
 - "paused" 126 14 45 20 bg=#e0e0e0 ink=#606060
-system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-- "‖" 20 -21 6 12 empty
-- "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 38 -46 254 63 cut by the top
-- "Resume" 312 -25 50 20 empty
-- "✓" 18 34 10 12 cut by the top
-- "yardd up 6 h 20 min" 35 34 104 12 cut by the top
-- "✓" 153 34 10 12 cut by the top
-- "main green" 170 34 58 12 cut by the top
-- "✓" 242 34 10 12 cut by the top
-- "backup 0 min ago" 259 34 93 12 cut by the top
-- "✓" 18 60 10 12 bg=#008020 ink=#e0e0e0
-- "2 machines connected" 35 60 118 12 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 89 358 12 bg=#e0e0e0 ink=#808080
-- "Nothing needs attention." 28 129 334 20 bg=#e0e0e0 ink=#606060
-- "Machines" 16 177 65 21 bg=#e0e0e0 ink=#202020
-- "2 connected" 89 182 285 12 bg=#e0e0e0 ink=#606060
-- "box" 28 218 334 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 28 244 64 12 bg=#e0e0e0 ink=#808080
-- "Builds" 28 262 64 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 28 280 64 12 bg=#e0e0e0 ink=#808080
-- "Disk" 28 298 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 102 299 10 12 bg=#008020 ink=#e0e0e0
-- "180 GB free" 119 299 61 12 bg=#e0e0e0 ink=#202020
-- "Memory" 28 318 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 102 319 10 12 bg=#008020 ink=#e0e0e0
-- "39 GB free" 119 319 56 12 bg=#e0e0e0 ink=#202020
-- "Worker" 28 338 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 100 338 174 12 bg=#e0e0e0 ink=#606060
-- "mac" 28 386 334 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 28 412 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 100 412 16 12 bg=#e0e0e0 ink=#808080
-- "Builds" 28 430 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 100 430 16 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 28 448 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 100 448 16 12 bg=#e0e0e0 ink=#808080
-- "Disk" 28 466 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 100 466 174 12 bg=#e0e0e0 ink=#808080
-- "Memory" 28 484 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 100 484 174 12 bg=#e0e0e0 ink=#808080
-- "Worker" 28 502 64 28 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 100 502 174 12 bg=#e0e0e0 ink=#606060
-- "no token issued" 119 517 82 12 bg=#e0e0e0 ink=#202020
-- "Work" 16 558 35 21 bg=#e0e0e0 ink=#202020
-- "0 running, 0 parked, 0 waiting" 59 563 315 12 bg=#e0e0e0 ink=#606060
-- "Running 0" 28 589 63 20 bg=#e0e0e0 ink=#202020
-- "Parked 0" 117 589 55 20 bg=#e0e0e0 ink=#202020
-- "Waiting 0" 198 589 58 20 bg=#e0e0e0 ink=#202020
-- "Nothing is running." 16 619 358 20 bg=#e0e0e0 ink=#606060
-- "Fuel" 16 655 28 21 bg=#e0e0e0 ink=#202020
-- "0 of 2 run out before their reset" 52 660 322 12 bg=#e0e0e0 ink=#606060
-- "Claude" 16 685 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 116 689 64 12 bg=#e0e0e0 ink=#202020
-- "now" 190 694 134 12 bg=#e0e0e0 ink=#808080
-- "reset" 324 694 26 12 bg=#e0e0e0 ink=#808080
-- "lasts, 17% to spare" 16 716 97 12 bg=#e0e0e0 ink=#606060
-- "resets Mon 09:00" 123 716 92 12 bg=#e0e0e0 ink=#606060
-- "Codex" 16 736 90 20 bg=#e0e0e0 ink=#202020
-- "44% left" 116 740 64 12 bg=#e0e0e0 ink=#202020
-- "lasts, 32% to spare" 16 766 100 12 bg=#e0e0e0 ink=#606060
-- "resets Fri 00:00" 126 766 82 12 bg=#e0e0e0 ink=#606060
-- "Fix rounds by cause, last 7 days" 16 794 213 21 under the bar
-- "spec gap" 16 825 57 20 under the bar
-- "Rounds 2.0" 16 847 59 12 empty
-- "Share 50%" 85 847 57 12 empty
-- "regression" 16 869 65 20 empty
-- "Rounds 1.0" 16 891 56 12 empty
-- "Share 25%" 82 891 57 12 empty
-- "implementation" 16 913 94 20 empty
-- "Rounds 0.7" 16 935 58 12 empty
-- "Share 17%" 84 935 55 12 empty
-- "test gap" 16 957 50 20 empty
-- "Rounds 0.3" 16 979 58 12 empty
-- "Share 8%" 84 979 51 12 empty
-- "Over 3 tickets merged." 16 1001 358 12 empty
-- "Where waiting went, last 7 days" 16 1029 212 21 empty
-- "lane cap on box" 16 1060 98 20 empty
-- "Tickets 1" 16 1082 45 12 empty
-- "Total 167.3 h" 71 1082 64 12 empty
-- "Median 167.3 h" 145 1082 77 12 empty
-- "90th percentile 167.3 h" 232 1082 117 12 empty
-- "Most at once 1" 16 1104 75 12 empty
-- "Holding a lane 0 min" 101 1104 106 12 empty
-- "job cap on box" 16 1126 91 20 empty
-- "Tickets 1" 16 1148 45 12 empty
-- "Total 15 min" 71 1148 61 12 empty
-- "Median 15 min" 142 1148 74 12 empty
-- "90th percentile 15 min" 227 1148 115 12 empty
-- "Most at once 1" 16 1170 75 12 empty
-- "Holding a lane 15 min" 101 1170 110 12 empty
-- "Not recorded" 16 1192 81 20 empty
-- "Total 0 min" 16 1214 57 12 empty
-- "Parked, held and blocked tickets are in the parks report." 16 1236 358 12 empty label="Parked, held and blocked tickets are in the parks report."
-- "Blocked on a ticket, last 7 days" 16 1264 206 21 empty
-- "t-5" 16 1295 15 20 empty
-- "Stuck" 39 1295 35 20 empty
-- "State open" 16 1317 56 12 empty
-- "Tickets 1" 82 1317 45 12 empty
-- "Total 30 min" 137 1317 64 12 empty
-- "Only blocker (upper bound) 30 min" 16 1339 182 12 empty
-- "Merged with no help, last 7 days: 2 of 3" 16 1369 263 21 empty
-- "No park and no hand between claim and merge." 16 1398 358 12 empty
-- "Parks, last 7 days" 16 1426 117 21 empty
-- "ci failed" 16 1457 48 20 empty
-- "Parks 1" 16 1479 37 12 empty
-- "Median 20 min" 63 1479 77 12 empty
-- "90th percentile 20 min" 150 1479 117 12 empty
-- "Repeated 0%" 277 1479 70 12 empty
-- "questions" 16 1501 60 20 empty
-- "Parks 1" 16 1523 37 12 empty
-- "Median 30 min" 63 1523 77 12 empty
-- "90th percentile 30 min" 150 1523 117 12 empty
-- "Repeated 0%" 278 1523 70 12 empty
-- "Wait conditions, last 7 days" 16 1553 182 21 empty
-- "github" 16 1584 39 20 empty
-- "Opened 1" 16 1606 49 12 empty
-- "Time open 15 min" 75 1606 91 12 empty
-- "Most tickets 1" 176 1606 71 12 empty
-- "host:box" 16 1628 53 20 empty
-- "Opened 1" 16 1650 49 12 empty
-- "Time open 15 min" 75 1650 91 12 empty
-- "Most tickets 2" 176 1650 73 12 empty
+system-head "" 0 48 390 123 bg=#e0e0e0 ink=#202020
+- "‖" 20 82 6 12 bg=#808080 ink=#e0e0e0
+- "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 38 56 254 63 bg=#e0e0e0 ink=#202020
+- "Resume" 312 78 50 20 bg=#e0e0e0 ink=#202020
+- "✓" 18 128 10 12 bg=#008020 ink=#e0e0e0
+- "yardd up 6 h 20 min" 35 128 104 12 bg=#e0e0e0 ink=#202020
+- "✓" 153 128 10 12 bg=#008020 ink=#e0e0e0
+- "main green" 170 128 58 12 bg=#e0e0e0 ink=#202020
+- "✓" 242 128 10 12 bg=#008020 ink=#e0e0e0
+- "backup 0 min ago" 259 128 93 12 bg=#e0e0e0 ink=#202020
+- "✓" 18 154 10 12 bg=#008020 ink=#e0e0e0
+- "2 machines connected" 35 154 118 12 bg=#e0e0e0 ink=#202020
+system-tab-bar "" 0 171 390 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 16 171 358 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 16 179 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 189 49 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 89 179 47 32 bg=#e0e0e0 ink=#202020 label="Work"
+- "Work" 99 189 27 12 bg=#e0e0e0 ink=#202020
+system-tab-machines "" 140 179 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 150 189 50 12 bg=#e0e0e0 ink=#202020
+- "2" 207 189 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 227 179 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
+- "Fuel" 237 189 22 12 bg=#e0e0e0 ink=#202020
+- "2" 265 189 7 12 bg=#e0e0e0 ink=#606060
+system-list "" 0 219 390 559 bg=#e0e0e0 ink=#202020
+system-panel "" 0 219 390 167 bg=#e0e0e0 ink=#202020 label="Fuel"
+- "Fuel" 16 239 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 2 run out before their reset" 52 244 322 12 bg=#e0e0e0 ink=#606060
+- "Claude" 16 269 90 20 bg=#e0e0e0 ink=#202020
+- "58% left" 116 273 64 12 bg=#e0e0e0 ink=#202020
+- "now" 190 278 134 12 bg=#e0e0e0 ink=#808080
+- "reset" 324 278 26 12 bg=#e0e0e0 ink=#808080
+- "lasts, 17% to spare" 16 300 97 12 bg=#e0e0e0 ink=#606060
+- "resets Mon 09:00" 123 300 92 12 bg=#e0e0e0 ink=#606060
+- "Codex" 16 320 90 20 bg=#e0e0e0 ink=#202020
+- "44% left" 116 324 64 12 bg=#e0e0e0 ink=#202020
+- "lasts, 32% to spare" 16 350 100 12 bg=#e0e0e0 ink=#606060
+- "resets Fri 00:00" 126 350 82 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

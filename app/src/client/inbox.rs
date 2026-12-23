@@ -40,6 +40,12 @@ pub struct Unread {
     /// In a standing topic, the thread inside the conversation its newest post is in.
     #[serde(default)]
     pub direct_thread: Option<DirectThread>,
+    /// The ticket its root is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
 }
 
 /// A thread inside a Direct conversation: its top-level message's id and headline.

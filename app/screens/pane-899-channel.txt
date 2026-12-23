@@ -1,7 +1,8 @@
 channel "" 0 28 899 706 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "# Identities" 68 36 763 21 bg=#e0e0e0 ink=#202020
-channel-counts "4 threads, 1 needs you" 68 57 763 12 bg=#e0e0e0 ink=#808080
+- "# Identities" 68 36 711 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 68 57 711 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 787 30 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 0 77 899 504 bg=#e0e0e0 ink=#202020
 - "2 Dec" 434 5 30 12 bg=#e0e0e0 ink=#e0e0e0
 - "Reply" 43 56 29 12 bg=#e0e0e0 ink=#808080

@@ -43,7 +43,7 @@ pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, post_actions, rich};
+use super::{Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -1583,10 +1583,10 @@ fn more_newer(st: &mut State, id: u64) {
     t.last = (end < posts.len()).then(|| posts[end - 1].id);
 }
 
-/// The first block of the scroll: "About <ticket>." and the "Continues" and "Continued in" lines.
+/// The first block of the scroll: "About <ticket>: <title>", a link, and the "Continues" and "Continued in" lines.
 /// No title and no members: a thread on screen draws no title, and the subscribers are not in
 /// this block (console-api.md, The thread's bar; D-734-1).
-fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
+fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0);
     let Some(thread) = thread else {
         return out;
@@ -1599,7 +1599,12 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
             .key(key)
     };
     if let Some(ticket) = &thread.ticket {
-        out = out.child(line(format!("About {ticket}."), "thread-about"));
+        out = out.child(match about::words(Some(ticket), thread.ticket_title.as_deref()) {
+            Some(words) => {
+                about::link("thread-about".into(), ticket.clone(), words, true, k, phone)
+            }
+            None => line(format!("About {ticket}."), "thread-about"),
+        });
     }
     if let Some(c) = &thread.continues {
         out = out.child(line(format!("Continues {}.", c.title), "thread-continues"));
@@ -1715,7 +1720,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .children(t.pull_busy.then(|| row().w_full().justify_center().py(8.0).child(
             rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("thread-pull-spinner"),
         )))
-        .child(top(ready, k));
+        .child(top(ready, k, device.phone));
     content = match &t.read {
         Read::Ready(thread) => {
             let shown = window(t, &thread.posts);

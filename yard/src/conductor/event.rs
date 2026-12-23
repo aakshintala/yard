@@ -96,7 +96,8 @@ pub enum Event {
     /// the file, line and reproduction and that the reproduction must pass
     /// (review-rounds.md, section 2a), and the `test_patch` with "The diagnosis
     /// wrote this test and saw it fail. Keep it and make it pass; do not weaken
-    /// it." (section 2e), then the form's `symptoms`, `cause`, `ruled_out` and
+    /// it." (section 2e), after the conductor commits that patch by itself, then
+    /// the form's `symptoms`, `cause`, `ruled_out` and
     /// `rejected`.
     #[serde(rename = "diagnose.done")]
     Diagnosed {
@@ -1153,6 +1154,11 @@ pub enum Event {
         rule: String,
         #[serde(default)]
         commit: Option<CommitSha>,
+        /// For a job that lost Fiber's hub: the id of the session it left
+        /// behind, when the stop before the retry failed, so that session
+        /// may still be running (`docs/design/parks.md`, section 1).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_still_run: Option<String>,
     },
     /// The start of a job that picks no model (a check): `revision` is the
     /// ticket revision its brief was built from, read in the transaction that

@@ -46,6 +46,17 @@ pub struct Worktree {
     pub branch: String,
 }
 
+/// What [`Git::commit_patch`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PatchCommit {
+    Committed(CommitSha),
+    /// The branch already holds the patch: nothing was committed.
+    AlreadyIn,
+    /// Git's reason; nothing was changed.
+    DoesNotApply(String),
+}
+
 /// What merging main into the branch did. Branches are never rebased.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -446,6 +457,19 @@ pub trait Git {
     /// Commit every change in the worktree and return the branch head. Fails
     /// when nothing changed; ask [`Git::changed`] first.
     fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError>;
+
+    /// Commit `patch`, a `git diff` against a head of this branch, by
+    /// itself on the branch head, and leave the worktree and index holding
+    /// it. Other uncommitted changes stay uncommitted. Nothing is committed
+    /// when the head already holds the patch, or a commit with `message`
+    /// past main made exactly it, so the change may be edited since. No
+    /// hook runs.
+    fn commit_patch(
+        &self,
+        worktree: &Worktree,
+        patch: &str,
+        message: &str,
+    ) -> Result<PatchCommit, PortError>;
 
     /// The commit the worktree's branch is on now, whether or not this
     /// session made it. A step that must know where a job left the branch

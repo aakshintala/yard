@@ -138,6 +138,12 @@ pub struct Row {
     /// On a stand-up's thread, where its text is from (console-api.md, Stand-ups).
     #[serde(default)]
     pub standup: Option<RowStandup>,
+    /// The ticket its root is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
 }
 
 /// The `standup` of a stand-up's entry.

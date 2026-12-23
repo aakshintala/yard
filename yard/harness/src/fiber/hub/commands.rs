@@ -34,7 +34,7 @@ pub(super) fn start_command_with_overrides(
     .to_string()
 }
 
-pub(super) fn subscribe_command(id: &str, session_id: &str) -> String {
+pub(in crate::fiber) fn subscribe_command(id: &str, session_id: &str) -> String {
     serde_json::json!({
         "id": id,
         "command": "subscribe",
@@ -46,7 +46,7 @@ pub(super) fn subscribe_command(id: &str, session_id: &str) -> String {
 
 /// The cleanup subscribe: same shape, but at `summary`, which reads no log
 /// and adds nothing to `clients`.
-pub(super) fn subscribe_summary_command(id: &str, session_id: &str) -> String {
+pub(in crate::fiber) fn subscribe_summary_command(id: &str, session_id: &str) -> String {
     serde_json::json!({
         "id": id,
         "command": "subscribe",
@@ -111,7 +111,7 @@ pub(super) fn close_command(id: &str, session_id: &str) -> String {
     .to_string()
 }
 
-pub(super) fn close_now_command(id: &str, session_id: &str) -> String {
+pub(in crate::fiber) fn close_now_command(id: &str, session_id: &str) -> String {
     serde_json::json!({
         "id": id,
         "command": "close",

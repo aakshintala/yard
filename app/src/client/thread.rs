@@ -172,6 +172,9 @@ pub struct Thread {
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
     #[serde(default)]
     pub ticket_repo: Option<String>,
@@ -382,6 +385,12 @@ pub struct Post {
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
     pub thread: Option<u64>,
+    /// The ticket the post itself names, and that ticket's current title (app.md, The ticket a
+    /// thread is about).
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// Which text of the post this is: 1, and one more for each edit.
     #[serde(default)]
     pub revision: u64,
