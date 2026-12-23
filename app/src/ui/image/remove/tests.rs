@@ -321,12 +321,28 @@ fn the_menu_key_with_a_file_focused_offers_its_removal() {
     assert!(shows(&rt, "Remove plan.pdf? It can't be put back."), "{:?}", texts(&rt));
 }
 
+/// Thread 500 with one short post that holds only the document, so its menu opens under the post
+/// and clear of the tab bar. Only this test uses it.
+fn with_a_short_post(fake: &Fake) {
+    fake.serve(
+        "/api/topics/500",
+        serde_json::json!({"id": 500, "title": "Files", "state": "open",
+            "members": ["design"], "posts": [{
+                "id": 1, "at": 1_796_209_800_000_i64, "sender": "design", "kind": "reply",
+                "text": "Here", "files": [
+                    {"id": 8, "name": "plan.pdf", "kind": "pdf", "size": 182_044, "width": null, "height": null,
+                     "removed": false, "missing": false},
+                ]}]})
+        .to_string(),
+    );
+}
+
 #[test]
 fn on_the_iphone_a_long_press_on_a_file_offers_its_removal_under_a_separator() {
     let fake = Arc::new(Fake::console());
-    with_files(&fake);
+    with_a_short_post(&fake);
     let mut rt = opened(&fake, PHONE, 500);
-    let [x, y, w, h] = rect(&rt, "file-7");
+    let [x, y, w, h] = rect(&rt, "file-8");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     rt.touch(1, TouchPhase::Started, x, y, 0.0);
     for _ in 0..45 {
@@ -340,6 +356,14 @@ fn on_the_iphone_a_long_press_on_a_file_offers_its_removal_under_a_separator() {
     assert!(
         remove_y > share_y + share_h,
         "the remove row sits below Share, with a separator between"
+    );
+    let [rx, ry, rw, rh] = rect(&rt, "menu-remove-file");
+    let [bx, by, bw, bh] = rect(&rt, "bar-home");
+    assert!(
+        ry + rh <= by || by + bh <= ry || rx + rw <= bx || bx + bw <= rx,
+        "the remove row must not meet the Home tab: {:?} against {:?}",
+        [rx, ry, rw, rh],
+        [bx, by, bw, bh]
     );
     compare(&mut rt, "file-remove-phone");
 }

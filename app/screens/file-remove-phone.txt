@@ -5,36 +5,34 @@ thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "General" 124 14 48 20 bg=#c0c0c0 ink=#404040 label="General"
 thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
-thread-top "" 16 244 358 16 bg=#e0e0e0 ink=#202020
-- "Wed 2 Dec 2026" 151 272 88 12 bg=#e0e0e0 ink=#404040
-- "Design" 54 300 43 20 bg=#e0e0e0 ink=#202020
-- "11:10" 103 304 24 12 bg=#e0e0e0 ink=#808080
-- "Here" 54 322 320 22 bg=#e0e0e0 ink=#202020
-- "PDF" 64 628 35 22 bg=#e0e0e0 ink=#e0e0e0
-- "plan.pdf" 109 629 51 20 bg=#e0e0e0 ink=#e0e0e0
-- "182.0 KB" 170 633 46 12 bg=#e0e0e0 ink=#e0e0e0
-- "old.txt was removed" 54 664 320 12 bg=#e0e0e0 ink=#202020
-- "lost.zip is missing" 54 682 320 12 bg=#e0e0e0 ink=#808080
-phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
-attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
-- "+" 35 734 15 22 bg=#e0e0e0 ink=#202020
-reply "" 68 728 302 34 bg=#e0e0e0 ink=#202020
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#404040
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#a04040 label="Home"
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#e0c0c0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#a04040 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#e0e0e0 ink=#e0e0e0
-- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#e0e0e0
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#404040 label="Tickets"
-- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#404040
+thread-top "" 16 552 358 16 bg=#e0e0e0 ink=#202020
+- "Wed 2 Dec 2026" 151 580 88 12 bg=#e0e0e0 ink=#404040
+- "Design" 54 608 43 20 bg=#e0e0e0 ink=#202020
+- "11:10" 103 612 24 12 bg=#e0e0e0 ink=#808080
+- "Here" 54 630 320 22 bg=#e0e0e0 ink=#202020
+- "PDF" 64 664 35 22 bg=#e0e0e0 ink=#606060
+- "plan.pdf" 109 665 51 20 bg=#e0e0e0 ink=#202020
+- "182.0 KB" 170 669 46 12 bg=#e0e0e0 ink=#606060
+phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
+- "+" 35 734 15 22 bg=#c0c0c0 ink=#202020
+reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
+- "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
 bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
-- "Forward" 42 609 51 20 bg=#e0e0e0 ink=#202020
-- "Copy text" 42 653 60 20 bg=#e0e0e0 ink=#202020
-- "Copy link" 42 697 58 20 bg=#e0e0e0 ink=#202020
-- "Share…" 42 741 48 20 bg=#e0e0e0 ink=#202020
-- "Remove file…" 42 798 84 20 bg=#e0e0e0 ink=#a04040
-- "+1" 47 250 14 20 bg=#e0e0e0 ink=#202020
-- "👍" 96 250 9 20 bg=#e0e0e0 ink=#202020
-- "👀" 142 250 9 20 bg=#e0e0e0 ink=#202020
-- "☺+" 183 250 17 20 bg=#e0e0e0 ink=#202020
+- "Forward" 42 311 51 20 bg=#e0e0e0 ink=#202020
+- "Copy text" 42 355 60 20 bg=#e0e0e0 ink=#202020
+- "Copy link" 42 399 58 20 bg=#e0e0e0 ink=#202020
+- "Share…" 42 443 48 20 bg=#e0e0e0 ink=#202020
+- "Remove file…" 42 500 84 20 bg=#e0e0e0 ink=#a04040
+- "+1" 47 558 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 96 558 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 142 558 9 20 bg=#e0e0e0 ink=#202020
+- "☺+" 183 558 17 20 bg=#e0e0e0 ink=#202020
