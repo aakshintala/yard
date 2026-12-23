@@ -166,7 +166,7 @@ mod summaries;
 pub use standing::STANDING_RESTORE_LINE;
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
-    ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
+    ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
 };
 mod hand_verdicts;
 mod tickets;
@@ -833,6 +833,7 @@ pub(crate) mod testing {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                turn: false,
                 revision: 1,
                 edited: false,
             })

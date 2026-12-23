@@ -35,6 +35,7 @@
       "detail": null,
       "edited": false,
       "files": [],
+      "folded": false,
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
       "kind": "question",
@@ -137,6 +138,7 @@
   "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "shelf": [],
   "sightings_7d": null,
+  "standup": null,
   "state": "open",
   "subscribers": [
     "owner",

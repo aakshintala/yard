@@ -138,7 +138,10 @@ impl Store {
     /// but one makes the stored summary stale all the same.
     fn summary_upto(&self, root: i64) -> Result<i64, StoreError> {
         let topic = self.topic(root)?;
-        Ok(topic.replies.last().unwrap_or(&topic.root).id)
+        // A turn message is in no console read, so the summary's `upto` does
+        // not wait on one.
+        let shown = topic.replies.iter().rev().find(|post| !post.turn);
+        Ok(shown.unwrap_or(&topic.root).id)
     }
 
     /// The tokens summary jobs are charged this UTC day: a job queued or
