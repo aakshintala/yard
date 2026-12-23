@@ -613,3 +613,104 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let clone = setup.root.join("clones/example/widgets");
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
 }
+
+/// A failed scan names no test, and is still run again on the base, on a
+/// branch behind it too, so the result says whether main fails it (t-1531).
+#[test]
+fn a_failed_scan_runs_on_the_base_and_names_whether_it_fails_there() {
+    for (name, on_base) in [("scan-main-fails", true), ("scan-branch-only", false)] {
+        let setup = Setup::new(name);
+        let lane = setup.repo();
+        let mut config = setup.config();
+        let guard = match on_base {
+            true => "",
+            false => "[ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ] && exit 0\n",
+        };
+        config.check = setup.script(
+            "check.sh",
+            &format!("{guard}echo 'repo-checks.sh: failed: scan:hermetic'\nexit 1\n"),
+        );
+        config.check_tests = Some(config.check.clone());
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            models: None,
+            head: None,
+            token: None,
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        let JobOutput::Check {
+            failed,
+            failed_on_base,
+            ..
+        } = runner.result(&job).unwrap().output
+        else {
+            panic!("a check's output");
+        };
+        assert_eq!(failed, ["scan:hermetic"], "{name}");
+        assert_eq!(failed_on_base.len(), usize::from(on_base), "{name}");
+    }
+}
+
+/// A base older than the `failed: scan:<name>` lines still says it fails the
+/// scan: its own scan scripts run, under the branch's `check-tests.sh`, which
+/// names each failure (t-1531).
+#[test]
+fn a_base_whose_scan_scripts_print_no_scan_name_still_fails_the_scan() {
+    let setup = Setup::new("scan-old-base");
+    let lane = setup.repo();
+    let clone = setup.root.join("clones/example/widgets");
+    let write = |root: &Path, path: &str, text: &str| {
+        let path = root.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write(
+        &clone,
+        "yard/scripts/repo-checks.sh",
+        "echo 'repo-checks.sh: hermetic: FAILED (exit 1), 0.10 s'\n\
+         echo 'repo-checks.sh: failed: hermetic'\nexit 1\n",
+    );
+    write(
+        &clone,
+        "yard/console/contract.sh",
+        "echo 'contract.sh: a.json: missing b'\nexit 1\n",
+    );
+    run_git(&clone, &["add", "yard"]);
+    setup.advance_main();
+    write(
+        &lane,
+        "yard/scripts/check-tests.sh",
+        include_str!("../../../../../scripts/check-tests.sh"),
+    );
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo 'repo-checks.sh: failed: scan:hermetic'\n\
+         echo 'contract.sh: failed: scan:contract'\nexit 1\n",
+    );
+    config.check_tests = Some("bash yard/scripts/check-tests.sh".to_string());
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed_on_base, .. } = runner.result(&job).unwrap().output else {
+        panic!("a check's output");
+    };
+    assert_eq!(failed_on_base, ["scan:hermetic", "scan:contract"]);
+}

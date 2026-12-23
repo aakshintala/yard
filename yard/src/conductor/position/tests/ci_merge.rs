@@ -534,6 +534,7 @@ fn parked_after_an_unchanged_repair() -> Vec<Event> {
             tests: vec!["t".to_string()],
             log: "log-1".to_string(),
             running: None,
+            named: false,
         },
         Event::Parked(ParkReport {
             step: Step::Check,
@@ -767,6 +768,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         tests: Vec::new(),
         log: "logs/check.log".to_string(),
         running: None,
+        named: false,
     });
     events.push(Event::CheckRepaired {
         job: JobId(8),

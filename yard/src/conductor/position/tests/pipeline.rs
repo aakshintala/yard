@@ -450,6 +450,7 @@ fn a_command_without_a_receipt_runs_again_when_reached_again_on_a_head_it_passed
         tests: Vec::new(),
         running: None,
         log: "failed".to_string(),
+        named: false,
     });
     assert_eq!(walked(&pipeline, &events), Step::Command);
     // Its second pass answers the second visit.
@@ -725,6 +726,7 @@ fn a_check_visit_follows_its_own_result_when_a_head_was_checked_twice() {
         tests: Vec::new(),
         running: None,
         log: "failed".to_string(),
+        named: false,
     });
     events.push(Event::Checked {
         job: JobId(6),

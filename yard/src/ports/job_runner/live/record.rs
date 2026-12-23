@@ -175,7 +175,8 @@ pub(super) fn generated_section(template: &str, generated: &[Regenerate]) -> Str
 /// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only
 /// when the log resolves, symlinks followed, to a file inside `state`, the
 /// job dirs. `yardd` never opens a path a worker could have named: a log
-/// anywhere else, such as a key or the store, is not read.
+/// anywhere else, such as a key or the store, is not read. Before them, each
+/// failed scan's own lines, which other checks' output may follow (t-1531).
 pub(super) fn check_output(state: &Path, log: &str) -> String {
     let resolved = fs::canonicalize(state).and_then(|state| {
         let log = fs::canonicalize(log)?;
@@ -189,7 +190,18 @@ pub(super) fn check_output(state: &Path, log: &str) -> String {
         .map(|bytes| {
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n")
+            let tail = lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n");
+            let scans: String = failed_scans(&text)
+                .iter()
+                .map(|scan| {
+                    let own = scan_output(&text, scan).join("\n");
+                    format!("What {scan} printed:\n{own}\n\n")
+                })
+                .collect();
+            match scans.is_empty() {
+                true => tail,
+                false => format!("{scans}The end of the output:\n{tail}"),
+            }
         })
         .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
 }
