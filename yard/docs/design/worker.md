@@ -518,10 +518,10 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
 `rollback` takes the build before from `state.json` on yardd's host, so `pick`'s rule on green commits is not asked again.
 
 - A migration ran since when the store's schema is not the one kept in the deploy's record as that deploy started. The newest kept deploy must be of the running build. With none, for example after a hand upgrade, yardd cannot tell, so it refuses and names the hand steps.
-- The copy it names is the first one yardd made between that deploy's start and its end. When none is in `[service] backup_dir`, the refusal says so.
+- The copy it names is the first one yardd made between that deploy's start and its end. With none from then, the migration ran after the deploy was kept, and it names the newest copy made since that still has the schema the deploy started with. When neither is in `[service] backup_dir`, the refusal says so.
 - In step 3 yardd's helper is asked for `previous`, not `install`. A rollback that is undone leaves every host on the newer build.
 - After a rollback that was kept, the build before is the one it left, so a second `rollback` goes forward again.
-- A left-out host whose own helper keeps another build as the one before must fetch the older one. If that commit is no longer among main's last 50, the host stays out, and the chief's post says so.
+- A left-out host whose own helper keeps another build as the one before must fetch the older one. If that commit is no longer among main's last 50, the host stays out, and the chief's post says so. The helper's rule is not loosened for a rollback, since it is what keeps yardd from choosing an old build for a host. The host comes back with the next deploy that is kept: left out of it too, it is asked for that deploy's commit, which is newer.
 
 `stop` is taken in steps 1 and 2. From step 3 the hosts' builds change, and the deploy ends by itself, kept or undone on every host. `stop` is taken again only once yardd has told the chief that it cannot end the deploy by itself (below).
 

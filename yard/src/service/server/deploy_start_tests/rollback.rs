@@ -16,6 +16,11 @@ fn kept(name: &str) -> World {
     world.before(Some(OLDER));
     let deploy = world.store.begin_deploy(RUNNING, &[]).unwrap().unwrap();
     world.clock.advance(Duration::from_secs(60));
+    // Kept, as a deploy is once every host is back.
+    let conn = rusqlite::Connection::open(world.dir.path().join("yard.db")).unwrap();
+    conn.execute("UPDATE deploys SET step = 'workers'", [])
+        .unwrap();
+    assert!(world.store.confirm_deploy(deploy.id).unwrap());
     assert!(world.store.end_deploy(deploy.id, "done").unwrap());
     world
 }
@@ -89,6 +94,27 @@ fn rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age() {
     world.stays(&[], &[&of, "made 3 hours ago", "INSTALL.md"]);
     // The hand step for units does not stand in for the store.
     world.stays(&["--units-by-hand"], &["a migration ran since"]);
+}
+
+#[test]
+fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
+    let world = deployed("rollback-migration-later");
+    world.migrate();
+    let dir = world.server.config.get().service.backup_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str| std::fs::write(dir.join(name), "").unwrap();
+    // From before the deploy, which started at 2027-01-15T08:00:00Z, and one
+    // that already holds a migration made since.
+    write("yard-before-0000_baseline-20270115T075900Z.db.gz");
+    write("yard-before-202612230100_deploy_rollback-20270115T100000Z.db.gz");
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    world.stays(&[], &["is not in `[service] backup_dir`"]);
+
+    // The newest of the unmigrated copies holds the most records.
+    write("yard-before-0000_baseline-20270115T083000Z.db.gz");
+    let newest = "yard-before-0000_baseline-20270115T090000Z.db.gz";
+    write(newest);
+    world.stays(&[], &[newest, "made 2 hours ago", "INSTALL.md"]);
 }
 
 #[test]

@@ -96,8 +96,9 @@ pub fn rollback(
 }
 
 /// The copy of the store in `dir` from before the first migration since
-/// `last` started, and its age at `now`, in words. One made after `last` was
-/// kept is of a later deploy.
+/// `last` started, and its age at `now`, in words: the first made while `last`
+/// ran, else the newest made since on the schema `last` started with. Any
+/// other made since is from after that migration.
 fn copy_of(dir: &Path, last: &Deploy, now: Timestamp) -> String {
     let none =
         || "yardd's copy of the store from before it is not in `[service] backup_dir`".to_string();
@@ -107,13 +108,26 @@ fn copy_of(dir: &Path, last: &Deploy, now: Timestamp) -> String {
     // A copy's name has whole seconds.
     let from = last.started_at.0.div_euclid(1000) * 1000;
     let to = last.confirmed_at.map_or(i64::MAX, |at| at.0);
-    entries
+    // A copy is named after the newest migration its store has.
+    let schema = last.schema_before.as_deref();
+    let unmigrated = schema
+        .and_then(|schema| schema.rsplit('/').next())
+        .map(|newest| format!("yard-before-{newest}-"));
+    let (during, since): (Vec<_>, Vec<_>) = entries
         .filter_map(|entry| {
             let name = entry.ok()?.file_name().into_string().ok()?;
-            let at = pre_migration_copy_time(&name)?;
-            (from..=to).contains(&at.0).then_some((at.0, name))
+            let at = pre_migration_copy_time(&name)?.0;
+            (at >= from).then_some((at, name))
         })
+        .partition(|(at, _)| *at <= to);
+    let since = since.into_iter().filter(|(_, name)| {
+        let unmigrated = unmigrated.as_ref();
+        unmigrated.is_some_and(|start| name.starts_with(start))
+    });
+    during
+        .into_iter()
         .min()
+        .or_else(|| since.max())
         .map_or_else(none, |(at, name)| {
             format!(
                 "yardd's copy of the store from before it is {name}, in `[service] backup_dir`, \

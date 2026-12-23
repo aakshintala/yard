@@ -180,10 +180,14 @@ impl World {
     }
 
     fn begin(&self, without: &[&str]) -> Deploy {
+        self.begin_to(NEW, without)
+    }
+
+    fn begin_to(&self, commit: &str, without: &[&str]) -> Deploy {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         let without: Vec<String> = without.iter().map(|host| host.to_string()).collect();
         self.store
-            .begin_deploy_without(NEW, &hosts, &without)
+            .begin_deploy_without(commit, &hosts, &without)
             .unwrap()
             .unwrap()
     }
@@ -667,6 +671,40 @@ fn a_host_left_out_of_a_rollback_gets_the_older_build_when_it_connects() {
     assert_eq!(second.installed(), OLD);
     let wanted = [request("previous", &format!("{}-3", deploy.name()))];
     assert_eq!(second.fake.taken(), wanted);
+}
+
+#[test]
+fn a_left_out_host_that_can_no_longer_fetch_the_older_build_gets_the_next_one() {
+    const OTHER: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    const NEXT: &str = "dddddddddddddddddddddddddddddddddddddddd";
+    const TOO_OLD: &str = "commit not among main's last 50";
+    let mut world = deployed("rollback-too-old", None);
+    let _first = world.lane(HOSTS[0], Host::on(NEW, Some(OLD)));
+    world.wait_for(&HOSTS[..1]);
+    world.go_back(&HOSTS[1..]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+
+    // It missed the deploy before too, so its helper keeps another build.
+    let on = Host {
+        no_fetch: Some(TOO_OLD.to_string()),
+        ..Host::on(OTHER, None)
+    };
+    let second = world.lane(HOSTS[1], on);
+    wait_until("the chief to be told", || {
+        world.yardd.told().iter().any(|told| told.contains(TOO_OLD))
+    });
+    assert!(!world.yardd.connected(HOSTS[1]));
+    assert_eq!(second.installed(), OTHER);
+
+    // The next deploy is of a commit its helper takes.
+    second.fake.host.lock().unwrap().no_fetch = None;
+    world.restarted.clear();
+    world.begin_to(NEXT, &HOSTS[1..]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    world.wait_for(&HOSTS);
+    assert_eq!(second.installed(), NEXT);
 }
 
 #[test]
