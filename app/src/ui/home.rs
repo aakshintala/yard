@@ -32,7 +32,9 @@ mod rows;
 use reads::{OUT_LIMIT, TRIES, backoff, begin_pull};
 use rows::count;
 pub use rows::owed_row;
-pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row};
+pub(super) use rows::{
+    heading, list_row, owed_entry, owed_parts, press_row, with_thread_menu,
+};
 
 pub struct Home {
     pub origin: String,

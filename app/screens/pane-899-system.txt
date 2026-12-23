@@ -26,7 +26,7 @@ system-tab-fuel "" 260 139 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 270 149 22 12 bg=#e0e0e0 ink=#202020
 - "4" 298 149 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 179 899 555 bg=#e0e0e0 ink=#202020
-system-panel "" 0 179 899 401 bg=#e0e0e0 ink=#202020 label="Overview"
+system-panel "" 0 179 899 598 under the bar label="Overview"
 - "!" 53 208 3 12 bg=#a04040 ink=#e0e0e0
 - "mac is past its disk guard" 72 207 780 20 bg=#e0e0e0 ink=#202020
 - "No new lane starts there until it is back under." 72 229 780 12 bg=#e0e0e0 ink=#606060
@@ -40,9 +40,22 @@ system-panel "" 0 179 899 401 bg=#e0e0e0 ink=#202020 label="Overview"
 - "3 posts to it since 2 Dec 09:50 started nothing." 72 429 780 12 bg=#e0e0e0 ink=#606060
 - "A topic waits for Surveyor to triage it" 72 457 780 20 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:06." 72 479 780 12 bg=#e0e0e0 ink=#606060
-system-version "" 36 515 828 41 bg=#e0e0e0 ink=#202020
-- "Version" 36 515 51 21 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 36 544 828 12 bg=#e0e0e0 ink=#808080
+system-glance "" 36 515 828 181 bg=#e0e0e0 ink=#202020
+- "At a glance" 36 515 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 36 544 828 50 bg=#e0e0e0 ink=#202020 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 48 552 804 20 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 48 574 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 36 594 828 52 bg=#e0e0e0 ink=#202020 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
+- "Machines" 48 602 804 20 bg=#e0e0e0 ink=#202020
+- "4 of 6 lanes in use" 48 625 96 12 bg=#e0e0e0 ink=#606060
+- "!" 158 625 3 12 bg=#a04040 ink=#e0e0e0
+- "mac: 12 GB disk free" 172 625 106 12 bg=#e0e0e0 ink=#202020
+glance-fuel "" 36 646 828 50 bg=#e0e0e0 ink=#202020 label="Fuel, no estimate for 1 of 4"
+- "Fuel" 48 654 804 20 bg=#e0e0e0 ink=#202020
+- "no estimate for 1 of 4" 48 676 110 12 bg=#e0e0e0 ink=#606060
+system-version "" 36 712 828 41 under the bar
+- "Version" 36 712 51 21 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 36 741 828 12 under the bar
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0

@@ -27,7 +27,7 @@ system-tab-fuel "" 241 137 54 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
 - "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
 - "2" 279 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 487 bg=#e0e0e0 ink=#202020 label="Overview"
+system-panel "" 0 177 390 684 under the bar label="Overview"
 - "!" 33 206 3 12 bg=#a04040 ink=#e0e0e0
 - "main is red in yard" 52 205 310 20 bg=#e0e0e0 ink=#202020
 - "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 52 227 310 24 bg=#e0e0e0 ink=#606060
@@ -46,9 +46,22 @@ system-panel "" 0 177 390 487 bg=#e0e0e0 ink=#202020 label="Overview"
 - "3 posts to it since 2 Dec 09:50 started nothing." 52 513 310 12 bg=#e0e0e0 ink=#606060
 - "A topic waits for Surveyor to triage it" 52 541 310 20 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:06." 52 563 310 12 bg=#e0e0e0 ink=#606060
-system-version "" 16 599 358 41 bg=#e0e0e0 ink=#202020
-- "Version" 16 599 51 21 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 628 358 12 bg=#e0e0e0 ink=#808080
+system-glance "" 16 599 358 181 under the bar
+- "At a glance" 16 599 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 16 628 358 50 bg=#e0e0e0 ink=#202020 label="Work, 3 running, 0 parked, 0 waiting"
+- "Work" 28 636 334 20 bg=#e0e0e0 ink=#202020
+- "3 running, 0 parked, 0 waiting" 28 658 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 16 678 358 52 bg=#e0e0e0 ink=#202020 label="Machines, 4 of 4 lanes in use, mac isn't connected, and 1 more"
+- "Machines" 28 686 334 20 bg=#e0e0e0 ink=#202020
+- "4 of 4 lanes in use" 28 709 96 12 bg=#e0e0e0 ink=#606060
+- "!" 139 709 3 12 bg=#a04040 ink=#e0e0e0
+- "mac isn't connected, and 1 more" 153 709 168 12 bg=#e0e0e0 ink=#a04040
+glance-fuel "" 16 730 358 50 under the bar label="Fuel, All 2 last until they reset"
+- "Fuel" 28 738 334 20 bg=#e0e0e0 ink=#202020
+- "All 2 last until they reset" 28 760 124 12 bg=#e0e0e0 ink=#606060
+system-version "" 16 796 358 41 under the bar
+- "Version" 16 796 51 21 under the bar
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 825 358 12 under the bar
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

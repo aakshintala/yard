@@ -26,16 +26,29 @@ system-tab-fuel "" 241 137 55 32 bg=#c0c0c0 ink=#202020 label="Fuel 4"
 - "Fuel" 251 147 22 12 bg=#c0c0c0 ink=#202020
 - "4" 279 147 7 12 bg=#c0c0c0 ink=#404040
 system-list "" 0 177 390 601 bg=#c0c0c0 ink=#202020
-system-panel "" 0 177 390 401 bg=#c0c0c0 ink=#202020 label="Overview"
+system-panel "" 0 177 390 598 bg=#c0c0c0 ink=#202020 label="Overview"
 - "!" 33 206 3 12 bg=#802020 ink=#c0c0c0
 - "mac is past its disk guard" 52 205 310 20 bg=#c0c0c0 ink=#202020
 - "No new lane starts there until it is back under." 52 227 310 12 bg=#c0c0c0 ink=#404040
 - "t-49 is running longer than it should" 52 255 310 20 bg=#c0c0c0 ink=#202020
 - "It holds its lane until it ends." 52 277 310 12 bg=#c0c0c0 ink=#404040
 - "github" 52 305 310 20 bg=#c0c0c0 ink=#202020
-system-version "" 16 513 358 41 bg=#c0c0c0 ink=#202020
-- "Version" 16 513 51 21 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 542 358 12 bg=#c0c0c0 ink=#606060
+system-glance "" 16 513 358 181 bg=#c0c0c0 ink=#202020
+- "At a glance" 16 513 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 16 542 358 50 bg=#c0c0c0 ink=#202020 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 28 550 334 20 bg=#c0c0c0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 28 572 156 12 bg=#c0c0c0 ink=#404040
+glance-machines "" 16 592 358 52 bg=#c0c0c0 ink=#202020 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
+- "Machines" 28 600 334 20 bg=#c0c0c0 ink=#202020
+- "4 of 6 lanes in use" 28 623 96 12 bg=#c0c0c0 ink=#404040
+- "!" 139 623 3 12 bg=#802020 ink=#c0c0c0
+- "mac: 12 GB disk free" 153 623 106 12 bg=#c0c0c0 ink=#202020
+glance-fuel "" 16 644 358 50 bg=#c0c0c0 ink=#202020 label="Fuel, no estimate for 1 of 4"
+- "Fuel" 28 652 334 20 bg=#c0c0c0 ink=#202020
+- "no estimate for 1 of 4" 28 674 110 12 bg=#c0c0c0 ink=#404040
+system-version "" 16 710 358 41 bg=#c0c0c0 ink=#202020
+- "Version" 16 710 51 21 bg=#c0c0c0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 739 358 12 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0

@@ -15,7 +15,7 @@ use crate::types::TicketId;
 
 impl Store {
     /// The role attached to topic `id` with a fresh heartbeat, if any.
-    pub(super) fn attached_live(&self, id: i64) -> Result<Option<String>, StoreError> {
+    pub(in crate::store) fn attached_live(&self, id: i64) -> Result<Option<String>, StoreError> {
         let attached: Option<(String, i64)> = self
             .conn
             .query_row(

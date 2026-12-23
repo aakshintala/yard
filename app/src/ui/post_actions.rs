@@ -906,6 +906,12 @@ fn menu(
         );
     }
     m = m
+        .item(MenuItem::new("Forward").key("menu-forward").on_select_tx(
+            move |st: &mut State, tx: &mut Tx| {
+                close(st);
+                ask_forward(st, at, tx);
+            },
+        ))
         .item(
             MenuItem::new("Copy text")
                 .key("menu-copy")

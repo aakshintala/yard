@@ -1,8 +1,8 @@
 //! What System's page holds as console-api.md's "System" draws it: the status block and its
 //! vitals, the facts line, Needs attention, what each tab holds, the status marks and section
 //! heading they share, and what `yardd` not answering leaves of them. Machines and its check times
-//! are in `system_machines.rs`, Work in `system_work.rs`, Fuel in `system_fuel.rs`, the tabs in
-//! `system_tabs.rs`, the head and its Pause sheet in `pause.rs`, the confirm cards in `system.rs`.
+//! are in `system_machines.rs`, Work in `system_work.rs`, Fuel in `system_fuel.rs`, Overview's
+//! At a glance in `system_glance.rs`, the tabs in `system_tabs.rs`, the head and its Pause sheet in `pause.rs`, the confirm cards in `system.rs`.
 
 use rune::shape::Shape;
 use rune::{El, FillRule, col, el, row, text};
@@ -10,6 +10,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::System;
 use super::system_fuel::{Runway, fuel, runway};
+use super::system_glance::at_a_glance;
 use super::system_machines::machines;
 use super::system_tabs::Tab;
 use super::system_work::work;
@@ -816,6 +817,7 @@ pub(super) fn body(
             if down.is_none() {
                 out.push(attention_card(sys, now, k));
             }
+            out.push(at_a_glance(sys, now, down.map(|_| at), k));
             match facts(sys, k) {
                 Some(facts) => out.push(section(
                     "system-version",
@@ -828,7 +830,7 @@ pub(super) fn body(
                 )),
                 // With no Needs attention while `yardd` does not answer, the tab still says
                 // something.
-                None if out.is_empty() => out.push(
+                None if down.is_some() => out.push(
                     text("Version not known")
                         .font(k.ty.ui)
                         .color(k.c.text_muted)

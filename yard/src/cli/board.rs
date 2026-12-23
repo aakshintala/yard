@@ -353,8 +353,9 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             Output::new(topics, text)
         }
         (Some(id), _, _) => {
-            let post = store.post(*id)?;
+            let mut post = store.post(*id)?;
             store.pick_up_as_caller(&[post.id])?;
+            store.mark_close_notes([&mut post])?;
             let text = post_text(&post);
             let id = post.id;
             file::with_files(store, Output::raw(post, text)?, &[id])
@@ -443,7 +444,8 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })
         }
         (None, Some(id), _) => {
-            let topic = store.topic(*id)?;
+            let mut topic = store.topic(*id)?;
+            store.mark_close_notes(&mut topic.replies)?;
             let ids: Vec<i64> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
                 .map(|post| post.id)
@@ -488,7 +490,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             Output::new(topics, text)
         }
         (None, None, Some(name)) => {
-            let posts = store.read_posts(&PostFilter {
+            let mut posts = store.read_posts(&PostFilter {
                 addressee: name,
                 after: after.unwrap_or(0),
                 kind: *kind,
@@ -496,6 +498,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })?;
             let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
             store.pick_up_for(name, &ids)?;
+            store.mark_close_notes(&mut posts)?;
             file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
         }
         (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
@@ -754,7 +757,8 @@ pub fn wait_output(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
-    let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    let mut posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    store.mark_close_notes(&mut posts)?;
     store.pick_up_for_wait(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
@@ -782,6 +786,9 @@ pub(super) fn stale_output(
     newest: i64,
     newer: &[Post],
 ) -> Result<Output, CliError> {
+    let mut newer = newer.to_vec();
+    store.mark_close_notes(&mut newer)?;
+    let newer = newer.as_slice();
     let ids: Vec<i64> = newer.iter().map(|post| post.id).collect();
     let mut output = file::with_files(
         store,

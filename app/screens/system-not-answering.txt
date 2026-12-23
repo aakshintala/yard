@@ -73,8 +73,22 @@ system-tab-fuel "" 557 172 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 567 182 22 12 bg=#e0e0e0 ink=#202020
 - "4" 595 182 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 300 212 892 580 bg=#e0e0e0 ink=#808080
-system-panel "" 300 212 892 85 bg=#e0e0e0 ink=#808080 label="Overview"
-system-version "" 332 232 828 41 bg=#e0e0e0 ink=#808080
-- "Version" 332 232 51 21 bg=#e0e0e0 ink=#808080
-- "as of 2 Dec 12:00" 391 237 769 12 bg=#e0e0e0 ink=#a0a0a0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 261 828 12 bg=#e0e0e0 ink=#c0c0c0
+system-panel "" 300 212 892 282 bg=#e0e0e0 ink=#808080 label="Overview"
+system-glance "" 332 232 828 181 bg=#e0e0e0 ink=#808080
+- "At a glance" 332 232 75 21 bg=#e0e0e0 ink=#808080
+- "as of 2 Dec 12:00" 415 237 745 12 bg=#e0e0e0 ink=#a0a0a0
+glance-work "" 332 261 828 50 bg=#e0e0e0 ink=#808080 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 344 269 804 20 bg=#e0e0e0 ink=#808080
+- "4 running, 2 parked, 3 waiting" 344 291 156 12 bg=#e0e0e0 ink=#a0a0a0
+glance-machines "" 332 311 828 52 bg=#e0e0e0 ink=#808080 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
+- "Machines" 344 319 804 20 bg=#e0e0e0 ink=#808080
+- "4 of 6 lanes in use" 344 342 96 12 bg=#e0e0e0 ink=#a0a0a0
+- "!" 455 342 3 12 bg=#c0a0a0 ink=#e0e0e0
+- "mac: 12 GB disk free" 469 342 106 12 bg=#e0e0e0 ink=#808080
+glance-fuel "" 332 363 828 50 bg=#e0e0e0 ink=#808080 label="Fuel, no estimate for 1 of 4"
+- "Fuel" 344 371 804 20 bg=#e0e0e0 ink=#808080
+- "no estimate for 1 of 4" 344 393 110 12 bg=#e0e0e0 ink=#a0a0a0
+system-version "" 332 429 828 41 bg=#e0e0e0 ink=#808080
+- "Version" 332 429 51 21 bg=#e0e0e0 ink=#808080
+- "as of 2 Dec 12:00" 391 434 769 12 bg=#e0e0e0 ink=#a0a0a0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 458 828 12 bg=#e0e0e0 ink=#c0c0c0

@@ -744,7 +744,16 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
     } else {
         u.title.clone()
     };
-    home::press_row(format!("unread-{id}"), label, open).child(
+    // A channel thread's ⋯ on a long press or a right click (app.md, A row in a list). A Direct
+    // conversation's own row has none; a thread inside one has Move alone (D-1517-1).
+    let row = home::press_row(format!("unread-{id}"), label, open);
+    let row = match unread_menu(u) {
+        Some((tid, title, in_conversation)) => {
+            home::with_thread_menu(row, tid, title, in_conversation)
+        }
+        None => row,
+    };
+    row.child(
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -762,6 +771,18 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
             .child(two_lines(text(root).font(k.ty.ui).color(k.c.text_base), k))
             .child(text(latest).font(k.ty.small).color(k.c.text_muted).fit(k)),
     )
+}
+
+/// The thread an Unread row's ⋯ acts on, its title and whether it is inside a Direct conversation.
+/// A Direct conversation's own row has none.
+fn unread_menu(u: &Unread) -> Option<(u64, String, bool)> {
+    if u.direct().is_some() {
+        u.direct_thread
+            .as_ref()
+            .map(|d| (d.id, d.title.clone(), true))
+    } else {
+        Some((u.id, u.title.clone(), false))
+    }
 }
 
 fn quiet(words: &str, k: &Kit) -> El {
