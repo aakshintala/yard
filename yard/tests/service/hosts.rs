@@ -892,3 +892,140 @@ fn a_ticket_waiting_on_a_host_it_is_not_placed_on_is_in_its_condition() {
         .unwrap_or_else(|| panic!("no condition: {conditions:?}"));
     assert_eq!(far["tickets"], json!([b.to_string()]));
 }
+
+/// Two hosts, with a host check of `app/` on `far-host` that the tickets'
+/// diff calls for, and a role that `yardd` starts for an `environment` park.
+fn checked_on_far_host(name: &str) -> World {
+    let (_, tables) = coordinator_role(name);
+    let tables = tables.replace("[roles.coordinator]", "[roles.switchyard]");
+    let world = two_hosts(name, |text| {
+        let check = "\nhost_checks = [{ name = \"macos\", host = \"far-host\", \
+                     paths = [\"app/**\"], command = \"true\" }]\ndeep_paths = [";
+        assert!(text.contains("\ndeep_paths = ["));
+        assert!(text.contains("\nevery_hours = 4\n"));
+        // No role run but a park's: no status note and no improvement run.
+        text.replacen("\ndeep_paths = [", check, 1).replacen(
+            "\nevery_hours = 4\n",
+            "\nevery_hours = 0\n",
+            1,
+        ) + &tables
+            + "improve_every_hours = 0\nparks = [\"environment\"]\n"
+    });
+    let git = world.lanes.git.lock().unwrap();
+    git.set_changed_paths(&["app/View.swift"]);
+    drop(git);
+    world.store.start_yardd_run().unwrap();
+    world
+}
+
+/// The worker of `far-host` dials in and is refused for its build.
+fn refuse_far_host(world: &World) {
+    world.shared.workers.note_sent(
+        "far-host",
+        yard::ports::job_runner::remote::WorkerSent {
+            refused: Some("another build".to_string()),
+            ..Default::default()
+        },
+    );
+}
+
+/// `yardd` stops and starts: a new dispatcher and nothing kept in memory.
+fn restart(world: &mut World) {
+    world.shared = Arc::new(Shared::new(1));
+    world.dispatcher = Dispatcher::new(
+        world.config().clone(),
+        world.clock.clone(),
+        world.lanes.clone(),
+        world.shared.clone(),
+    )
+    .unwrap();
+    world.store.start_yardd_run().unwrap();
+}
+
+/// Tick `yardd` past its wait three times.
+fn tick_on(world: &mut World) {
+    for _ in 0..3 {
+        world.tick();
+        world.clock.advance(WAIT);
+    }
+}
+
+fn builds_in_use(world: &World) -> [usize; 2] {
+    ["lane-host", "far-host"].map(|host| world.shared.slots(host).in_use())
+}
+
+/// How many activations of any role `yardd` has queued or started.
+fn role_runs(world: &World) -> usize {
+    world.store.activations(None, None).unwrap().len()
+}
+
+fn has_event(world: &World, ticket: TicketId, name: &str) -> bool {
+    let events = world.store.events(ticket).unwrap();
+    events.iter().any(|event| event.name == name)
+}
+
+/// The ticket waits in far-host's condition, holds no build slot on either
+/// host, has not parked and has started no role.
+fn assert_waits_on_far_host(world: &World, ticket: TicketId) {
+    let status = world.ask(&["status"]).value;
+    let conditions = status["conditions"].as_array().unwrap();
+    let far = conditions
+        .iter()
+        .find(|open| open["name"] == "host:far-host")
+        .unwrap_or_else(|| panic!("no condition: {conditions:?}"));
+    assert_eq!(far["tickets"], json!([ticket.to_string()]));
+    assert_eq!(builds_in_use(world), [0, 0], "a build slot is held");
+    assert!(!has_event(world, ticket, "parked"));
+    assert_eq!(role_runs(world), 0, "a role was started");
+}
+
+/// t-1471: under `yardd`'s dispatcher, a ticket whose host check's host is
+/// refused waits in the host's condition, holds no build slot and starts no
+/// role, before and after a restart, and goes on once the host is accepted.
+#[test]
+fn a_ticket_waiting_on_a_refused_host_starts_no_role_and_holds_no_slot() {
+    let mut world = checked_on_far_host("host-check-refused");
+    refuse_far_host(&world);
+    let ticket = world.ticket("a", TicketKind::Task);
+    tick_on(&mut world);
+    assert_waits_on_far_host(&world, ticket);
+
+    restart(&mut world);
+    refuse_far_host(&world);
+    tick_on(&mut world);
+    assert_waits_on_far_host(&world, ticket);
+    assert_eq!(world.lanes.far_checks.load(Ordering::SeqCst), 0);
+
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    tick_on(&mut world);
+    assert_eq!(world.lanes.far_checks.load(Ordering::SeqCst), 1);
+    let status = world.ask(&["status"]).value;
+    assert_eq!(status["conditions"], json!([]));
+    assert!(!has_event(&world, ticket, "parked"));
+    assert_eq!(role_runs(&world), 0);
+    world.pr_green_at_pushed_head();
+    tick_on(&mut world);
+    assert!(has_event(&world, ticket, "merge.done"));
+}
+
+/// t-1471: what the test above says does not happen is seen when it does: a
+/// host lost twice while its check ran holds the check's build slot there,
+/// and the park starts the role that takes it.
+#[test]
+fn a_host_check_that_loses_its_connected_host_twice_parks_and_starts_the_role() {
+    let mut world = checked_on_far_host("host-check-lost");
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    world.lanes.far_losses.store(2, Ordering::SeqCst);
+    let ticket = world.ticket("a", TicketKind::Task);
+    world.tick();
+    assert!(has_event(&world, ticket, "host_check.lost"));
+    assert!(!has_event(&world, ticket, "parked"));
+    assert_eq!(builds_in_use(&world), [0, 1]);
+    assert_eq!(role_runs(&world), 0);
+
+    world.clock.advance(WAIT);
+    tick_on(&mut world);
+    assert!(has_event(&world, ticket, "parked"));
+    // A run whose start fails here is tried again, so there may be more.
+    assert!(role_runs(&world) > 0);
+}

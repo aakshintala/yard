@@ -1034,16 +1034,20 @@ pub enum Event {
     /// A host check of `step` on `commit` started on `host`, connected and
     /// accepted, and lost it before it ended. The pass waits on the host; a
     /// second in a row parks `environment` (parks.md section 1, t-1471).
+    /// `job` is the ticket's latest check job then: one found gone later is
+    /// this same loss.
     #[serde(rename = "host_check.lost")]
     HostCheckLost {
         step: Step,
         commit: CommitSha,
         host: String,
+        job: Option<JobId>,
     },
-    /// A host check of `step` ran to its end after a `host_check.lost`,
-    /// which counts no more.
+    /// A host check of `step` ran to its end on `host` after a
+    /// `host_check.lost` there, which counts no more. A loss on another host
+    /// still counts.
     #[serde(rename = "host_check.completed")]
-    HostCheckCompleted { step: Step },
+    HostCheckCompleted { step: Step, host: String },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md

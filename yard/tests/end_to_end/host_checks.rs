@@ -1255,6 +1255,28 @@ fn a_mac_refused_during_the_ci_wait_is_a_wait_on_the_host() {
     );
 }
 
+/// The mac beside a second host, `linux`, that is always there.
+struct TwoHosts<'a> {
+    mac: &'a Mac,
+    linux: FakeJobRunner,
+    linux_git: FakeGit,
+}
+
+impl OtherHosts for TwoHosts<'_> {
+    fn on_host(
+        &self,
+        host: &str,
+        check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError> {
+        if host == "linux" {
+            run(&self.linux_git, &self.linux);
+            return Ok(());
+        }
+        self.mac.on_host(host, check, run)
+    }
+}
+
 fn lost_mac() -> Wait {
     Wait::HostDown("mac".to_string())
 }
@@ -1278,6 +1300,37 @@ fn parks_as_lost_twice(conductor: &Conductor<'_>, ticket: TicketId) {
         "{}",
         report.seen
     );
+}
+
+/// The next wait on a job on the mac finds the worker registered again
+/// without it, as `yardd` leaves such a job: ended as lost.
+fn mac_registers_without_its_job(path: &std::path::Path, mac: &Mac, ticket: TicketId) {
+    let path = path.to_path_buf();
+    mac.jobs.fail_next_wait(move || {
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&path, clock).unwrap();
+        for job in store.unfinished_jobs(ticket).unwrap() {
+            let spent = (None, yard::ports::job_runner::Usage::default());
+            store
+                .end_job_unfenced(&job.key, yard::service::LOST_ON_REGISTER, spent)
+                .unwrap();
+        }
+    });
+}
+
+/// A world whose store is a file, and the file.
+fn world_on_file(name: &str) -> (World, std::path::PathBuf) {
+    let mut world = World::new();
+    world.passes = passes_dir(name);
+    std::fs::create_dir_all(&world.passes).unwrap();
+    let path = world.passes.join("yard.db");
+    world.store = Store::open(&path, world.clock.clone()).unwrap();
+    (world, path)
+}
+
+fn count(world: &World, ticket: TicketId, name: &str) -> usize {
+    let record = world.record(ticket);
+    record.iter().filter(|event| *event == name).count()
 }
 
 fn app_ticket(world: &World) -> TicketId {
@@ -1375,4 +1428,116 @@ fn a_completed_host_check_between_two_losses_parks_nothing() {
         "{record:?}"
     );
     assert!(!record.contains(&"parked".to_string()), "{record:?}");
+}
+
+/// D-1471-1: a check that completes on another host says nothing of the
+/// mac, so the mac's second loss in a row still parks.
+#[test]
+fn a_check_completed_on_another_host_does_not_forgive_the_macs_loss() {
+    let (world, path) = world_on_file("check-two-hosts");
+    let mac = Mac::new();
+    let two = TwoHosts {
+        mac: &mac,
+        linux: FakeJobRunner::new(),
+        linux_git: FakeGit::new(),
+    };
+    let ticket = app_ticket(&world);
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.others = Some(&two);
+    mac_registers_without_its_job(&path, &mac, ticket);
+    waits_on_the_mac(&conductor, ticket);
+
+    // The config is loaded again with a check on `linux` ahead of the mac's.
+    let linux = HostCheck {
+        name: "linux".to_string(),
+        host: "linux".to_string(),
+        ..macos()
+    };
+    conductor.repo_mut().host_checks = vec![linux, macos()];
+    mac.jobs.drop_host_after_waits(0);
+    parks_as_lost_twice(&conductor, ticket);
+    assert_eq!(two.linux.started().len(), 1);
+}
+
+/// t-1471: a pass stopped at any write a passed check makes leaves the
+/// mac's earlier loss cleared once the check is not run again, so the next
+/// check's first loss is not taken for a second in a row.
+#[test]
+fn a_pass_stopped_as_its_host_check_passes_still_clears_the_loss() {
+    for (n, write) in [
+        "INSERT ON events WHEN NEW.name = 'host_check.completed'",
+        "INSERT ON check_receipts",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (world, path) = world_on_file(&format!("check-stop-{n}"));
+        let mac = Mac::new();
+        let ticket = app_ticket(&world);
+        let mut conductor = checked_on(&world, &mac, "test-host");
+        let second = HostCheck {
+            name: "ios".to_string(),
+            ..macos()
+        };
+        conductor.repo_mut().host_checks = vec![macos(), second];
+        mac.jobs.drop_host_after_waits(0);
+        waits_on_the_mac(&conductor, ticket);
+
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other
+            .execute_batch(&format!(
+                "CREATE TRIGGER stop BEFORE {write}
+                 BEGIN SELECT RAISE(ABORT, 'stopped'); END;"
+            ))
+            .unwrap();
+        let error = conductor.run(ticket).unwrap_err();
+        assert!(error.to_string().contains("stopped"), "{error}");
+        other.execute_batch("DROP TRIGGER stop;").unwrap();
+
+        // The next pass is done with the first check and loses the second.
+        world.store.start_yardd_run().unwrap();
+        let first = "cd app && cargo test";
+        assert!(format!("{:?}", mac.checks()[0].command).contains(first));
+        mac.jobs.drop_host_after_waits(1);
+        waits_on_the_mac(&conductor, ticket);
+        assert_eq!(count(&world, ticket, "host_check.completed"), 1, "{write}");
+        assert_eq!(count(&world, ticket, "host_check.lost"), 2, "{write}");
+    }
+}
+
+/// D-1471-1: a mac that is there without the check's job has lost it as
+/// much as one that went away: the second in a row parks.
+#[test]
+fn a_mac_that_registers_twice_without_the_checks_job_parks() {
+    let (world, path) = world_on_file("check-gone");
+    let mac = Mac::new();
+    let ticket = app_ticket(&world);
+    let conductor = checked_on(&world, &mac, "test-host");
+    mac_registers_without_its_job(&path, &mac, ticket);
+    waits_on_the_mac(&conductor, ticket);
+    assert_eq!(count(&world, ticket, "host_check.lost"), 1);
+
+    mac_registers_without_its_job(&path, &mac, ticket);
+    parks_as_lost_twice(&conductor, ticket);
+    assert_eq!(mac.checks().len(), 2);
+}
+
+/// t-1471: one reboot of the mac is one loss: the worker that went away
+/// under the check, and the check's job found gone once it is back, count
+/// once. The loss of the next job is the second.
+#[test]
+fn a_job_found_gone_after_its_macs_loss_counts_once() {
+    let (world, path) = world_on_file("check-reboot");
+    let mac = Mac::new();
+    let ticket = app_ticket(&world);
+    let conductor = checked_on(&world, &mac, "test-host");
+    mac.jobs.drop_host_after_waits(0);
+    waits_on_the_mac(&conductor, ticket);
+    mac_registers_without_its_job(&path, &mac, ticket);
+    waits_on_the_mac(&conductor, ticket);
+    assert_eq!(count(&world, ticket, "host_check.lost"), 1);
+    assert_eq!(mac.checks().len(), 1);
+
+    mac_registers_without_its_job(&path, &mac, ticket);
+    parks_as_lost_twice(&conductor, ticket);
 }
