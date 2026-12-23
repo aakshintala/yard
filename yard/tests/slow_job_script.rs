@@ -1,22 +1,45 @@
 //! `scripts/slow-job-warning.py` (t-1530): past 80% of its time limit a CI
-//! job warns with its time and ten slowest tests, and never fails for it.
+//! job warns with its time and ten slowest tests, in the step then running and
+//! again at its end, and never fails for it.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
-/// What the script prints for a job started `ago` seconds ago under a
-/// 10-minute limit; it must succeed.
-fn run(ago: u64, junit: &Path) -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let started = (now.as_secs() - ago).to_string();
-    let output = hermetic::command("python3")
+/// When every job here started, on the test's own clock, in epoch seconds.
+const STARTED: u64 = 1_000_000;
+
+/// A new scratch dir for one test.
+fn scratch(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The script, for a job with a 10-minute limit whose steps share `dir`.
+fn script(dir: &Path) -> std::process::Command {
+    let mut command = hermetic::command("python3");
+    command
         .arg(Path::new(CRATE).join("scripts/slow-job-warning.py"))
-        .args(["--started", &started, "--limit-minutes", "10", "--junit"])
+        .env("JOB_STARTED", STARTED.to_string())
+        .env("JOB_LIMIT_MINUTES", "10")
+        .env("RUNNER_TEMP", dir);
+    command
+}
+
+/// What the script prints as the last step of a job that has run `took`
+/// seconds by the test's clock; it must succeed.
+fn last_step(dir: &Path, took: u64, junit: &Path) -> String {
+    let clock = dir.join("clock");
+    std::fs::write(&clock, (STARTED + took).to_string()).unwrap();
+    let output = script(dir)
+        .arg("--clock")
+        .arg(&clock)
+        .arg("--junit")
         .arg(junit)
         .output()
         .unwrap();
@@ -28,12 +51,31 @@ fn run(ago: u64, junit: &Path) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// A report of twelve tests, `test_n` taking `n` seconds.
-fn report(name: &str) -> PathBuf {
+/// Runs `step` as a step of a job that has run `took` seconds, by a clock the
+/// step can move: the file `$CLOCK`. Its exit status and output.
+fn step(dir: &Path, took: u64, step: &str) -> (Option<i32>, String) {
+    let clock = dir.join("clock");
+    std::fs::write(&clock, (STARTED + took).to_string()).unwrap();
+    let file = dir.join("step");
+    std::fs::write(&file, step).unwrap();
+    let output = script(dir)
+        .arg("--clock")
+        .arg(&clock)
+        .args(["--junit", "no-such-report.xml", "--run"])
+        .arg(&file)
+        .env("CLOCK", &clock)
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stdout).unwrap();
+    (output.status.code(), said)
+}
+
+/// A report in `dir` of twelve tests, `test_n` taking `n` seconds.
+fn report(dir: &Path) -> PathBuf {
     let cases: String = (1..=12)
         .map(|n| format!("<testcase name=\"test_{n}\" time=\"{n}.0\"/>"))
         .collect();
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let path = dir.join("junit.xml");
     let text = format!("<testsuites><testsuite name=\"yard\">{cases}</testsuite></testsuites>");
     std::fs::write(&path, text).unwrap();
     path
@@ -41,12 +83,10 @@ fn report(name: &str) -> PathBuf {
 
 #[test]
 fn a_job_past_80_percent_warns_with_its_ten_slowest_tests() {
-    let said = run(500, &report("slow-job.xml"));
-    assert!(said.starts_with("::warning title=Slow job::"), "{said}");
-    assert!(
-        said.contains("8m2") && said.contains("10-minute limit"),
-        "{said}"
-    );
+    let dir = scratch("slow-job-past");
+    let said = last_step(&dir, 481, &report(&dir));
+    let start = "::warning title=Slow job::the job took 8m01s, over 80%25 of its 10-minute limit.";
+    assert!(said.starts_with(start), "{said}");
     assert_eq!(said.lines().count(), 1, "one workflow command: {said}");
     let tests: Vec<&str> = said.trim().split("%0A").skip(2).collect();
     let expected: Vec<String> = (3..=12)
@@ -57,21 +97,78 @@ fn a_job_past_80_percent_warns_with_its_ten_slowest_tests() {
 }
 
 #[test]
-fn a_job_under_80_percent_does_not_warn() {
-    let said = run(400, &report("quick-job.xml"));
-    assert!(!said.contains("::warning"), "{said}");
+fn a_job_at_80_percent_does_not_warn() {
+    let dir = scratch("slow-job-at");
+    let said = last_step(&dir, 480, &report(&dir));
+    assert_eq!(said, "the job took 8m00s of its 10 minutes\n");
 }
 
 /// A job cancelled during its tests has no report, and still warns.
 #[test]
 fn a_slow_job_with_no_report_still_warns() {
-    let said = run(600, Path::new("no-such-report.xml"));
+    let dir = scratch("slow-job-no-report");
+    let said = last_step(&dir, 600, Path::new("no-such-report.xml"));
     assert!(said.starts_with("::warning"), "{said}");
     assert!(said.contains("no test report"), "{said}");
 }
 
+/// As CI runs it, on the host's clock: the job started long ago.
+#[test]
+fn the_hosts_clock_is_read_when_no_other_is_given() {
+    let dir = scratch("slow-job-host-clock");
+    let output = script(&dir).output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.starts_with(b"::warning"));
+}
+
+/// The limit cancels a job in the middle of a step, so the warning is printed
+/// while the step still runs: this one ends only once it has been, and it
+/// moves the clock past the mark itself. The next step does not repeat it.
+#[test]
+fn a_step_still_running_at_the_mark_warns_then_and_once() {
+    let dir = scratch("slow-job-running");
+    let (status, said) = step(
+        &dir,
+        100,
+        &format!(
+            r#"echo "        PASS [   7.012s] (  1/120) yard::restarts quick"
+echo "        SLOW [> 60.000s] (───────) yard::restarts stuck" >&2
+echo {} > "$CLOCK.new"
+mv "$CLOCK.new" "$CLOCK"
+until [ -e "$RUNNER_TEMP/slow-job-warned" ]; do sleep 0.1; done
+echo ended
+"#,
+            STARTED + 481
+        ),
+    );
+    assert_eq!(status, Some(0));
+    let lines: Vec<&str> = said.lines().collect();
+    assert_eq!(lines.len(), 4, "{said}");
+    assert_eq!(
+        lines[2],
+        "::warning title=Slow job::the job took 8m01s, over 80%25 of its 10-minute limit.\
+         %0ASlowest tests:%0A>60s yard::restarts stuck%0A7s yard::restarts quick"
+    );
+    assert_eq!(lines[3], "ended");
+
+    let (_, said) = step(&dir, 500, "echo next");
+    assert_eq!(said, "next\n");
+}
+
+/// As the shell of every step, it changes nothing else about one: `bash -e`,
+/// its output and its status.
+#[test]
+fn a_step_keeps_its_output_and_its_status() {
+    let dir = scratch("slow-job-status");
+    assert_eq!(
+        step(&dir, 0, "printf 'a\\nb'; exit 7"),
+        (Some(7), "a\nb".to_string())
+    );
+    assert_eq!(step(&dir, 0, "false\necho on"), (Some(1), String::new()));
+}
+
 /// A step cannot read its job's `timeout-minutes`, so each job that warns
-/// repeats it: the two must agree.
+/// repeats it: the two must agree. Its steps run under the script.
 #[test]
 fn each_job_that_warns_passes_its_own_time_limit() {
     let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
@@ -95,10 +192,12 @@ fn each_job_that_warns_passes_its_own_time_limit() {
     for job in &jobs {
         if job.contains("slow-job-warning.py") {
             assert_eq!(
-                after(job, "--limit-minutes"),
+                after(&job.replace('"', " "), "JOB_LIMIT_MINUTES:"),
                 after(job, "timeout-minutes:"),
                 "{job}"
             );
+            let shell = "        shell: python3 scripts/slow-job-warning.py --run {0}\n";
+            assert!(job.contains(shell), "{job}");
             warned.push(job.lines().next().unwrap().trim().to_string());
         }
     }

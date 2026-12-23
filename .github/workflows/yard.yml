@@ -102,12 +102,19 @@ jobs:
     # a release build keeps SQLite's default.
     env:
       LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+      JOB_LIMIT_MINUTES: "35"  # this job's timeout-minutes, for the warning
+    # Each step's script runs under slow-job-warning.py (t-1530), which warns
+    # with the ten slowest tests the moment the job passes 80% of its limit,
+    # inside whatever step is running. Its path is relative to the step's
+    # directory, so a step elsewhere, or before the checkout, names its shell.
     defaults:
       run:
         working-directory: yard
+        shell: python3 scripts/slow-job-warning.py --run {0}
     steps:
-      # For the slow-job warning, the last step.
+      # For the slow-job warning.
       - working-directory: .
+        shell: bash
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -122,6 +129,7 @@ jobs:
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
+        shell: bash
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -170,6 +178,7 @@ jobs:
       # skips the lint, which builds.
       - if: ${{ !cancelled() }}
         working-directory: .
+        shell: python3 yard/scripts/slow-job-warning.py --run {0}
         env:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
@@ -294,12 +303,10 @@ jobs:
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
             "$lib" --exact --nocapture \
             worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment
-      # Past 80% of timeout-minutes, a warning with the job's time and ten
-      # slowest tests (t-1530). always(), so a failed or cancelled job warns too.
+      # Past 80% of the limit, the warning again with the job's whole time.
       - if: ${{ always() }}
-        run: >-
-          python3 scripts/slow-job-warning.py --started "$JOB_STARTED"
-          --limit-minutes 35 --junit target/nextest/ci/junit.xml
+        shell: bash
+        run: python3 scripts/slow-job-warning.py
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
@@ -312,12 +319,19 @@ jobs:
     # As in `check`: SQLite's memory statistics off, for CI's builds only.
     env:
       LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+      JOB_LIMIT_MINUTES: "35"  # this job's timeout-minutes, for the warning
+    # Each step's script runs under slow-job-warning.py (t-1530), which warns
+    # with the ten slowest tests the moment the job passes 80% of its limit,
+    # inside whatever step is running. Its path is relative to the step's
+    # directory, so a step elsewhere, or before the checkout, names its shell.
     defaults:
       run:
         working-directory: yard
+        shell: python3 scripts/slow-job-warning.py --run {0}
     steps:
-      # For the slow-job warning, the last step.
+      # For the slow-job warning.
       - working-directory: .
+        shell: bash
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -332,6 +346,7 @@ jobs:
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
+        shell: bash
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -396,9 +411,7 @@ jobs:
           path: |
             yard/target/nextest/ci/junit.xml
             yard/target/nextest/ci/binaries.json
-      # Past 80% of timeout-minutes, a warning with the job's time and ten
-      # slowest tests (t-1530). always(), so a failed or cancelled job warns too.
+      # Past 80% of the limit, the warning again with the job's whole time.
       - if: ${{ always() }}
-        run: >-
-          python3 scripts/slow-job-warning.py --started "$JOB_STARTED"
-          --limit-minutes 35 --junit target/nextest/ci/junit.xml
+        shell: bash
+        run: python3 scripts/slow-job-warning.py
