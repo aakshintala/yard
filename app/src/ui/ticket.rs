@@ -506,7 +506,9 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
-    let title = TextStyle { size: 24.0, weight: 650.0, ..k.ty.body_medium };
+    // 24 point type at 1.2 times its size: body_medium's 21 kept from a 14 point style packs the
+    // lines of a wrapped title into 0.875 of the font size.
+    let title = TextStyle { size: 24.0, weight: 650.0, ..k.ty.body_medium }.lh(24.0 * 1.2);
     let mut out = col()
         .w_full()
         .gap(12.0)

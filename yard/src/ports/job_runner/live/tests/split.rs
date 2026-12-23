@@ -45,7 +45,7 @@ fn a_split_check_tests_from_the_archive_its_build_wrote() {
     let building = log.find("building").expect("the build's output");
     let tested = log.find("tested").expect("the test's output");
     assert!(building < tested, "{log}");
-    assert!(!setup.root.join("tmp").join(KEY).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), KEY).exists());
 }
 
 /// A failed build ends the check with the build's exit: the test never runs.

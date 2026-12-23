@@ -1260,10 +1260,9 @@ fn subject_part(
 /// session that lead to its source, its age, and its text on one line.
 fn journal_entry(line: &crate::store::JournalLine, now: Timestamp) -> String {
     format!(
-        "- {} A-{} {}, {} ago: {}\n",
+        "- {}{}, {} ago: {}\n",
         line.name(),
-        line.activation,
-        line.session_id,
+        line.source(),
         crate::store::age_words(now.0 - line.at.0),
         crate::cli::escape(&line.text)
     )
@@ -1312,7 +1311,7 @@ fn journal(
         let head = "### Also on this session\n";
         let mut own = String::new();
         for (index, line) in lines.iter().enumerate() {
-            if shown[index] || line.session_id != session {
+            if shown[index] || line.session_id.as_deref() != Some(session) {
                 continue;
             }
             let entry = journal_entry(line, now);
@@ -1660,7 +1659,7 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
     let body = match subject.kind {
         SubjectKind::Topic => format!(
             "Settle topic P-{id}{ticket}: post the reply, answer or decision it needs, \
-             or close it with `yard close`. Stop once it is closed or the other party owes the next post."
+             or end your activation with `yard activation end --settled --why <line>`. Stop once you have ended it or the other party owes the next post."
         ),
         SubjectKind::Post => format!(
             "Act on post P-{id}{ticket}: answer it, ratify or object to the decision, or \

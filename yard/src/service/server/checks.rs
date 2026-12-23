@@ -213,6 +213,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ledger { .. }
         | Command::Job { .. }
         | Command::Build(_)
+        | Command::Backup { .. }
         | Command::Tools { .. }
         | Command::Deploy { .. }
         | Command::Host { .. }

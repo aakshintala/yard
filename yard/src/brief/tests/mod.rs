@@ -704,6 +704,23 @@ fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
     ));
 }
 
+#[test]
+fn a_topic_ask_names_no_removed_command_and_its_post_id_is_one_the_cli_takes() {
+    let (store, _) = store();
+    let topic = write(&store, PostKind::Post, None, "Look.");
+    let text = brief(&store, &format!("topic:{}", topic.id)).text();
+    let id = format!("P-{}", topic.id);
+    let args = ["yard", "--config", "unused.toml", "read", "--topic", &id];
+    let refused = crate::cli::Cli::try_parse_from(args)
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!((text.contains("yard close"), refused), (false, None));
+    assert!(
+        text.contains("yard activation end --settled --why <line>"),
+        "{text}"
+    );
+}
+
 /// Section 10, Looking things up: the three layers, and an example of
 /// each command.
 #[test]
@@ -1444,7 +1461,9 @@ fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_r
     assert!(
         journal.contains(&format!(
             "- J-{} A-{} ticket:{}, 1 minute ago: rejected the retry",
-            line.id, line.activation, t1.0
+            line.id,
+            line.activation.unwrap(),
+            t1.0
         )),
         "{journal}"
     );
@@ -1555,7 +1574,7 @@ fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full()
         rest.starts_with(&format!(
             "- {} A-{} ticket:{}, 3 days ago: holding: surveyor owes",
             old.name(),
-            old.activation,
+            old.activation.unwrap(),
             t1.0
         )),
         "{rest}"
