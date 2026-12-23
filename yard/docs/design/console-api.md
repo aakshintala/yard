@@ -1520,7 +1520,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. The thread's bar keeps Expand there: pressing it changes only the button, to "Collapse thread", and the thread stays by itself when the window widens. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 
@@ -1575,7 +1575,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. In the app, a thread inside a Direct conversation also has Move, before ⋯ (app.md, Direct). The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
