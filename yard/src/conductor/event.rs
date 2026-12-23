@@ -242,6 +242,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         running: Option<Vec<String>>,
         log: String,
+        /// The failure has a name (a test, a scan, a formatter diff, a lint
+        /// or a compiler error), which starts the count of unnamed failures
+        /// in a row again (pipeline.md, section 5).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        named: bool,
     },
     /// The `command` node `node` passed on `commit`, the head when it started:
     /// its command (run as the check is, through the build slot with
