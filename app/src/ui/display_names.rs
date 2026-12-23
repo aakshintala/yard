@@ -26,6 +26,11 @@ pub(super) fn shown(role: &str) -> Option<String> {
     SHOWN.with(|s| s.borrow().get(role).cloned())
 }
 
+/// Every display name the frame is drawn with.
+pub(super) fn all() -> Display {
+    SHOWN.with(|s| s.borrow().clone())
+}
+
 /// A mention of `role` as a box writes it: `@` and its display name, else its id.
 pub(super) fn mention(role: &str, names: &Display) -> String {
     format!("@{}", names.get(role).map_or(role, String::as_str))
@@ -107,13 +112,16 @@ pub(super) fn waiting(text: &str, ids: &[String], names: &Display) -> bool {
     keys(ids, names).any(|(key, _, _)| key.len() > text.len() && starts(key, text))
 }
 
-/// Whether a picker stays open on the text typed after its `@`: one word, or more of them while
-/// they are a name or may still become one.
+/// Whether a picker stays open on the text typed after its `@`: while it may still become a
+/// longer name or id, else one word, or a name or an id that nothing follows. Punctuation after a
+/// whole one ends it (D-1448-1).
 pub(super) fn open(text: &str, ids: &[String], names: &Display) -> bool {
     !text.contains('\n')
-        && (!text.contains(char::is_whitespace)
-            || waiting(text, ids, names)
-            || longest(text, ids, names, false).is_some_and(|m| m.len == text.len()))
+        && (waiting(text, ids, names)
+            || match longest(text, ids, names, false) {
+                Some(m) => m.len == text.len(),
+                None => !text.contains(char::is_whitespace),
+            })
 }
 
 /// What to make of the text typed after an `@`.
@@ -198,6 +206,11 @@ mod tests {
         assert_eq!(read("Night o", false), None);
         assert_eq!(read("Night ok", false), role("night", 5));
         assert_eq!(read("Night,", false), role("night", 5));
+        // Punctuation after a whole name or id ends the picker's query with it.
+        let (ids, names) = roles();
+        assert!(open("Night", &ids, &names));
+        assert!(!open("Night,", &ids, &names));
+        assert!(!open("design.", &ids, &names));
         assert_eq!(read("Night Owl-", false), role("chief", 9));
         assert_eq!(read("Night Owl_", true), role("chief", 9));
         // An id is not ended by either.

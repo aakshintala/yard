@@ -4,11 +4,11 @@
 //! A pick is a pill, and the pills in the box are the tags the reply is sent with. The iPhone's
 //! box holds plain text, so it remembers the names picked or typed there, which are its tags.
 
-use rune::{Key, KeyEvent, el, row, text};
+use rune::{Key, KeyEvent, TextEdit, el, row, text};
 use rune_kit::Kit;
 
 use super::{Thread, edit, find, keep_draft};
-use crate::ui::compose::Names;
+use crate::ui::compose::{self, Names};
 use crate::ui::display_names::{self, Display, Typed};
 use crate::ui::{State, home, links, rich};
 
@@ -17,6 +17,71 @@ use crate::ui::{State, home, links, rich};
 pub struct Mention {
     at: usize,
     marked: usize,
+}
+
+/// The names picked or typed in the plain box: each in lower case with its `@`, and where that
+/// `@` stands in `of`, the reply as last read. Its pills, which it has as plain text.
+#[derive(Default)]
+pub(super) struct Picks {
+    held: Vec<(usize, String)>,
+    of: String,
+}
+
+impl Picks {
+    /// Those kept with the draft at `draft`, whose words are `of`.
+    pub(super) fn kept(st: &State, draft: &str, of: &str) -> Picks {
+        Picks {
+            held: crate::prefs::get(&st.prefs, &picked_key(draft)).unwrap_or_default(),
+            of: of.to_owned(),
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    /// Moves each name to where `draft` now has it. One the change touched, or that no longer
+    /// stands whole, is unpicked: another written the same is not it.
+    fn follow(&mut self, draft: &TextEdit, names: &Display) {
+        let text = draft.text.as_str();
+        if self.of != text {
+            // The change ends at the caret, which tells which of two like names it took.
+            let (head, tail) = text.split_at_checked(draft.focus).unwrap_or((text, ""));
+            let (start, old_end, new_end) = match self.of.strip_suffix(tail) {
+                Some(old) => compose::diff(old, head),
+                None => compose::diff(&self.of, text),
+            };
+            self.held.retain_mut(|(at, name)| {
+                if *at + name.len() <= start {
+                    return true;
+                }
+                let after = *at >= old_end;
+                if after {
+                    *at = *at - old_end + new_end;
+                }
+                after
+            });
+            self.of = text.to_owned();
+        }
+        self.held.retain(|(at, name)| {
+            let named = names
+                .values()
+                .any(|n| name.strip_prefix('@') == Some(n.to_lowercase().as_str()));
+            let end = at + name.len();
+            text.get(*at..end)
+                .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                && !text[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| display_names::runs_on(c, named))
+        });
+    }
+
+    /// Takes `name`, written at `at` of `draft`, as picked.
+    fn add(&mut self, draft: &TextEdit, at: usize, name: &str, names: &Display) {
+        self.follow(draft, names);
+        self.held.push((at, name.to_lowercase()));
+    }
 }
 
 /// The roles a reply can name: the nav's, else, with no nav read yet, the console's own list
@@ -101,7 +166,7 @@ fn settle(t: &mut Thread, at: usize) {
     if t.editing.is_none()
         && let Typed::Role(m) = display_names::typed(word, &roles, &names, true, true)
     {
-        t.picked.push(text[at..at + 1 + m.len].to_lowercase());
+        t.picked.add(&t.draft, at, &text[at..at + 1 + m.len], &names);
     }
 }
 
@@ -110,33 +175,21 @@ pub(super) fn picked_key(draft: &str) -> String {
     format!("{draft}:picked")
 }
 
-/// Drops each picked name the draft no longer holds whole: changed or deleted, it is unpicked.
-/// Returns the rest, to keep with the draft.
-pub(super) fn keep_picked(t: &mut Thread) -> Vec<String> {
-    let text = t.draft.text.to_lowercase();
+/// Unpicks each name the draft no longer holds where it was picked. Returns the rest, to keep
+/// with the draft.
+pub(super) fn keep_picked(t: &mut Thread) -> Vec<(usize, String)> {
     let names = names(t);
-    let whole = |name: &String| {
-        let named = names
-            .values()
-            .any(|n| name.strip_prefix('@') == Some(n.to_lowercase().as_str()));
-        text.match_indices(name.as_str()).any(|(at, _)| {
-            !text[at + name.len()..]
-                .chars()
-                .next()
-                .is_some_and(|c| display_names::runs_on(c, named))
-        })
-    };
-    t.picked.retain(whole);
-    t.picked.sort();
-    t.picked.dedup();
-    t.picked.clone()
+    t.picked.follow(&t.draft, &names);
+    t.picked.held.sort();
+    t.picked.held.dedup();
+    t.picked.held.clone()
 }
 
 /// The roles the reply is sent to: the Mac box's pills, or each name picked in the plain box
 /// that the reply still mentions, read with the nav's names of now (D-1448-1).
 pub(super) fn tags(t: &mut Thread) -> Vec<String> {
     let (roles, names) = (roles(t), names(t));
-    let picked = t.picked.clone();
+    let picked = t.picked.held.clone();
     let draft = edit::reply_draft(t);
     if draft.is_rich() {
         return rich::tags(draft);
@@ -145,7 +198,7 @@ pub(super) fn tags(t: &mut Thread) -> Vec<String> {
     let mut tags: Vec<String> = Vec::new();
     for at in links::mentions(text) {
         if let Some(m) = display_names::longest(&text[at + 1..], &roles, &names, true)
-            && picked.contains(&text[at..at + 1 + m.len].to_lowercase())
+            && picked.contains(&(at, text[at..at + 1 + m.len].to_lowercase()))
             && !tags.iter().any(|r| r == m.id)
         {
             tags.push(m.id.to_owned());
@@ -236,7 +289,8 @@ fn pick(st: &mut State, id: u64, role: &str) {
         t.draft.set_selection(m.at, end);
         t.draft.insert(&format!("{token} "));
         if t.editing.is_none() {
-            t.picked.push(token.to_lowercase());
+            let names = names(t);
+            t.picked.add(&t.draft, m.at, &token, &names);
         }
         keep_draft(st, id);
         return;

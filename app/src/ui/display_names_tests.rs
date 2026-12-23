@@ -95,6 +95,81 @@ fn the_plain_reply_box_keeps_the_name_and_sends_the_id() {
 }
 
 #[test]
+fn punctuation_settles_a_name_in_the_plain_reply_box() {
+    let fake = named();
+    let mut rt = reply(&fake, PHONE);
+    type_in(&mut rt, "@Night");
+    assert!(has(&rt, "reply-panel"), "still waiting for Night Owl");
+    type_in(&mut rt, ",");
+    assert!(!has(&rt, "reply-panel"));
+    crate::ui_tests::tap(&mut rt, "send");
+    let sent = sent(&mut rt, &fake);
+    assert_eq!(
+        (sent[0].0.as_str(), &sent[0].1),
+        ("@night,", &json!(["night"]))
+    );
+}
+
+#[test]
+fn a_picked_name_is_followed_and_a_pasted_copy_of_it_tags_nobody() {
+    let paste = |rt: &mut Runtime<State>, at: usize, words: &str| {
+        let edit = thread::draft(&mut rt.state, 10);
+        edit.set_selection(at, at);
+        edit.insert(words);
+        rt.update(|st, _| thread::mention::pasted(st, 10));
+        rt.frame(1.0 / 60.0);
+    };
+    let delete = |rt: &mut Runtime<State>, from: usize, to: usize| {
+        thread::draft(&mut rt.state, 10).set_selection(from, to);
+        press(rt, Key::Backspace);
+    };
+    for (pasted_at, deleted, left, tags) in [
+        // The picked one goes, and the pasted one is left.
+        (11, (0, 11), "@Night Owl", json!([])),
+        // The pasted one goes, after and before the picked one.
+        (11, (11, 21), "@Night Owl ", json!(["design"])),
+        (0, (0, 11), "@Night Owl ", json!(["design"])),
+    ] {
+        let fake = named();
+        let mut rt = reply(&fake, PHONE);
+        type_in(&mut rt, "@des");
+        crate::ui_tests::tap(&mut rt, "reply-choice-design");
+        let words = if pasted_at == 0 {
+            "@Night Owl "
+        } else {
+            "@Night Owl"
+        };
+        paste(&mut rt, pasted_at, words);
+        delete(&mut rt, deleted.0, deleted.1);
+        assert_eq!(draft(&mut rt), left);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            sent[0].1, tags,
+            "pasted at {pasted_at}, deleted {deleted:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_in_an_active_code_mark_is_no_pill_in_the_macs_reply_box() {
+    // At punctuation, while still waiting at the send, and with a longer name that ends.
+    for typed in ["@Night, go", "@Night", "@Night Owl go", "@night go"] {
+        let fake = named();
+        let mut rt = reply(&fake, MAC);
+        crate::ui_tests::tap(&mut rt, "reply-fmt-code");
+        type_in(&mut rt, typed);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1),
+            (format!("`{typed}`").as_str(), &json!([])),
+            "{typed}"
+        );
+    }
+}
+
+#[test]
 fn a_role_picked_in_the_plain_reply_box_is_tagged_after_the_thread_is_left() {
     let fake = named();
     let mut rt = reply(&fake, PHONE);

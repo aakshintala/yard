@@ -859,7 +859,7 @@ impl Default for Draft {
 }
 
 /// Where `new` differs from `old`: the common start, and the end of the changed part in each.
-fn diff(old: &str, new: &str) -> (usize, usize, usize) {
+pub(super) fn diff(old: &str, new: &str) -> (usize, usize, usize) {
     let mut start = old
         .bytes()
         .zip(new.bytes())

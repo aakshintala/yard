@@ -920,7 +920,8 @@ fn pill(
     let Some(word) = edit.text.get(at..to).and_then(|w| w.strip_prefix('@')) else {
         return false;
     };
-    if edit.text[..at].chars().next_back().is_some_and(joins_name) {
+    // Not after a letter, and code is sent as it stands (D-1448-1).
+    if !name_counts(edit, at) {
         return false;
     }
     let Typed::Role(m) = display_names::typed(word, roles, names, true, ended) else {

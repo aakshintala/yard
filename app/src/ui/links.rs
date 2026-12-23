@@ -186,6 +186,26 @@ pub(super) fn mentions_to_ids(text: &str, ids: &[String], names: &Display) -> St
     })
 }
 
+/// `text`, a post shown as plain text, with each mention of a role that has a display name
+/// written by it, as the post itself draws it ([`link`]).
+pub(super) fn mentions_to_names(text: &str, names: &Display) -> String {
+    let refs = labels(text);
+    let known = Known {
+        roles: names.keys().cloned().collect(),
+        ..Known::default()
+    };
+    in_prose(text, |p| {
+        inline(p, &refs, |p, i| {
+            if !p[i..].starts_with('@') {
+                return None;
+            }
+            let (n, url) = reference(p, i, &known)?;
+            let name = names.get(url?.strip_prefix(ROLE)?)?;
+            Some((n, format!("@{name}")))
+        })
+    })
+}
+
 /// Where each `@` of `text` that can be a mention stands: not in code or a link, and not after
 /// a letter.
 pub(super) fn mentions(text: &str) -> Vec<usize> {

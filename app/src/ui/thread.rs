@@ -126,9 +126,9 @@ pub struct Thread {
     edit_next: Option<u64>,
     /// The role list the Mac reply's `@` has open (`mention.rs`).
     mention: Option<mention::Mention>,
-    /// The `@` names picked or typed in the iPhone's reply box, in lower case: its pills, which
-    /// it has as plain text. Those still in a reply are its tags.
-    picked: Vec<String>,
+    /// The `@` names picked or typed in the iPhone's reply box: its pills, which it has as
+    /// plain text. Those still in a reply are its tags.
+    picked: mention::Picks,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
@@ -310,6 +310,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
+    let picked = mention::Picks::kept(st, &key, &draft.text);
     let mut thread = Thread {
         origin,
         id,
@@ -344,8 +345,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         find,
         quoting: None,
         mention: None,
-        picked: crate::prefs::get::<Vec<String>>(&st.prefs, &mention::picked_key(&key))
-            .unwrap_or_default(),
+        picked,
         goto,
         lit: None,
         cards,
