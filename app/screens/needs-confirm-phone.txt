@@ -1,0 +1,72 @@
+needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+inbox-title "Inbox" 68 8 235 21 bg=#e0e0e0 ink=#202020
+inbox-counts "5 need you, 4 unread" 68 29 235 12 bg=#e0e0e0 ink=#606060
+needs-select "" 311 12 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 323 14 39 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
+confirm-D-131-1 "" 16 84 358 210 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 28 96 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 28 124 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 154 96 40 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 154 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 202 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 202 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 230 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 136 230 226 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 28 258 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 40 260 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 110 258 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 122 260 92 20 bg=#e0e0e0 ink=#202020
+confirm-D-132-1 "" 16 306 358 210 bg=#e0e0e0 ink=#202020
+- "May I delete the old release bucket?" 28 318 334 20 bg=#e0e0e0 ink=#202020
+- "Yes, delete the old bucket." 28 346 334 22 bg=#e0e0e0 ink=#202020
+- "Covers" 28 377 96 40 bg=#e0e0e0 ink=#606060
+- "deleting the old release bucket, once. Keep list: deletion." 136 377 226 40 bg=#e0e0e0 ink=#202020
+- "Lasts" 28 425 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 136 425 226 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 28 453 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 136 453 226 20 bg=#e0e0e0 ink=#202020
+confirm-D-132-1-yes "" 28 481 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, delete the old bucket."
+- "Confirm" 40 483 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-132-1-no "" 110 481 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, delete the old bucket."
+- "Not what I said" 122 483 92 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 331 564 41 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 533 250 60 bg=#e0e0e0 ink=#202020
+- "Switchyard in Direct" 50 595 250 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 310 564 64 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 661 41 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 623 253 60 bg=#e0e0e0 ink=#202020
+- "Surveyor in Direct" 50 685 253 12 bg=#e0e0e0 ink=#606060
+owed-about-1 "About t-49: Renamed panes" 50 699 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 661 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 755 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 0 719 390 84 under the bar
+- "t-38 parked twice on the same step: merge conflict after updating from main." 50 727 253 40 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 50 769 253 12 under the bar
+owed-about-215 "About t-38: Split the panes" 50 783 253 12 under the bar
+- "2 Dec 13:55" 313 755 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 0 803 390 28 under the bar
+unread-50 "" 0 831 390 84 under the bar label="Socket test fails on the box only"
+- "#console" 16 839 358 12 under the bar
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 853 358 40 empty
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 895 358 12 empty
+- "General" 16 923 358 12 empty
+- "Moving the merge queue to the box." 16 937 358 20 empty
+- "Switchyard: The queue runs on the box from tonight." 16 959 358 12 empty
+- "Flywheel" 16 987 358 12 empty
+- "Should every answer ask for Touch ID?" 16 1001 358 20 empty
+- "You: Only for the signed writes." 16 1023 358 12 empty
+- "Direct" 16 1051 358 12 empty
+- "Design" 16 1065 358 20 empty
+- "Design: Filed t-1166: the Inbox row." 16 1087 358 12 empty
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#2080e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

@@ -196,6 +196,9 @@ pub struct ParkRouting {
     /// role takes the ticket's open park: `[console] yardd_replies_to`, and
     /// when that is not set `unknown_filer` (console-api.md Amendment 14).
     pub yardd_replies_to: Option<String>,
+    /// The role the app's reports go to: `[console] app_reports`. With
+    /// none, `yardd` refuses them.
+    pub app_reports: Option<String>,
     /// `[alerts]`: the role each alert a role acts on goes to, and when the
     /// owner gets it instead (console-api.md Amendment 15).
     pub alerts: crate::config::Alerts,
@@ -251,6 +254,7 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             yardd_replies_to: None,
+            app_reports: None,
             alerts: crate::config::Alerts::default(),
             questions: crate::config::Questions::default(),
             ratifiers: crate::config::DEFAULT_ROLES
@@ -372,6 +376,32 @@ pub struct Park {
 /// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
 pub fn is_stop_event(name: &str) -> bool {
     name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+}
+
+/// The role whose own stop the newest stop in `events` is: its `stopped_by`.
+/// Such a stop starts no run of that role (`docs/design/parks.md`, section 2,
+/// "A role's own stop"). None once a `park.moved` follows it: the move's
+/// notice and its new taker are not the stop's.
+fn standing_stopper(events: &[EventRow]) -> Option<&str> {
+    let stop = events
+        .iter()
+        .rev()
+        .find(|event| event.name == PARK_MOVED || is_stop_event(&event.name))?;
+    stop.payload["stopped_by"].as_str()
+}
+
+/// The `by` of the newest `job.stopped` since the last `unparked` or
+/// `park.moved`: a stop from before a move is over, so a park the conductor
+/// repeats after it is no one's own stop.
+fn last_job_stopper(events: &[EventRow]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .take_while(|event| event.name != crate::dispatcher::UNPARKED && event.name != PARK_MOVED)
+        .find(|event| event.name == "job.stopped")?
+        .payload["by"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// The reason of a stop event: a `parked` event's `reason`, or the name
@@ -584,6 +614,11 @@ impl Store {
             }
         }
         self.park_taker("stopped", ticket)
+    }
+
+    /// The role whose own stop `ticket` is stopped by ([`standing_stopper`]).
+    pub(super) fn own_stopper(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(standing_stopper(&self.events(ticket)?).map(str::to_string))
     }
 
     /// The ticket's filer, when one was recorded.
@@ -904,6 +939,16 @@ impl Store {
             (Some(park), Some((last_reason, _))) if last_reason == reason => Some(park.clone()),
             _ => None,
         };
+        // Who stopped it: `park_stopped` names them; the conductor's park
+        // for a stopped job takes its `job.stopped`.
+        if name == "parked"
+            && reason == "stopped"
+            && payload["stopped_by"].is_null()
+            && let Some(by) = last_job_stopper(&events)
+            && let Value::Object(map) = payload
+        {
+            map.insert("stopped_by".to_string(), Value::String(by));
+        }
         // A park its writer addressed (a close that could not save the
         // work parks for the closer) keeps that taker.
         let named = payload["for"].as_str().map(str::to_string);

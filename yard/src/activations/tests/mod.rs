@@ -20,9 +20,11 @@ mod handoff;
 mod helpers;
 mod kept;
 mod limits;
+mod met;
 mod owner_messages;
 mod pass;
 mod post_edits;
+mod prompt_cache;
 mod resume;
 mod role_alerts;
 mod sessions;
@@ -333,6 +335,7 @@ impl Harness {
             subject,
             None,
             Default::default(),
+            row.standup.is_some(),
         )
         .unwrap()
     }

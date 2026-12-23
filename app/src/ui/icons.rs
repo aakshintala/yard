@@ -47,12 +47,16 @@ icons! {
     BACK = "back", r#"<path d="m15 18-6-6 6-6"/>"#;
     /// Attach: the mock's plus.
     PLUS = "plus", r#"<path d="M12 5v14M5 12h14"/>"#;
+    /// A number stepper's less: a minus.
+    MINUS = "minus", r#"<path d="M5 12h14"/>"#;
     /// Previous: a chevron pointing up.
     UP = "up", r#"<path d="m18 15-6-6-6 6"/>"#;
     /// Next: a chevron pointing down.
     DOWN = "down", r#"<path d="m6 9 6 6 6-6"/>"#;
     /// Close, remove and clear: ×.
     CLOSE = "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
+    /// Share: a box with an arrow out of it.
+    SHARE = "share", r#"<path d="M12 3v12"/><path d="m7 8 5-5 5 5"/><path d="M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/>"#;
     /// Retry: a circular arrow.
     RETRY = "retry", r#"<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>"#;
     /// The channel's shelf: a pile of cards.

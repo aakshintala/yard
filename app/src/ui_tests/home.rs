@@ -435,6 +435,7 @@ fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
         body["topics"][0]["work"] = "eval".into();
         body["topics"][1]["work"] = "flaky-tests".into();
         body["topics"][2]["work"] = serde_json::Value::Null;
+        body["topics"][2]["place"] = "General".into();
     }
     if path.ends_with("/api/nav") {
         let mut hidden = body["works"][0].clone();
@@ -491,6 +492,26 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
+}
+
+#[test]
+fn an_owed_direct_thread_with_no_channel_reads_direct() {
+    // A role's question outside any channel, not in its standing topic: yardd places it with
+    // the role's name (D-1485-1).
+    fn direct(path: &str, body: &mut serde_json::Value) {
+        if path.ends_with("/api/needs-you") {
+            body["topics"][2]["work"] = serde_json::Value::Null;
+            body["topics"][2]["direct_role"] = serde_json::Value::Null;
+            body["topics"][2]["place"] = "flywheel".into();
+        }
+    }
+    let mut rt = home_over(&Console::new(direct), PHONE);
+    inbox(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown.contains(&"Flywheel in Direct".to_owned()),
+        "{shown:?}"
+    );
 }
 
 #[test]

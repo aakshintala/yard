@@ -46,10 +46,9 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
-- "Eval" 317 52 34 21 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 2 need you" 359 56 113 12 bg=#e0e0e0 ink=#808080
-channel-shelf "" 967 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-- "More" 1031 52 32 20 bg=#e0e0e0 ink=#202020
+- "#Eval" 317 52 45 21 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 2 need you" 370 56 113 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 979 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
 - "2 Dec" 681 394 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 443 29 12 bg=#e0e0e0 ink=#c02060

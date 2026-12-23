@@ -343,6 +343,7 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
             if let Some(thread) = thread_of(topic.root.id) {
+                value["place"] = json!(thread.place());
                 inbox::direct(store, thread, false, &mut value)?;
             }
             Ok(value)
@@ -367,7 +368,14 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
     alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
-    Ok(json!({ "topics": topics, "alerts": alerts }))
+    // Each record that waits to be confirmed is its confirm card in Needs
+    // you, the longest waiting first (app.md, Needs you).
+    let waiting: Vec<Value> = store
+        .pending_answers()?
+        .iter()
+        .map(super::recorded_row)
+        .collect();
+    Ok(json!({ "topics": topics, "alerts": alerts, "recorded_answers": waiting }))
 }
 
 /// The parks the owner takes, the longest parked first. A park thread of

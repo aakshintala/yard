@@ -54,6 +54,15 @@ fn counts(c: &Channel) -> String {
     line(loaded, n, m)
 }
 
+/// The name at the top: "# <name>" for a channel, "#<name>" in a card, and a role's own name.
+fn heading(place: &Place, in_card: bool) -> String {
+    match place {
+        Place::Channel(..) if in_card => format!("#{}", place.title()),
+        Place::Channel(..) => format!("# {}", place.title()),
+        Place::Role(_) => place.title(),
+    }
+}
+
 /// Back when a screen is under it, then the place's name over the quiet line of counts once
 /// the threads are read, the line held blank until then; in a card the counts follow the name
 /// on its line.
@@ -62,7 +71,7 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     if back {
         bar = bar.child(crate::ui::icons::back(k));
     }
-    let name = card::title(c.place.title(), device, k).fit(k);
+    let name = card::title(heading(&c.place, card::on(device)), device, k).fit(k);
     let counts = match c.read {
         Read::Ready => Some(
             text(counts(c))

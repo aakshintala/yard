@@ -1,8 +1,9 @@
 //! How the app last ended (app.md, "How the app last ended"; t-1177, D-1177-1). A panic hook, an
 //! exit hook and a marker kept while the app is in front write to `ended/` beside the settings.
-//! The next launch reads what the last one left into one report, and sends it to `yardd` as a
-//! new thread to design, the app's role, once the session is back. The report is deleted only
-//! after `yardd` takes it.
+//! The next launch reads what the last one left into a report of its own, and sends it to
+//! `yardd` once the session is back, as an automatic report of the app's and not as the owner's
+//! words (t-1488). A report is deleted only after `yardd` takes it; `report` holds the waiting
+//! ones and their sending.
 //!
 //! - `panic`: a panic's message, place, thread and backtrace, from the hook, on any thread.
 //! - `exit`: `exit()` was called, or `main` returned, without a quit: the backtrace of that call.
@@ -12,7 +13,10 @@
 //!   there at the next launch, with no `panic` and no `exit`, the process was ended from outside
 //!   while in front: a kill, a watchdog, a memory limit or a signal; the footprint tells a memory
 //!   kill from the others.
-//! - `report`: the text waiting to be sent.
+//! - `collected-<id>.<mark>...`: a report whose `panic`, `exit` and `running` are still being
+//!   removed, so a launch ended part way through does not report the same end twice. The marks
+//!   are hashes of those files, so a later launch's are not taken for them.
+//! - `report-<id>`: a report waiting to be sent. `report`: the one an older app left.
 //!
 //! Only `main` installs the hooks, so tests and `--snap` runs write nothing here.
 
@@ -21,24 +25,23 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use crate::client::Fetch;
-use crate::client::picture::WriteError;
-use crate::client::topics::{self, NewThread, To};
-
 mod probe;
+mod report;
+
+pub use report::send;
 
 const PANIC: &str = "panic";
 const EXIT: &str = "exit";
 const RUNNING: &str = "running";
 const REPORT: &str = "report";
-/// The role a report is sent to: design, the app's role (t-1197).
-const TO: &str = "design";
 /// The least time between two rewrites of `running` while in front, in milliseconds.
 const EVERY_MS: u64 = 10_000;
-const MAYBE: &str = "(An earlier send of this report got no answer and may have arrived: this may be its twin.)\n\n";
-/// The longest report sent, in bytes: under the 64 KB `yardd` takes as a write's body, with
-/// room for the JSON around it.
+/// The longest report sent, in bytes.
 pub const MAX_REPORT: usize = 32 * 1024;
+/// The longest a report's text may be once escaped as JSON: under the 64 KB `yardd` takes as a
+/// write's body, with 1 KB for the id and the JSON around it. A control character is six bytes
+/// there, so `MAX_REPORT` alone does not keep a report under it.
+const MAX_ESCAPED: usize = 63 * 1024;
 
 /// Where the files are kept: `ended/` beside the settings. `None` when the settings are kept
 /// nowhere, as in a test.
@@ -226,9 +229,14 @@ fn record_exit(dir: &Path, quit: bool) {
 }
 
 /// The owner quit the app (the Mac's Quit, or the window closed off the Mac and the iPhone): the
-/// process ends as asked, and the next launch has nothing to report.
+/// process ends as asked, and the next launch has nothing to report. The marker is removed here
+/// and not left to `exited`: Rune ends a quitting Mac app with `_exit`, which runs no `atexit`
+/// (t-1482).
 pub fn quitting() {
     QUITTING.store(true, Ordering::SeqCst);
+    if let Some(dir) = DIR.get() {
+        set_front(dir, "", false);
+    }
 }
 
 /// `main`'s run loop returned. On the iPhone that is `UIApplicationMain` giving up, which never
@@ -275,8 +283,12 @@ fn due(last: u64, now: u64) -> bool {
     now.saturating_sub(last) >= EVERY_MS
 }
 
-/// Writes `running` with a reading taken now.
+/// Writes `running` with a reading taken now; nothing once quitting, so a frame or a visibility
+/// change before the process ends does not bring the marker back.
 fn rewrite(dir: &Path) {
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
     let Some(mark) = MARK.get() else {
         return;
     };
@@ -320,32 +332,25 @@ fn now_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
-/// Turns `panic`, `exit` and `running` left by the last launch into the text of `report`, added
-/// after a report not yet sent, and removes them.
+/// What a launch that ended badly leaves.
+const LEFT: [&str; 3] = [PANIC, EXIT, RUNNING];
+
+/// Turns `panic`, `exit` and `running` left by the last launch into a report of its own, and
+/// removes them. Ended at any point, the next launch goes on from there with the same report:
+/// it is first kept as collected, and becomes a waiting one only once those files are gone. An
+/// older report that cannot be finished yet does not hold up the report of a later end.
 pub fn collect(dir: &Path) {
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-    let (panic, exit, running) = (read(PANIC), read(EXIT), read(RUNNING));
-    let Some(text) = describe(panic.as_deref(), exit.as_deref(), running.as_deref()) else {
-        return;
-    };
-    // The new end is kept whole first; what is already waiting gets the room left.
-    let text = fit(&text, MAX_REPORT);
-    let old = read(REPORT).unwrap_or_default();
-    let report = if old.is_empty() {
-        text
-    } else {
-        let room = MAX_REPORT.saturating_sub(text.len() + 2);
-        if room < 64 {
-            text
-        } else {
-            format!("{}\n\n{text}", fit(&old, room))
-        }
-    };
-    if std::fs::write(dir.join(REPORT), report).is_ok() {
-        for name in [PANIC, EXIT, RUNNING] {
-            let _ = std::fs::remove_file(dir.join(name));
+    report::adopt(dir);
+    report::finish(dir, &LEFT);
+    let left = LEFT.map(|name| report::left(dir, name));
+    let [panic, exit, running] = left.each_ref().map(|f| f.as_ref().map(|f| f.text.as_str()));
+    if let Some(text) = describe(panic, exit, running) {
+        let from = left.iter().flatten();
+        if report::collected(dir, &fit(&text, MAX_REPORT), now_ms(), from).is_ok() {
+            report::finish(dir, &LEFT);
         }
     }
+    report::trim(dir);
 }
 
 /// The text of a report on how the last launch ended, or `None` when it ended as asked.
@@ -396,78 +401,30 @@ pub fn describe(panic: Option<&str>, exit: Option<&str>, running: Option<&str>) 
     Some(text)
 }
 
-/// `text` cut to `max` bytes at a character's edge, a closing fence added when cut.
+/// The bytes `c` takes in a JSON string, as `serde_json` writes it.
+fn escaped(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// `text` cut at a character's edge to `max` bytes, and to `MAX_ESCAPED` as JSON; a closing
+/// fence is added when cut.
 fn fit(text: &str, max: usize) -> String {
-    if text.len() <= max {
+    if text.len() <= max && text.chars().map(escaped).sum::<usize>() <= MAX_ESCAPED {
         return text.to_string();
     }
-    let mut end = max.saturating_sub(32);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let (mut end, mut json) = (0, 0);
+    for c in text.chars() {
+        json += escaped(c);
+        if end + c.len_utf8() > max.saturating_sub(32) || json > MAX_ESCAPED - 32 {
+            break;
+        }
+        end += c.len_utf8();
     }
     format!("{}\n```\n(cut short)", &text[..end])
-}
-
-/// A short stable id of `text`, FNV-1a, so a retry can tell whether its first try arrived.
-fn id_of(text: &str) -> String {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in text.bytes() {
-        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
-    }
-    format!("Report id: {h:016x}")
-}
-
-/// Whether a thread carrying `id` is already on the console's General channel.
-fn arrived(fetch: &dyn Fetch, origin: &str, id: &str) -> bool {
-    topics::get(fetch, origin, &topics::Channel::General, None)
-        .map(|page| page.topics.iter().any(|r| r.root_text.contains(id)))
-        .unwrap_or(false)
-}
-
-/// Sends the report waiting in `dir`, if any, as a new thread on `origin` to design, the app's
-/// role, so triage does not pick a role for it (t-1197), and deletes it once
-/// `yardd` takes it. Runs off the UI thread. True when one was sent.
-///
-/// `POST /api/topics` is not idempotent, so the thread ends with an id of the report's text. A
-/// send that got no answer may have arrived: the report is kept marked, and the retry reads
-/// General for that id first and sends nothing when it is there. A thread past the first page of
-/// General, or one whose text the list cuts short before the id, cannot be seen, and is sent
-/// again.
-pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
-    let path = dir.join(REPORT);
-    let Some(text) = std::fs::read_to_string(&path)
-        .ok()
-        .filter(|t| !t.trim().is_empty())
-    else {
-        return false;
-    };
-    let (maybe, body) = match text.strip_prefix(MAYBE) {
-        Some(rest) => (true, rest.to_string()),
-        None => (false, text),
-    };
-    let id = id_of(&body);
-    if maybe && arrived(fetch, origin, &id) {
-        let _ = std::fs::remove_file(&path);
-        return true;
-    }
-    let new = NewThread {
-        text: format!("{body}\n\n{id}"),
-        to: Some(To::One(TO.into())),
-        ..NewThread::default()
-    };
-    match topics::start(fetch, origin, &new) {
-        Ok(()) => {
-            let _ = std::fs::remove_file(&path);
-            true
-        }
-        Err(WriteError::NoAnswer) => {
-            if !maybe {
-                let _ = std::fs::write(&path, format!("{MAYBE}{body}"));
-            }
-            false
-        }
-        Err(_) => false,
-    }
 }
 
 #[cfg(test)]
@@ -477,11 +434,26 @@ mod tests {
 
     const ORIGIN: &str = "https://yard.example.ts.net";
 
-    fn scratch(tag: &str) -> PathBuf {
+    pub(super) fn scratch(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("yard-ended-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// The text of each report waiting in `dir`, oldest first.
+    pub(super) fn reports(dir: &Path) -> Vec<String> {
+        report::waiting(dir)
+            .iter()
+            .map(|(_, path)| std::fs::read_to_string(path).unwrap())
+            .collect()
+    }
+
+    /// The one report waiting in `dir`.
+    fn only_report(dir: &Path) -> String {
+        let mut all = reports(dir);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all.remove(0)
     }
 
     #[test]
@@ -489,7 +461,7 @@ mod tests {
         assert_eq!(describe(None, None, None), None);
         let dir = scratch("clean");
         collect(&dir);
-        assert!(!dir.join(REPORT).exists());
+        assert!(reports(&dir).is_empty());
     }
 
     #[test]
@@ -502,7 +474,7 @@ mod tests {
         )
         .unwrap();
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.starts_with("The app panicked. Build 0.1.0, launched 5."));
         assert!(report.contains("src/ui/ticket_sheet.rs:217:22"));
         assert!(report.contains("0: ticket_sheet::view"));
@@ -514,7 +486,7 @@ mod tests {
         let dir = scratch("outside");
         std::fs::write(dir.join(RUNNING), "0.1.0, launched 5").unwrap();
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.contains("ended from outside while in front"));
     }
 
@@ -524,9 +496,11 @@ mod tests {
         std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
         std::fs::write(dir.join(EXIT), "exit() was called by:\n\n0: measure::exit").unwrap();
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
-        assert!(report.starts_with("The app panicked.\n\nThe app called exit() without a quit."));
-        assert!(report.contains("0: measure::exit"));
+        let all = reports(&dir);
+        assert_eq!(all.len(), 2, "{all:?}");
+        assert_eq!(all[0], "The app panicked.");
+        assert!(all[1].starts_with("The app called exit() without a quit."));
+        assert!(all[1].contains("0: measure::exit"));
     }
 
     #[test]
@@ -537,15 +511,105 @@ mod tests {
         assert!(cut.ends_with("(cut short)"));
     }
 
+    /// Keeps `text` as the collected report of the files now in `dir`, none of them removed.
+    fn collected(dir: &Path, text: &str, at: u128) {
+        let left = LEFT.map(|name| report::left(dir, name));
+        report::collected(dir, text, at, left.iter().flatten()).unwrap();
+    }
+
     #[test]
-    fn a_new_end_is_kept_whole_when_the_waiting_report_fills_the_cap() {
+    fn an_end_after_a_collection_that_could_not_remove_its_files_is_its_own_report() {
+        // The older end's files stayed, and the launch after it left these over them.
+        for later in 1..1 << LEFT.len() {
+            let dir = scratch(&format!("not-removed-{later}"));
+            for name in LEFT {
+                std::fs::write(dir.join(name), format!("older {name}")).unwrap();
+            }
+            collected(&dir, "The older end.", 6);
+            for (n, name) in LEFT.iter().enumerate() {
+                if later & (1 << n) != 0 {
+                    std::fs::write(dir.join(name), format!("later {name}")).unwrap();
+                }
+            }
+            collect(&dir);
+            let all = reports(&dir);
+            assert_eq!(all.len(), 2, "{later}: {all:?}");
+            assert_eq!(all[0], "The older end.");
+            for (n, name) in LEFT.iter().enumerate() {
+                let told = all[1].contains(&format!("later {name}"));
+                assert_eq!(told, later & (1 << n) != 0, "{later}: {}", all[1]);
+            }
+            assert!(!all[1].contains("older"), "{later}: {}", all[1]);
+            assert!(LEFT.iter().all(|name| !dir.join(name).exists()));
+            collect(&dir);
+            assert_eq!(reports(&dir), all, "the launch after has nothing new");
+        }
+    }
+
+    #[test]
+    fn an_end_after_a_collection_that_could_not_be_renamed_is_its_own_report() {
+        let dir = scratch("not-renamed");
+        std::fs::write(dir.join(PANIC), "older panic").unwrap();
+        collected(&dir, "The older end.", 6);
+        let older = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .find_map(|n| Some(n.strip_prefix("collected-")?.split('.').next()?.to_string()))
+            .unwrap();
+        // A directory holds the name the report is renamed to, so the rename fails.
+        let blocked = dir.join(format!("report-{older}"));
+        std::fs::create_dir(&blocked).unwrap();
+        collect(&dir);
+        assert!(!dir.join(PANIC).exists());
+
+        // The next launch panics, and the rename still fails at the one after it.
+        std::fs::write(dir.join(PANIC), "later panic").unwrap();
+        collect(&dir);
+        assert!(!dir.join(PANIC).exists());
+        std::fs::remove_dir(&blocked).unwrap();
+        let later = only_report(&dir);
+        assert!(later.contains("later panic"), "{later}");
+
+        collect(&dir);
+        assert_eq!(reports(&dir), ["The older end.".to_string(), later]);
+    }
+
+    #[test]
+    fn a_collection_ended_part_way_leaves_one_report_of_the_end() {
+        // The launch was ended with the report kept and this many of the files removed.
+        for removed in 0..=LEFT.len() {
+            let dir = scratch(&format!("part-way-{removed}"));
+            for name in LEFT {
+                std::fs::write(dir.join(name), format!("{name} left")).unwrap();
+            }
+            // The queue is full, so a second report of the end would push one more out.
+            for n in 1..=5 {
+                report::keep(&dir, &format!("end {n}"), n).unwrap();
+            }
+            collected(&dir, "The app panicked.", 6);
+            for name in &LEFT[..removed] {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            collect(&dir);
+            let want = ["end 2", "end 3", "end 4", "end 5", "The app panicked."];
+            assert_eq!(reports(&dir), want, "{removed} removed");
+            collect(&dir);
+            assert_eq!(reports(&dir), want, "{removed} removed, the launch after");
+            assert!(LEFT.iter().all(|name| !dir.join(name).exists()));
+        }
+    }
+
+    #[test]
+    fn each_report_has_the_whole_cap_to_itself() {
         let dir = scratch("full");
         std::fs::write(dir.join(REPORT), "o".repeat(MAX_REPORT)).unwrap();
-        std::fs::write(dir.join(EXIT), "exit() was called by:\n\n0: newest_frame").unwrap();
+        let exit = format!("0: newest_frame\n{}", "n".repeat(MAX_REPORT));
+        std::fs::write(dir.join(EXIT), exit).unwrap();
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
-        assert!(report.len() <= MAX_REPORT);
-        assert!(report.contains("0: newest_frame"));
+        let all = reports(&dir);
+        assert_eq!(all[0], "o".repeat(MAX_REPORT), "the waiting one is not cut");
+        assert!(all[1].len() <= MAX_REPORT && all[1].len() > MAX_REPORT - 64);
+        assert!(all[1].contains("0: newest_frame"));
         assert!(!dir.join(EXIT).exists());
     }
 
@@ -562,7 +626,7 @@ mod tests {
         assert!(text.contains("boom from the test") && text.contains("src/ended.rs"));
         assert!(text.contains("Backtrace") || text.contains("a_real_panic_through_the_hook"));
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.starts_with("The app panicked."));
     }
 
@@ -576,7 +640,7 @@ mod tests {
         record_exit(&dir, false);
         assert!(dir.join(EXIT).exists());
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.contains("called exit() without a quit"));
     }
 
@@ -589,67 +653,9 @@ mod tests {
         assert!(!dir.join(RUNNING).exists());
         collect(&dir);
         assert!(
-            !dir.join(REPORT).exists(),
+            reports(&dir).is_empty(),
             "an end in the background is not reported"
         );
-    }
-
-    #[test]
-    fn a_send_with_no_answer_is_not_sent_again_when_it_arrived() {
-        let dir = scratch("twin");
-        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
-        let fake = Fake::console();
-        fake.lose_writes(true);
-        assert!(!send(&fake, ORIGIN, &dir));
-        let kept = std::fs::read_to_string(dir.join(REPORT)).unwrap();
-        assert_eq!(kept, format!("{MAYBE}The app panicked."));
-        let posts = |f: &Fake| {
-            f.written()
-                .iter()
-                .filter(|(_, u, _)| u.ends_with("/api/topics"))
-                .count()
-        };
-        assert_eq!(posts(&fake), 1);
-        // The console has the thread: General lists it with the id in its text.
-        let id = id_of("The app panicked.");
-        fake.serve(
-            "/api/topics?general=1&state=any&order=started",
-            serde_json::json!({"topics": [{
-                "id": 9, "title": "The app panicked.", "state": "open", "at": 1, "last_at": 1,
-                "root_text": format!("The app panicked.\n\n{id}")
-            }]})
-            .to_string(),
-        );
-        assert!(send(&fake, ORIGIN, &dir));
-        assert_eq!(posts(&fake), 1, "no second thread is written");
-        assert!(!dir.join(REPORT).exists());
-    }
-
-    #[test]
-    fn a_report_is_sent_to_design() {
-        let dir = scratch("to_design");
-        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
-        let fake = Fake::console();
-        assert!(send(&fake, ORIGIN, &dir));
-        let w = fake.written();
-        let (_, _, body) = w
-            .iter()
-            .find(|(_, u, _)| u.ends_with("/api/topics"))
-            .unwrap();
-        let v: serde_json::Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(v["to"], "design", "the report is addressed to design");
-    }
-
-    #[test]
-    fn a_send_with_no_answer_is_sent_again_when_it_did_not_arrive() {
-        let dir = scratch("lost");
-        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
-        let fake = Fake::console();
-        fake.lose_writes(false);
-        assert!(!send(&fake, ORIGIN, &dir));
-        let fake = Fake::console();
-        assert!(send(&fake, ORIGIN, &dir));
-        assert!(!dir.join(REPORT).exists());
     }
 
     /// The child half of the next tests: a process that installs the hooks as `main` does and
@@ -719,7 +725,7 @@ mod tests {
         let dir = child("proc-exit", "exit");
         assert!(dir.join(EXIT).exists());
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.contains("called exit() without a quit"));
     }
 
@@ -729,16 +735,16 @@ mod tests {
         assert!(dir.join(RUNNING).exists());
         assert!(!dir.join(EXIT).exists() && !dir.join(PANIC).exists());
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.contains("ended from outside while in front"));
     }
 
     #[test]
-    fn a_kill_in_front_is_reported_to_design_with_the_device_memory_screen_and_run_time() {
+    fn a_kill_in_front_is_reported_with_the_device_memory_screen_and_run_time() {
         let dir = child("proc-killed", "killed");
         assert!(dir.join(RUNNING).exists());
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(
             report.starts_with("The app was ended from outside while in front"),
             "{report}"
@@ -766,10 +772,9 @@ mod tests {
         let w = fake.written();
         let (_, _, body) = w
             .iter()
-            .find(|(_, u, _)| u.ends_with("/api/topics"))
+            .find(|(_, u, _)| u.ends_with("/api/app-reports"))
             .unwrap();
         let v: serde_json::Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(v["to"], "design");
         assert!(v["text"].as_str().unwrap().contains("Screen in front"));
     }
 
@@ -833,7 +838,40 @@ mod tests {
         let dir = child("proc-quit", "quit");
         assert!(!dir.join(EXIT).exists() && !dir.join(RUNNING).exists());
         collect(&dir);
-        assert!(!dir.join(REPORT).exists());
+        assert!(reports(&dir).is_empty());
+    }
+
+    /// Rune ends a quitting desktop app with `_exit`, which runs no `atexit` (t-1482). The test
+    /// runs itself as the child that quits that way.
+    #[test]
+    fn a_quit_that_ends_with_no_atexit_leaves_nothing_to_report() {
+        const CHILD: &str = "YARD_ENDED_FAST_QUIT_DIR";
+        if let Ok(dir) = std::env::var(CHILD) {
+            unsafe extern "C" {
+                fn _exit(status: std::ffi::c_int) -> !;
+            }
+            install(PathBuf::from(dir), "child");
+            quitting();
+            front(true);
+            // Due for a new reading, so the frame tries to write the marker.
+            WRITTEN.store(0, Ordering::SeqCst);
+            tick("Home");
+            // SAFETY: `_exit` ends the process and returns to nothing.
+            unsafe { _exit(0) }
+        }
+        let dir = scratch("proc-fast-quit");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ended::tests::a_quit_that_ends_with_no_atexit_leaves_nothing_to_report",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(!dir.join(EXIT).exists());
+        assert!(!dir.join(RUNNING).exists(), "the marker outlives the quit");
     }
 
     #[test]
@@ -841,38 +879,25 @@ mod tests {
         let dir = child("proc-panic", "panic");
         assert!(dir.join(PANIC).exists());
         collect(&dir);
-        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        let report = only_report(&dir);
         assert!(report.starts_with("The app panicked.") && report.contains("boom in a worker"));
     }
 
     #[test]
-    fn the_report_is_sent_as_a_new_thread_and_deleted_once_taken() {
-        let dir = scratch("send");
+    fn a_report_is_not_posted_on_the_route_of_the_owners_messages() {
+        let dir = scratch("not_the_owner");
         std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
         let fake = Fake::console();
         assert!(send(&fake, ORIGIN, &dir));
-        let written = fake.written();
-        let (_, url, body) = written.last().unwrap();
-        assert_eq!(url, &format!("{ORIGIN}/api/topics"));
-        let body: serde_json::Value = serde_json::from_slice(body).unwrap();
+        let owners: Vec<String> = fake
+            .written()
+            .into_iter()
+            .map(|(_, url, _)| url)
+            .filter(|url| url.ends_with("/api/topics"))
+            .collect();
         assert!(
-            body["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("The app panicked.\n\nReport id: ")
+            owners.is_empty(),
+            "the report is posted as the owner's message: {owners:?}"
         );
-        assert_eq!(body["to"], TO);
-        assert!(!dir.join(REPORT).exists());
-        assert!(!send(&fake, ORIGIN, &dir), "nothing is left to send");
-    }
-
-    #[test]
-    fn a_report_yardd_refuses_is_kept_for_the_next_launch() {
-        let dir = scratch("refused");
-        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
-        let fake = Fake::console();
-        fake.answer_writes(500, r#"{"error":"down"}"#);
-        assert!(!send(&fake, ORIGIN, &dir));
-        assert!(dir.join(REPORT).exists());
     }
 }

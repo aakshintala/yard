@@ -98,14 +98,16 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
             let owed = st.screens.iter().find_map(|(_, s)| match s {
                 Screen::Home(h) => match &h.read {
                     Read::Ready(l) => {
-                        Some((l.needs.clone()?.topics, l.nav.clone(), l.unread.clone()))
+                        let needs = l.needs.clone()?;
+                        Some((needs, l.nav.clone(), l.unread.clone()))
                     }
                     _ => None,
                 },
                 _ => None,
             });
-            let (owed, nav, unread) = owed.unwrap();
-            let mut screen = Needs::new(owed, nav);
+            let (needs, nav, unread) = owed.unwrap();
+            let mut screen = Needs::new(needs.topics, nav);
+            screen.recorded = needs.recorded_answers;
             screen.unread = unread;
             super::super::open_place(st, Screen::Needs(screen));
         });
@@ -1051,12 +1053,20 @@ fn count_line(rt: &mut Runtime<State>) -> String {
         st.screens
             .iter()
             .find_map(|(_, s)| match s {
-                Screen::Needs(n) => Some(counted(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss)),
+                Screen::Needs(n) => Some(counted(
+                    &n.owed,
+                    &n.recorded,
+                    n.unread.as_deref(),
+                    &n.nav,
+                    &n.dismiss,
+                )),
                 Screen::Home(h) => match &h.read {
                     Read::Ready(l) => {
                         let unread = l.unread.as_deref();
+                        let needs = l.needs.as_ref()?;
                         Some(counted(
-                            &l.needs.as_ref()?.topics,
+                            &needs.topics,
+                            &needs.recorded_answers,
                             unread,
                             &l.nav,
                             &h.dismiss,
@@ -1129,11 +1139,9 @@ fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_
         !shown.iter().any(|t| t.contains("standing topic")),
         "{shown:?}"
     );
-    // The last row is under the fold.
-    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 2000.0));
-    for _ in 0..3 {
-        rt.frame(1.0 / 60.0);
-    }
+    // Under the fixture's confirm card, the row starts below the phone's window.
+    rt.update(|_, tx| tx.scroll_into_view_in("needs-list", "unread-80"));
+    rt.frame(1.0 / 60.0);
     click(&mut rt, "unread-80");
     until(
         &mut rt,
@@ -1195,6 +1203,26 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into())),
     );
+}
+
+#[test]
+fn a_standing_topics_row_opens_no_thread_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut needs_you = three();
+    needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": 77, "kind": "question", "title": "design", "label": "Which row first?", "asked_by": "design",
+        "last_at": 1796219000000i64, "work": null, "last_id": 86,
+        "direct_role": "design", "direct_thread": null}));
+    let mut rt = needs(&fake, WIDE);
+    fake.serve("/api/needs-you", needs_you.to_string());
+    reread_home(&mut rt);
+    for (key, menu) in [("owed-77", false), ("owed-215", true)] {
+        let [x, y, w, h] = rect(&rt, key);
+        rt.secondary_down(x + w / 2.0, y + h / 2.0);
+        rt.secondary_up(x + w / 2.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(has(&rt, "thread-move"), menu, "{key}");
+    }
 }
 
 #[test]
@@ -1513,5 +1541,27 @@ fn home_inbox_keeps_its_card_header_while_home_loads_or_fails() {
         assert_eq!(size, Some(17.0));
         assert_eq!(rect(&rt, "main-rule")[1] - rect(&rt, "main-card")[1], 52.0);
         assert_eq!(line(&rt), 0.0);
+    }
+}
+
+#[test]
+fn inbox_and_needs_you_rows_read_with_the_display_name() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    for (role, name) in [("surveyor", "Theodolite"), ("flywheel", "Lantern"), ("design", "Night Owl")] {
+        nav["roles"][role]["name"] = json!(name);
+    }
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = needs(&fake, PHONE);
+    rt.frame(1.0 / 60.0);
+    let mut seen = texts(&rt);
+    // The unread rows sit under the questions.
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 10_000.0));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    seen.extend(texts(&rt));
+    for part in ["Theodolite in ", "Lantern in ", "Night Owl: "] {
+        assert!(seen.iter().any(|t| t.contains(part)), "{part}: {seen:?}");
     }
 }

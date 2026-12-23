@@ -52,37 +52,48 @@ inbox-counts "" 369 52 111 21 bg=#e0e0e0 ink=#808080
 needs-done "" 1119 50 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 1131 52 33 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
-needs-recorded "" 300 117 891 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 125 859 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 382 161 719 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 382 183 719 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1111 172 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 382 211 722 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 382 233 722 12 bg=#e0e0e0 ink=#606060
-owed-about-1 "About t-49: Renamed panes" 382 247 722 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1114 229 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 300 267 891 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 283 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 382 327 722 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 349 722 12 bg=#e0e0e0 ink=#606060
-- "About t-38: Split the panes" 382 363 722 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1114 345 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 300 383 891 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 399 63 20 bg=#e0e0e0 ink=#606060
-inbox-unread "Unread" 300 435 891 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 300 463 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 471 859 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 485 859 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 527 859 12 bg=#e0e0e0 ink=#606060
-- "General" 316 555 859 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 316 569 859 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 316 591 859 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 316 619 859 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 316 633 859 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 316 655 859 12 bg=#e0e0e0 ink=#606060
-- "Direct" 316 683 859 12 bg=#e0e0e0 ink=#808080
-- "Design" 316 697 859 20 bg=#e0e0e0 ink=#202020
-- "Design: Filed t-1166: the Inbox row." 316 719 859 12 bg=#e0e0e0 ink=#606060
+confirm-D-131-1 "" 316 125 859 190 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 328 137 835 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 328 165 835 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 195 96 20 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 436 195 727 20 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 223 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 223 727 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 251 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 251 727 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 279 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 340 281 50 20 bg=#e0e0e0 ink=#808080
+confirm-D-131-1-no "" 410 279 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 422 281 92 20 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 382 331 719 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in Direct" 382 353 719 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1111 342 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 382 381 722 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in Direct" 382 403 722 12 bg=#e0e0e0 ink=#606060
+owed-about-1 "About t-49: Renamed panes" 382 417 722 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1114 399 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 300 437 891 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 453 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 382 497 722 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 382 519 722 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 382 533 722 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1114 515 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 300 553 891 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 569 63 20 bg=#e0e0e0 ink=#606060
+inbox-unread "Unread" 300 605 891 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 300 633 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 641 859 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 655 859 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 697 859 12 bg=#e0e0e0 ink=#606060
+- "General" 316 725 859 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 316 739 859 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 316 761 859 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 316 789 859 12 bg=#e0e0e0 ink=#e0e0e0
+- "Should every answer ask for Touch ID?" 316 803 859 20 empty
+- "You: Only for the signed writes." 316 825 859 12 empty
+- "Direct" 316 853 859 12 empty
+- "Design" 316 867 859 20 empty
+- "Design: Filed t-1166: the Inbox row." 316 889 859 12 empty
 select-bar "" 300 751 892 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 762 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1104 760 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

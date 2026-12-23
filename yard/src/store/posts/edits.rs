@@ -74,11 +74,7 @@ impl Store {
             if text.len() > max {
                 return Err(refused("size", "a post's text is over 65536 bytes"));
             }
-            let text = if by == OWNER {
-                super::write::without_leading_blank_lines(text)
-            } else {
-                text
-            };
+            let text = super::write::without_leading_blank_lines(text);
             let files = self.post_files(&[id])?;
             if text.trim().is_empty() && files.is_empty() {
                 return Err(StoreError::BlankPost);
@@ -86,8 +82,8 @@ impl Store {
             if post.kind == PostKind::Question {
                 QuestionBody::parse_new(text).map_err(StoreError::Board)?;
             }
-            if by != OWNER && !text.trim().is_empty() {
-                check_headline(post.kind, text).map_err(StoreError::Board)?;
+            if by != OWNER && post.kind == PostKind::Question {
+                check_question_title(text).map_err(StoreError::Board)?;
             }
             // Use the same decoded-string redaction as a new post. Compare
             // the stored text, not the unredacted input.

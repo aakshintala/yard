@@ -52,35 +52,46 @@ inbox-counts "" 369 52 111 21 bg=#e0e0e0 ink=#808080
 needs-select "" 1013 50 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Select" 1025 52 39 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 89 791 28 bg=#e0e0e0 ink=#808080
-needs-recorded "" 300 117 791 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 125 759 20 bg=#e0e0e0 ink=#202020
-- "Dismiss" 1032 172 41 12 bg=#e0e0e0 ink=#808080
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 161 617 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 183 617 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 977 172 64 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1032 239 41 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 211 620 40 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 253 620 12 bg=#e0e0e0 ink=#606060
-owed-about-1 "About t-49: Renamed panes" 350 267 620 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 980 239 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1032 313 41 12 bg=#e0e0e0 ink=#808080
-swipe-215-content "" 300 287 791 64 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 295 620 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 317 620 12 bg=#e0e0e0 ink=#606060
-owed-about-215 "About t-38: Split the panes" 350 331 620 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 980 313 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 300 351 791 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 300 379 791 98 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 387 759 12 bg=#e0e0e0 ink=#808080
-unread-about-50 "About t-844: Panes keep their names when the window is split, moved or restored" 316 401 759 12 bg=#e0e0e0 ink=#606060
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 415 759 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 457 759 12 bg=#e0e0e0 ink=#606060
-- "General" 316 485 759 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 316 499 759 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 316 521 759 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 316 549 759 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 316 563 759 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 316 585 759 12 bg=#e0e0e0 ink=#606060
-- "Direct" 316 613 759 12 bg=#e0e0e0 ink=#808080
-- "Design" 316 627 759 20 bg=#e0e0e0 ink=#202020
-- "Design: Filed t-1166: the Inbox row." 316 649 759 12 bg=#e0e0e0 ink=#606060
+confirm-D-131-1 "" 316 125 759 190 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 328 137 735 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 328 165 735 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 195 96 20 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 436 195 627 20 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 223 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 223 627 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 251 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 251 627 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 279 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 340 281 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 410 279 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 422 281 92 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 1032 342 41 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 331 617 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in Direct" 350 353 617 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 977 342 64 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1032 409 41 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 381 620 40 bg=#e0e0e0 ink=#202020
+- "Surveyor in Direct" 350 423 620 12 bg=#e0e0e0 ink=#606060
+owed-about-1 "About t-49: Renamed panes" 350 437 620 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 980 409 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1032 483 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 457 791 64 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 465 620 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 350 487 620 12 bg=#e0e0e0 ink=#606060
+owed-about-215 "About t-38: Split the panes" 350 501 620 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 980 483 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 300 521 791 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 300 549 791 98 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 557 759 12 bg=#e0e0e0 ink=#808080
+unread-about-50 "About t-844: Panes keep their names when the window is split, moved or restored" 316 571 759 12 bg=#e0e0e0 ink=#606060
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 585 759 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 627 759 12 bg=#e0e0e0 ink=#606060
+- "General" 316 655 759 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 316 669 759 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 316 691 759 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 316 719 759 12 cut by the foot ink=#606369cc
+- "Should every answer ask for Touch ID?" 316 733 759 20 empty
+- "You: Only for the signed writes." 316 755 759 12 empty
+- "Direct" 316 783 759 12 empty
+- "Design" 316 797 759 20 empty
+- "Design: Filed t-1166: the Inbox row." 316 819 759 12 empty

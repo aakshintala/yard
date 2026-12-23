@@ -202,6 +202,7 @@ fn world_from(
         signed_writes: false,
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
+        app_reports: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
@@ -253,6 +254,7 @@ fn world_from(
             signed_writes,
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
+            app_reports: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
             stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
@@ -926,11 +928,24 @@ fn a_pending_record_counts_in_what_needs_the_owner() {
         )
         .unwrap();
     assert_eq!(needs(), (json!(before.0.as_u64().unwrap() + 1), json!(1)));
+    let read = |path: &str| -> Value {
+        let answer = owner_get(&world, path);
+        serde_json::from_str(body(&answer)).unwrap()
+    };
+    // Needs you carries what its confirm card draws: the row System gives.
+    let cards = read("/api/needs-you")["recorded_answers"].clone();
+    assert_eq!(cards, read("/api/system")["recorded_answers"]);
+    assert_eq!(cards[0]["decision"], decision.name());
+    assert_eq!(cards[0]["asked"], "May I rotate the key?");
+    assert_eq!(cards[0]["covers"], "rotating the deploy key");
+    assert_eq!(cards[0]["keep_list"], "credentials");
+    assert_eq!(cards[0]["state"], "pending");
     world
         .store
         .confirm_decision(&decision.name(), "owner")
         .unwrap();
     assert_eq!(needs(), before);
+    assert_eq!(read("/api/needs-you")["recorded_answers"], json!([]));
 }
 
 /// More than 200 recent answers: the response holds every one, newest
@@ -1360,6 +1375,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod app_reports;
 mod backup_push;
 mod between;
 mod command;
@@ -1395,6 +1411,7 @@ mod shelf;
 mod standing;
 mod system;
 mod threads;
+mod ticket_tabs;
 mod ticket_title;
 mod tickets;
 mod topics;

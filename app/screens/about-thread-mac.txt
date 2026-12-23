@@ -46,8 +46,8 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 328 692 bg=#e0e0e0 ink=#202020
 channel "" 301 36 318 676 bg=#e0e0e0 ink=#202020
-- "General" 317 52 63 21 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#e0e0e0 ink=#808080
+- "#General" 317 52 74 21 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 559 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 318 426 bg=#e0e0e0 ink=#202020
 - "2 Dec" 445 259 30 12 bg=#e0e0e0 ink=#808080
@@ -79,10 +79,9 @@ thread-bar "" 628 36 464 52 bg=#e0e0e0 ink=#202020
 back "" 644 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 696 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 762 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 913 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details"
-- "Expand" 977 52 46 20 bg=#e0e0e0 ink=#202020
-thread-more "" 1043 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 1055 52 9 20 bg=#e0e0e0 ink=#202020
+thread-rail "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details"
+- "Expand" 966 52 46 20 bg=#e0e0e0 ink=#202020
+thread-more "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 628 89 464 447 bg=#e0e0e0 ink=#202020
 thread-top "" 644 389 432 28 bg=#e0e0e0 ink=#606060
 thread-about "" 644 401 432 12 bg=#e0e0e0 ink=#606060 label="About t-844: Panes keep their names when the window is split, moved or restored"
