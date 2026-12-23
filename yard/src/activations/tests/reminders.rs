@@ -123,6 +123,50 @@ fn an_every_fire_is_delivered_by_a_clean_run_and_returns_after_a_failed_one() {
     assert_eq!(later(&h, 10).len(), 1);
 }
 
+/// A second fire before the sweep, as after `yardd` was down, does not move
+/// the first one past the boundary it was due at.
+#[test]
+fn an_every_fire_keeps_the_wait_of_one_not_yet_swept() {
+    let h = harness("");
+    h.clock.advance(9 * MINUTE);
+    h.store
+        .add_repeating_commitment(ROLE, "every:1h", "look at the queue", 30, Some(2))
+        .unwrap();
+    h.clock.advance(60 * MINUTE);
+    h.store.fire_due().unwrap();
+    // The second fire comes half a minute after a boundary.
+    h.clock.advance(61 * MINUTE + MINUTE / 2);
+    h.store.fire_due().unwrap();
+    assert_eq!(h.tick().len(), 1);
+}
+
+/// The return after a failed run does not move a fire that came during it.
+#[test]
+fn a_failed_run_keeps_the_wait_of_an_every_fire_that_came_during_it() {
+    let h = harness("");
+    h.clock.advance(9 * MINUTE);
+    h.store
+        .add_repeating_commitment(ROLE, "every:1h", "look at the queue", 30, Some(2))
+        .unwrap();
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.jobs.hold(true);
+    assert!(later(&h, 60).is_empty());
+    let [first] = later(&h, 2).try_into().unwrap();
+    h.clock.advance(58 * MINUTE);
+    h.store.fire_due().unwrap();
+    // The run ends just after the boundary the second fire was due at.
+    h.clock.advance(2 * MINUTE);
+    h.jobs.hold(false);
+    let started = [h.tick(), h.tick()].concat();
+    assert!(
+        h.row(first)
+            .end_reason
+            .is_some_and(|why| why != EndReason::Settled)
+    );
+    assert_eq!(started.len(), 1);
+}
+
 #[test]
 fn an_on_time_reminder_left_open_joins_the_next_sweep() {
     let h = harness("");
@@ -222,6 +266,38 @@ fn reminders_over_the_subject_budget_wait_for_the_next_sweep_uncounted() {
     // An `at:` or `in:` one returns once after a clean run; an `every:` fire
     // is delivered by its first.
     assert_eq!(shown, [2, 2, 1]);
+}
+
+/// One passed over keeps its own wait, not its batch's boundary: newer ones
+/// swept while its batch was queued do not get ahead of it.
+#[test]
+fn a_reminder_passed_over_twice_stays_ahead_of_newer_ones() {
+    let h = harness("");
+    let sweep = |minutes: u32| {
+        h.clock.advance(minutes * MINUTE);
+        h.store.fire_due().unwrap();
+        h.store.sweep_reminders().unwrap();
+    };
+    let listed = |batch: i64| -> Vec<i64> {
+        let members = h.store.current_reminders(batch).unwrap();
+        members.iter().map(|one| one.id).collect()
+    };
+    let old = add(&h, "in:2m", "old").id;
+    sweep(4);
+    sweep(6);
+    let new = add(&h, "in:2m", "new").id;
+    sweep(4);
+    sweep(6);
+    assert_eq!((listed(1), listed(2)), (vec![old], vec![new]));
+
+    // The first batch starts only now, after the second was made.
+    h.store.leave_to_next_sweep(1, &[old]).unwrap();
+    sweep(10);
+    assert_eq!(listed(3), [old]);
+    h.store.leave_to_next_sweep(2, &[new]).unwrap();
+    h.store.leave_to_next_sweep(3, &[old]).unwrap();
+    sweep(10);
+    assert_eq!(listed(4), [old, new]);
 }
 
 /// After a compaction the batch's list is put back whole: no other part of

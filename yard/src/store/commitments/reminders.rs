@@ -37,10 +37,11 @@ pub(super) fn check_on_time(trigger: &str, now: Timestamp) -> Result<(), StoreEr
 impl Store {
     /// Leave a fired timed reminder for the role's next sweep. False, writing
     /// nothing, for an event reminder or one added with `--on-time`, whose
-    /// fire starts its run at once.
+    /// fire starts its run at once. A fire already waiting keeps its place, so
+    /// a later `every:` fire does not move it past a boundary it was due at.
     pub(super) fn wait_for_sweep(&self, id: i64, at: Timestamp) -> Result<bool, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE commitments SET waiting_since = ?2
+            "UPDATE commitments SET waiting_since = COALESCE(waiting_since, ?2)
              WHERE id = ?1 AND fire_at IS NOT NULL AND on_time = 0",
             params![id, at.0],
         )? > 0)
@@ -90,7 +91,8 @@ impl Store {
                 let batch = self.conn.last_insert_rowid();
                 for id in members {
                     self.conn.execute(
-                        "INSERT INTO reminder_batch_members (batch, commitment) VALUES (?1, ?2)",
+                        "INSERT INTO reminder_batch_members (batch, commitment, waiting_since)
+                         SELECT ?1, id, waiting_since FROM commitments WHERE id = ?2",
                         params![batch, id],
                     )?;
                     self.conn.execute(
@@ -126,14 +128,16 @@ impl Store {
     }
 
     /// Take `reminders` out of `batch`, whose run has not started and has no
-    /// room for them: they wait for the next sweep, ahead of what began
-    /// waiting after this one, and this run is not counted as theirs.
+    /// room for them: they wait for the next sweep with the wait they came
+    /// with, so ahead of all that began waiting later however long this batch
+    /// was queued, and this run is not counted as theirs.
     pub fn leave_to_next_sweep(&self, batch: i64, reminders: &[i64]) -> Result<(), StoreError> {
         self.joined(|| {
             for id in reminders {
                 self.conn.execute(
                     "UPDATE commitments SET waiting_since =
-                         (SELECT sweep_at FROM reminder_batches WHERE id = ?2)
+                         (SELECT waiting_since FROM reminder_batch_members
+                          WHERE batch = ?2 AND commitment = ?1)
                      WHERE id = ?1",
                     params![id, batch],
                 )?;
@@ -203,7 +207,8 @@ impl Store {
 
     /// D-1468-1: a run that did not end cleanly returns what it left to the
     /// next sweep. After a clean one an `every:` fire is delivered, and an
-    /// `at:` or `in:` one still open returns once.
+    /// `at:` or `in:` one still open returns once. An `every:` fire that came
+    /// during the run is already waiting and keeps its place.
     fn return_reminder(&self, id: i64, clean: bool) -> Result<(), StoreError> {
         let commitment = self.commitment(id)?;
         let returns = match (commitment.repeat, commitment.state) {
@@ -222,7 +227,8 @@ impl Store {
         };
         if returns {
             self.conn.execute(
-                "UPDATE commitments SET waiting_since = ?2 WHERE id = ?1",
+                "UPDATE commitments SET waiting_since = COALESCE(waiting_since, ?2)
+                 WHERE id = ?1",
                 params![id, self.now().0],
             )?;
         }

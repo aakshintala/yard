@@ -565,7 +565,8 @@ and membership rules, in batches of their own (`reminder_batches`,
 `reminder_batch_members`), never mixed with alerts. At each boundary `yardd`
 queues one `due` activation per role for the reminders that began waiting at or
 before it. The batch is frozen: one that falls due later waits for the next
-sweep. Immediately before launch, members marked done or dropped are left out,
+sweep. One that fires again while it waits keeps its first wait, so a later
+`every:` fire does not move it past a boundary it was due at. Immediately before launch, members marked done or dropped are left out,
 and nothing launches when none remain. Each batch has its own session, never resumed, and no run of
 a timed reminder is resumed or restarted, an `--on-time` one included.
 
@@ -587,8 +588,10 @@ leave out the open and fired ones the role added.
 
 A run counts as a delivery only of what it was shown. Before the brief is built,
 reminders that do not fit `subject_max_bytes` whole leave the batch and wait for
-the next sweep. The longest waiting are listed first, so a newer one never goes
-ahead of one passed over, and at least one is always listed. The alternative,
+the next sweep. Each keeps the time it first began waiting, not the batch's
+boundary, however long the batch was queued. A sweep lists the longest waiting
+first, so one passed over goes ahead of every newer one in its next batch, and
+at least one is always listed. Batches already queued still run before it. The alternative,
 listing past the budget, was rejected because the budget bounds the brief. After
 a compaction the list is put back whole (section 10), since no other part has it.
 
