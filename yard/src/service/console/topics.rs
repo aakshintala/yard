@@ -4,15 +4,14 @@
 //! takes part in, as the board counts taking part.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
 use super::tickets::repo_name;
-use crate::conductor::{Event, Facts, STOP_AT};
 use crate::store::{
-    DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, StandupState, Store,
-    StoreError, Topic, Work, resolves,
+    DmMarks, OWNER, Post, PostKind, QuestionBody, StandupState, Store, StoreError, Topic, Work,
+    resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -29,19 +28,24 @@ mod history_cost_tests;
 pub mod inbox;
 mod list;
 mod nav;
+mod needs_you;
 #[cfg(test)]
 mod read_legacy;
 pub mod search;
+mod show;
 mod standup;
 #[cfg(test)]
 mod standup_tests;
 pub use nav::nav;
+pub use needs_you::{needs_you, needs_you_count};
+use needs_you::{needs_you_with, owner_parks};
+pub use show::summary_json;
+use show::{
+    answers, ci_failed, pointer, post_json, question_json, thread_summary, thread_summary_with,
+};
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
-
-/// How far back `needs-you` reads alert posts.
-const ALERT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// A question's body, or, for one written before bodies were checked, its
 /// first line as the title and nothing else.
@@ -162,6 +166,7 @@ fn summary_with(
         "from": first.sender,
         "to": first.addressee,
         "ticket": root.ticket.map(|ticket| ticket.to_string()),
+        "ticket_title": topic.ticket_title,
         "label": label,
         "keep_list": question.as_ref().is_some_and(|question| question.keep_list),
         "title": title,
@@ -320,156 +325,6 @@ fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
 fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     let entries = activity_entries(store, topic)?;
     Ok(json!(entries.iter().map(entry_json).collect::<Vec<_>>()))
-}
-
-/// `GET /api/needs-you`.
-pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    let live = store
-        .owner_needs_roots(true)?
-        .into_iter()
-        .map(|root| Thread::read(store, store.topic(root)?))
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    needs_you_with(store, &live)
-}
-
-/// [`needs_you`] over `live`, the request's [`live_threads`].
-fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
-    let all: Vec<Topic> = live
-        .iter()
-        .filter(|thread| thread.mine() && thread.topic.open)
-        .map(|thread| thread.topic.clone())
-        .collect();
-    // The sender of the oldest post that waits on the owner: the one that
-    // has waited longest; `yardd` for its own alert.
-    let asked_by: BTreeMap<i64, Option<String>> = all
-        .iter()
-        .filter_map(|topic| {
-            let post = topic.needs(OWNER)?;
-            Some((topic.root.id, Some(post.sender.clone())))
-        })
-        .collect();
-    let open = shown(all);
-    let thread_of = |root: i64| live.iter().find(|thread| thread.topic.root.id == root);
-    let mut owed: Vec<&Topic> = open
-        .iter()
-        .filter(|topic| topic.needs(OWNER).is_some())
-        .collect();
-    owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
-    let topics_open = owed
-        .into_iter()
-        .map(|topic| {
-            let mut value = summary(store, topic)?;
-            value["asked_by"] = json!(asked_by.get(&topic.root.id));
-            value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
-            if let Some(thread) = thread_of(topic.root.id) {
-                value["place"] = json!(thread.place());
-                inbox::direct(store, thread, false, &mut value)?;
-            }
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    // A park the owner takes opens no thread: its entry opens the ticket's
-    // page (console-api.md, Read endpoints), the longest parked first.
-    let mut topics: Vec<Value> = owner_parks(store)?
-        .iter()
-        .map(|park| {
-            let title = store.ticket(park.ticket).map(|ticket| ticket.title)?;
-            Ok(json!({
-                "kind": "park",
-                "ticket": park.ticket.to_string(),
-                "title": title,
-                "reason": park.reason,
-                "since": park.since.0,
-            }))
-        })
-        .collect::<Result<_, StoreError>>()?;
-    topics.extend(topics_open);
-    let mut alerts = alert_posts(store)?;
-    alerts.extend(round_alerts(store)?);
-    alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
-    // Each record that waits to be confirmed is its confirm card in Needs
-    // you, the longest waiting first (app.md, Needs you).
-    let waiting: Vec<Value> = store
-        .pending_answers()?
-        .iter()
-        .map(super::recorded_row)
-        .collect();
-    Ok(json!({ "topics": topics, "alerts": alerts, "recorded_answers": waiting }))
-}
-
-/// The parks the owner takes, the longest parked first. A park thread of
-/// old the owner takes is one too: it is listed here, not as a thread.
-fn owner_parks(store: &Store) -> Result<Vec<crate::store::Park>, StoreError> {
-    let mut parks: Vec<_> = store
-        .parks()?
-        .into_iter()
-        .filter(|park| park.taker == OWNER)
-        .collect();
-    parks.sort_by_key(|park| (park.since, park.ticket));
-    Ok(parks)
-}
-
-/// Alert posts to the owner or `all` from the last 24 hours, but those that
-/// are topic roots: those show as threads, so `nav.needs_you` counts each
-/// once. An alert post has no state yet, so each is `open`.
-fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let since = Timestamp(store.now().0 - ALERT_WINDOW_MS);
-    let posts = store.read_posts_since(
-        &PostFilter {
-            addressee: OWNER,
-            after: store.post_id_before(since)?,
-            kind: Some(PostKind::Alert),
-            open_questions: false,
-        },
-        Some(since),
-    )?;
-    let mut alerts = Vec::new();
-    for post in &posts {
-        if store.is_root(post)? {
-            continue;
-        }
-        alerts.push(post);
-    }
-    Ok(alerts
-        .into_iter()
-        .map(|post| {
-            json!({
-                "at": post.at.0,
-                "kind": "alert",
-                "state": "open",
-                "text": post.headline(),
-                "ticket": post.ticket.map(|ticket| ticket.to_string()),
-                "topic": null,
-            })
-        })
-        .collect())
-}
-
-/// An open ticket whose next round is round 4 or later: the round `place`
-/// says is starting, as the conductor counts it, so a ticket stopped before
-/// its round shows too.
-fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let alerts = store.round_alerts()?.into_iter().map(|alert| {
-        let (ticket, round) = (alert.ticket, alert.round);
-        let text = match alert.stop {
-            true => format!(
-                "{ticket} is stopped before review round {round} until a role acknowledges."
-            ),
-            false if round < STOP_AT => format!(
-                "{ticket} is starting review round {round}; round {STOP_AT} waits for a role to acknowledge."
-            ),
-            false => format!("{ticket} is starting review round {round}."),
-        };
-        json!({
-            "at": alert.at.0,
-            "kind": "alert",
-            "state": "open",
-            "text": text,
-            "ticket": ticket.to_string(),
-            "topic": null,
-        })
-    });
-    Ok(alerts.collect())
 }
 
 /// Threads to a page in started order: `order=started`, and Direct.
@@ -907,253 +762,7 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
     })
 }
 
-fn question_json(question: &QuestionBody) -> Value {
-    let mut value = json!({
-        "context": question.context,
-        "options": question.options.iter().map(|option| {
-            let mut value = json!({
-                "key": option.key,
-                "label": option.label,
-                "recommended": option.recommended,
-                "for": option.for_.clone().unwrap_or_default(),
-                "against": option.against.clone().unwrap_or_default(),
-            });
-            // An option written in prose (console-api.md Amendment 20).
-            if !option.body.is_empty() {
-                value["body"] = json!(option.body);
-            }
-            value
-        }).collect::<Vec<_>>(),
-        "recommendation": question.recommendation,
-    });
-    // Only a workflow-permissions question carries its diffs
-    // (console-api.md Amendment 14, "The whole change").
-    if !question.diffs.is_empty() {
-        value["diffs"] = json!(
-            question
-                .diffs
-                .iter()
-                .map(|diff| json!({
-                    "path": diff.path,
-                    "text": diff.text,
-                    "shown": diff.shown,
-                }))
-                .collect::<Vec<_>>()
-        );
-    }
-    value
-}
-
-/// A post's text: a question's title, else its body.
-fn text_of(post: &Post) -> String {
-    match question_of(post) {
-        Some(question) => question.title,
-        None => post.body.clone(),
-    }
-}
-
-/// Post `post`'s reactions as a read draws them: `{emoji, by}` in the order
-/// each emoji was first used (console-api.md Amendment 22).
-fn reactions_of(store: &Store, post: i64) -> Result<Value, StoreError> {
-    let mut on = store.reactions_on(&[post])?;
-    Ok(json!(on.remove(&post).unwrap_or_default()))
-}
-
-/// The thread summary: the shape of `GET /api/topics`.
-fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Value, StoreError> {
-    thread_summary_with(store, roles, thread, None)
-}
-
-fn thread_summary_with(
-    store: &Store,
-    roles: &[&str],
-    thread: &Thread,
-    jobs: Option<&[crate::store::Activation]>,
-) -> Result<Value, StoreError> {
-    let topic = &thread.topic;
-    let mut value = summary_with(store, topic, jobs)?;
-    let last = thread.last();
-    let closing = closing(topic);
-    let owes: Vec<&str> = match thread.owed() {
-        true => vec![OWNER],
-        false => Vec::new(),
-    };
-    let since = store.now().0 - SIGHTINGS_MS;
-    // A sighting is the root or a reply from a configured role, in the last
-    // 7 days. A reply carries no key; the owner's posts and yardd's events
-    // are not sightings, the root's included.
-    let sightings = thread.key.is_some().then(|| {
-        std::iter::once(&topic.root)
-            .chain(&topic.replies)
-            .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
-            .count()
-    });
-    let first = topic.shown_root();
-    // A stand-up's entry reads as its summary, or the line in its place.
-    let shown = thread.standup.map(|state| standup::line(state, topic));
-    // A standing topic's root is `yardd`'s note, never shown (t-1257).
-    let full = match &shown {
-        Some((Some(post), _)) => post.body.clone(),
-        Some((None, line)) => line.clone(),
-        None if thread.hides(first) => String::new(),
-        None => text_of(first),
-    };
-    let (headline, last_from) = match &shown {
-        Some((post, line)) => (
-            line.clone(),
-            post.map_or_else(|| first.sender.clone(), |post| post.sender.clone()),
-        ),
-        None => (thread.line_of(last), last.sender.clone()),
-    };
-    let (root_text, root_more) = cut(&full, ROOT_TEXT_MAX);
-    let mut repliers: Vec<&str> = Vec::new();
-    for post in topic.replies.iter().rev() {
-        let sender = post.sender.as_str();
-        if roles.contains(&sender) && !repliers.contains(&sender) {
-            repliers.push(sender);
-        }
-    }
-    repliers.truncate(REPLIERS_MAX);
-    let fields = json!({
-        "last_at": last.at.0,
-        "owes": owes,
-        "replies": replies_shown(topic),
-        "last": headline,
-        "closed_at": closing.map(|post| post.at.0),
-        "closed_by": closing.map(|post| post.sender.clone()),
-        "resolution": resolution(topic),
-        "work": thread.work.as_ref().map(|work| work.slug.clone()),
-        "headline": headline,
-        "standup": standup::json(thread),
-        "subscribers": topic.subscribers,
-        "root_tags": first.tags,
-        "triage_note": thread.triage_note,
-        "sightings_7d": sightings,
-        "last_id": last.id,
-        "last_from": last_from,
-        "root_text": root_text,
-        "root_more": root_more,
-        "root_edited": first.edited && !thread.hides(first),
-        "repliers": repliers,
-        "unread": thread.unread(),
-        "reactions": reactions_of(store, first.id)?,
-        "root_files": store.post_files(&[first.id])?.remove(&first.id).unwrap_or_default(),
-    });
-    if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
-        value.extend(fields);
-    }
-    Ok(value)
-}
-
 pub use list::list;
-/// On the owner's post, who picked it up and whether every role whose
-/// pick-up counts has: each role subscribed when it was written
-/// (`Topic::subscribed_at_post`). `[]` and `false` on every other post.
-fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) -> (Value, bool) {
-    if post.sender != OWNER {
-        return (json!([]), false);
-    }
-    let picked = pickups.get(&post.id).map_or(&[][..], Vec::as_slice);
-    let counted = topic.subscribed_at_post(post.id);
-    let all = !counted.is_empty()
-        && counted
-            .iter()
-            .all(|name| picked.iter().any(|pickup| pickup.role == *name));
-    let list: Vec<Value> = picked
-        .iter()
-        .map(|pickup| json!({ "role": pickup.role, "at": pickup.at.0 }))
-        .collect();
-    (json!(list), all)
-}
-
-/// The most a quote line holds of the quoted post's headline or first line.
-const QUOTE_LINE_MAX: usize = 140;
-
-/// What `post` quotes, as a thread shows it: `{id, sender, line}`, the
-/// quoted post's sender and its headline or first line cut at 140 bytes;
-/// null when it quotes none (console-cards.md, A quoted post).
-fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
-    let Some(quoted) = quotes.get(&post.id).and_then(|id| {
-        std::iter::once(&topic.root)
-            .chain(&topic.replies)
-            .find(|post| post.id == *id && !post.turn)
-    }) else {
-        return Value::Null;
-    };
-    json!({
-        "id": quoted.id,
-        "sender": quoted.sender,
-        "line": cut(&quoted.headline(), QUOTE_LINE_MAX).0,
-    })
-}
-
-/// A post as a thread shows it. `answers` are the topic's answers, each
-/// with the question it answers; `pickups` the topic's pick-ups by post;
-/// `quotes` what each of its posts that quotes one quotes.
-fn post_json(
-    post: &Post,
-    answers: &[(i64, i64)],
-    topic: &Topic,
-    pickups: &HashMap<i64, Vec<Pickup>>,
-    files: &[crate::store::FileRow],
-    quotes: &HashMap<i64, i64>,
-) -> Value {
-    let (picked, by_all) = picked_up(post, topic, pickups);
-    let question = question_of(post);
-    let answered = question.as_ref().and_then(|_| {
-        answers
-            .iter()
-            .find(|(question, _)| *question == post.id)
-            .map(|(_, answer)| *answer)
-    });
-    json!({
-        "id": post.id,
-        "at": post.at.0,
-        "sender": post.sender,
-        "kind": post.kind.word(),
-        "text": text_of(post),
-        "revision": post.revision,
-        "edited": post.edited,
-        "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
-        "headline": post.headline(),
-        "tags": post.tags,
-        "reply_to": post.reply_to,
-        "quote": quote_json(post, topic, quotes),
-        "question": question.as_ref().map(question_json),
-        "answered": answered,
-        "to": question.as_ref().map(|_| post.addressee.clone()),
-        "picked_up": picked,
-        "picked_up_by_all": by_all,
-        "files": files,
-    })
-}
-
-/// Each answer in `topic` with the question it answers: the question inside
-/// the topic its `reply_to` names, else the root.
-fn answers(topic: &Topic) -> Vec<(i64, i64)> {
-    topic
-        .replies
-        .iter()
-        .filter(|post| post.kind == PostKind::Answer)
-        .map(|answer| {
-            let inner = topic
-                .replies
-                .iter()
-                .find(|post| Some(post.id) == answer.reply_to && post.kind == PostKind::Question);
-            (
-                inner.map_or(topic.root.id, |question| question.id),
-                answer.id,
-            )
-        })
-        .collect()
-}
-
-/// `{id, title}` of the topic of root `root`.
-fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
-    let topic = store.topic(root)?;
-    Ok(json!({ "id": topic.root.id, "title": topic.shown_title() }))
-}
-
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
 pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
@@ -1185,6 +794,11 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .collect();
     let files = store.post_files(&ids)?;
     let reactions = store.reactions_on(&ids)?;
+    let named: Vec<i64> = std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .filter_map(|post| post.ticket.map(|ticket| ticket.0))
+        .collect();
+    let ticket_titles = store.ticket_titles(&named)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .filter(|post| !post.turn)
@@ -1206,6 +820,9 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             value["card_answer"] = json!(post.card_answer);
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             value["thread"] = json!(tops.and_then(|tops| tops.get(&post.id)));
+            // The ticket the post itself names: a message of a Direct conversation shows it.
+            value["ticket"] = json!(post.ticket.map(|ticket| ticket.to_string()));
+            value["ticket_title"] = json!(post.ticket.and_then(|t| ticket_titles.get(&t.0)));
             value["folded"] = json!(thread.standup.is_some_and(|state| {
                 post.kind != PostKind::Event && standup::folded(state, &topic, post)
             }));
@@ -1261,57 +878,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     Ok(Some(value))
 }
 
-/// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
-/// null with none), `pending` while a job is queued or running, and the
-/// newest job's `error` when it failed.
-pub fn summary_json(view: &crate::store::SummaryView) -> Value {
-    json!({
-        "text": view.text,
-        "upto": view.upto,
-        "at": view.at.map(|at| at.0),
-        "pending": view.pending.is_some(),
-        "error": view.error,
-    })
-}
-
-/// `{pr, pr_url}` of the topic's ticket while its last record is a
-/// `ci_failed` park, else null. The console adds its line on merging past
-/// a failing check under a question to the owner in such a thread
-/// (console-api.md, the cards table): the words are the console's.
-fn ci_failed(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
-    let Some(id) = topic.root.ticket else {
-        return Ok(Value::Null);
-    };
-    let rows = store.events(id)?;
-    let parked = crate::store::last_record(&rows)
-        .is_some_and(|row| row.name == "parked" && row.payload["reason"] == "ci_failed");
-    if !parked {
-        return Ok(Value::Null);
-    }
-    let events: Vec<Event> = rows
-        .iter()
-        .map(|row| {
-            Event::from_row(row).unwrap_or_else(|_| Event::Other {
-                name: row.name.clone(),
-                payload: row.payload.clone(),
-            })
-        })
-        .collect();
-    let pr = Facts::fold(&events).pr.map(|pr| pr.0);
-    let repo = store.ticket(id)?.repo;
-    Ok(json!({
-        "pr": pr,
-        "pr_url": pr.map(|n| format!("https://github.com/{repo}/pull/{n}")),
-    }))
-}
-
 pub use direct::direct;
-/// The Needs you count, as `nav.needs_you` gives it: the app's badge.
-pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
-    let owed = store.owner_needs_roots(false)?.len();
-    Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
-}
-
 #[cfg(test)]
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;

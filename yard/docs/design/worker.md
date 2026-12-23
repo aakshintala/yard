@@ -471,7 +471,7 @@ Rejected: holding a deploy until no lane is between two steps. With twelve lanes
 
 The chief deploys `yardd` and the worker binaries with one command (below); the hand steps in deploy/INSTALL.md are for when that cannot run. With the full suite off the pull request gate (the light-gate trial), main's head can hold code no full run has passed, so that commit is never simply main's head: it is the one `yard deploy pick` prints. Tools deploys (section 9) are of another repo, whose own merge rule and CI decide them, and are not gated here.
 
-`yard deploy pick [<sha>] [--repo <owner/name>]` is read-only. It prints a commit and deploys nothing. `--repo` defaults to the one repo `yardd` serves.
+`yard deploy pick [<sha>] [--repo <owner/name>]` is read-only. It prints a commit and deploys nothing. `--repo` defaults to yard's own repo (below).
 
 - Green: every push run on the base branch at the commit completed with conclusion `success`, and its checks passed. It is read from the same source as the read of main's head that the red-main hold uses (the push runs on main at the commit, then its check runs), so the hold and a deploy agree on what green means. The commit must have a push run of the full suite's own workflow (`yard`, `.github/workflows/yard.yml`): another workflow's passing run does not count, and a commit whose `yard` run is not yet created is not green. A run queued, in progress, cancelled, skipped or failed, or no run at all, is not green. The command never waits for a run: it names the last green commit instead.
 - With no commit named, it prints the newest green commit among main's last 50.
@@ -515,7 +515,11 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
    - If a host is not back within five minutes of yardd's start of this step, yardd undoes the deploy everywhere: its own helper puts back the old build and the store's copy, and each worker, refused by the old yardd, has its helper put back the build before. No host stays on another build than yardd's and takes jobs, since yardd refuses a worker of any other build.
 5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left out. After an undo, the post is the one for `restored` (below); which hosts were not back, and why, is in yardd's log only, because the store that knew is the one put back.
 
-`start` works only on a yardd that serves one repo, since nothing in the config says which of several is yard's. With more it refuses, and the hand steps are used.
+Yard's own repo (P-11806) is the one whose main `start` picks from, whose clone the units are compared in, and whose read-only token the helpers download with. `[service] own_repo = "<owner>/<name>"` in `yard.toml` names it. The key is optional and must name a `[repos]` table, else the load refuses the config. Unset with one repo served, it is that repo. Unset with several, `start` refuses and names the key, and `pick` asks for it or `--repo`.
+
+- `yard config reload` takes the key with no restart. A running deploy keeps the value it started with to its end, over a restart of yardd too: `deploys.own_repo` records it with the deploy. A rollback that starts with none known records none, and then uses the config's.
+- `rollback` works without the key, since it fetches nothing. With yard's repo known, it compares the units as `start` does. With several repos and no key it reads no repo, so it cannot compare them, and refuses until `--units-by-hand`.
+- A build from before the key refuses a config that holds it. So deploy a build that knows the key first, add the key, then reload; and take the key out before going back to an older build. When the saved build's `config check` refuses the config, the deploy fails with that check's words and nothing is changed.
 
 `rollback` takes the build before from `state.json` on yardd's host, so `pick`'s rule on green commits is not asked again.
 

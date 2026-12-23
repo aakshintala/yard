@@ -1240,7 +1240,7 @@ fn main_reading_waits_for_the_backup_it_started() {
     let (started_tx, wait) = (Mutex::new(started_tx), Mutex::new(wait));
     let ended = Arc::new(AtomicBool::new(false));
     let end = ended.clone();
-    let path = config.service.backup_dir.join("yard-1.db.gz");
+    let path = config.service.backup_dir.join("yard-1.db.zst");
     let write: backup::TestWrite = Arc::new(move |_: &backup::Copier, _: Timestamp| {
         started_tx.lock().unwrap().send(()).unwrap();
         // Bounded, so a test that never releases fails and does not hang.

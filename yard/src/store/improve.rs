@@ -519,7 +519,9 @@ impl Store {
                  WHERE role = ?1 AND subject_kind = 'due' AND subject_id = 'F-' || ?2
                  UNION
                  SELECT MIN(id) FROM activations
-                 WHERE role = ?1 AND subject_kind = 'due' AND subject_id = ?3
+                 WHERE role = ?1 AND subject_kind = 'due'
+                   AND (subject_id = ?3 OR subject_id IN (SELECT 'R-' || batch
+                        FROM reminder_batch_members WHERE commitment = ?3))
                    AND retry_of IS NULL AND COALESCE(started_at, queued_at) >= ?4
                  UNION
                  SELECT a.id FROM activations a JOIN taken t ON a.retry_of = t.id)

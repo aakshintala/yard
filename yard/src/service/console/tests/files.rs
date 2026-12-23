@@ -182,6 +182,24 @@ fn an_upload_is_stored_by_hash_and_a_bad_one_is_refused() {
 }
 
 #[test]
+fn an_upload_says_when_its_sender_gave_it_no_name() {
+    let (world, phone) = enrolled_with("files-unnamed", false);
+    let unnamed = |target: &str, name: &str| {
+        let extra = format!("X-Yard-File-Name: {name}\r\n");
+        let image = png(4, 4);
+        let s = Some(phone.session.as_str());
+        let (head, body) = call(&world, s, "POST", target, &extra, &image);
+        assert_eq!(status(&head), "200", "{head}");
+        let reply: Value = serde_json::from_slice(&body).unwrap();
+        let id = reply["id"].as_i64().unwrap();
+        world.store.file(id).unwrap().unwrap().unnamed
+    };
+    assert!(unnamed("/api/files?unnamed=1", "pasted-1.png"));
+    assert!(unnamed("/api/files", ""));
+    assert!(!unnamed("/api/files", "pasted-1.png"));
+}
+
+#[test]
 fn settings_reads_the_space_used_as_the_upload_check_counts_it() {
     let (world, phone) = enrolled_with("files-used", false);
     let s = &phone.session;

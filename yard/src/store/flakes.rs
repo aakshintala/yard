@@ -25,6 +25,9 @@ pub const TICKET_REOPENED: &str = "ticket.reopened";
 /// that main's quarantine directory names `test` under, a sighting of `test`,
 /// which files nothing (t-978). A sighting on a head without the merged fix
 /// carries `commit` and `lacks_fix: true` and does not reopen the ticket.
+/// A branch's own repeated failure, on a ticket closed or closing, carries
+/// `commit` and `excepted: true` and does not reopen it either (D-1520-1);
+/// there is one for each ticket `on` since the last close.
 /// A sighting of a test main's quarantine names
 /// also carries `quarantine: true` (the failure groups read only that as the
 /// quarantine's ticket). Written by `Store::file_seen_before`,
@@ -290,6 +293,16 @@ impl Store {
         test: &str,
         on: TicketId,
     ) -> Result<bool, StoreError> {
+        self.reopen_sighted_by(ticket, test, on, super::commitments::YARDD)
+    }
+
+    fn reopen_sighted_by(
+        &self,
+        ticket: TicketId,
+        test: &str,
+        on: TicketId,
+        by: &str,
+    ) -> Result<bool, StoreError> {
         self.joined(|| {
             let row = self.ticket(ticket)?;
             if row.state != TicketState::Closed {
@@ -313,7 +326,7 @@ impl Store {
                 .find(|event| event.name == "merge.done")
                 .and_then(|event| event.payload.get("pr").and_then(Value::as_u64));
             let reopened = json!({
-                "by": super::commitments::YARDD,
+                "by": by,
                 "test": test,
                 "on": on,
                 "reason": reason,
@@ -322,14 +335,23 @@ impl Store {
             self.reopen(ticket, &reopened)?;
             // One post template (console-api.md): a short headline, the
             // failure and the close on lines of their own.
+            // A reason yard gives (`fixed`, `quiet`) says how it closed; any
+            // other is the note of whoever closed it, and about that close.
+            let note = (reason != "fixed" && reason != QUIET).then_some(&reason);
             let mut body = format!(
                 "Reopened: its test failed again\n\n\
-                 Test: {test}, failed on {on}\nClosed as {reason}"
+                 Test: {test}, failed on {on}\nClosed"
             );
+            if note.is_none() {
+                body.push_str(&format!(" as {reason}"));
+            }
             if let Some(pr) = fix {
                 body.push_str(&format!(" after its fix, PR #{pr}, merged"));
             }
             body.push_str(". It starts again at diagnose.");
+            if let Some(note) = note {
+                body.push_str(&format!("\n\nNote from the earlier close:\n{note}"));
+            }
             self.new_post(&super::NewPost {
                 sender: super::commitments::YARDD.to_string(),
                 addressee: Some(self.repo_role(&row.repo)),
@@ -353,16 +375,19 @@ impl Store {
         on: TicketId,
         failed: &[String],
     ) -> Result<Vec<TicketId>, StoreError> {
-        self.reopen_failed_flakes_with_lacks(on, failed, &CommitSha(String::new()), &[])
+        self.reopen_failed_flakes_with_lacks(on, failed, &CommitSha(String::new()), &[], &[])
     }
 
-    /// As `reopen_failed_flakes`, preserving sightings from heads lacking a fix.
+    /// As `reopen_failed_flakes`, preserving sightings from heads lacking a
+    /// fix, and only noting the `excepted` tests on a ticket closed or
+    /// closing ([`Store::note_excepted`]).
     pub fn reopen_failed_flakes_with_lacks(
         &self,
         on: TicketId,
         failed: &[String],
         commit: &CommitSha,
         lacks: &[String],
+        excepted: &[String],
     ) -> Result<Vec<TicketId>, StoreError> {
         self.joined(|| {
             let repo = self.ticket(on)?.repo;
@@ -379,6 +404,13 @@ impl Store {
                     self.note_lacks_fix(known, test, on, commit)?;
                     continue;
                 }
+                if excepted.iter().any(|name| name == test)
+                    && (self.ticket(known)?.state == TicketState::Closed
+                        || self.close_requested()?.contains(&known))
+                {
+                    self.note_excepted(known, test, on, commit)?;
+                    continue;
+                }
                 if self.reopen_sighted(known, test, on)? {
                     opened.push(known);
                 } else {
@@ -387,6 +419,88 @@ impl Store {
                 }
             }
             Ok(opened)
+        })
+    }
+
+    /// Note on `ticket`, closed or closing, that `test` failed on `on` in a
+    /// way that does not reopen it (D-1520-1): once for each `on` since the
+    /// last close. The second ticket noted posts once to the repo's role,
+    /// naming both and the command that reopens it.
+    fn note_excepted(
+        &self,
+        ticket: TicketId,
+        test: &str,
+        on: TicketId,
+        commit: &CommitSha,
+    ) -> Result<(), StoreError> {
+        let noted = self.excepted_since_close(ticket)?;
+        if noted.iter().any(|(_, seen)| *seen == on.to_string()) {
+            return Ok(());
+        }
+        let payload = json!({"test": test, "on": on, "commit": commit, "excepted": true});
+        self.append_event(ticket, FLAKE_SIGHTED, &payload)?;
+        let [(_, first)] = noted.as_slice() else {
+            return Ok(());
+        };
+        let role = self.repo_role(&self.ticket(ticket)?.repo);
+        let body = format!(
+            "{test} failed on {first} and {on} since {ticket} closed; reopen it if neither \
+             change explains it\n\n\
+             yard ticket reopen {ticket} --by {role}"
+        );
+        self.new_post(&super::NewPost {
+            sender: super::commitments::YARDD.to_string(),
+            addressee: Some(role),
+            kind: super::PostKind::Post,
+            ticket: Some(ticket),
+            reply_to: None,
+            body,
+        })?;
+        Ok(())
+    }
+
+    /// The `(test, on)` of each excepted sighting on `ticket` since its last
+    /// reopening, oldest first.
+    fn excepted_since_close(&self, ticket: TicketId) -> Result<Vec<(String, String)>, StoreError> {
+        let events = self.events(ticket)?;
+        let start = events
+            .iter()
+            .rposition(|event| event.name == TICKET_REOPENED)
+            .map_or(0, |at| at + 1);
+        Ok(events[start..]
+            .iter()
+            .filter(|event| event.name == FLAKE_SIGHTED && event.payload["excepted"] == true)
+            .filter_map(|event| {
+                let text = |key: &str| event.payload[key].as_str().map(str::to_string);
+                Some((text("test")?, text("on")?))
+            })
+            .collect())
+    }
+
+    /// `yard ticket reopen`: open a closed ticket again on the newest
+    /// excepted sighting noted since its close, as that sighting would have.
+    /// Refused on a ticket not closed or with no such sighting.
+    pub fn reopen_by_hand(&self, ticket: TicketId, by: &str) -> Result<(), StoreError> {
+        self.joined(|| {
+            let refused = |reason: &str| StoreError::Refused {
+                ticket,
+                reason: reason.to_string(),
+            };
+            if self.ticket(ticket)?.state != TicketState::Closed {
+                return Err(refused("it is not closed"));
+            }
+            let Some((test, on)) = self.excepted_since_close(ticket)?.pop() else {
+                return Err(refused(
+                    "no failure was noted on it since it closed without reopening it",
+                ));
+            };
+            let on = on
+                .parse()
+                .map_err(|_| refused("its sighting names no ticket"))?;
+            if !self.reopen_sighted_by(ticket, &test, on, by)? {
+                return Err(refused("its test was filed again as a host ticket"));
+            }
+            Ok(())
         })
     }
 
@@ -528,7 +642,11 @@ impl Store {
         let sighted = events
             .iter()
             .skip(run_start + boundary.map_or(0, |at| at + 1))
-            .rfind(|event| event.name == FLAKE_SIGHTED && event.payload["lacks_fix"] != true);
+            .rfind(|event| {
+                event.name == FLAKE_SIGHTED
+                    && event.payload["lacks_fix"] != true
+                    && event.payload["excepted"] != true
+            });
         let Some(sighted) = sighted else {
             return Ok(false);
         };

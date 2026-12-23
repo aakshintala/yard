@@ -1387,6 +1387,8 @@ fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id()
     );
     assert_eq!(fake.uploads().len(), 1);
     assert_eq!(fake.uploads()[0].1, "pasted-1.png");
+    let url = &fake.uploads()[0].0;
+    assert!(url.ends_with("/api/files?unnamed=1"), "{url}");
     let all = sent(&fake);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0]["files"], json!([101]));

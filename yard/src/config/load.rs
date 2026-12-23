@@ -578,6 +578,19 @@ impl Config {
         Some(grants)
     }
 
+    /// Yard's own repo: `[service] own_repo`, else the one repo served.
+    /// `None` when several are served and the key names none.
+    pub fn own_repo(&self) -> Option<&str> {
+        if let Some(own) = &self.service.own_repo {
+            return Some(own);
+        }
+        let mut served = self.repos.keys();
+        match (served.next(), served.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        }
+    }
+
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         Ok(Config::load_with_file(path)?.0)
@@ -1134,6 +1147,13 @@ impl Config {
         }
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
+        }
+        if let Some(own) = &config.service.own_repo
+            && !config.repos.contains_key(own)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[service] own_repo {own:?} is not one of [repos]"
+            )));
         }
         if let Some(tools) = &config.tools {
             if !config.repos.contains_key(&tools.repo) {

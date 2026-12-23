@@ -103,6 +103,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command:
                 TicketCommand::Close(TicketCloseArgs { by, .. })
                 | TicketCommand::Return(TicketReturnArgs { by, .. })
+                | TicketCommand::Reopen(TicketReopenArgs { by, .. })
                 | TicketCommand::Tier(TicketTierArgs { by, .. })
                 | TicketCommand::Edit(EditArgs { by, .. })
                 | TicketCommand::Capture(TicketCaptureArgs { by, .. })

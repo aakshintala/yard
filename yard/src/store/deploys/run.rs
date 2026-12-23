@@ -159,7 +159,7 @@ mod tests {
     fn the_drain_keeps_the_caps_set_during_the_fetch_and_is_begun_once() {
         let (store, clock) = store();
         let deploy = store
-            .begin_deploy_without("abc", &["box".into()], &["mac".into()])
+            .begin_deploy_without("abc", &["box".into()], &["mac".into()], None)
             .unwrap()
             .unwrap();
         assert_eq!(deploy.without, ["mac"]);

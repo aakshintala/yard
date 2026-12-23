@@ -397,7 +397,12 @@ fn a_reply_to_the_owner_still_ends_waiting_after_another_role_posts_to_all() {
         .new_post_tagged(&reply, &["surveyor".to_string()])
         .unwrap();
     // The second role answers all before the first activation exits.
-    h.post("surveyor", "", PostKind::Post, Some(root));
+    h.store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            ..reply.clone()
+        })
+        .unwrap();
     let topic = h.store.topic(root).unwrap();
     assert!(topic.waiting_on(ROLE).is_none());
     h.jobs.hold(false);

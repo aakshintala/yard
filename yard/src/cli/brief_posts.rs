@@ -256,7 +256,7 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
         .find(|line| line.starts_with("| `post` |"))
         .unwrap();
     assert!(
-        reply_row.contains("reaches everyone subscribed to the thread"),
+        reply_row.contains("every subscriber gets it"),
         "{reply_row}"
     );
     assert!(activation.contains("You keep no state of your own."));

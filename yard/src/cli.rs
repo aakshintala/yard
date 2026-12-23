@@ -131,7 +131,7 @@ pub struct Cli {
     pub direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
     /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
-    /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
+    /// with yardd up or down: a `.db`, `.db.gz` or `.db.zst` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
     #[arg(long, global = true, value_name = "PATH")]
@@ -322,6 +322,15 @@ pub enum Command {
         command: FindingCommand,
     },
     /// Write a post to a name, or to `all`. Prints the post's id.
+    ///
+    /// From a configured role it also prints `starts:` and `reads later:`
+    /// (`starts` and `reads_later` with `--json`). `starts` is the roles the
+    /// rule makes the post start, whatever they are doing now: a running,
+    /// queued, capped or attached role is in it. The thread's other
+    /// subscribed roles read the post on a later run. A role's thread post
+    /// starts a subscriber when it names it with `--to`, replies with
+    /// `--reply-to` to its question or decision or to its post naming the
+    /// writer, or answers its declared wait on the writer.
     /// Use `yard post edit` to edit an existing post.
     Post(PostArgs),
     /// Edit your post's text at the revision you read. Keeps its history.
@@ -442,7 +451,7 @@ pub enum Command {
         #[command(subcommand)]
         command: EntryCommand,
     },
-    /// Read a channel's shelf, and put, pin, unpin or remove its items
+    /// Read a channel's or a role's Direct shelf, and put, pin, unpin or remove its items
     /// (console-api.md, The channel's shelf).
     Shelf {
         #[command(subcommand)]
@@ -1749,7 +1758,7 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
-        Command::Shelf { command } => shelf::shelf_command(command, store),
+        Command::Shelf { command } => shelf::shelf_command(command, store, config),
         Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {

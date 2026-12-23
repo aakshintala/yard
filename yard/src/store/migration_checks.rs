@@ -511,6 +511,10 @@ const SEEDS: &[(&str, &str)] = &[
         "INSERT INTO alert_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",
     ),
     (
+        "reminder_batches",
+        "INSERT INTO reminder_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",
+    ),
+    (
         // `ticket_id <> blocked_by` needs a second ticket.
         "deps",
         "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)

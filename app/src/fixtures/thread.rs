@@ -2,6 +2,7 @@
 
 pub const THREADS: &[(u64, &str)] = &[
     (1, fixture!("threads/1.json")),
+    (9, fixture!("standup.json")),
     (10, fixture!("threads/10.json")),
     (30, fixture!("threads/30.json")),
     (40, fixture!("threads/40.json")),

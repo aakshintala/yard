@@ -18,9 +18,13 @@ pub(super) fn commitment_command(
             then,
             repeat,
             even_if_closed,
+            on_time,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
+            if *on_time {
+                store.check_on_time(when)?;
+            }
             match repeat {
                 true => store.add_repeating_commitment(
                     role,
@@ -29,6 +33,9 @@ pub(super) fn commitment_command(
                     cap,
                     role_config.max_tokens_per_day,
                 )?,
+                false if *on_time => {
+                    store.add_commitment_on_time(role, when, then, cap, *even_if_closed)?
+                }
                 false if *even_if_closed => {
                     store.add_commitment_even_if_closed(role, when, then, cap)?
                 }
@@ -393,6 +400,12 @@ pub(super) fn ticket_command(
                     Output::new(row, text)
                 }
             }
+        }
+        TicketCommand::Reopen(TicketReopenArgs { ticket, by }) => {
+            let by = named(by)?;
+            store.reopen_by_hand(*ticket, by)?;
+            let text = format!("{ticket} reopened by {by}");
+            Output::new(json!({"ticket": ticket}), text)
         }
         TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;

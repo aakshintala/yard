@@ -596,7 +596,10 @@ fn fetch_on(
     if hosts.is_empty() {
         return Vec::new();
     }
-    let token = match shared.helpers.token(config, &shared.tokens) {
+    let token = match shared
+        .helpers
+        .token(config, &shared.tokens, deploy.own_repo.as_deref())
+    {
         Ok(token) => token,
         Err(error) => {
             let why = format!("yardd got no token for the download: {error}");
