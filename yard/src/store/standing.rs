@@ -13,6 +13,24 @@ pub const STANDING_RESTORE_LINE: &str = "This is your standing topic with the ow
      matter still open in it, open a topic of its own (with the ticket when there is one) and \
      name that topic here.";
 
+/// Whether an unchannelled thread that is in no standing topic and was split
+/// from none is Direct with `role`, by its subscribers: the owner and that
+/// role only, and not a triage note that tags a role (console-api.md, The
+/// board). The console's Direct view and the shelf both go by it.
+pub fn direct_by_subscribers(
+    no_work: bool,
+    subscribers: &[String],
+    triage_note: bool,
+    tags: &[String],
+    role: &str,
+) -> bool {
+    no_work
+        && subscribers.len() == 2
+        && subscribers.iter().any(|name| name == OWNER)
+        && subscribers.iter().any(|name| name == role)
+        && !(triage_note && tags.iter().any(|name| name != OWNER))
+}
+
 /// The standing topic's root: a quiet note from `yardd` to the role, so it
 /// asks nothing and starts nothing. It is `yardd`'s: a post sent as the
 /// owner is only one the owner wrote, and roles read those as instructions.

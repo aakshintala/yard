@@ -6,7 +6,8 @@
 //! store while its start migrates it.
 //!
 //! Edit it for: A migration whose data change SQL cannot say: add an arm to
-//! [`data_step`] named by the migration. A change to how migrations are
+//! [`data_step`] named by the migration, or, for one that reads through the
+//! store, call it from `migrate_with`. A change to how migrations are
 //! applied, refused or backed up. The schema itself lives in `migrations/`.
 
 use std::path::{Path, PathBuf};
@@ -21,6 +22,9 @@ use super::{
 use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::types::Timestamp;
+
+/// The migration whose data step is [`Store::fill_direct_shelves`].
+pub(super) const DIRECT_SHELF_FILL: &str = "202612232000_shelf_direct_fill";
 
 /// The marker's name, beside the store file. The deploy helper looks for this
 /// exact name and is never updated with `yardd`.
@@ -103,6 +107,10 @@ impl Store {
             if !applied {
                 tx.execute_batch(sql)?;
                 data_step(&tx, name, self.now())?;
+                if *name == DIRECT_SHELF_FILL {
+                    // Reads and writes through the store, in `tx`.
+                    self.fill_direct_shelves()?;
+                }
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],

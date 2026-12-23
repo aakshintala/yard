@@ -164,7 +164,7 @@ mod standing;
 mod standup;
 mod stop_notice;
 mod summaries;
-pub use standing::STANDING_RESTORE_LINE;
+pub use standing::{STANDING_RESTORE_LINE, direct_by_subscribers};
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,

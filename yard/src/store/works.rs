@@ -499,6 +499,9 @@ impl Store {
             revision: 1,
             edited: false,
         })?;
+        // The thread's shelf items go with it (console-api.md, The channel's
+        // shelf).
+        self.move_topic_shelf(root.id)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
