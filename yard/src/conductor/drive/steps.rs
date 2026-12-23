@@ -1516,7 +1516,12 @@ impl Conductor<'_> {
                 unquoted.push(*id);
             }
         }
-        let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+        // A job taken up from a dead pass was sent what it was started with,
+        // not what this pass read.
+        let sent: Vec<FindingId> = match self.store.job_sent(job)? {
+            Some(sent) => sent,
+            None => findings.iter().map(|finding| finding.id).collect(),
+        };
         // A title key that names no pre-existing finding and no
         // `elsewhere` string is ignored, and the verify's event
         // records it (descriptions.md, section 7).

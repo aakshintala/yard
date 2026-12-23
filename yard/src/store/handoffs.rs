@@ -983,14 +983,18 @@ impl Store {
             Ok(form) => form,
             Err(faults) => return self.refused_form(tx, lane, job, node, faults),
         };
-        // A reviewer's findings, and its outcome against them. A verify was
-        // sent every open finding of the ticket.
+        // A reviewer's findings, and its outcome against them. A verify names
+        // the findings it was started with, one settled since included; one
+        // with none recorded was sent every finding open now.
         let sent: Vec<_> = match node {
-            "verify" => self
-                .open_findings(ticket)?
-                .into_iter()
-                .map(|finding| finding.id)
-                .collect(),
+            "verify" => match self.job_sent(JobId(job))? {
+                Some(sent) => sent,
+                None => self
+                    .open_findings(ticket)?
+                    .into_iter()
+                    .map(|finding| finding.id)
+                    .collect(),
+            },
             _ => Vec::new(),
         };
         let mut faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
