@@ -340,7 +340,7 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui::settings::tests::{reach, settings, settled};
-    use crate::ui_tests::{KEPT, click, compare, has, texts};
+    use crate::ui_tests::{KEPT, PHONE, click, compare, has, rect, texts};
 
     /// `GET /api/push` with push to the app on: the fixture's two pages and one app device.
     fn push_on() -> Value {
@@ -387,6 +387,37 @@ mod tests {
             assert!(has(&rt, key), "{key}");
         }
         compare(&mut rt, "notifications-devices-phone");
+    }
+
+    #[test]
+    fn a_switch_that_is_off_shows_against_the_page() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet(&fake, &push_on());
+        for dark in [false, true] {
+            rt.set_system_dark(dark);
+            // Let what fades in finish, so the colours are the ones the screen settles on.
+            for _ in 0..60 {
+                if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+                    break;
+                }
+            }
+            let [x, y, w, h] = rect(&rt, "notifications-switch-replies");
+            let (pw, _, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .expect("the screen renders with no window")
+                .to_rgba()
+                .expect("the render has pixels");
+            let scale = pw as f32 / PHONE.0;
+            let at = |x: f32| {
+                let i = ((y + h / 2.0) * scale) as usize * pw as usize + (x * scale) as usize;
+                [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]
+            };
+            // Off, the thumb is at the left: its middle, the track right of it, the page beside.
+            let (thumb, track, page) = (at(x + h * 0.75), at(x + w - h * 0.4), at(x - h * 0.4));
+            let apart = |a: [u8; 3], b: [u8; 3]| (0..3).any(|i| a[i].abs_diff(b[i]) >= 0x20);
+            assert!(apart(track, page), "dark={dark}: track {track:?}, page {page:?}");
+            assert!(apart(track, thumb), "dark={dark}: track {track:?}, thumb {thumb:?}");
+        }
     }
 
     #[test]
