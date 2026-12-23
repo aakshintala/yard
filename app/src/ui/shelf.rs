@@ -1,10 +1,11 @@
-//! A channel's shelf (console-api.md, The channel's shelf): its Pinned, Tickets and "From
-//! threads, newest first" sections, each row opening its file, link or ticket, with Pin or Unpin
-//! and "Remove from shelf" under the row's ⋯; and "Put on shelf", which asks for a channel, the
-//! current one first, and puts a ticket or a post's link there. From 900 points the shelf is a
-//! card in the right pane, as a thread is (`rail` in `ui.rs`), and the channel's Shelf glyph
-//! shows pressed while it is on top; under 900 it opens from the channel's More as a screen of
-//! its own (app.md, The shelf). The writes are session writes (`client::shelf`).
+//! A channel's or a Direct conversation's shelf (console-api.md, The channel's shelf): its
+//! Pinned, Tickets and "From threads, newest first" sections, each row opening its file, link or
+//! ticket, with Pin or Unpin and "Remove from shelf" under the row's ⋯; and "Put on shelf", which
+//! asks for a channel or a Direct conversation, the current one first, and puts a ticket or a
+//! post's link there. From 900 points the shelf is a card in the right pane, as a thread is
+//! (`rail` in `ui.rs`), and the header's Shelf glyph shows pressed while it is on top; under 900
+//! it opens as a screen of its own (app.md, The shelf). The writes are session writes
+//! (`client::shelf`).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -20,13 +21,13 @@ use super::settings::note;
 use super::{Device, Screen, State, card, home, ticket};
 use crate::client::files;
 use crate::client::picture::{WriteError, Written};
-use crate::client::shelf::{self as client, Item, Put};
+use crate::client::shelf::{self as client, Item, Of, Put};
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
 
 pub struct Shelf {
-    pub(super) channel: Channel,
-    /// The channel's name, under the title in a card.
+    pub(super) of: Of,
+    /// The channel's or the role's name, under the title in a card.
     name: String,
     origin: String,
     read: Read,
@@ -42,27 +43,27 @@ enum Read {
     Failed,
 }
 
-/// The shelf's menus: the item whose ⋯ is open, and the channel picker of "Put on shelf".
+/// The shelf's menus: the item whose ⋯ is open, and the destination picker of "Put on shelf".
 #[derive(Default)]
 pub struct Open {
     menu: Option<Item>,
     put: Option<Picking>,
 }
 
-/// What "Put on shelf" puts, the channels it may go to, the current one first, and the ticket
-/// page that asked, read again once it lands.
+/// What "Put on shelf" puts, the shelves it may go to in the picker's order (the current one
+/// first), and the ticket page that asked, read again once it lands.
 struct Picking {
     what: Put,
     /// A post with several links asks which one first; empty once it is chosen.
     links: Vec<Put>,
-    to: Vec<Channel>,
+    to: Vec<Of>,
     ticket: Option<u64>,
 }
 
-/// The channel's Shelf control: opens its shelf, or closes it when it is on top. With a thread or
+/// The header's Shelf control: opens its shelf, or closes it when it is on top. With a thread or
 /// ticket opened from it on top, the shelf under comes back.
-pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
-    let ours = |s: &Screen| matches!(s, Screen::Shelf(s) if s.channel == channel);
+pub(crate) fn toggle(st: &mut State, of: Of, name: String) {
+    let ours = |s: &Screen| matches!(s, Screen::Shelf(s) if s.of == of);
     let open: Vec<&Screen> = st.open().collect();
     let top = open.last().is_some_and(|s| ours(s));
     let under = open.len() >= 2 && ours(open[open.len() - 2]);
@@ -74,7 +75,7 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
     super::open_thread(
         st,
         Screen::Shelf(Shelf {
-            channel,
+            of,
             name,
             origin,
             read: Read::Loading,
@@ -88,21 +89,21 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
 /// Reads the shelf at stack id `at` again. A read that fails keeps a shelf already drawn, and a
 /// read that lands after a newer one was asked for is dropped.
 fn reread(st: &mut State, at: u64) {
-    let Some((origin, channel, seq)) = begin(st, at) else { return };
+    let Some((origin, of, seq)) = begin(st, at) else { return };
     super::run(
         st,
-        move |f| client::get(f, &origin, &channel),
+        move |f| client::get(f, &origin, &of),
         move |st, answer, _: &mut Tx| land(st, at, seq, answer),
     );
 }
 
 /// Counts a read of the shelf at `at`: what it reads and its number.
-fn begin(st: &mut State, at: u64) -> Option<(String, Channel, u64)> {
+fn begin(st: &mut State, at: u64) -> Option<(String, Of, u64)> {
     let Some(Screen::Shelf(s)) = st.screens.iter_mut().find(|(i, _)| *i == at).map(|(_, s)| s) else {
         return None;
     };
     s.seq += 1;
-    Some((s.origin.clone(), s.channel.clone(), s.seq))
+    Some((s.origin.clone(), s.of.clone(), s.seq))
 }
 
 /// Read number `seq` of the shelf at `at` answered.
@@ -119,12 +120,12 @@ fn land(st: &mut State, at: u64, seq: u64, answer: Result<client::Shelf, crate::
     }
 }
 
-/// Reads every open shelf of `channel` again.
-fn refresh(st: &mut State, channel: &Channel) {
+/// Reads every open shelf of `of` again.
+fn refresh(st: &mut State, of: &Of) {
     let ids: Vec<u64> = st
         .screens
         .iter()
-        .filter(|(_, s)| matches!(s, Screen::Shelf(s) if s.channel == *channel))
+        .filter(|(_, s)| matches!(s, Screen::Shelf(s) if s.of == *of))
         .map(|(i, _)| *i)
         .collect();
     for at in ids {
@@ -132,16 +133,24 @@ fn refresh(st: &mut State, channel: &Channel) {
     }
 }
 
-/// Marks each open channel whose shelf is on top, so its Shelf glyph shows pressed.
+/// Whose shelf a channel's or a role's page opens.
+pub(super) fn of(place: &Place) -> Of {
+    match place {
+        Place::Channel(channel, _) => Of::Channel(channel.clone()),
+        Place::Role(role) => Of::Direct(role.clone()),
+    }
+}
+
+/// Marks each open page whose shelf is on top, so its Shelf glyph shows pressed.
 pub(super) fn sync(st: &mut State) -> bool {
     let top = match st.top() {
-        Screen::Shelf(s) => Some(s.channel.clone()),
+        Screen::Shelf(s) => Some(s.of.clone()),
         _ => None,
     };
     let mut changed = false;
     for (_, s) in &mut st.screens {
         if let Screen::Channel(c) = s {
-            let on = matches!((&top, &c.place), (Some(t), Place::Channel(p, _)) if t == p);
+            let on = top.as_ref() == Some(&of(&c.place));
             changed |= c.shelf_open != on;
             c.shelf_open = on;
         }
@@ -379,20 +388,38 @@ pub(super) fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
     }
 }
 
-/// Asks where to put `what`: the current channel first, then General and each piece of work.
-/// `ticket` is the page that asked, read again once the write lands.
+/// Asks where to put `what`: General and each piece of work, then each configured role's Direct
+/// shelf. The current one is the first row (D-1566-1): from a role's Direct conversation "Direct"
+/// comes before "Channels" with that role first; a retired role's moves no row. `ticket` is the page that asked, read again once the write lands.
 pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>, tx: &mut Tx) {
-    let mut to: Vec<Channel> = current(st).into_iter().collect();
-    to.push(Channel::General);
+    let current = current(st);
+    let mut channels = vec![Channel::General];
+    let mut roles: Vec<String> = Vec::new();
     if let Some(nav) = home::nav_now(st) {
-        to.extend(nav.works.iter().map(|w| Channel::Work(w.slug.clone())));
+        channels.extend(nav.works.iter().map(|w| Channel::Work(w.slug.clone())));
+        roles.extend(nav.role_ids().into_iter().map(str::to_owned));
     }
-    let mut seen = Vec::new();
-    to.retain(|c| {
-        let new = !seen.contains(c);
-        seen.push(c.clone());
-        new
-    });
+    let mut direct_first = false;
+    match current {
+        Some(Of::Channel(c)) => {
+            channels.retain(|other| *other != c);
+            channels.insert(0, c);
+        }
+        Some(Of::Direct(role)) => {
+            if let Some(at) = roles.iter().position(|r| *r == role) {
+                roles[..=at].rotate_right(1);
+                direct_first = true;
+            }
+        }
+        None => {}
+    }
+    let channels = channels.into_iter().map(Of::Channel);
+    let roles = roles.into_iter().map(Of::Direct);
+    let to = if direct_first {
+        roles.chain(channels).collect()
+    } else {
+        channels.chain(roles).collect()
+    };
     st.shelf.put = Some(Picking {
         what,
         links: Vec::new(),
@@ -502,19 +529,18 @@ fn bare(text: &str) -> Vec<String> {
     out
 }
 
-/// The channel open under the screen drawn: a shelf's, a channel's, or an open thread's.
-fn current(st: &State) -> Option<Channel> {
+/// The shelf of the place open under the screen drawn: a shelf's, a channel's or a role's page,
+/// or an open thread's.
+fn current(st: &State) -> Option<Of> {
     st.open().collect::<Vec<_>>().into_iter().rev().find_map(|s| {
         Some(match s {
-            Screen::Shelf(s) => s.channel.clone(),
-            Screen::Channel(c) => match &c.place {
-                Place::Channel(c, _) => c.clone(),
-                Place::Role(_) => return None,
-            },
+            Screen::Shelf(s) => s.of.clone(),
+            Screen::Channel(c) => of(&c.place),
             Screen::Thread(t) => match &t.read {
-                super::thread::Read::Ready(t) => match &t.work {
-                    Some(slug) => Channel::Work(slug.clone()),
-                    None => Channel::General,
+                super::thread::Read::Ready(t) => match (&t.work, t.direct_role()) {
+                    (Some(slug), _) => Of::Channel(Channel::Work(slug.clone())),
+                    (None, Some(role)) => Of::Direct(role.to_owned()),
+                    (None, None) => Of::Channel(Channel::General),
                 },
                 _ => return None,
             },
@@ -528,8 +554,8 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     if let Some(item) = &st.shelf.menu {
         let pinned = item.pinned_by.is_some();
         let id = item.id;
-        let channel = shelf_of(st, id);
-        let again = channel.clone();
+        let of = shelf_of(st, id);
+        let again = of.clone();
         Menu::new(format!("shelf-menu-{id}"))
             .open(true)
             .on_close(|st: &mut State| st.shelf.menu = None)
@@ -538,7 +564,7 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
                     .key("shelf-pin")
                     .on_select(move |st: &mut State| {
                         st.shelf.menu = None;
-                        send(st, channel.clone(), Act::Pin(id, !pinned), None, false);
+                        send(st, of.clone(), Act::Pin(id, !pinned), None, false);
                     }),
             )
             .item(
@@ -566,12 +592,12 @@ pub(super) fn close_picker(st: &mut State) {
 /// the choice.
 pub(super) fn destinations(st: &State) -> Option<Picker> {
     let p = st.shelf.put.as_ref()?;
-    let picker = |title, field, rows| Picker {
+    let picker = |title, field, groups| Picker {
         title,
         key: "shelf-put",
         list: "shelf-to",
         field,
-        groups: vec![("Channels", rows)],
+        groups,
     };
     if !p.links.is_empty() {
         let rows = p.links.iter().enumerate().filter_map(|(i, put)| {
@@ -591,37 +617,61 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 }),
             })
         });
-        return Some(picker("Which link?", "Filter links", rows.collect()));
+        return Some(picker("Which link?", "Filter links", vec![("Channels", rows.collect())]));
     }
     let works = home::nav_now(st).map(|n| n.works.as_slice()).unwrap_or_default();
-    let rows = p.to.iter().map(|c| {
-        let (key, name, sign) = match c {
-            Channel::General => ("shelf-to-general".to_owned(), "General".to_owned(), "#"),
-            Channel::Work(slug) => {
+    // The groups come in the order their first rows do.
+    let mut groups: Vec<(&'static str, Vec<Choice>)> = Vec::new();
+    for of in &p.to {
+        let (heading, key, name, sign) = match of {
+            Of::Channel(Channel::General) => (
+                "Channels",
+                "shelf-to-general".to_owned(),
+                "General".to_owned(),
+                Sign::Channel("#"),
+            ),
+            Of::Channel(Channel::Work(slug)) => {
                 let (name, kind) = works
                     .iter()
                     .find(|w| w.slug == *slug)
                     .map_or((slug.as_str(), "work"), |w| (&w.name, &w.kind));
-                (format!("shelf-to-{slug}"), name.to_owned(), home::sign(kind))
+                let sign = Sign::Channel(home::sign(kind));
+                ("Channels", format!("shelf-to-{slug}"), name.to_owned(), sign)
             }
+            // No slug holds an "@", so a role's key is never a channel's.
+            Of::Direct(role) => (
+                "Direct",
+                format!("shelf-to-@{role}"),
+                home::name(role),
+                Sign::Role(role.clone()),
+            ),
         };
-        let c = c.clone();
-        Choice {
+        // A role is found by its display name or its id.
+        let mut finds = vec![name.clone()];
+        if let Of::Direct(role) = of {
+            finds.push(role.clone());
+        }
+        let of = of.clone();
+        let choice = Choice {
             key,
-            finds: vec![name.clone()],
+            finds,
             name,
-            sign: Sign::Channel(sign),
+            sign,
             pick: Rc::new(move |st: &mut State, _: &mut Tx| {
                 let Some(p) = st.shelf.put.take() else { return };
-                send(st, Some(c.clone()), Act::Put(p.what), p.ticket, false);
+                send(st, Some(of.clone()), Act::Put(p.what), p.ticket, false);
             }),
+        };
+        match groups.iter_mut().find(|(h, _)| *h == heading) {
+            Some((_, rows)) => rows.push(choice),
+            None => groups.push((heading, vec![choice])),
         }
-    });
-    Some(picker("Put on shelf", "Filter destinations", rows.collect()))
+    }
+    Some(picker("Put on shelf", "Filter destinations", groups))
 }
 
 /// The channel of the open shelf that holds item `id`.
-fn shelf_of(st: &State, id: u64) -> Option<Channel> {
+fn shelf_of(st: &State, id: u64) -> Option<Of> {
     st.open().find_map(|s| match s {
         Screen::Shelf(s) => match &s.read {
             Read::Ready(shelf)
@@ -629,7 +679,7 @@ fn shelf_of(st: &State, id: u64) -> Option<Channel> {
                     .iter()
                     .any(|items| items.iter().any(|i| i.id == id)) =>
             {
-                Some(s.channel.clone())
+                Some(s.of.clone())
             }
             _ => None,
         },
@@ -645,27 +695,27 @@ enum Act {
     Put(Put),
 }
 
-/// Sends `act`; `channel` is the shelf it changes, read again once it lands, and `ticket` the
+/// Sends `act`; `of` is the shelf it changes, read again once it lands, and `ticket` the
 /// page that asked. `again` when it is the one sent by itself after sign-in.
-fn send(st: &mut State, channel: Option<Channel>, act: Act, ticket: Option<u64>, again: bool) {
+fn send(st: &mut State, of: Option<Of>, act: Act, ticket: Option<u64>, again: bool) {
     let Some(origin) = st.kept() else { return };
-    let (to, sent) = (channel.clone(), act.clone());
+    let (to, sent) = (of.clone(), act.clone());
     let work = move |f: &dyn crate::client::Fetch| match (&sent, &to) {
         (Act::Pin(id, pinned), _) => client::pin(f, &origin, *id, *pinned),
         (Act::Remove(id), _) => client::remove(f, &origin, *id),
         (Act::Put(what), Some(to)) => client::put(f, &origin, to, what),
-        (Act::Put(_), None) => Err(WriteError::Refused("No channel to put it on".into())),
+        (Act::Put(_), None) => Err(WriteError::Refused("No shelf to put it on".into())),
     };
-    let (c, a) = (channel.clone(), act.clone());
+    let (c, a) = (of.clone(), act.clone());
     let done_ = move |st: &mut State, answer, tx: &mut Tx| done(st, c, a, ticket, answer, again, tx);
     if !super::run(st, work, done_) {
-        done(st, channel, act, ticket, Err(WriteError::NoAnswer), again, &mut Tx::default());
+        done(st, of, act, ticket, Err(WriteError::NoAnswer), again, &mut Tx::default());
     }
 }
 
 fn done(
     st: &mut State,
-    channel: Option<Channel>,
+    of: Option<Of>,
     act: Act,
     ticket: Option<u64>,
     answer: Result<Written, WriteError>,
@@ -675,7 +725,7 @@ fn done(
     match answer {
         Ok(w) => {
             super::attach::notice(st, w.text, tx);
-            if let Some(c) = &channel {
+            if let Some(c) = &of {
                 refresh(st, c);
             }
             if let Some(at) = ticket {
@@ -685,7 +735,7 @@ fn done(
         Err(WriteError::SignIn) if !again => {
             let then: super::signin::Again = Box::new(move |st, signed| {
                 if signed {
-                    send(st, channel, act, ticket, true);
+                    send(st, of, act, ticket, true);
                 } else {
                     super::attach::notice(st, WriteError::SignIn.line(), &mut Tx::default());
                 }
@@ -704,3 +754,5 @@ pub(crate) fn settled(st: &State) -> bool {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod direct_tests;

@@ -11,7 +11,7 @@ use crate::client::Method;
 use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until};
 
-fn frames(rt: &mut Runtime<State>, n: usize) {
+pub(super) fn frames(rt: &mut Runtime<State>, n: usize) {
     for _ in 0..n {
         rt.frame(1.0 / 60.0);
     }
@@ -52,7 +52,7 @@ fn writes(fake: &Fake, tail: &str) -> Vec<(Method, Value)> {
 }
 
 /// Frames until a write ends with `tail`.
-fn wrote(rt: &mut Runtime<State>, fake: &Fake, tail: &str) -> Vec<(Method, Value)> {
+pub(super) fn wrote(rt: &mut Runtime<State>, fake: &Fake, tail: &str) -> Vec<(Method, Value)> {
     for _ in 0..600 {
         let found = writes(fake, tail);
         if !found.is_empty() {
@@ -432,7 +432,7 @@ fn a_ticket_row_opens_the_ticket_as_the_side_card_and_a_file_and_link_go_to_thei
     assert_eq!(dest("http://box", &item("file", "nope")), None);
 }
 
-fn png() -> Vec<u8> {
+pub(super) fn png() -> Vec<u8> {
     use image::ImageEncoder;
     let mut bytes = Vec::new();
     image::codecs::png::PngEncoder::new(&mut bytes)

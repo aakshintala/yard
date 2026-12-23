@@ -58,14 +58,9 @@ ticket-block "" 390 130 712 58 bg=#c0c0c0 ink=#202020
 ticket-tabs "" 390 188 712 48 bg=#c0c0c0 ink=#202020 label="Ticket"
 ticket-tab-overview "" 390 196 70 32 bg=#a0a0a0 ink=#202020 label="Overview"
 - "Overview" 400 206 50 12 bg=#a0a0a0 ink=#202020
-ticket-tab-activity "" 464 196 72 32 bg=#c0c0c0 ink=#202020 label="Activity 5"
-- "Activity" 474 206 39 12 bg=#c0c0c0 ink=#202020
-- "5" 519 206 7 12 bg=#c0c0c0 ink=#404040
-ticket-tab-decisions "" 539 196 83 32 bg=#c0c0c0 ink=#202020 label="Decisions 2"
-- "Decisions" 549 206 51 12 bg=#c0c0c0 ink=#202020
-- "2" 606 206 7 12 bg=#c0c0c0 ink=#404040
-ticket-tab-runs "" 627 196 46 32 bg=#c0c0c0 ink=#202020 label="Runs"
-- "Runs" 637 206 26 12 bg=#c0c0c0 ink=#202020
+ticket-tab-activity "" 464 196 72 32 bg=#e0e0e0 ink=#e0e0e0 label="Activity 5"
+ticket-tab-decisions "" 539 196 83 32 bg=#e0e0e0 ink=#e0e0e0 label="Decisions 2"
+ticket-tab-runs "" 627 196 46 32 bg=#e0e0e0 ink=#e0e0e0 label="Runs"
 ticket-main "" 300 236 892 556 bg=#c0c0c0 ink=#202020
 - "What changes" 390 256 118 23 bg=#e0e0e0 ink=#202020
 - "Every event reaches the store once, oldest first, after an outage." 390 287 712 22 bg=#c0c0c0 ink=#202020
@@ -80,9 +75,9 @@ ticket-main "" 300 236 892 556 bg=#c0c0c0 ink=#202020
 - "☐" 390 509 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
 - "No event is written twice" 408 509 694 22 bg=#c0c0c0 ink=#202020
 ticket-builder "" 390 559 712 32 bg=#c0c0c0 ink=#202020 label="For the builder"
-- "For the builder" 390 563 694 23 under the shadow ink=#1a1c1fff
+- "For the builder" 390 563 694 23 bg=#c0c0c0 ink=#202020
 - "▸" 1092 564 10 22 bg=#c0c0c0 ink=#606060
-- "Details" 390 619 56 23 bg=#c0c0c0 ink=#202020
+- "Details" 390 619 56 23 under the shadow ink=#1a1c1fff
 ticket-facts "" 390 650 712 286 bg=#c0c0c0 ink=#202020
 - "State" 390 659 112 22 bg=#c0c0c0 ink=#404040
 - "◉" 514 660 9 20 bg=#c0c0c0 ink=#202020 label="Running"
@@ -99,16 +94,23 @@ ticket-facts "" 390 650 712 286 bg=#c0c0c0 ink=#202020
 - "improve" 514 864 588 22 empty label="improve"
 - "Filed" 390 905 112 22 empty
 - "2 Dec 05:40, by Flywheel" 514 905 588 22 empty
-- "Put on shelf" 456 244 270 16 bg=#e0e0e0 ink=#202020
-- "#" 456 336 22 20 bg=#e0e0e0 ink=#808080
-- "General" 488 336 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 456 376 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 488 376 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 456 416 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 488 416 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 456 456 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 488 456 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 456 496 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 488 496 256 20 bg=#e0e0e0 ink=#202020
-- "≈" 456 536 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 488 536 256 20 bg=#e0e0e0 ink=#202020
+- "Put on shelf" 456 183 270 16 bg=#e0e0e0 ink=#202020
+- "Channels" 440 266 320 32 bg=#e0e0e0 ink=#808080
+- "#" 456 313 22 20 bg=#e0e0e0 ink=#808080
+- "General" 488 313 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 353 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 488 353 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 393 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 488 393 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 433 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 488 433 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 473 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 488 473 256 20 bg=#e0e0e0 ink=#202020
+- "≈" 456 513 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 488 513 256 20 bg=#e0e0e0 ink=#202020
+- "Direct" 440 544 320 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 488 591 256 20 bg=#e0e0e0 ink=#202020
+- "Design" 488 631 256 20 bg=#e0e0e0 ink=#8080a0
+- "Flywheel" 488 671 256 20 bg=#c0c0c0 ink=#202020
+- "Surveyor" 488 711 256 20 bg=#c0c0c0 ink=#202020
+- "Switchyard" 488 751 256 20 bg=#c0c0c0 ink=#202020
