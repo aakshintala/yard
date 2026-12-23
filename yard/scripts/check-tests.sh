@@ -11,7 +11,10 @@
 #   - a name with a space is the console's (`app.test.js: FAIL <name>` or
 #     `FAIL headless Chrome:`, or `INFRA headless Chrome:` when Chrome never
 #     started): console/check.sh runs again whole, since its
-#     tests cannot be picked one by one.
+#     tests cannot be picked one by one;
+#   - `scan:<name>` is a failed scan: `scan:contract` runs console/contract.sh
+#     whole, any other name scripts/repo-checks.sh for that check, so the base
+#     run says whether main fails it too.
 # Its output keeps each runner's FAIL lines, so the repo's
 # failed_test_pattern list reads it as it reads the check.
 set -uo pipefail
@@ -19,8 +22,12 @@ cd "$(dirname "$0")/../.." || exit 1
 
 libtest=()
 console=0
+contract=0
+scans=()
 for name in "$@"; do
   case "$name" in
+    scan:contract) contract=1 ;;
+    scan:*) scans+=("${name#scan:}") ;;
     *" "*) console=1 ;;
     *) libtest+=("$name") ;;
   esac
@@ -42,5 +49,11 @@ if [ "${#libtest[@]}" -gt 0 ]; then
 fi
 if [ "$console" = 1 ]; then
   bash yard/console/check.sh || status=$?
+fi
+if [ "$contract" = 1 ]; then
+  bash yard/console/contract.sh || status=$?
+fi
+if [ "${#scans[@]}" -gt 0 ]; then
+  sh yard/scripts/repo-checks.sh "${scans[@]}" || status=$?
 fi
 exit "$status"

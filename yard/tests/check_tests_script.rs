@@ -112,3 +112,27 @@ fn a_name_in_neither_workspace_prints_no_line_and_a_repo_without_app_skips_it() 
     assert!(!out.contains("test ui::t ... "), "{out}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A `scan:<name>` argument runs that scan alone, for a failed check's base
+/// run (t-1531).
+#[test]
+fn a_scan_name_runs_its_scan_and_no_test() {
+    let root = repo(None);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("yard/scripts/repo-checks.sh", "echo \"ran $*\"; exit 1\n");
+    write("yard/console/contract.sh", "echo ran the contract\n");
+    let out = hermetic::command("bash")
+        .arg(root.join("yard/scripts/check-tests.sh"))
+        .args(["scan:hermetic", "scan:contract", "scan:deploy"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("ran hermetic deploy\n"), "{text}");
+    assert!(text.contains("ran the contract\n"), "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}

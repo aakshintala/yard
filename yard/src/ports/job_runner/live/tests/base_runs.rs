@@ -613,3 +613,47 @@ fn a_base_run_started_after_its_check_was_stopped_never_runs() {
     let clone = setup.root.join("clones/example/widgets");
     assert!(!run_git(&clone, &["worktree", "list"]).contains("checkout"));
 }
+
+/// A failed scan names no test, and is still run again on the base, on a
+/// branch behind it too, so the result says whether main fails it (t-1531).
+#[test]
+fn a_failed_scan_runs_on_the_base_and_names_whether_it_fails_there() {
+    for (name, on_base) in [("scan-main-fails", true), ("scan-branch-only", false)] {
+        let setup = Setup::new(name);
+        let lane = setup.repo();
+        let mut config = setup.config();
+        let guard = match on_base {
+            true => "",
+            false => "[ \"$(git rev-parse --abbrev-ref HEAD)\" = HEAD ] && exit 0\n",
+        };
+        config.check = setup.script(
+            "check.sh",
+            &format!("{guard}echo 'repo-checks.sh: failed: scan:hermetic'\nexit 1\n"),
+        );
+        config.check_tests = Some(config.check.clone());
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            models: None,
+            head: None,
+            token: None,
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        let JobOutput::Check {
+            failed,
+            failed_on_base,
+            ..
+        } = runner.result(&job).unwrap().output
+        else {
+            panic!("a check's output");
+        };
+        assert_eq!(failed, ["scan:hermetic"], "{name}");
+        assert_eq!(failed_on_base.len(), usize::from(on_base), "{name}");
+    }
+}
