@@ -1,6 +1,6 @@
 //! A row of Settings opened (console-api.md Amendment (13)): Models and Limits and timeouts
-//! (each operating setting, opening its editor), Files, Roles, the answers recorded for the
-//! owner as confirm cards (`answers.rs`), and Backups. Each is drawn from the reads Settings made, and
+//! (each operating setting, opening its editor), Files, the answers recorded for the owner as
+//! confirm cards (`answers.rs`), and Backups. Each is drawn from the reads Settings made, and
 //! drawn again when Settings reads again.
 
 use rune::{El, ScrollSpec, col, text};
@@ -9,7 +9,7 @@ use rune_kit::Kit;
 use super::answers::{self, Cards};
 use super::setting::Setting;
 use super::settings::{self, line, note, size};
-use super::{Device, Screen, State, home};
+use super::{Device, Screen, State};
 use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{Backup, System};
 
@@ -18,7 +18,6 @@ pub enum Kind {
     Models,
     Limits,
     Files,
-    Roles,
     Answers,
     Backups,
 }
@@ -29,7 +28,6 @@ impl Kind {
             Kind::Models => "Models",
             Kind::Limits => "Limits and timeouts",
             Kind::Files => "Files",
-            Kind::Roles => "Roles",
             Kind::Answers => "Answers recorded for you",
             Kind::Backups => "Backups",
         }
@@ -51,8 +49,6 @@ pub struct Section {
     pub kind: Kind,
     read: Option<Read>,
     system: Option<System>,
-    /// The roles, as the nav last gave them.
-    roles: Vec<String>,
     /// A read of Settings has landed: until then it says "Loading".
     loaded: bool,
     /// The confirm cards Answers draws.
@@ -82,8 +78,7 @@ impl Section {
 pub fn open(st: &mut State, kind: Kind) {
     let (read, system) = settings::last(st);
     let loaded = st.screens.iter().any(|(_, s)| matches!(s, Screen::Settings(p) if p.read.is_some()));
-    let roles = home::role_names(st);
-    let section = Section { kind, read, system, roles, loaded, cards: Cards::default() };
+    let section = Section { kind, read, system, loaded, cards: Cards::default() };
     super::push(st, Screen::Section(section));
 }
 
@@ -185,18 +180,6 @@ fn files(read: &Read, k: &Kit) -> El {
         .child(note("Changed in the config file", k))
 }
 
-fn roles(s: &Section, k: &Kit) -> El {
-    let mut out = col().w_full();
-    for role in &s.roles {
-        let r = role.clone();
-        out = out.child(
-            line(format!("settings-role-{role}"), &home::name(role), None, false, k)
-                .on_press(move |st: &mut State| super::sheet::open(st, &r)),
-        );
-    }
-    out
-}
-
 /// The nightly push's line on the Backups screen, and whether it is drawn as bad
 /// (console-api.md, Settings, The record).
 pub(super) fn nightly(b: &Backup) -> (String, bool) {
@@ -229,7 +212,6 @@ pub fn view(s: &Section, k: &Kit, back: bool, _device: &Device) -> El {
     let body = match (s.kind, &s.read, &s.system) {
         (Kind::Models | Kind::Limits, Some(read), _) => operating(s, read, k),
         (Kind::Files, Some(read), _) => files(read, k),
-        (Kind::Roles, _, _) => roles(s, k),
         (Kind::Answers, _, Some(system)) => answers::list(&s.cards, system, k),
         (Kind::Backups, _, Some(system)) => backups(system, k),
         _ if !s.loaded => note("Loading", k),

@@ -83,6 +83,14 @@ impl Widths {
     pub fn thread(&self, width: f32) -> f32 {
         self.thread.clamp(THREAD_MIN, self.thread_max(width))
     }
+
+    /// A role's sheet's card width as drawn beside its Direct page: the thread's, narrowed
+    /// below the thread's least where the window has less room, so the conversation stays beside
+    /// it from 900 points (console-api.md, "A role's sheet").
+    pub fn sheet(&self, width: f32) -> f32 {
+        self.thread(width)
+            .min(width - self.left() - CHANNEL_MIN - GAPS)
+    }
 }
 
 thread_local! { static FITS: Cell<(bool, bool)> = const { Cell::new((false, false)) }; }

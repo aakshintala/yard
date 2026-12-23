@@ -74,10 +74,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "topics/103.json",
         "the page reads a thread from threads/<id>.json (app.js); the app does the same",
     ),
-    (
-        "topics/215.json",
-        "the page reads a thread from threads/<id>.json (app.js); the app does the same",
-    ),
 ];
 
 fn fixtures_dir() -> PathBuf {
