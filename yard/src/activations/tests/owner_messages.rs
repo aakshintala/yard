@@ -457,3 +457,103 @@ fn a_firing_that_used_no_tokens_restarts_fresh_with_the_owners_post() {
         }
     }
 }
+
+/// A restart sent one line, after a run that used tokens and ended before
+/// its session took the owner's message, gives it beside the line; one the
+/// session took is not given again.
+#[test]
+fn a_one_line_restart_gives_the_owner_message_the_run_did_not_take() {
+    for (unread, given) in [(1, 1), (0, 0)] {
+        let h = harness("");
+        h.jobs.resumable();
+        h.jobs.use_tokens(Some(100));
+        h.jobs.hold(true);
+        let root = say(&h, "owner", None, "Unread words.");
+        let [first] = h.tick().try_into().unwrap();
+        fail_and_restart(&h, Some(unread));
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.jobs.resumed().len(), 1);
+        let (text, messages) = resumed(&h);
+        assert!(
+            text.starts_with(&format!("P-{root} is not answered yet")),
+            "{text}"
+        );
+        assert!(!text.contains("## "), "{text}");
+        assert_eq!(messages.len(), given, "{messages:?}");
+        for message in &messages {
+            assert!(message.ends_with("Unread words."), "{message}");
+            assert!(!message.contains("already given"), "{message}");
+        }
+    }
+}
+
+/// The same for a `wake_on` firing, whose restart shares no session with it.
+#[test]
+fn a_firings_one_line_restart_gives_the_owners_post_it_did_not_take() {
+    for (unread, given) in [(1, 1), (0, 0)] {
+        let h = harness("wake_on = [\"post:post\"]");
+        h.jobs.resumable();
+        h.jobs.use_tokens(Some(100));
+        h.jobs.use_usage(Usage {
+            owner_unread: Some(unread),
+            ..Usage::default()
+        });
+        let new = NewPost {
+            sender: "owner".to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "Fired words.".to_string(),
+        };
+        h.store.new_post(&new).unwrap();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.tick();
+        h.tick();
+        let specs = h.jobs.resumed_specs();
+        assert_eq!(specs.len(), 2);
+        for spec in &specs {
+            let messages = owner_messages(spec);
+            assert_eq!(messages.len(), given, "{messages:?}");
+            assert!(messages.iter().all(|m| m.ends_with("Fired words.")));
+        }
+    }
+}
+
+/// An owner's decision that corrects the session's own post is its own
+/// message: the corrections line names it and leaves out its words.
+#[test]
+fn an_owners_correction_of_the_sessions_post_is_sent_once() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    h.jobs.hold(true);
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    h.writing(Some(first));
+    let mine = h.decide(t1, "Read at: none.\nI will delete it.");
+    h.writing(None);
+    h.end_all(&[t1]);
+    h.jobs.hold(true);
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some(ROLE.to_string()),
+        kind: PostKind::Decision,
+        ticket: Some(t1),
+        reply_to: Some(mine),
+        body: "Read at: none.\nKEEP-IT whole.".to_string(),
+    };
+    let fix = h.store.new_post(&new).unwrap().id;
+    h.tick();
+    let (text, messages) = resumed(&h);
+    let block = section(&text, "Corrections to your decisions");
+    assert!(block.contains(&format!("P-{fix} by owner")), "{block}");
+    assert!(
+        block.contains(&format!("corrects your P-{mine}: {BELOW}")),
+        "{block}"
+    );
+    let all = format!("{text}\n{}", messages.join("\n"));
+    assert_eq!(all.matches("KEEP-IT").count(), 1, "{all}");
+    assert!(messages[0].ends_with("KEEP-IT whole."), "{messages:?}");
+}

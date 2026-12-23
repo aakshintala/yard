@@ -92,14 +92,28 @@ impl Owners {
         } else {
             Self::joining(store, name, new, held)?
         };
-        for id in store.posts_unread(session)? {
-            if !owners.is_below(id) {
-                owners.older.retain(|(post, _)| *post != id);
-                owners.below.push(message(store, name, &store.post(id)?)?);
+        for unread in Self::unread(store, name, session)?.below {
+            if !owners.is_below(unread.post) {
+                owners.older.retain(|(post, _)| *post != unread.post);
+                owners.below.push(unread);
             }
         }
         owners.below.sort_by_key(|message| message.post);
         Ok(owners)
+    }
+
+    /// Only those `session` was given and did not take: what a restart sent
+    /// one line is given beside it.
+    pub fn unread(store: &Store, name: &str, session: i64) -> Result<Self, StoreError> {
+        let below = store
+            .posts_unread(session)?
+            .into_iter()
+            .map(|id| message(store, name, &store.post(id)?))
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            below,
+            ..Self::default()
+        })
     }
 
     /// The newest of `posts` within [`JOIN_MAX_BYTES`], and always the

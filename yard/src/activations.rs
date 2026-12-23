@@ -701,10 +701,10 @@ fn start(
             }
             _ => None,
         });
-    // One line carries no owner's message. When the run it would go on from
-    // is not known to have used a token, its session may hold none of them:
-    // the restart is a fresh one, which gives them (section 10, The owner's
-    // words).
+    // A restart sent one line gets the owner's messages the ledger marks
+    // unread beside it. When the run it would go on from is not known to
+    // have used a token, its session may hold nothing at all: the restart
+    // is a fresh one, which gives them (section 10, The owner's words).
     let words_unread = match &unsettled {
         Some(earlier) if earlier.tokens.unwrap_or(0) == 0 => {
             !Owners::fresh(store, &row.role, subject)
@@ -878,14 +878,25 @@ fn start(
             // Set when the session gets only the one line: it saw nothing new.
             let mut one_line = session.is_none().then(|| before.clone());
             let (prompt, listed, owners) = match session {
-                None => (
-                    match stopped.as_deref() {
+                None => {
+                    let line = match stopped.as_deref() {
                         Some(reason) => crate::brief::stopped_prompt(subject, row.ticket, reason),
                         None => crate::brief::unsettled_prompt(subject, row.ticket),
-                    },
-                    held_event,
-                    Owners::default(),
-                ),
+                    };
+                    // The earlier run's own session, which this restart may
+                    // not share, says what its conversation did not take.
+                    let owners = match before.session_id {
+                        Some(earlier) => {
+                            store
+                                .record_sent_posts(earlier, before.id)
+                                .map_err(|error| error.to_string())?;
+                            Owners::unread(store, &row.role, earlier)
+                                .map_err(|error| error.to_string())?
+                        }
+                        None => Owners::default(),
+                    };
+                    (owners.close(line), held_event, owners)
+                }
                 Some(session) => {
                     // What the last run was sent while it ran is in its
                     // conversation, as what its prompts gave is.

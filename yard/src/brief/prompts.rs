@@ -262,13 +262,18 @@ pub fn resume_prompt_shown(
     if !corrections.is_empty() {
         text += &heading("Corrections to your decisions");
         for correction in &corrections {
+            // An owner's decision given as its own message is only named.
+            let body = match owners.stand_in(correction.post) {
+                Some(stand_in) => stand_in.to_string(),
+                None => crate::cli::escape(&first_bytes(correction.body.trim(), CORRECTION_MAX)),
+            };
             text += &format!(
                 "- P-{} by {}, {}, corrects your P-{}: {}\n",
                 correction.post,
                 correction.sender,
                 when(correction.at),
                 correction.corrects,
-                crate::cli::escape(&first_bytes(correction.body.trim(), CORRECTION_MAX))
+                body
             );
         }
         text += "\n";
