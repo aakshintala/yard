@@ -1,0 +1,59 @@
+thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#fiber-cutover" 124 14 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 573 bg=#e0e0e0 ink=#202020
+thread-top "" 16 -163 358 16 empty
+- "Wed 2 Dec 2026" 151 -135 88 12 empty
+mark-owner "" 16 -107 28 28 empty
+- "Y" 26 -99 8 12 empty
+- "You" 54 -107 24 20 empty
+- "10:00" 84 -103 28 12 empty
+- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -85 320 45 empty
+- "Surveyor put this in Fiber cutover and added flywheel." 16 -34 358 12 empty
+- "Reply" 39 16 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 54 -6 56 20 cut by the top
+- "10:09" 116 -2 28 12 cut by the top
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 16 320 45 bg=#e0e0e0 ink=#202020
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 67 358 48 bg=#e0e0e0 ink=#808080
+- "Reply" 39 269 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Flywheel" 54 131 56 20 bg=#e0e0e0 ink=#202020
+- "10:15" 116 135 26 12 bg=#e0e0e0 ink=#808080
+question-34 "" 54 153 320 277 bg=#e0e0e0 ink=#202020
+- "Move the queue now, or after the third box worker?" 94 165 30 200 bg=#e0e0e0 ink=#202020
+- "A. Move now with 2 workers" 140 259 147 12 bg=#e0e0e0 ink=#008020
+- "Show" 315 255 35 20 bg=#e0e0e0 ink=#202020
+- "The box's disk is fast enough that 2 workers keep up with a normal day." 66 373 296 45 bg=#e0e0e0 ink=#202020
+- "Switchyard copied in design." 16 435 358 12 bg=#e0e0e0 ink=#808080
+- "Reply" 39 486 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 463 74 20 bg=#e0e0e0 ink=#202020
+- "10:40" 134 467 29 12 bg=#e0e0e0 ink=#808080
+- "Same cause as #50: the run folder's path was too long. The config fix is in." 54 485 320 45 bg=#e0e0e0 ink=#202020
+- "Reply" 39 565 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 542 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 550 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 542 24 20 bg=#e0e0e0 ink=#202020
+- "10:52" 84 546 28 12 bg=#e0e0e0 ink=#808080
+- "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 564 320 45 bg=#e0e0e0 ink=#202020
+find-bar "" 0 621 390 85 bg=#e0e0e0 ink=#202020
+- "the box" 24 632 342 16 bg=#e0e0e0 ink=#202020 label="Find in thread"
+find-count "Couldn't search" 16 674 128 12 bg=#e0e0e0 ink=#202020
+- "Try again" 160 670 58 20 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 35 734 15 22 bg=#e0e0e0 ink=#202020
+reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
+- "#50" 158 485 26 23 bg=#e0e0e0 ink=#2080e0 label="#50"
+- "@flywheel" 56 587 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"
