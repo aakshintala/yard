@@ -121,6 +121,7 @@ What waits on the owner, the answers to confirm, then alerts. Fixture: `fixtures
 | `topics[].asked_by` | string | Who asked: the role that wrote the question, or `yardd` for its own alert | posts.sender |
 | `topics[].work` | string or null | The slug of the channel the topic's root is placed in; `null` for General. As `topics[].work` in the thread list | works, posts.work |
 | `topics[].activity` | array | As in the thread list | activations, post_pickups |
+| `topics[].place` | string | Where the thread is, as the thread read's `place`, so a row with no channel tells Direct from General (D-1485-1). Absent on a park | works, standing_topics, direct_splits, subscriptions |
 | `topics[].direct_role`, `topics[].direct_thread` | string or null, object or null | As `needs[].direct_role` and `needs[].direct_thread` in `GET /api/inbox`, so Home's and Inbox's Needs you rows of a standing topic read as its Direct conversation (app.md, Inbox rows; t-1169). Null on a park | standing_topics, posts.reply_to |
 | `recorded_answers[].decision` | string | The record's name, as the confirm and retract endpoints take it. The list holds every answer recorded in the owner's name that is `pending`, the longest waiting first; `[]` with none. Each is one confirm card in Needs you and no thread in `topics` | decisions, decision_events |
 | `recorded_answers[].text` | string | As in `GET /api/system`'s `recorded_answers[]`, and so are the fields below | decisions.text |

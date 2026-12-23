@@ -420,6 +420,8 @@ An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut
 
 The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, is drawn the same way: "Direct"'s title, the role's name or the thread's headline, never the root. `yardd` names a standing topic once, by its role, with place "Direct", and a thread inside it by its own headline with place "Direct · <role>" (console-api.md, the thread read); its root comes as an empty `root_text`. The app draws what `yardd` sends and matches no root text: every live server sends these fields (t-1257). The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
 
+A Needs you row's second line is "<asker> in <place>". Every row whose thread is in a Direct conversation reads "<asker> in Direct", the standing topic and any other Direct thread alike, for example "Flywheel in Direct" (D-1485-1): a row with `direct_role`, or with no `work` and a `place` other than `General`. "in General" is only for a thread really in General.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).
