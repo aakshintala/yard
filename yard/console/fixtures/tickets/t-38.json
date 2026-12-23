@@ -10,7 +10,8 @@
       "decided_by": "flywheel",
       "ratified_by": "surveyor",
       "at": 1796200000000,
-      "replaced_by": null
+      "replaced_by": null,
+      "asked": null
     }
   ],
   "threads": [],
@@ -22,6 +23,13 @@
   "host": "box",
   "id": "t-38",
   "intro": null,
+  "sections": [
+    {
+      "title": "Notes",
+      "text": "Seen twice in one week."
+    }
+  ],
+  "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -69,6 +77,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Ready list skips tickets whose claim lease expired",
   "summary": null,
   "visible": false,

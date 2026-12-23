@@ -391,6 +391,8 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `problem` | string or null | The text under the body's `## Problem` heading (descriptions.md); `null` when the heading is absent | tickets.body |
 | `after` | string or null | The text under the body's `## After this` heading; `null` when the heading is absent | tickets.body |
 | `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it when `problem` and `after` are both `null` | tickets.body |
+| `sections[]` | `{title, text}` | The body's other `## ` sections in its order: every one but Problem, After this and Done when. A line inside a code fence is text, never a heading; `[]` with none | tickets.body |
+| `filed_by` | string or null | Who filed it: a role, the owner, a lane, or `yardd`; `null` when nobody was recorded (`unknown` in the store) | tickets.filed_by |
 | `revision` | integer | The ticket's revision: 1 when filed, raised by each `yard ticket edit`, which names it in `--at` | tickets.revision |
 | `review` | object or null | The review, once one is recorded; `null` before | see below |
 | `review.tier` | `small`, `standard`, `deep` | The review's tier | tickets.tier, `tier.raised` |
@@ -436,6 +438,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `decisions[].ratified_by` | string or null | Role that ratified | decisions.ratified_by |
 | `decisions[].at` | ms | When it was recorded | decisions.at |
 | `decisions[].replaced_by` | string or null | `D-<n>-<k>` of the decision that replaced it | not stored yet: always `null` |
+| `decisions[].asked` | string or null | The question it answered, as asked: the words stored with an owner's answer, else, for an answer that released a `questions` or `question` park, that park's `seen`. `null` for any other decision, and the page then offers no question | decisions.asked, else the last `parked` before the decision |
 | `spend` | object | What the ticket's jobs used: the sum of the values they recorded | jobs of the ticket's runs, every one but a check, ended or running; a running job has given nothing yet |
 | `spend.jobs` | integer | How many jobs the sums are over | as above |
 | `spend.cost_usd` | number | Cost in USD, estimated or not | jobs.cost_usd |
@@ -444,6 +447,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.tokens[].kind` | `input`, `output`, `cache_read`, `cache_write` | Kind of token, in that order | |
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
 | `spend.tokens[].jobs` | integer | How many of `spend.jobs` gave that kind; fewer means the total is partial | that column not NULL |
+| `jobs_without_session` | integer | How many of the ticket's jobs ran and ended with no session run, checks included: they have no row in `GET /api/tickets/{id}/sessions`. A job that never started, or still runs, is not counted; 0 with none | jobs, session_runs.job |
 | `waiting` | object or null | Why the ticket waits now: its open row of `ticket_waits` (worker.md, section 6b); null with none | ticket_waits |
 | `waiting.reason` | string | The reason | ticket_waits.reason |
 | `waiting.host` | string or null | The host in question | ticket_waits.host |
@@ -2172,6 +2176,8 @@ A ticket's runs, newest first. Fixture: `fixtures/tickets/*/sessions.json`. 401 
 | `runs[].removed` | integer | Secrets removed from its events | session_runs.removed |
 | `runs[].events` | integer | Events stored | session_runs.events |
 | `runs[].pruned_at` | ms or null | When its events were deleted by age (`[session_log] keep_days`); the row stays | session_runs.pruned_at |
+| `runs[].host` | string or null | The host its job ran on; `null` for an activation or a helper with no host, and to a job's token | jobs.slot_host, jobs.host, else runs.host |
+| `runs[].cost_usd` | number or null | What its job cost in USD, estimated or not; `null` until the job gives a cost, for an activation, and to a job's token | jobs.cost_usd |
 
 On the ticket page, a "Sessions" card under Decisions lists them, one row each: the kind, "review" for a review-side run, the model, when it started and "running" or when it ended, and the count of events. A row opens the run's page. With no run the card says "No sessions yet."
 

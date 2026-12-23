@@ -1408,6 +1408,7 @@ mod shelf;
 mod standing;
 mod system;
 mod threads;
+mod ticket_tabs;
 mod tickets;
 mod topics;
 mod typed_answer;
