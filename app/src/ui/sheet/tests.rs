@@ -430,8 +430,9 @@ fn a_thread_opens_and_the_sheet_has_no_message_button() {
     ));
 }
 
-/// Three threads the role is in: its Direct conversation, a Direct thread of it, and a channel's
-/// thread. A row's menu follows its `place` and `direct_role` (t-1517).
+/// Four threads the role is in: its Direct conversation, a thread inside it, a thread split out of
+/// it, and a channel's thread. The first three all carry `direct_role`, as `yardd` sends it, so a
+/// row's menu can follow only its `place` (t-1517).
 fn menu_page() -> String {
     let row = |id: i64, title: &str, place: &str, direct_role: Option<&str>| {
         serde_json::json!({"id": id, "kind": "note", "title": title, "state": "open",
@@ -440,9 +441,10 @@ fn menu_page() -> String {
     };
     serde_json::json!({"topics": [
         row(300, "flywheel", "Direct", Some("flywheel")),
-        row(301, "A Direct thread", "flywheel", Some("flywheel")),
+        row(301, "A thread inside", "Direct · flywheel", Some("flywheel")),
         row(302, "A channel thread", "#console", None),
-    ], "next_before": null, "total": 3})
+        row(303, "A split thread", "flywheel", Some("flywheel")),
+    ], "next_before": null, "total": 4})
     .to_string()
 }
 
@@ -468,17 +470,22 @@ fn a_long_press_on_a_thread_row_opens_its_menu_as_an_inbox_row_does() {
     press(&mut rt, "sheet-tab-threads");
     long_press_row(&mut rt, "sheet-thread-300");
     assert!(!has(&rt, "thread-actions-sheet"), "a conversation has no menu");
-    // A Direct thread offers Move alone.
+    // A thread inside the conversation offers Move alone.
     let mut rt = sheet(&fake, "flywheel");
     press(&mut rt, "sheet-tab-threads");
     long_press_row(&mut rt, "sheet-thread-301");
-    assert!(has(&rt, "thread-move"), "a Direct thread offers Move");
+    assert!(has(&rt, "thread-move"), "a thread inside offers Move");
     assert!(!has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"));
-    // A channel's thread offers the full menu.
-    let mut rt = sheet(&fake, "flywheel");
-    press(&mut rt, "sheet-tab-threads");
-    long_press_row(&mut rt, "sheet-thread-302");
-    assert!(has(&rt, "thread-move") && has(&rt, "thread-rename") && has(&rt, "thread-unsubscribe"));
+    // A channel's thread offers the full menu, and so does one split out of the conversation: it
+    // is its own thread, whatever its `direct_role` says.
+    for row in ["sheet-thread-302", "sheet-thread-303"] {
+        let mut rt = sheet(&fake, "flywheel");
+        press(&mut rt, "sheet-tab-threads");
+        long_press_row(&mut rt, row);
+        for item in ["thread-move", "thread-rename", "thread-summarise", "thread-unsubscribe"] {
+            assert!(has(&rt, item), "{row} lacks {item}");
+        }
+    }
 }
 
 #[test]

@@ -136,13 +136,9 @@ pub struct Row {
     #[serde(default)]
     pub unread: bool,
     /// Where the thread is placed, as the thread read's `place` (console-api.md, `topics[].place`);
-    /// `Direct` for a Direct conversation itself.
+    /// `Direct` for a Direct conversation itself, `Direct · <role>` for a thread inside one.
     #[serde(default)]
     pub place: Option<String>,
-    /// The role, when the thread is that role's Direct conversation or a Direct thread of it
-    /// (console-api.md, `topics[].direct_role`).
-    #[serde(default)]
-    pub direct_role: Option<String>,
     /// On a stand-up's thread, where its text is from (console-api.md, Stand-ups).
     #[serde(default)]
     pub standup: Option<RowStandup>,
