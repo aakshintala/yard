@@ -132,7 +132,15 @@ pub struct Role {
     /// prints after the subject header.
     #[serde(default = "default_restore_posts_max_bytes")]
     pub restore_posts_max_bytes: usize,
+    /// The prompt cache lifetime of a Claude Code activation, `"5m"` or `"1h"`
+    /// (roles.md section 1). Unset is `1h`, which sets nothing. Config load
+    /// refuses it when no model of the role runs on Claude Code.
+    #[serde(default)]
+    pub prompt_cache: Option<String>,
 }
+
+/// The values `prompt_cache` takes (roles.md section 1).
+pub const PROMPT_CACHE_VALUES: [&str; 2] = ["5m", "1h"];
 
 /// The smallest `compact_window_tokens` Claude Code accepts.
 pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
@@ -209,6 +217,7 @@ impl Default for Role {
             compact_window_tokens: default_compact_window_tokens(),
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
+            prompt_cache: None,
         }
     }
 }
@@ -297,6 +306,15 @@ pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
+    /// The prompt cache lifetime a Claude Code activation of the role runs
+    /// with: `5m` when the role sets it, else `1h` (roles.md section 1).
+    pub fn prompt_cache_setting(&self) -> &'static str {
+        match self.prompt_cache.as_deref() {
+            Some("5m") => "5m",
+            _ => "1h",
+        }
+    }
+
     /// Each part budget of a brief, by name, in brief order.
     pub fn part_budgets(&self) -> [(&'static str, usize); 13] {
         [
@@ -394,6 +412,13 @@ impl Role {
                 "[roles.{name}] compact_window_tokens is {}, less than the \
                  {MIN_COMPACT_WINDOW_TOKENS} Claude Code accepts",
                 self.compact_window_tokens
+            ));
+        }
+        if let Some(value) = &self.prompt_cache
+            && !PROMPT_CACHE_VALUES.contains(&value.as_str())
+        {
+            return Err(format!(
+                "[roles.{name}] prompt_cache is {value:?}: it is \"5m\" or \"1h\""
             ));
         }
         if let Some(path) = &self.charter {

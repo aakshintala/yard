@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::client::picture::WriteError;
 use crate::client::thread as client;
 use crate::ui::post_actions::sheet_row;
-use crate::ui::{Screen, State, attach, home};
+use crate::ui::{Screen, State, attach, home, icons};
 
 /// The longest title, in bytes.
 const TITLE_MAX: usize = 120;
@@ -82,13 +82,10 @@ pub(in crate::ui) fn trigger(
     if standing(th) && (WIDE_WINDOW.get() || !super::rail::has_details(th)) {
         return None;
     }
-    let button = Button::new("⋯")
-        .variant(ButtonVariant::Ghost)
-        .help("Thread actions")
+    let button = icons::glyph(&icons::MORE, "Thread actions")
         .on_press(move |st: &mut State| open(st, id, title.clone(), None))
         .build(k)
-        .key("thread-more")
-        .label("Thread actions");
+        .key("thread-more");
     Some(Menu::new("thread-menu").trigger(button).open(false).build_trigger(k))
 }
 

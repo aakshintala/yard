@@ -33,6 +33,7 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
                 _ => "role-token-for-9".to_string(),
             },
             compact_window_tokens: 0,
+            prompt_cache: None,
             auto_mode_settings: settings,
             owner_messages: Vec::new(),
         }),

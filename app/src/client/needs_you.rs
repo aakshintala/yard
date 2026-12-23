@@ -14,6 +14,10 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<NeedsYou, ReadError> {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct NeedsYou {
     pub topics: Vec<Owed>,
+    /// The answers roles recorded in the owner's name that wait to be confirmed, the longest
+    /// waiting first: each is a confirm card (console-api.md, "Confirm what you said").
+    #[serde(default)]
+    pub recorded_answers: Vec<super::system::Recorded>,
 }
 
 /// One thread the owner owes.
@@ -39,6 +43,9 @@ pub struct Owed {
     /// Its piece of work or stream; none for General.
     #[serde(default)]
     pub work: Option<String>,
+    /// Where the thread is, as the thread read's `place`; empty for a park.
+    #[serde(default)]
+    pub place: String,
     /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
     #[serde(default)]
     pub kind: String,
@@ -57,6 +64,13 @@ impl Owed {
     /// The role whose Direct conversation this row is, from the read's `direct_role`.
     pub fn direct(&self) -> Option<&str> {
         self.direct_role.as_deref().filter(|r| !r.is_empty())
+    }
+
+    /// Whether the thread is in a Direct conversation: a standing topic, or one with no
+    /// channel that `yardd` places with a role rather than in General.
+    pub fn in_direct(&self) -> bool {
+        self.direct().is_some()
+            || (self.work.is_none() && !matches!(self.place.as_str(), "" | "General"))
     }
 
     pub fn alert(&self) -> bool {

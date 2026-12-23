@@ -456,6 +456,11 @@ pub(super) fn cancel_inbox(st: &mut State) {
     }
 }
 
+/// Whether Inbox was asked for and opens once Home's read lands.
+pub(super) fn inbox_wanted(st: &mut State) -> bool {
+    find(st).is_some_and(|home| home.want_inbox)
+}
+
 /// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
 /// reads again and opens Inbox when the read lands; a read that fails opens nothing.
 pub(crate) fn open_needs(st: &mut State) {
@@ -472,6 +477,7 @@ pub(crate) fn open_needs(st: &mut State) {
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
     let mut screen = needs::Needs::new(owed, nav);
+    screen.recorded = n.recorded_answers.clone();
     screen.unread = lists.unread.clone();
     screen.unread_pending = home.unread_pending;
     super::open_place(st, Screen::Needs(screen));

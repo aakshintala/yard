@@ -26,6 +26,25 @@ pub enum Allowed {
 /// The longest label a device has (console-api.md, `devices[].label`).
 pub const LABEL_MAX: usize = 40;
 
+/// What a press on a notification opens.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Press {
+    /// The thread it names; none opens the app at home.
+    pub thread: Option<u64>,
+    /// The record that waits to be confirmed, by its decision: its confirm card in Needs you,
+    /// which the press opens in the thread's place (`confirm` in the user info).
+    pub confirm: Option<String>,
+}
+
+impl From<Option<u64>> for Press {
+    fn from(thread: Option<u64>) -> Press {
+        Press {
+            thread,
+            confirm: None,
+        }
+    }
+}
+
 /// The thread a press on a notification opens. `yardd` sends the thread as a string in the
 /// notification's user info, `thread`, which is taken first, and as its collapse id,
 /// `thread-<id>`, which the system gives as the notification's id when it keeps it. `None` opens the app at home.
@@ -52,6 +71,15 @@ pub fn thread_of_click(c: &rune_notify::Click) -> Option<u64> {
     thread_of(&c.id, c.get("thread"))
 }
 
+/// What a press opens: [`thread_of_click`]'s thread, and its `confirm` field.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn press_of(c: &rune_notify::Click) -> Press {
+    Press {
+        thread: thread_of_click(c),
+        confirm: c.get("confirm").map(str::to_owned),
+    }
+}
+
 /// Reads the permission through `read`, `rune_notify::permission` or `request_permission`, and
 /// gives what the app makes of it to `done`. The entry point is a parameter so a test can stand in
 /// for the system.
@@ -63,14 +91,14 @@ fn permission_via(
     read(Box::new(move |p| done(allowed_of(p))));
 }
 
-/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` the thread each press
+/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` what each press
 /// opens. The entry point is a parameter so a test can press.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn on_press_via(
     install: impl FnOnce(Box<dyn Fn(rune_notify::Click) + Send + Sync>),
-    pressed: impl Fn(Option<u64>) + Send + Sync + 'static,
+    pressed: impl Fn(Press) + Send + Sync + 'static,
 ) {
-    install(Box::new(move |c| pressed(thread_of_click(&c))));
+    install(Box::new(move |c| pressed(press_of(&c))));
 }
 
 /// The push address as `yardd` takes it: lower-case hex.
@@ -156,9 +184,9 @@ pub fn open_settings() {
     OPENED.with(|n| n.set(n.get() + 1));
 }
 
-/// Calls `pressed` with the thread each press on a notification opens, `None` for Home, from any
+/// Calls `pressed` with what each press on a notification opens, from any
 /// thread. Set it before the app runs: a press that launched the app comes too.
-pub fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
+pub fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
     #[cfg(not(test))]
     system::on_press(pressed);
     #[cfg(test)]
@@ -248,7 +276,7 @@ mod system {
         }
     }
 
-    pub(super) fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
+    pub(super) fn on_press(pressed: impl Fn(super::Press) + Send + Sync + 'static) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         on_press_via(rune_notify::on_click, pressed);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -414,6 +442,11 @@ mod tests {
         );
         assert_eq!(thread_of_click(&press("thread-412", &[])), Some(412));
         assert_eq!(thread_of_click(&press("A1B2", &[])), None);
+        // A record that waits names its decision, with its thread when it has one.
+        let confirm = press_of(&press("A1B2", &[("confirm", "D-131-1")]));
+        assert_eq!(confirm.confirm.as_deref(), Some("D-131-1"));
+        assert_eq!(confirm.thread, None);
+        assert_eq!(press_of(&press("thread-412", &[])), Some(412).into());
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -431,7 +464,10 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let to = seen.clone();
         let mut handler = None;
-        on_press_via(|f| handler = Some(f), move |t| to.lock().unwrap().push(t));
+        on_press_via(
+            |f| handler = Some(f),
+            move |p: Press| to.lock().unwrap().push(p.thread),
+        );
         let handler = handler.expect("the handler is installed");
         for (id, thread) in [("A1B2", Some("412")), ("thread-9", None), ("A1B2", None)] {
             handler(Click {

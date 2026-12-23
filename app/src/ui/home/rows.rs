@@ -105,7 +105,7 @@ fn menu_on_hold(row: El, id: u64, named: String) -> El {
     )
 }
 
-/// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
+/// An owed row's parts: the mark, the title over "<Role> in <channel>" (or "in Direct") and `line` under them,
 /// and the time. A `dim` row draws its title in the secondary colour.
 pub(in crate::ui) fn owed_parts(
     t: &Owed,
@@ -144,14 +144,15 @@ pub(in crate::ui) fn owed_parts(
             .gap(2.0)
             .child(title_text)
             .child(
-                text(match t.direct() {
-                    Some(_) => format!("{} in Direct", name(&t.asked_by)),
-                    None => format!(
-                        "{} in {}",
-                        name(&t.asked_by),
+                text(format!(
+                    "{} in {}",
+                    name(&t.asked_by),
+                    if t.in_direct() {
+                        "Direct".to_owned()
+                    } else {
                         channel(nav, t.work.as_deref())
-                    ),
-                })
+                    }
+                ))
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .fit(k),

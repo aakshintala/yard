@@ -12,9 +12,9 @@
 //!   often than every 20 minutes and one older than an hour.
 //! - [`request`]: the request to the push host the device's `environment`
 //!   names. Apple's servers carry its payload unencrypted, so it holds the
-//!   role's name, one of two fixed lines, the thread's id and the Needs
-//!   you count as the badge, and nothing else: never a title, a post's text
-//!   or a command.
+//!   role's name, one of two fixed lines, the thread's id, the name of a
+//!   record to confirm and the Needs you count as the badge, and nothing
+//!   else: never a title, a post's text or a command.
 //! - [`check_key`], [`seal`]: a device that registered a key (app.md,
 //!   Encrypted notifications; D-311-1) is also sent `{title, card_id,
 //!   origin}` encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
@@ -337,9 +337,10 @@ pub fn line(notice: &Notice) -> &'static str {
 }
 
 /// The bytes Apple carries to the device: the role's name, the fixed line,
-/// the Needs you count as the badge and the thread's id when there is one,
-/// and nothing else in the clear. With no thread a press opens the app at
-/// home. The id is a string: the app reads a press through `rune-notify`,
+/// the Needs you count as the badge, the thread's id when there is one and,
+/// for a record to confirm, its name as `confirm`, and nothing else in the
+/// clear. A press with `confirm` opens that card in Needs you; one with
+/// neither opens the app at home. The id is a string: the app reads a press through `rune-notify`,
 /// which keeps only the string values of a notification's user info.
 /// With `sealed`, the encrypted title and card id ride along as `ct` and
 /// `enc` with `mutable-content`.
@@ -349,6 +350,9 @@ pub fn payload(notice: &Notice, badge: usize, sealed: Option<&Sealed>) -> Vec<u8
     });
     if let Some(thread) = notice.thread {
         payload["thread"] = json!(thread.to_string());
+    }
+    if let Some(record) = &notice.confirm {
+        payload["confirm"] = json!(record);
     }
     if let Some(sealed) = sealed {
         payload["aps"]["mutable-content"] = json!(1);

@@ -212,6 +212,10 @@ struct Others<'a> {
 }
 
 impl crate::conductor::OtherHosts for Others<'_> {
+    fn in_fleet(&self, host: &str) -> bool {
+        self.config.hosts.contains_key(host)
+    }
+
     fn on_host(
         &self,
         host: &str,

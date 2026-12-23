@@ -55,7 +55,7 @@ End with one final text and nothing else: for each finding, most severe first an
 
 - **Steps**: the driver commands from a fresh start, so anyone can replay them.
 - **Expected**: the expected line in `flows.md` and its app.md or console-api.md citation, and the drawing if there is one.
-- **Actual**: the driver's actual reply and what it establishes.
+- **Actual**: the driver's actual reply and what it establishes. Where only the picture shows what is wrong, describe it in words here: the job that fixes it works from the ticket's text.
 - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
 - **Elements**: the `elements` reply, verbatim, from the step where it went wrong. This is text evidence, not a screenshot.
 - **Screenshot**: the direct output filename `<name>.png` from `shot <name>` at that step, not a host path. Use a distinct name for each finding, including findings from exploration.
@@ -82,12 +82,12 @@ The helper's text is the evidence. The helper itself files and posts nothing.
      --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
    ```
 
-   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the helper's six parts into `$TMPDIR/bug.md` as it returned them, including the verbatim element dump, the expected `flows.md` line and the actual reply. For each new ticket, list the helper's outputs, check that the finding's PNG is kept, fetch it to the activation's scratch directory, and post it on that ticket:
+   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the helper's six parts into `$TMPDIR/bug.md` as it returned them, including the verbatim element dump, the expected `flows.md` line and the actual reply. For each new ticket, list the helper's outputs, check that the finding's PNG is kept, fetch it to the activation's scratch directory, and post it on that ticket with `--to lane`, which does not address the owner:
 
    ```sh
    yard job output <helper id>
    yard job output <helper id> --file <name>.png > "$TMPDIR/<name>.png"
-   yard post --from <the role running the run> --kind post --to owner --ticket <new ticket id> \
+   yard post --from <the role running the run> --kind post --to lane --ticket <new ticket id> \
      --text "Headless screenshot for this finding." --file "$TMPDIR/<name>.png"
    ```
 

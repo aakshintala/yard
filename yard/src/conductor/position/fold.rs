@@ -1128,6 +1128,8 @@ impl Facts {
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::CheckWorktreeMade { .. } => {}
+                // The host check reads these itself.
+                Event::HostCheckLost { .. } | Event::HostCheckCompleted { .. } => {}
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
