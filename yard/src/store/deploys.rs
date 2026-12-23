@@ -133,6 +133,16 @@ pub(super) fn unconfirmed(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     .optional()
 }
 
+/// [`Store::schema`] of the store, or the copy of one, `conn` has open.
+pub(super) fn schema_of(conn: &Connection) -> Result<String, StoreError> {
+    let (count, newest): (i64, String) =
+        conn.query_row("SELECT count(*), max(name) FROM migrations", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    let squashes = super::baseline::generation(conn)?;
+    Ok(format!("{squashes}/{count}/{newest}"))
+}
+
 impl Store {
     /// Record a deploy of `commit` at its first step, with the caps `hosts`
     /// have now: `None`, and nothing recorded, while another deploy runs.
@@ -197,13 +207,7 @@ impl Store {
     /// runs, a squash of them too: how many squashes its baseline holds, how
     /// many migrations it records, and the last of them by name.
     pub fn schema(&self) -> Result<String, StoreError> {
-        let (count, newest): (i64, String) =
-            self.conn
-                .query_row("SELECT count(*), max(name) FROM migrations", [], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-        let squashes = super::baseline::generation(&self.conn)?;
-        Ok(format!("{squashes}/{count}/{newest}"))
+        schema_of(&self.conn)
     }
 
     /// The newest deploy that was kept: the one that put in the build that

@@ -102,19 +102,49 @@ fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
     world.migrate();
     let dir = world.server.config.get().service.backup_dir.clone();
     std::fs::create_dir_all(&dir).unwrap();
-    let write = |name: &str| std::fs::write(dir.join(name), "").unwrap();
-    // From before the deploy, which started at 2027-01-15T08:00:00Z, and one
-    // that already holds a migration made since.
-    write("yard-before-0000_baseline-20270115T075900Z.db.gz");
-    write("yard-before-202612230100_deploy_rollback-20270115T100000Z.db.gz");
+    // A copy of a store that has `migrations`, named as yardd names it.
+    let write = |stamp: &str, migrations: &[&str]| {
+        let last = migrations.iter().max().unwrap();
+        let name = format!("yard-before-{last}-{stamp}.db");
+        let partial = dir.join(format!("{name}.partial"));
+        let conn = rusqlite::Connection::open(&partial).unwrap();
+        conn.execute_batch("CREATE TABLE migrations (name TEXT PRIMARY KEY)")
+            .unwrap();
+        for migration in migrations {
+            conn.execute("INSERT INTO migrations VALUES (?1)", [migration])
+                .unwrap();
+        }
+        drop(conn);
+        crate::store::gzip_copy(&partial).unwrap();
+        format!("{name}.gz")
+    };
+    // From before the deploy, which started at 2027-01-15T08:00:00Z, and two
+    // that hold a migration made since. The second of them ran out of order,
+    // so its copy is named like one without it.
+    let baseline = "0000_baseline";
+    write("20270115T075900Z", &[baseline]);
+    write(
+        "20270115T100000Z",
+        &[baseline, "202612230100_deploy_rollback"],
+    );
+    let late = write("20270115T093000Z", &[baseline, "0000_a_late_one"]);
+    assert!(late.starts_with("yard-before-0000_baseline-"));
+    std::fs::write(
+        dir.join("yard-before-0000_baseline-20270115T091500Z.db.gz"),
+        "cut short",
+    )
+    .unwrap();
     world.clock.advance(Duration::from_secs(3 * 60 * 60));
     world.stays(&[], &["is not in `[service] backup_dir`"]);
 
     // The newest of the unmigrated copies holds the most records.
-    write("yard-before-0000_baseline-20270115T083000Z.db.gz");
-    let newest = "yard-before-0000_baseline-20270115T090000Z.db.gz";
-    write(newest);
-    world.stays(&[], &[newest, "made 2 hours ago", "INSTALL.md"]);
+    write("20270115T083000Z", &[baseline]);
+    let newest = write("20270115T090000Z", &[baseline]);
+    world.stays(&[], &[&newest, "made 2 hours ago", "INSTALL.md"]);
+    // Each copy unpacked to read its schema is gone again.
+    let files = std::fs::read_dir(&dir).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert!(names.into_iter().all(|name| name.ends_with(".db.gz")));
 }
 
 #[test]
