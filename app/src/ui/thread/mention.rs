@@ -114,10 +114,16 @@ pub(super) fn picked_key(draft: &str) -> String {
 /// Returns the rest, to keep with the draft.
 pub(super) fn keep_picked(t: &mut Thread) -> Vec<String> {
     let text = t.draft.text.to_lowercase();
+    let names = names(t);
     let whole = |name: &String| {
+        let named = names
+            .values()
+            .any(|n| name.strip_prefix('@') == Some(n.to_lowercase().as_str()));
         text.match_indices(name.as_str()).any(|(at, _)| {
             !text[at + name.len()..]
-                .starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')
+                .chars()
+                .next()
+                .is_some_and(|c| display_names::runs_on(c, named))
         })
     };
     t.picked.retain(whole);

@@ -62,9 +62,15 @@ pub(super) struct Match<'a> {
     pub named: bool,
 }
 
+/// Whether `c`, right after a name or an id, runs it on into another word. A hyphen and an
+/// underscore are punctuation after a display name (`named`), and part of an id's word.
+pub(super) fn runs_on(c: char, named: bool) -> bool {
+    c.is_alphanumeric() || (!named && (c == '-' || c == '_'))
+}
+
 /// The longest display name or id that `text` starts with and that ends there: nothing follows,
-/// or a space or punctuation does. A name is read whatever its case, and so is an id unless
-/// `exact_ids`.
+/// or a space or punctuation does ([`runs_on`]). A name is read whatever its case, and so is an
+/// id unless `exact_ids`.
 pub(super) fn longest<'a>(
     text: &str,
     ids: &'a [String],
@@ -83,7 +89,7 @@ pub(super) fn longest<'a>(
         let ends = !text[key.len()..]
             .chars()
             .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_');
+            .is_some_and(|c| runs_on(c, named));
         // A role's name may be its own id: the name is taken.
         if same && ends && best.is_none_or(|b| key.len() > b.len) {
             best = Some(Match {
@@ -192,6 +198,11 @@ mod tests {
         assert_eq!(read("Night o", false), None);
         assert_eq!(read("Night ok", false), role("night", 5));
         assert_eq!(read("Night,", false), role("night", 5));
+        assert_eq!(read("Night Owl-", false), role("chief", 9));
+        assert_eq!(read("Night Owl_", true), role("chief", 9));
+        // An id is not ended by either.
+        assert_eq!(read("design-", true), Some(None));
+        assert_eq!(read("design_", true), Some(None));
         assert_eq!(read("Night", true), role("night", 5));
         assert_eq!(read("Night Ow", true), role("night", 5));
         assert_eq!(read("Night Owls ", false), role("night", 5));

@@ -348,8 +348,13 @@ impl Draft {
     fn whole(&self, p: &Pick) -> bool {
         let t = &self.edit.text;
         let span = p.span();
+        // A pick written as something other than its id was made by a display name.
+        let named = p.written.is_some();
         t.get(span.clone()) == Some(p.token().as_str())
-            && !t[span.end..].chars().next().is_some_and(word)
+            && !t[span.end..]
+                .chars()
+                .next()
+                .is_some_and(|c| display_names::runs_on(c, named))
     }
 
     /// The picks whose names are still whole in the text, in the order they stand.
@@ -1139,6 +1144,22 @@ mod tests {
             assert_eq!(d.text(), "@Night Owl hi", "{rich}");
             assert_eq!(d.named(), [Named::Tag("design".into())], "{rich}");
             assert_eq!(d.sending(&owls()).text, "@design hi", "{rich}");
+        }
+    }
+
+    #[test]
+    fn a_hyphen_or_an_underscore_ends_a_display_name() {
+        for mark in ['-', '_'] {
+            for start in [Draft::new(), rich_box()] {
+                let rich = start.edit.is_rich();
+                let mut d = start;
+                owl_typed(&mut d, &format!("@Night Owl{mark} hi"));
+                let new = d.sending(&owls());
+                // The text goes as markdown, which escapes an underscore in the Mac's box.
+                let text = format!("@design{mark} hi");
+                assert_eq!(new.text.replace('\\', ""), text, "{rich} {mark}");
+                assert_eq!(new.to, Some(To::One("design".into())), "{rich} {mark}");
+            }
         }
     }
 

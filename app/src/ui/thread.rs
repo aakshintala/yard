@@ -880,7 +880,12 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     if !answer && t.editing.is_none() {
         mention::finish(t);
         t.before = t.draft.text.clone();
+        // A name the send settled is kept with the draft, so a retry after a restart tags it.
+        keep_draft(st, id);
     }
+    let Some(t) = find(st, id) else {
+        return;
+    };
     let draft = rich::to_markdown(edit::reply_draft(t));
     let nav = t.nav.clone();
     let sendable = sendable(nav.as_ref(), edit::reply_draft(t));

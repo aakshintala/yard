@@ -157,6 +157,73 @@ fn the_macs_reply_box_waits_for_the_longest_name() {
 }
 
 #[test]
+fn a_hyphen_or_an_underscore_after_a_name_is_punctuation_in_the_reply_box() {
+    for (size, typed) in [
+        (PHONE, "@Night Owl- go"),
+        (PHONE, "@Night Owl_ go"),
+        (MAC, "@Night Owl- go"),
+        (MAC, "@Night Owl_ go"),
+    ] {
+        let fake = named();
+        let mut rt = reply(&fake, size);
+        type_in(&mut rt, typed);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        // The text goes as markdown, which escapes an underscore in the Mac's box.
+        let body = typed.replace("Night Owl", "design");
+        assert_eq!(sent[0].0.replace('\\', ""), body, "{typed}");
+        assert_eq!(sent[0].1, json!(["design"]), "{typed}");
+    }
+}
+
+#[test]
+fn a_name_settled_by_a_send_is_still_tagged_on_a_retry_after_a_restart() {
+    for (size, which) in [(PHONE, "phone"), (MAC, "mac")] {
+        let dir =
+            std::env::temp_dir().join(format!("yard-names-retry-{which}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let open = |fake: &Arc<Fake>| {
+            let mut prefs = rune::prefs::Prefs::at(&file);
+            prefs.set("origin", crate::ui_tests::KEPT).unwrap();
+            let mut rt = crate::ui_tests::runtime(fake, prefs, size);
+            rt.update(|st, _| super::home::refresh(st));
+            until(&mut rt, |st| super::home::nav_now(st).is_some());
+            let origin = crate::ui_tests::KEPT.to_owned();
+            rt.update(move |st, _| thread::open(st, origin, 10, String::new()));
+            until(&mut rt, |st| {
+                matches!(st.top(), super::Screen::Thread(t)
+                    if !matches!(t.read, thread::Read::Loading) && t.idle())
+            });
+            rt.frame(1.0 / 60.0);
+            rt
+        };
+        // No answer comes, and the app is left while the name still waits for a longer one.
+        let fake = named();
+        fake.lose_writes(false);
+        let mut rt = open(&fake);
+        crate::ui_tests::tap(&mut rt, "reply");
+        rt.frame(1.0 / 60.0);
+        type_in(&mut rt, "@Night");
+        crate::ui_tests::tap(&mut rt, "send");
+        drop(rt);
+        assert!(fake.wait_for_writes(1, std::time::Duration::from_secs(30)));
+        // The read back says the post is missing, and Send goes again.
+        let fake = named();
+        let mut rt = open(&fake);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), super::Screen::Thread(t) if t.idle() && !t.checking()),
+        );
+        rt.frame(1.0 / 60.0);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(sent[0].1, json!(["night"]), "{which}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
 fn a_roles_sheet_keeps_its_id_under_its_name() {
     let fake = Arc::new(Fake::console());
     let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
