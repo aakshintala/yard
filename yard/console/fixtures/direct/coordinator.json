@@ -65,7 +65,8 @@
           "state": "working",
           "since": 1796214240000
         }
-      ]
+      ],
+      "standup": null
     }
   ],
   "next_before": null,

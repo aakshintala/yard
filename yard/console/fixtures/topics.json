@@ -30,6 +30,7 @@
       "root_tags": [],
       "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "sightings_7d": null,
+      "standup": null,
       "state": "open",
       "subscribers": [
         "owner",
@@ -70,6 +71,7 @@
       "root_tags": [],
       "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "sightings_7d": null,
+      "standup": null,
       "state": "open",
       "subscribers": [
         "flywheel",
@@ -110,6 +112,7 @@
       "root_tags": [],
       "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "sightings_7d": null,
+      "standup": null,
       "state": "open",
       "subscribers": [
         "owner",
@@ -152,6 +155,7 @@
       "root_tags": [],
       "root_text": "Can t-55 go before t-56? It is the smaller change.",
       "sightings_7d": null,
+      "standup": null,
       "state": "open",
       "subscribers": [
         "flywheel",
@@ -196,6 +200,7 @@
       "root_tags": [],
       "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "sightings_7d": null,
+      "standup": null,
       "state": "open",
       "subscribers": [
         "owner",
@@ -238,6 +243,7 @@
       "root_tags": [],
       "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "sightings_7d": null,
+      "standup": null,
       "state": "open",
       "subscribers": [
         "flywheel",
@@ -280,6 +286,7 @@
       "root_tags": [],
       "root_text": "Is t-58 small enough to skip a plan?",
       "sightings_7d": null,
+      "standup": null,
       "state": "closed",
       "subscribers": [
         "owner",
@@ -320,6 +327,7 @@
       "root_tags": [],
       "root_text": "Should lanes on the Mac pause while it runs on battery?",
       "sightings_7d": null,
+      "standup": null,
       "state": "closed",
       "subscribers": [
         "owner",

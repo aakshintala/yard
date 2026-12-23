@@ -1,0 +1,74 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-44" 368 52 36 21 bg=#e0e0e0 ink=#202020
+- "Replay a Mac lane's events after a network break" 412 56 255 12 bg=#e0e0e0 ink=#808080
+ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Replay a Mac lane's events after a network break" 340 89 712 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 340 130 712 58 bg=#e0e0e0 ink=#202020
+- "◉" 352 142 9 34 bg=#e0e0e0 ink=#202020 label="Running"
+- "Review round 2 on mac" 371 142 669 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 371 164 669 12 bg=#e0e0e0 ink=#606060
+ticket-tabs "" 340 188 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 196 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 206 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 413 196 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
+- "Activity" 423 206 39 12 bg=#e0e0e0 ink=#202020
+- "5" 468 206 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 489 196 84 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
+- "Decisions" 499 206 51 12 bg=#e0e0e0 ink=#202020
+- "2" 556 206 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 577 196 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 587 206 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 300 236 792 476 bg=#e0e0e0 ink=#202020
+- "D-44-2" 340 266 712 20 bg=#e0e0e0 ink=#606060
+- "Replay sends events oldest first, one batch per 200 events." 340 288 712 20 bg=#e0e0e0 ink=#606060
+- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 340 310 712 12 bg=#e0e0e0 ink=#606060
+- "D-44-3" 340 343 712 20 bg=#e0e0e0 ink=#202020
+- "Replay sends events oldest first, one batch per 500 events." 340 365 712 20 bg=#e0e0e0 ink=#202020
+- "Decided by Flywheel, ratified by Switchyard" 340 387 712 12 bg=#e0e0e0 ink=#606060

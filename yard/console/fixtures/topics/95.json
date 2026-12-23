@@ -33,6 +33,7 @@
       "detail": null,
       "edited": false,
       "files": [],
+      "folded": false,
       "headline": "Should lanes on the Mac pause while it runs on battery?",
       "id": 95,
       "kind": "question",
@@ -92,6 +93,7 @@
       "detail": null,
       "edited": false,
       "files": [],
+      "folded": false,
       "headline": "A. Pause on battery",
       "id": 199,
       "kind": "answer",
@@ -156,6 +158,7 @@
   "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "shelf": [],
   "sightings_7d": null,
+  "standup": null,
   "state": "closed",
   "subscribers": [
     "owner",

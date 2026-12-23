@@ -50,7 +50,8 @@
       "place": "#identities",
       "asked_by": "owner",
       "direct_role": null,
-      "direct_thread": null
+      "direct_thread": null,
+      "standup": null
     },
     {
       "id": 1,
@@ -94,7 +95,8 @@
       "place": "#eval",
       "asked_by": "coordinator",
       "direct_role": null,
-      "direct_thread": null
+      "direct_thread": null,
+      "standup": null
     },
     {
       "id": 60,
@@ -141,7 +143,8 @@
       "place": "General",
       "asked_by": "yardd",
       "direct_role": null,
-      "direct_thread": null
+      "direct_thread": null,
+      "standup": null
     }
   ],
   "unread": [
@@ -192,7 +195,8 @@
       "activity": [],
       "place": "General",
       "direct_role": null,
-      "direct_thread": null
+      "direct_thread": null,
+      "standup": null
     },
     {
       "id": 90,
@@ -262,7 +266,8 @@
       ],
       "place": "coordinator",
       "direct_role": null,
-      "direct_thread": null
+      "direct_thread": null,
+      "standup": null
     }
   ]
 }

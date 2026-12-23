@@ -82,7 +82,8 @@
             "owner"
           ]
         }
-      ]
+      ],
+      "folded": false
     },
     {
       "id": 91,
@@ -111,7 +112,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -164,5 +166,6 @@
   ],
   "direct_in": null,
   "direct_role": "coordinator",
-  "direct_split": false
+  "direct_split": false,
+  "standup": null
 }

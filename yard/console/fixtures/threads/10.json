@@ -70,7 +70,8 @@
       ],
       "picked_up_by_all": true,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 11,
@@ -99,7 +100,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 12,
@@ -159,7 +161,8 @@
           "missing": false
         }
       ],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 13,
@@ -215,7 +218,8 @@
           "missing": false
         }
       ],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 14,
@@ -248,7 +252,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 15,
@@ -277,7 +282,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 16,
@@ -306,7 +312,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 17,
@@ -335,7 +342,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 18,
@@ -393,7 +401,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -505,5 +514,6 @@
   "activity": [],
   "direct_in": null,
   "direct_role": null,
-  "direct_split": false
+  "direct_split": false,
+  "standup": null
 }

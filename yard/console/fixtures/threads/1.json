@@ -149,7 +149,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -166,7 +167,14 @@
   "reading": [],
   "shelf": [],
   "refs": [
-    {"id": "t-12", "title": "Eval repos", "state": "ready", "made_here": true, "waits_on_owner": false, "ref": "#12"}
+    {
+      "id": "t-12",
+      "title": "Eval repos",
+      "state": "ready",
+      "made_here": true,
+      "waits_on_owner": false,
+      "ref": "#12"
+    }
   ],
   "root_text": "Create the 22 eval repos now?",
   "root_more": false,
@@ -178,5 +186,6 @@
   "activity": [],
   "direct_in": null,
   "direct_role": null,
-  "direct_split": false
+  "direct_split": false,
+  "standup": null
 }
