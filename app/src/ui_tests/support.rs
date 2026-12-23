@@ -433,6 +433,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "shelf-close",
         "ticket-put-shelf",
         "thread-more",
+        "thread-close",
         "thread-details",
         "rail-panel",
         "rail-body",

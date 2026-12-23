@@ -331,6 +331,19 @@ pub(super) fn back(st: &mut State) -> bool {
     true
 }
 
+/// The thread bar's Close: the thread on top closes as by Back, and where its place is right
+/// under it, a thread a route kept for that place does not open in its stead.
+pub(super) fn close_thread(st: &mut State) {
+    let under = st.nav.entries().iter().rev().nth(1).copied();
+    let under = under.and_then(|id| Spot::of(st.screen(id)));
+    if let (Some(under), Some(here)) = (under, &st.places.here)
+        && under.key() == here.key()
+    {
+        st.places.kept.remove(&here.key());
+    }
+    super::back(st);
+}
+
 /// Opens a thread by a route that goes to its home (a link, a search result, Next thread that
 /// needs you): `open` opens thread `id`. The thread open before is kept for the place, and the
 /// new one goes to its home once read ([`tick`]).

@@ -436,12 +436,13 @@ mod tests {
             assert!(shown.iter().any(|t| t == item), "no {item}: {shown:?}");
         }
         // The finder's own Close is not the thread's: only the bar, the menu and the posts count.
+        // The bar's Close from 900 points closes the view, not the thread's state (bar.rs).
         for gone in ["Mark done", "Reopen", "Mute", "Unmute", "Done"] {
             assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
         }
         let named: Vec<String> = crate::ui_tests::on_screen(&rt)
             .into_iter()
-            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-")))
+            .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-") && k != "thread-close"))
             .filter_map(|e| e.accessible_name)
             .collect();
         assert!(!named.iter().any(|n| n == "Close" || n == "Mark done"), "{named:?}");

@@ -68,12 +68,12 @@ compose-send "" 549 642 44 44 bg=#808080 ink=#c0c0c0 label="Send"
 rail "" 628 28 472 692 bg=#c0c0c0 ink=#202020
 thread "" 628 36 464 676 bg=#c0c0c0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#c0c0c0 ink=#202020
-back "" 644 40 44 44 bg=#c0c0c0 ink=#202020 label="Back"
-thread-heading "Thread" 696 52 58 21 bg=#c0c0c0 ink=#202020
-thread-place "Design" 762 52 43 20 bg=#c0c0c0 ink=#404040 label="Design"
-- "Expand" 977 52 46 20 bg=#c0c0c0 ink=#202020
-thread-more "" 1043 50 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
-- "⋯" 1055 52 9 20 bg=#c0c0c0 ink=#202020
+thread-heading "Thread" 644 52 58 21 bg=#c0c0c0 ink=#202020
+thread-place "Design" 710 52 43 20 bg=#c0c0c0 ink=#404040 label="Design"
+thread-more "" 913 50 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
+- "⋯" 925 52 9 20 bg=#c0c0c0 ink=#202020
+- "Expand" 966 52 46 20 bg=#c0c0c0 ink=#202020
+thread-close "" 1032 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#c0c0c0 ink=#202020
 thread-top "" 644 295 432 16 bg=#c0c0c0 ink=#202020
 - "Wed 2 Dec 2026" 816 323 88 12 bg=#c0c0c0 ink=#404040
