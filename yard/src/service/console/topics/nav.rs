@@ -15,12 +15,12 @@ struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, open: bool, owed: bool, unread: bool, waiting: bool, at: i64) {
+    fn add(&mut self, open: bool, owed: bool, unread: usize, waiting: bool, at: i64) {
         self.last_at = Some(self.last_at.map_or(at, |held| held.max(at)));
         if open {
             self.open += 1;
             self.owed += usize::from(owed);
-            self.unread += usize::from(unread);
+            self.unread += unread;
             self.waiting = (self.open == 1 || self.waiting) && waiting;
         }
     }

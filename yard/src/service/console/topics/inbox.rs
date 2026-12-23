@@ -72,7 +72,8 @@ fn listed(thread: &Thread, owed: &BTreeSet<i64>) -> bool {
 /// post at or before `through`, in one transaction, so a later post stays unread. A mark also
 /// clears every reaction up to now (D-1521-1), and every unread mark up to `view`, the `mark`
 /// of the read (every mark when `None`). Returns the threads whose row moved or whose reaction
-/// or unread mark cleared, so a repeat returns 0.
+/// or unread mark cleared, so a repeat returns 0. A Direct conversation counts one for each
+/// cleared mark inside it, and one for the rest of it.
 pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, StoreError> {
     store.joined(|| {
         let all = live_threads(store)?;
@@ -99,13 +100,18 @@ pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, Sto
                         .iter()
                         .any(|dm| dm.threads.values().any(|post| *post < target))
             });
-            let clears = thread
+            let cleared: BTreeSet<i64> = thread
                 .marks
-                .values()
-                .any(|mark| view.is_none_or(|view| *mark <= view));
+                .iter()
+                .filter(|(_, mark)| view.is_none_or(|view| **mark <= view))
+                .map(|(top, _)| *top)
+                .collect();
             // A row the owner does not follow is listed for its mark alone: one made
             // after the read stays as it is.
-            if !(moved && thread.subscribed(OWNER)) && !clears && !thread.reaction_unread() {
+            if !(moved && thread.subscribed(OWNER))
+                && cleared.is_empty()
+                && !thread.reaction_unread()
+            {
                 continue;
             }
             // With no post that old, the row's post stays and only its time moves.
@@ -115,7 +121,9 @@ pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, Sto
             for top in thread.threads_inside() {
                 store.see(top, target, view)?;
             }
-            marked += 1;
+            // Each cleared mark counts its thread, and what else was unread in it counts one.
+            let beside = !thread.unread_through(through).is_subset(&cleared);
+            marked += (cleared.len() + usize::from(beside)).max(1);
         }
         Ok(marked)
     })

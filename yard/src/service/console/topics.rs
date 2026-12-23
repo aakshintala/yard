@@ -637,9 +637,26 @@ impl Thread {
     /// the conversation itself (its root) when a message outside any thread is unread (D-998-1).
     fn unread_roots(&self) -> Vec<i64> {
         // A marked thread is unread whether the owner follows it or not.
-        let mut roots: std::collections::BTreeSet<i64> = self.marks.keys().copied().collect();
+        let mut roots = self.unread_through(i64::MAX);
+        roots.extend(self.marks.keys());
+        roots.into_iter().collect()
+    }
+
+    /// How many threads a role's count and a Mark all read take it as: each marked thread in it,
+    /// and one more when anything else in it is unread (console-api.md, Unread; D-1522-1).
+    fn unread_count(&self) -> usize {
+        let unread = self.unread_through(i64::MAX);
+        let beside = unread.iter().any(|root| !self.marks.contains_key(root));
+        self.marks.len() + usize::from(beside)
+    }
+
+    /// The roots of [`Thread::unread_roots`] whatever is marked: those with an unread post at or
+    /// before `through`, and its own root for an unread reaction. None when the owner is not
+    /// subscribed.
+    fn unread_through(&self, through: i64) -> std::collections::BTreeSet<i64> {
+        let mut roots = std::collections::BTreeSet::new();
         if !self.subscribed(OWNER) {
-            return roots.into_iter().collect();
+            return roots;
         }
         let read = self.read.map_or(0, |(post, _)| post);
         // Nothing before a settling counts: only what came after it.
@@ -649,6 +666,7 @@ impl Thread {
                 && self.tells_owner(post)
                 && post.id > self.seen(post.id, read)
                 && post.id > after
+                && post.id <= through
             {
                 let thread = self.dm.as_ref().and_then(|dm| dm.tops.get(&post.id));
                 let own = self.marks.contains_key(&post.id).then_some(post.id);
@@ -658,7 +676,7 @@ impl Thread {
         if self.reaction_unread() {
             roots.insert(self.topic.root.id);
         }
-        roots.into_iter().collect()
+        roots
     }
 
     /// The owner's seen mark where post `id` is, `read` the thread's own.

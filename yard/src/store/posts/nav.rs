@@ -17,7 +17,9 @@ pub(crate) struct TopicNav {
     pub triage: bool,
     pub open: bool,
     pub owed: bool,
-    pub unread: bool,
+    /// How many threads it counts as unread: each marked one, and one more
+    /// when anything else in it is unread.
+    pub unread: usize,
     /// The owner marked it, or a thread inside it, unread.
     pub marked: bool,
     pub waiting: bool,
@@ -46,6 +48,18 @@ const OWED: &str = "EXISTS (
         AND ((d.sender = 'yardd' AND d.detail = 'card resolved')
           OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))))))";
 
+// The thread post `p` of topic `r` is in: in a standing topic, a reply's
+// top-level message; else the topic's root.
+const THREAD: &str = "CASE WHEN EXISTS (SELECT 1 FROM standing_topics WHERE topic = r.id)
+      AND EXISTS (SELECT 1 FROM posts parent WHERE parent.id = p.reply_to
+                  AND parent.topic = r.id AND parent.kind <> 'closed')
+    THEN (WITH RECURSIVE chain(id, parent) AS (
+        SELECT p.id, p.reply_to
+        UNION ALL SELECT a.id, a.reply_to FROM posts a JOIN chain ON a.id = chain.parent
+        WHERE a.topic = r.id AND a.kind <> 'closed' AND a.id < chain.id
+      ) SELECT id FROM chain ORDER BY id LIMIT 1)
+    ELSE r.id END";
+
 impl Store {
     /// Fold navigation facts one topic at a time. SQLite evaluates scalar
     /// predicates against indexed replies; Rust never reads their bodies.
@@ -60,9 +74,9 @@ impl Store {
              EXISTS (SELECT 1 FROM triage_notes WHERE post = r.id),
              NOT EXISTS ({closed}),
              NOT EXISTS ({closed}) AND {OWED},
-             EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+             (SELECT COUNT(*) FROM reads d CROSS JOIN posts p ON p.id = d.topic
                      WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
-             OR EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner')
+             + (EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner')
                AND (EXISTS (
                  SELECT 1 FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
                  AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'owner'
@@ -71,21 +85,16 @@ impl Store {
                  AND {TELLS_OWNER}
                  AND p.id > CASE WHEN EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
                    THEN 0 ELSE COALESCE(({closed}), 0) END
-                 AND p.id > COALESCE((SELECT post FROM reads WHERE topic = (
-                   CASE WHEN EXISTS (SELECT 1 FROM standing_topics WHERE topic = r.id)
-                     AND EXISTS (SELECT 1 FROM posts parent WHERE parent.id = p.reply_to
-                                 AND parent.topic = r.id AND parent.kind <> 'closed')
-                   THEN (WITH RECURSIVE chain(id, parent) AS (
-                       SELECT p.id, p.reply_to
-                       UNION ALL SELECT a.id, a.reply_to FROM posts a JOIN chain ON a.id = chain.parent
-                       WHERE a.topic = r.id AND a.kind <> 'closed' AND a.id < chain.id
-                     ) SELECT id FROM chain ORDER BY id LIMIT 1)
-                   ELSE r.id END)), (SELECT post FROM reads WHERE topic = r.id), 0))
+                 AND p.id > COALESCE((SELECT post FROM reads WHERE topic = ({THREAD})), (SELECT post FROM reads WHERE topic = r.id), 0)
+                 AND NOT EXISTS (SELECT 1 FROM reads m WHERE m.marked IS NOT NULL
+                   AND m.topic IN (p.id, {THREAD})))
                  OR EXISTS (
                    SELECT 1 FROM reactions x JOIN posts p ON p.id = x.post_id
                    WHERE (p.id = r.id OR p.topic = r.id) AND p.sender = 'owner' AND x.\"by\" <> 'owner'
                      AND x.at > COALESCE((SELECT at FROM reads WHERE topic = r.id), 0)
-                     AND x.at > COALESCE((SELECT at FROM posts WHERE id = ({closed})), 0))),
+                     AND x.at > COALESCE((SELECT at FROM posts WHERE id = ({closed})), 0)
+                     AND NOT EXISTS (SELECT 1 FROM reads m WHERE m.topic = r.id
+                                     AND m.marked IS NOT NULL)))),
              NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.topic = r.id AND s.name <> 'owner'
                AND EXISTS (SELECT 1 FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
                  AND p.kind NOT IN ('event', 'closed') AND p.turn = 0 AND p.sender <> s.name
@@ -126,7 +135,7 @@ impl Store {
                 triage: row.get(6)?,
                 open: row.get(7)?,
                 owed: row.get(8)?,
-                unread: row.get(9)?,
+                unread: row.get::<_, u32>(9)? as usize,
                 waiting: row.get(10)?,
                 only_yardd: row.get(11)?,
                 open_alert: row.get(12)?,

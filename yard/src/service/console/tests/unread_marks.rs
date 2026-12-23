@@ -344,3 +344,56 @@ fn a_mark_is_refused_for_no_thread_a_conversation_and_no_session() {
     assert_ne!(status(&answer), "200", "{answer}");
     assert_eq!(thread(&world, root)["marked"], json!(false));
 }
+
+#[test]
+fn each_marked_thread_inside_a_direct_conversation_counts() {
+    let (world, phone) = enrolled_with("unread-direct-count", false);
+    let standing = standing(&world);
+    let first = message(&world, standing, "First");
+    message(&world, first, "First, answered");
+    let second = message(&world, standing, "Second");
+    let lone = message(&world, standing, "No reply");
+    let (_, value) = mark_inbox(&world, &phone.session, lone);
+    assert_eq!(value["marked"], 1, "{value}");
+    let role = || {
+        json_of(&world, "/api/nav")["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["role"] == "flywheel")
+            .unwrap()["unread"]
+            .as_u64()
+            .unwrap()
+    };
+    let page = || channel_unread(&world, "/api/direct/flywheel");
+    let mark_role = || seen(&world, Some(&phone.session), "role:flywheel", "").1["marked"].clone();
+    assert_eq!((role(), page()), (0, 0));
+
+    unread(&world, &phone, first);
+    unread(&world, &phone, second);
+    assert_eq!((role(), page()), (2, 2));
+    assert_eq!(mark_role(), json!(2));
+    assert_eq!((role(), page()), (0, 0));
+    assert_eq!(mark_role(), json!(0));
+
+    // A new post in a marked thread adds nothing; one outside them adds one.
+    unread(&world, &phone, first);
+    unread(&world, &phone, second);
+    message(&world, first, "New in the marked one");
+    assert_eq!((role(), page()), (2, 2));
+    message(&world, standing, "New beside them");
+    assert_eq!((role(), page()), (3, 3));
+    assert_eq!(mark_role(), json!(3));
+    assert_eq!((role(), page()), (0, 0));
+
+    // The Inbox's counts each mark it clears, and not one made after its read.
+    unread(&world, &phone, first);
+    unread(&world, &phone, second);
+    let mark = json_of(&world, "/api/inbox")["mark"].clone();
+    unread(&world, &phone, lone);
+    let through = world.store.last_post_id().unwrap();
+    let body = json!({ "through": through, "mark": mark }).to_string();
+    let (_, value) = seen(&world, Some(&phone.session), "inbox", &body);
+    assert_eq!(value["marked"], 2, "{value}");
+    assert_eq!((role(), page()), (1, 1));
+}

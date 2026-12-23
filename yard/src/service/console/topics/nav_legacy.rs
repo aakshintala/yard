@@ -123,6 +123,34 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
         "Another unread reply.",
     );
     same();
+    // Marks inside it: beside an unread post, on that post's thread, on a message with no reply.
+    let unread = || nav(&store, &roles, &roles, false).unwrap()["direct"][1]["unread"].clone();
+    let lone = post(
+        "switchyard",
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "No reply.",
+    );
+    assert_eq!(unread(), 1);
+    store.mark_unread(top, Some(standing)).unwrap();
+    same();
+    assert_eq!(unread(), 2, "the marked thread, and the message beside it");
+    store.mark_unread(lone, Some(standing)).unwrap();
+    same();
+    assert_eq!(unread(), 2, "each unread post is in a marked thread");
+    store.see(top, lone, Some(0)).unwrap();
+    store.see(standing, lone, Some(0)).unwrap();
+    same();
+    assert_eq!(unread(), 2, "the marks alone");
+    store.mark_read(top, lone).unwrap();
+    same();
+    assert_eq!(unread(), 1);
+    // A marked thread outside a conversation counts once with a new post.
+    store.mark_unread(root, None).unwrap();
+    same();
+    post("flywheel", "all", PostKind::Post, Some(root), "Once more.");
+    same();
 }
 
 #[test]
@@ -306,8 +334,9 @@ fn legacy_nav(
                 .count();
             let unread = open
                 .iter()
-                .filter(|thread| thread.direct_with(role) && thread.unread())
-                .count();
+                .filter(|thread| thread.direct_with(role))
+                .map(|thread| thread.unread_count())
+                .sum::<usize>();
             // The newest post in any Direct thread with the role, open or
             // closed: none, and the role has no thread with the owner.
             let last_at = all

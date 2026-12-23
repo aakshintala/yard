@@ -113,7 +113,8 @@ impl Unread {
 /// the owner is subscribed to, or marked unread, to its newest post,
 /// clearing its mark. The number marked is the threads whose row moved or
 /// that were marked: those unread, or whose row was behind their newest
-/// post; so a repeat marks none. `None` for no such channel or role.
+/// post; so a repeat marks none. A Direct conversation counts one for each
+/// marked thread inside it, and one for the rest of it. `None` for no such channel or role.
 pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
     store.joined(|| {
         let Some(on) = On::of(store, roles, channel)? else {
@@ -137,7 +138,8 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
             let behind = thread.read.is_none_or(|(post, _)| post < newest);
             if behind || thread.unread() {
                 store.mark_read(thread.topic.root.id, newest)?;
-                marked += 1;
+                // Behind with nothing unread, its row moves all the same.
+                marked += thread.unread_count().max(1);
             }
             // Each thread inside a standing topic is read too (D-998-1).
             let tops = thread.threads_inside();
@@ -168,7 +170,8 @@ pub fn mark_legacy(
             let behind = thread.read.is_none_or(|(post, _)| post < newest);
             if behind || thread.unread() {
                 store.mark_read(thread.topic.root.id, newest)?;
-                marked += 1;
+                // Behind with nothing unread, its row moves all the same.
+                marked += thread.unread_count().max(1);
             }
             // Each thread inside a standing topic is read too (D-998-1).
             let tops = thread.threads_inside();
