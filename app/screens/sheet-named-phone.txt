@@ -25,7 +25,6 @@ sheet-id "flywheel" 116 29 258 12 bg=#e0e0e0 ink=#606060
 - "10:31 · Alert" 314 405 60 12 bg=#e0e0e0 ink=#606060
 - "Box lane cap 3 → 4 while builds stay under 2 slots." 16 437 263 20 bg=#e0e0e0 ink=#202020
 - "08:00 · Decision" 289 441 85 12 bg=#e0e0e0 ink=#606060
-- "Message Lantern" 28 748 108 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

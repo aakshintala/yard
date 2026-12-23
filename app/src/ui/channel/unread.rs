@@ -169,9 +169,10 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
 /// How long an entry with no reply has its foot on screen before its thread is read.
 const DWELL: f64 = 1.0;
 
-/// The channel is drawn: on top, or beside the thread in the rail.
+/// The channel is drawn: on top, or beside the thread or role's sheet in the rail.
 fn drawn(st: &State) -> bool {
-    matches!(st.top(), Screen::Channel(_)) || (crate::ui::thread(st.top()) && !crate::ui::rail_covers(st))
+    let beside = matches!(st.top(), Screen::Thread(_) | Screen::Sheet(_));
+    matches!(st.top(), Screen::Channel(_)) || (beside && !crate::ui::rail_covers(st))
 }
 
 /// Reads each unread thread with no reply whose entry's foot has been on screen for

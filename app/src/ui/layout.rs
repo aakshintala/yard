@@ -253,6 +253,8 @@ fn wide(
     let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
             card_width(width - left)
+        } else if matches!(s, Screen::Sheet(_)) {
+            st.widths.sheet(width)
         } else if st.widths.beside(width) && !solo(st) {
             st.widths.thread(width)
         } else {
@@ -377,7 +379,8 @@ fn wide(
     let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
-        if rail.is_some() {
+        // A sheet narrower than a thread may be has no boundary to drag.
+        if rail.is_some() && st.widths.beside(width) {
             handles.push(split::thread_handle(k, &st.widths, width, x));
         }
     }

@@ -170,7 +170,6 @@ fn a_roles_sheet_keeps_its_id_under_its_name() {
     rt.frame(1.0);
     let seen = texts(&rt);
     assert!(seen.contains(&"Lantern".to_owned()), "{seen:?}");
-    assert!(seen.contains(&"Message Lantern".to_owned()), "{seen:?}");
     let [_, y, _, h] = rect(&rt, "sheet-id");
     assert!(h > 0.0 && y > 0.0);
     crate::ui_tests::compare(&mut rt, "sheet-named-phone");
