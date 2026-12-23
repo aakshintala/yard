@@ -1546,6 +1546,63 @@ fn on_the_mac_a_right_click_on_a_needs_you_thread_inside_a_conversation_offers_m
     );
 }
 
+/// A Needs you row for `key` in a fresh iPhone Inbox with `topics`, long pressed; returns the
+/// runtime.
+fn needs_you_long_press(topics: &str, key: &str) -> Runtime<State> {
+    let mut rt = inbox_served(PHONE, "[]", topics);
+    long_press(&mut rt, key);
+    frames(&mut rt, 2);
+    rt
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_needs_you_channel_row_opens_its_full_menu() {
+    let mut rt = needs_you_long_press(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    // The owner does not follow thread 50, so its follow row is Subscribe.
+    follow_read(&mut rt, "thread-subscribe");
+    for k in ["thread-rename", "thread-move", "thread-summarise"] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_needs_you_conversation_row_opens_no_menu() {
+    let rt = needs_you_long_press(
+        &format!("[{}]", owed_entry(51, "design", "null")),
+        "owed-51",
+    );
+    assert!(
+        !has(&rt, "thread-move") && !has(&rt, "thread-actions-sheet"),
+        "a conversation's row opened a menu: {:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_needs_you_thread_inside_a_conversation_offers_move_alone() {
+    let topic = owed_entry(52, "design", THREAD_IN_DIRECT);
+    let (mut rt, fake) = inbox_served_with(PHONE, "[]", &format!("[{topic}]"));
+    long_press(&mut rt, "owed-52");
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    for k in [
+        "thread-rename",
+        "thread-summarise",
+        "thread-subscribe",
+        "thread-unsubscribe",
+    ] {
+        assert!(!has(&rt, k), "{k}: {:?}", keys(&rt));
+    }
+    // The menu acts on the thread inside, not on the conversation.
+    crate::ui_tests::tap(&mut rt, "thread-move");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/topics/420/place"),
+        vec![(Method::Json, json!({"general": true}))],
+    );
+}
+
 #[test]
 fn on_the_mac_a_right_click_on_a_post_offers_forward_and_opens_the_picker() {
     let fake = Arc::new(Fake::console());
