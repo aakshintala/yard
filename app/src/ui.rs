@@ -122,8 +122,11 @@ pub mod rich;
 mod rounds;
 pub mod signin;
 pub mod split;
+mod system_fuel;
+mod system_machines;
 mod system_page;
 mod system_tabs;
+mod system_work;
 mod tabbed;
 pub mod theme;
 
@@ -142,6 +145,8 @@ mod foot_tests;
 mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
+#[cfg(test)]
+mod system_layout_tests;
 #[cfg(test)]
 mod system_tabs_tests;
 #[cfg(test)]

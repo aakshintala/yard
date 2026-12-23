@@ -26,10 +26,11 @@ system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
 - "4" 279 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 409 bg=#e0e0e0 ink=#202020 label="Machines"
+system-panel "" 0 177 390 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Machines" 16 197 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 89 202 285 12 bg=#e0e0e0 ink=#606060
-- "box" 28 238 334 20 bg=#e0e0e0 ink=#202020
+- "box" 28 238 23 20 bg=#e0e0e0 ink=#202020
+- "connected" 59 242 55 12 bg=#e0e0e0 ink=#606060
 - "Lanes" 28 264 64 12 bg=#e0e0e0 ink=#808080
 - "+2 waiting" 282 264 54 12 bg=#e0e0e0 ink=#806000
 - "Builds" 28 282 64 12 bg=#e0e0e0 ink=#808080
@@ -38,21 +39,22 @@ system-panel "" 0 177 390 409 bg=#e0e0e0 ink=#202020 label="Machines"
 - "not known" 100 318 174 12 bg=#e0e0e0 ink=#808080
 - "Memory" 28 336 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 100 336 174 12 bg=#e0e0e0 ink=#808080
-- "Worker" 28 354 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 100 354 174 12 bg=#e0e0e0 ink=#606060
-- "mac" 28 402 334 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 28 428 64 12 bg=#e0e0e0 ink=#808080
-- "Builds" 28 446 64 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 28 464 64 12 bg=#e0e0e0 ink=#808080
-- "Disk" 28 482 64 14 bg=#e0e0e0 ink=#808080
-- "!" 105 483 3 12 bg=#a04040 ink=#e0e0e0
-- "12 GB free" 119 483 54 12 bg=#e0e0e0 ink=#202020
-- "Memory" 28 502 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 102 503 10 12 bg=#008020 ink=#e0e0e0
-- "6 GB free" 119 503 49 12 bg=#e0e0e0 ink=#202020
-- "Worker" 28 522 64 28 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 100 522 174 12 bg=#e0e0e0 ink=#606060
-- "token expires in 3 days" 119 537 120 12 bg=#e0e0e0 ink=#202020
+- "mac" 28 384 26 20 bg=#e0e0e0 ink=#202020
+- "connected" 62 388 55 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 28 410 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 28 428 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 28 446 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 28 464 64 14 bg=#e0e0e0 ink=#808080
+- "!" 105 465 3 12 bg=#a04040 ink=#e0e0e0
+- "12 GB free" 119 465 54 12 bg=#e0e0e0 ink=#202020
+- "Memory" 28 484 64 14 bg=#e0e0e0 ink=#808080
+- "✓" 102 485 10 12 bg=#008020 ink=#e0e0e0
+- "6 GB free" 119 485 49 12 bg=#e0e0e0 ink=#202020
+- "Worker" 28 504 64 28 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 100 504 174 12 bg=#e0e0e0 ink=#606060
+- "token expires in 3 days" 119 519 120 12 bg=#e0e0e0 ink=#202020
+- "Check times by repo" 16 562 137 21 bg=#e0e0e0 ink=#202020
+- "▸" 159 562 9 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

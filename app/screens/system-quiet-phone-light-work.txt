@@ -34,15 +34,15 @@ system-panel "" 0 177 390 239 bg=#e0e0e0 ink=#202020 label="Work"
 - "Parked 0" 117 228 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 0" 198 228 58 20 bg=#e0e0e0 ink=#202020
 - "t-41" 16 266 44 12 bg=#e0e0e0 ink=#606060
-- "Console 45: System: what is running" 70 262 304 20 bg=#e0e0e0 ink=#202020
+- "Console 45: System: what is running" 70 262 265 20 bg=#e0e0e0 ink=#202020
+- "0 min" 345 266 29 12 bg=#e0e0e0 ink=#606060
 - "building" 70 284 41 12 bg=#e0e0e0 ink=#606060
 - "box" 121 284 19 12 bg=#e0e0e0 ink=#606060
-- "0 min" 150 284 29 12 bg=#e0e0e0 ink=#606060
 - "t-49" 16 310 44 12 bg=#e0e0e0 ink=#606060
-- "Console 46: System: the page" 70 306 304 20 bg=#e0e0e0 ink=#202020
+- "Console 46: System: the page" 70 306 265 20 bg=#e0e0e0 ink=#202020
+- "0 min" 345 310 29 12 bg=#e0e0e0 ink=#606060
 - "in review" 70 328 46 12 bg=#e0e0e0 ink=#606060
 - "box" 126 328 19 12 bg=#e0e0e0 ink=#606060
-- "0 min" 156 328 29 12 bg=#e0e0e0 ink=#606060
 rounds-fold "" 16 360 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
 - "Rounds and waits" 16 366 118 21 bg=#e0e0e0 ink=#202020
 - "▸" 140 366 9 20 bg=#e0e0e0 ink=#808080

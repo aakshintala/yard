@@ -72,30 +72,32 @@ system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 4"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
 - "4" 595 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 245 bg=#000000 ink=#e0e0e0 label="Machines"
+system-panel "" 300 192 892 435 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Machines" 332 212 65 21 bg=#000000 ink=#e0e0e0
 - "2 connected" 405 217 755 12 bg=#000000 ink=#e0e0e0
-- "box" 344 253 384 20 bg=#000000 ink=#e0e0e0
+- "box" 344 253 23 20 bg=#000000 ink=#e0e0e0
+- "connected" 375 257 55 12 bg=#000000 ink=#e0e0e0
 - "Lanes" 344 279 64 12 bg=#000000 ink=#c0c0c0
-- "+2 waiting" 648 279 54 12 bg=#000000 ink=#e0a060
+- "+2 waiting" 1068 279 54 12 bg=#000000 ink=#e0a060
 - "Builds" 344 297 64 12 bg=#000000 ink=#c0c0c0
 - "Jobs" 344 315 64 12 bg=#000000 ink=#c0c0c0
 - "Disk" 344 333 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 416 333 224 12 bg=#000000 ink=#c0c0c0
+- "not known" 416 333 644 12 bg=#000000 ink=#c0c0c0
 - "Memory" 344 351 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 416 351 224 12 bg=#000000 ink=#c0c0c0
-- "Worker" 344 369 64 12 bg=#000000 ink=#c0c0c0
-- "0.1.0, 4 threads" 416 369 224 12 bg=#000000 ink=#e0e0e0
-- "mac" 764 253 384 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 764 279 64 12 bg=#000000 ink=#c0c0c0
-- "Builds" 764 297 64 12 bg=#000000 ink=#c0c0c0
-- "Jobs" 764 315 64 12 bg=#000000 ink=#c0c0c0
-- "Disk" 764 333 64 14 bg=#000000 ink=#c0c0c0
-- "!" 841 334 3 12 bg=#e0a0a0 ink=#000000
-- "12 GB free" 855 334 54 12 bg=#000000 ink=#e0e0e0
-- "Memory" 764 353 64 14 bg=#000000 ink=#c0c0c0
-- "✓" 838 354 10 12 bg=#40e080 ink=#000000
-- "6 GB free" 855 354 49 12 bg=#000000 ink=#e0e0e0
-- "Worker" 764 373 64 28 bg=#000000 ink=#c0c0c0
-- "0.1.0, 2 threads" 836 373 224 12 bg=#000000 ink=#e0e0e0
-- "token expires in 3 days" 855 388 120 12 bg=#000000 ink=#e0e0e0
+- "not known" 416 351 644 12 bg=#000000 ink=#c0c0c0
+- "mac" 344 399 26 20 bg=#000000 ink=#e0e0e0
+- "connected" 378 403 55 12 bg=#000000 ink=#e0e0e0
+- "Lanes" 344 425 64 12 bg=#000000 ink=#c0c0c0
+- "Builds" 344 443 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 344 461 64 12 bg=#000000 ink=#c0c0c0
+- "Disk" 344 479 64 14 bg=#000000 ink=#c0c0c0
+- "!" 421 480 3 12 bg=#e0a0a0 ink=#000000
+- "12 GB free" 435 480 54 12 bg=#000000 ink=#e0e0e0
+- "Memory" 344 499 64 14 bg=#000000 ink=#c0c0c0
+- "✓" 418 500 10 12 bg=#40e080 ink=#000000
+- "6 GB free" 435 500 49 12 bg=#000000 ink=#e0e0e0
+- "Worker" 344 519 64 28 bg=#000000 ink=#c0c0c0
+- "0.1.0, 2 threads" 416 519 644 12 bg=#000000 ink=#e0e0e0
+- "token expires in 3 days" 435 534 120 12 bg=#000000 ink=#e0e0e0
+- "Check times by repo" 332 577 137 21 bg=#000000 ink=#e0e0e0
+- "▸" 475 577 9 20 bg=#000000 ink=#c0c0c0

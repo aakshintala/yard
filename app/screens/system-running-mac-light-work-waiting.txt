@@ -72,21 +72,24 @@ system-tab-fuel "" 557 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 567 162 22 12 bg=#e0e0e0 ink=#202020
 - "4" 594 162 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
-system-panel "" 300 192 892 212 bg=#e0e0e0 ink=#202020 label="Work"
+system-panel "" 300 192 892 254 bg=#e0e0e0 ink=#202020 label="Work"
 - "Work" 332 214 35 21 bg=#e0e0e0 ink=#202020
 - "4 running, 2 parked, 3 waiting" 375 218 524 12 bg=#e0e0e0 ink=#606060
 - "Running 4" 920 214 63 20 bg=#e0e0e0 ink=#202020
 - "Parked 2" 1009 214 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 3" 1090 214 58 20 bg=#e0e0e0 ink=#202020
 - "t-57" 332 252 44 12 bg=#e0e0e0 ink=#606060
-- "Retry budget per repo" 386 248 624 20 bg=#e0e0e0 ink=#202020
-- "box has 4 of 4 lanes in use" 1020 252 140 12 bg=#e0e0e0 ink=#606060
-- "t-58" 332 282 44 12 bg=#e0e0e0 ink=#606060
-- "Shorter review prompts" 386 278 624 20 bg=#e0e0e0 ink=#202020
-- "box has 4 of 4 lanes in use" 1020 282 140 12 bg=#e0e0e0 ink=#606060
-- "t-59" 332 312 44 12 bg=#e0e0e0 ink=#606060
-- "Name the backup host" 386 308 676 20 bg=#e0e0e0 ink=#202020
-- "Not looked at yet" 1072 312 88 12 bg=#e0e0e0 ink=#606060
-rounds-fold "" 332 348 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
-- "Rounds and waits" 332 354 118 21 bg=#e0e0e0 ink=#202020
-- "▸" 456 354 9 20 bg=#e0e0e0 ink=#808080
+- "Retry budget per repo" 386 248 711 20 bg=#e0e0e0 ink=#202020
+- "2 h 10 min" 1107 252 53 12 bg=#e0e0e0 ink=#606060
+- "box has 4 of 4 lanes in use" 386 270 140 12 bg=#e0e0e0 ink=#606060
+- "t-58" 332 296 44 12 bg=#e0e0e0 ink=#606060
+- "Shorter review prompts" 386 292 712 20 bg=#e0e0e0 ink=#202020
+- "1 h 53 min" 1108 296 52 12 bg=#e0e0e0 ink=#606060
+- "box has 4 of 4 lanes in use" 386 314 140 12 bg=#e0e0e0 ink=#606060
+- "t-59" 332 340 44 12 bg=#e0e0e0 ink=#606060
+- "Name the backup host" 386 336 712 20 bg=#e0e0e0 ink=#202020
+- "1 h 37 min" 1108 340 52 12 bg=#e0e0e0 ink=#606060
+- "Not looked at yet" 386 358 88 12 bg=#e0e0e0 ink=#606060
+rounds-fold "" 332 390 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
+- "Rounds and waits" 332 396 118 21 bg=#e0e0e0 ink=#202020
+- "▸" 456 396 9 20 bg=#e0e0e0 ink=#808080
