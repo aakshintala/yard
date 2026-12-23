@@ -1085,7 +1085,8 @@ fn copy_is_reached_by_tab_and_pressed_by_space() {
     typed(&mut rt, "@sur");
     assert!(has(&rt, "copy-surveyor"));
     let mut reached = false;
-    for _ in 0..8 {
+    // The header's Shelf glyph is one more stop before the list (t-1506).
+    for _ in 0..9 {
         press(&mut rt, Key::Tab);
         let on = crate::ui_tests::on_screen(&rt)
             .into_iter()

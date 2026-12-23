@@ -7,7 +7,6 @@ use rune_kit::Kit;
 
 use super::{Channel, Place, Read};
 use crate::client::topics;
-use crate::ui::Fit as _;
 use crate::ui::{Device, State, card, sheet};
 
 /// The header's quiet line: "<n> threads, <m> need you", with no count of none that need the
@@ -54,6 +53,12 @@ fn counts(c: &Channel) -> String {
     line(loaded, n, m)
 }
 
+/// A header line wraps and then ends with "…" after two lines at every text size and width,
+/// a word too long for the line breaking inside the word, so nothing runs past the edge.
+fn capped(words: El) -> El {
+    words.wrap().wrap_anywhere().max_lines(2)
+}
+
 /// The name at the top: "# <name>" for a channel, "#<name>" in a card, and a role's own name.
 fn heading(place: &Place, in_card: bool) -> String {
     match place {
@@ -71,13 +76,16 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     if back {
         bar = bar.child(crate::ui::icons::back(k));
     }
-    let name = card::title(heading(&c.place, card::on(device)), device, k).fit(k);
+    // The whole name is what a reader of the screen hears, and a Mac's tooltip shows it whole
+    // where the name is cut.
+    let name = capped(card::title(heading(&c.place, card::on(device)), device, k))
+        .min_w(0.0)
+        .help_when_truncated(c.place.title())
+        .key("channel-name");
     let counts = match c.read {
         Read::Ready => Some(
-            text(counts(c))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .fit(k)
+            capped(text(counts(c)).font(k.ty.small).color(k.c.text_faint))
+                .min_w(0.0)
                 .key("channel-counts"),
         ),
         Read::Loading => card::waiting(false, device, k),
@@ -86,7 +94,7 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     if card::on(device) {
         let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(name);
         if let Some(counts) = counts {
-            words = words.child(counts);
+            words = words.child(counts.shrink());
         }
         return bar.child(about(c, words, k));
     }
@@ -94,10 +102,7 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     // line is held blank at the counts' height: the name does not move when they land (t-1056).
     // Blank, not a placeholder, which would read as a value.
     let counts = counts.unwrap_or_else(|| {
-        text(" ")
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            .fit(k)
+        capped(text(" ").font(k.ty.small).color(k.c.text_faint))
     });
     let words = col().grow(1.0).min_w(0.0).child(name).child(counts);
     bar.child(about(c, words, k))

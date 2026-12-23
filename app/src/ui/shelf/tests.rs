@@ -1,5 +1,5 @@
 //! The channel's shelf (console-api.md, The channel's shelf): identities' shelf from the app's
-//! own fixture, opened from the channel's header at 1200 and from More at 390.
+//! own fixture, opened from the channel's header at every width (the Shelf glyph).
 
 use std::sync::Arc;
 
@@ -33,16 +33,10 @@ fn identities(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
-/// `identities`, with its shelf opened the way the width offers it, and read.
+/// `identities`, with its shelf opened from the channel's Shelf glyph, and read.
 fn shelf(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = identities(fake, size);
-    if size.0 >= super::super::WIDE {
-        rt.click("channel-shelf");
-    } else {
-        rt.click("channel-more");
-        frames(&mut rt, 1);
-        rt.click("channel-menu-shelf");
-    }
+    rt.click("channel-shelf");
     until(&mut rt, settled);
     frames(&mut rt, 1);
     rt
@@ -117,6 +111,124 @@ fn from_900_the_glyph_is_pressed_while_the_shelf_is_beside_and_a_second_press_cl
     frames(&mut rt, 2);
     assert!(!has(&rt, "shelf"), "the glyph closes it");
     assert!(read(&mut rt, |st| !st.open().any(|s| matches!(s, Screen::Channel(c) if c.shelf_open))));
+}
+
+#[test]
+fn under_900_the_glyph_is_at_the_channels_top() {
+    let fake = Arc::new(Fake::console());
+    let rt = identities(&fake, PHONE);
+    assert!(has(&rt, "channel-shelf"), "no Shelf glyph at 390 points");
+}
+
+/// Under 900 points a press on the glyph pushes the shelf as a screen of its own, Back returns to
+/// the channel, and More holds Hide and no Shelf line.
+#[test]
+fn under_900_a_press_on_the_glyph_opens_the_shelf_and_back_returns_to_the_channel() {
+    for size in [PHONE, (800.0, 720.0)] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = identities(&fake, size);
+        assert!(has(&rt, "channel-shelf"), "{size:?}: no glyph");
+        rt.click("channel-shelf");
+        until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
+        rt.update(|st, _| crate::ui::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        frames(&mut rt, 1);
+        assert!(has(&rt, "channel-shelf"), "{size:?}: back is the channel");
+        rt.click("channel-more");
+        frames(&mut rt, 1);
+        assert!(has(&rt, "channel-hide") && !has(&rt, "channel-menu-shelf"), "{size:?}");
+    }
+}
+
+/// General has the glyph and no ⋯: nothing is left for More there.
+#[test]
+fn general_under_900_has_the_glyph_and_no_more() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    until(&mut rt, home_settled);
+    rt.click("channel-general");
+    until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+    frames(&mut rt, 1);
+    assert!(has(&rt, "channel-shelf"), "General has the glyph");
+    assert!(!has(&rt, "channel-more"), "General has no ⋯: {:?}", texts(&rt));
+}
+
+/// Renames every open channel to `name`, as the long-name tests need a name the fixtures lack.
+fn rename(rt: &mut Runtime<State>, name: &str) {
+    let name = name.to_owned();
+    rt.update(move |st, _| {
+        for (_, s) in &mut st.screens {
+            if let Screen::Channel(c) = s
+                && let super::super::channel::Place::Channel(_, n) = &mut c.place
+            {
+                *n = name.clone();
+            }
+        }
+    });
+}
+
+const LONG: &str = "identities and the planning of every rollout across every team in the company";
+
+#[test]
+fn a_long_channel_name_wraps_to_two_lines_and_every_control_stays_whole() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = identities(&fake, PHONE);
+    // One line of the name at the default size, the height a line takes at each size after.
+    rename(&mut rt, "identities");
+    frames(&mut rt, 2);
+    let one_line = crate::ui_tests::rect(&rt, "channel-name")[3];
+    rename(&mut rt, LONG);
+    for scale in [1.0, 2.0, 3.0] {
+        rt.set_system_text_scale(scale);
+        frames(&mut rt, 2);
+        let at = format!("at text size {scale}");
+        let [_, _, _, h] = crate::ui_tests::rect(&rt, "channel-name");
+        assert!(h <= 2.0 * scale * one_line + 2.0, "the name is at most two lines {at}: {h} tall");
+        assert!(
+            rt.elements().iter().any(|e| e.label.as_deref() == Some(&format!("# {LONG}"))
+                || e.text.as_deref() == Some(&format!("# {LONG}"))),
+            "the whole name is in the tree {at}"
+        );
+        for key in ["back", "channel-shelf", "channel-more"] {
+            let [x, y, w, h] = crate::ui_tests::rect(&rt, key);
+            assert!(x >= 0.0 && x + w <= PHONE.0, "{key} is whole {at}: x {x}, w {w}");
+            assert!(y >= 0.0 && w >= 44.0 && h >= 44.0, "{key} is pressable {at}: {w} by {h}");
+        }
+        let [_, y, _, h] = crate::ui_tests::rect(&rt, "unread-pill");
+        assert!(y + h <= PHONE.1, "the unread pill is on screen {at}: bottom {}", y + h);
+    }
+    rt.set_system_text_scale(1.0);
+    compare(&mut rt, "channel-long-name-phone");
+}
+
+#[test]
+fn a_long_channel_name_at_the_macs_narrow_window_wraps_to_two_lines() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = identities(&fake, (800.0, 720.0));
+    rename(&mut rt, "identities");
+    frames(&mut rt, 2);
+    let one_line = crate::ui_tests::rect(&rt, "channel-name")[3];
+    rename(&mut rt, LONG);
+    let full = format!("# {LONG}");
+    for scale in [1.0, 2.0, 3.0] {
+        rt.set_system_text_scale(scale);
+        frames(&mut rt, 2);
+        let [_, _, _, h] = crate::ui_tests::rect(&rt, "channel-name");
+        assert!(h <= 2.0 * scale * one_line + 2.0, "the name is two lines at most at {scale}: {h}");
+        assert!(
+            rt.elements().iter().any(|e| {
+                e.label.as_deref() == Some(full.as_str()) || e.text.as_deref() == Some(full.as_str())
+            }),
+            "the full name is in the tree at {scale}"
+        );
+        for key in ["back", "channel-shelf", "channel-more"] {
+            let [x, _, w, h] = crate::ui_tests::rect(&rt, key);
+            assert!(x >= 0.0 && x + w <= 800.0, "{key} is whole at {scale}: x {x}, w {w}");
+            assert!(w >= 44.0 && h >= 44.0, "{key} is pressable at {scale}: {w} by {h}");
+        }
+        let [_, y, _, h] = crate::ui_tests::rect(&rt, "unread-pill");
+        assert!(y + h <= 720.0, "the pill is on screen at {scale}: bottom {}", y + h);
+    }
 }
 
 #[test]
@@ -307,7 +419,7 @@ fn image_and_removed_shelf_items_open_or_stay_in_place() {
         frames(&mut rt, 30);
         compare(&mut rt, drawing);
         assert!(rt.take_url_requests().is_empty());
-        rt.update(|st, _| super::super::back(st));
+        rt.update(|st, _| crate::ui::back(st));
         until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
     }
 }
@@ -360,7 +472,7 @@ fn closing_an_image_returns_to_the_shelf_where_it_was_scrolled() {
         rt.click("shelf-row-4");
         until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
         frames(&mut rt, 30);
-        rt.update(|st, _| super::super::back(st));
+        rt.update(|st, _| crate::ui::back(st));
         until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
         frames(&mut rt, 30);
         let now = offset(&rt);
