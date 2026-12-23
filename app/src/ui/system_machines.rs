@@ -145,7 +145,7 @@ fn worker(h: &Host, yard: Option<&str>, k: &Kit) -> Option<El> {
         out = out.child(card_item(Mark::Bad, words.clone(), k));
     }
     if let Some(why) = refused {
-        out = out.child(card_item(Mark::Watch, format!("worker refused: {why}"), k));
+        out = out.child(card_item(Mark::Bad, format!("worker refused: {why}"), k));
     }
     Some(out)
 }

@@ -33,6 +33,20 @@ fn word(rt: &Runtime<State>, key: &str, words: &str) -> [f32; 4] {
         .1
 }
 
+/// The names of the status marks drawn inside the element keyed `key`.
+fn marks_in(rt: &Runtime<State>, key: &str) -> Vec<String> {
+    let [x, y, w, h] = rect(rt, key);
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.role == "img")
+        .filter(|e| {
+            let (cx, cy) = (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0);
+            cx >= x && cx <= x + w && cy >= y && cy <= y + h
+        })
+        .filter_map(|e| e.label)
+        .collect()
+}
+
 /// Whether `a` and `b` share a line: the middle of one is within the other.
 fn level(a: [f32; 4], b: [f32; 4]) -> bool {
     let mid = a[1] + a[3] / 2.0;
@@ -133,22 +147,22 @@ fn machines_is_one_block_a_machine_in_one_column_at_both_widths() {
 #[test]
 fn a_worker_is_drawn_only_when_its_version_differs_or_it_has_trouble() {
     type Edit = fn(&mut Value);
-    let cases: [(Option<&str>, Edit); 5] = [
-        (None, |_| {}),
-        (Some("0.0.9, 4 threads"), |h| {
+    let cases: [(Option<&str>, &[&str], Edit); 5] = [
+        (None, &[], |_| {}),
+        (Some("0.0.9, 4 threads"), &[], |h| {
             h["worker"]["version"] = "0.0.9".into()
         }),
-        (Some("token expired"), |h| {
+        (Some("token expired"), &["Down"], |h| {
             h["worker_token"] = json!({"state": "expired"})
         }),
-        (Some("no slot for example/fiber"), |h| {
+        (Some("no slot for example/fiber"), &["Down"], |h| {
             h["serves_none"] = "no slot for example/fiber".into()
         }),
-        (Some("worker refused: old protocol"), |h| {
+        (Some("worker refused: old protocol"), &["Down"], |h| {
             h["worker"]["refused"] = "old protocol".into()
         }),
     ];
-    for (says, edit) in cases {
+    for (says, marks, edit) in cases {
         for connected in [true, false] {
             let body = edited(SYSTEM, |v| {
                 edit(&mut v["hosts"][0]);
@@ -163,6 +177,7 @@ fn a_worker_is_drawn_only_when_its_version_differs_or_it_has_trouble() {
                 assert_eq!(has(&rt, "machine-box-row-lanes"), connected, "{at}");
                 if let Some(says) = says {
                     word(&rt, "machine-box-row-worker", says);
+                    assert_eq!(marks_in(&rt, "machine-box-row-worker"), marks, "{at}");
                 }
                 if says.is_none() {
                     assert!(
