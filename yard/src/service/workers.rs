@@ -2604,7 +2604,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut gone_ = || false;
-        let (taken, _) = server(&config, &shared).answer_bearer(
+        let (taken, ..) = server(&config, &shared).answer_bearer(
             &request(&["yard", "status"]),
             next,
             "127.0.0.1",

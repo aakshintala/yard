@@ -5,15 +5,27 @@
 //! ends a job, `host:<name>:free` on the dispatcher's tick. Each fires once.
 //!
 //! Holds: the add-time checks of these triggers, the firing of each, and
-//! whether a ticket is merged or live in the running build.
+//! whether a ticket is merged or live in the running build. The commitment
+//! on a kept helper job (`yard job run --keep`; section 3, "An activation
+//! delegates") starts the role on the subject it holds, and waits for the
+//! activations that may still read the job.
 //!
 //! Edit it for: these triggers (`docs/design/roles.md`, section 2a).
 
 use rusqlite::{OptionalExtension, params};
 
-use super::commitments::{COLUMNS, row_commitment, text_of};
-use super::{Commitment, CommitmentState, Store, StoreError, TicketState, Trigger};
+use super::commitments::{COLUMNS, YARDD, row_commitment, text_of};
+use super::helpers::KEPT_NAMED;
+use super::lessons::Subject;
+use super::{
+    ActivationState, Commitment, CommitmentState, Store, StoreError, TicketState, Trigger,
+};
 use crate::types::{JobId, TicketId};
+
+/// The trigger of a commitment on the end of `job`, as written.
+pub(super) fn job_ended(job: JobId) -> String {
+    format!("job:{}:ended", job.0)
+}
 
 impl Store {
     /// Refuse a trigger of this module's that could never fire or has
@@ -162,7 +174,9 @@ impl Store {
         let ticket = ticket.map(TicketId);
         let matched = format!("job: {} ended", job.0);
         for commitment in self.open_one_shot("job:%")? {
-            if Trigger::parse(&commitment.trigger).ok() == Some(Trigger::JobEnded(job.0)) {
+            if commitment.subject.is_none()
+                && Trigger::parse(&commitment.trigger).ok() == Some(Trigger::JobEnded(job.0))
+            {
                 self.fire(&commitment, &matched, ticket)?;
             }
         }
@@ -174,7 +188,264 @@ impl Store {
                 }
             }
         }
+        self.wake_ended_kept()
+    }
+
+    /// Fire the commitment of each kept helper that has ended: an
+    /// activation of its role on the subject it holds, or an ordinary `due`
+    /// one when that subject can no longer take an activation. One waits,
+    /// open, while the activation that started the job runs, while another
+    /// of the role runs on the subject, and while a reader holds it
+    /// ([`Store::hold_kept`]). An activation is started for at most
+    /// [`KEPT_NAMED`] of them, the number its ask names; the rest wait, open,
+    /// for the one after it. Called where a job or an activation ends, and
+    /// on each tick for a hold that ran out; with none ready it writes
+    /// nothing.
+    pub fn wake_ended_kept(&self) -> Result<(), StoreError> {
+        if self.ended_kept()?.is_empty() {
+            return Ok(());
+        }
+        self.joined(|| {
+            for commitment in self.ended_kept()? {
+                let (Some(subject), Some(activation)) =
+                    (&commitment.subject, commitment.activation)
+                else {
+                    continue;
+                };
+                let row = self.activation(activation)?;
+                let subject = Subject::parse(subject)?;
+                if row.state == ActivationState::Running
+                    || self.runs_on(&commitment.role, subject)?
+                {
+                    continue;
+                }
+                if self.takes_activation(&row, subject)? {
+                    if self.kept_room(&commitment.role, subject)? == 0 {
+                        continue;
+                    }
+                    self.conn.execute(
+                        "UPDATE commitments SET state = ?2, fired_at = ?3, fires = fires + 1
+                         WHERE id = ?1",
+                        params![
+                            commitment.id,
+                            text_of(CommitmentState::Fired)?,
+                            self.now().0
+                        ],
+                    )?;
+                    self.queue_for_kept(&commitment.role, subject, row.ticket)?;
+                } else {
+                    let matched = format!("the job ended; A-{activation} started it for {subject}");
+                    self.fire(&commitment, &matched, row.ticket)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// How many more ended kept helpers the next activation of `role` on
+    /// `subject` can be started for: [`KEPT_NAMED`], less the unread ones
+    /// whose end already fired into the one queued. A queued restart counts
+    /// those of the activation it retries too, which may not have read them.
+    fn kept_room(&self, role: &str, subject: Subject) -> Result<usize, StoreError> {
+        let taken: i64 = self.conn.query_row(
+            "WITH RECURSIVE chain (id, retry_of, queued_at) AS (
+                 SELECT id, retry_of, queued_at FROM activations
+                 WHERE role = ?1 AND state = 'queued' AND subject_id IS ?3
+                   AND (subject_kind = ?2
+                        OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
+                 UNION
+                 SELECT earlier.id, earlier.retry_of, earlier.queued_at
+                 FROM activations AS earlier JOIN chain ON earlier.id = chain.retry_of)
+             SELECT COUNT(*) FROM commitments
+             WHERE role = ?1 AND state = ?4 AND subject_id IS ?3
+               AND (subject_kind = ?2
+                    OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
+               AND fired_at >= COALESCE((SELECT MIN(queued_at) FROM chain), ?5)",
+            params![
+                role,
+                super::text(&subject.kind)?,
+                subject.written_id(),
+                text_of(CommitmentState::Fired)?,
+                self.now().0
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(KEPT_NAMED.saturating_sub(taken as usize))
+    }
+
+    /// The open commitments on kept helpers that have ended, but for those
+    /// a reader holds.
+    fn ended_kept(&self) -> Result<Vec<Commitment>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM commitments
+             WHERE state = ?1 AND subject_kind IS NOT NULL
+               AND (held_until IS NULL OR held_until <= ?2)
+               AND EXISTS (SELECT 1 FROM jobs
+                           WHERE jobs.keep = 1 AND jobs.ended_at IS NOT NULL
+                             AND commitments.trigger = 'job:' || jobs.id || ':ended')
+             ORDER BY id"
+        ))?;
+        let rows = statement.query_map(
+            params![text_of(CommitmentState::Open)?, self.now().0],
+            row_commitment,
+        )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The commitment on the end of `job`, when it is a kept helper.
+    pub fn kept_commitment(&self, job: JobId) -> Result<Option<Commitment>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM commitments
+                     WHERE subject_kind IS NOT NULL AND trigger = ?1"
+                ),
+                [job_ended(job)],
+                row_commitment,
+            )
+            .optional()?)
+    }
+
+    /// Hold the commitment of kept helper `job` for `ms`: an activation of
+    /// its role is reading or stopping the job, so its end wakes nothing
+    /// meanwhile. A reader that dies lets the hold run out. Written again
+    /// only once half of it has passed.
+    pub fn hold_kept(&self, job: JobId, ms: i64) -> Result<(), StoreError> {
+        let now = self.now().0;
+        self.conn.execute(
+            "UPDATE commitments SET held_until = ?2
+             WHERE subject_kind IS NOT NULL AND trigger = ?1 AND state = ?3
+               AND (held_until IS NULL OR held_until < ?4)",
+            params![
+                job_ended(job),
+                now + ms,
+                text_of(CommitmentState::Open)?,
+                now + ms / 2
+            ],
+        )?;
         Ok(())
+    }
+
+    /// Close the commitment of kept helper `job` as `state` with `why`: its
+    /// role has read or stopped the job, or the job never started. One that
+    /// is closed already stays as it is. An activation still queued for that
+    /// end alone is withdrawn ([`Store::withdraw_kept`]).
+    pub fn settle_kept(
+        &self,
+        job: JobId,
+        state: CommitmentState,
+        why: &str,
+    ) -> Result<(), StoreError> {
+        self.joined(|| {
+            let Some(commitment) = self.kept_commitment(job)? else {
+                return Ok(());
+            };
+            self.conn.execute(
+                "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = role,
+                     closed_text = ?4, closed_activation = ?5
+                 WHERE id = ?1 AND state IN (?6, ?7)",
+                params![
+                    commitment.id,
+                    text_of(state)?,
+                    self.now().0,
+                    why,
+                    self.activation.as_ref().map(|(id, _)| *id),
+                    text_of(CommitmentState::Open)?,
+                    text_of(CommitmentState::Fired)?
+                ],
+            )?;
+            match commitment.state {
+                CommitmentState::Fired => self.withdraw_kept(&commitment),
+                _ => Ok(()),
+            }
+        })
+    }
+
+    /// Drop the queued activation the end of a kept helper started, now that
+    /// its `commitment` is closed: the `due` one, or the one on the subject
+    /// it holds, unless another event folded into that one or the end of
+    /// another helper, still unread, did. A restart stays: the run that
+    /// failed started it. Dropped as an attach to a topic drops one, so the
+    /// next event on the subject starts one as usual, and an ended helper
+    /// that waited for room starts its own on the next tick.
+    fn withdraw_kept(&self, commitment: &Commitment) -> Result<(), StoreError> {
+        let Some(subject) = &commitment.subject else {
+            return Ok(());
+        };
+        let subject = Subject::parse(subject)?;
+        self.conn.execute(
+            "DELETE FROM activations
+             WHERE role = ?1 AND state = 'queued' AND retry_of IS NULL AND (
+                 (subject_kind = 'due' AND subject_id = ?2)
+                 OR (for_kept = 1 AND subject_id IS ?4
+                     AND (subject_kind = ?3
+                          OR (subject_kind IN ('post', 'topic') AND ?3 IN ('post', 'topic')))
+                     AND NOT EXISTS (
+                         SELECT 1 FROM commitments AS other
+                         WHERE other.role = ?1 AND other.state = ?5 AND other.subject_id IS ?4
+                           AND (other.subject_kind = ?3
+                                OR (other.subject_kind IN ('post', 'topic')
+                                    AND ?3 IN ('post', 'topic')))
+                           AND other.fired_post IS NULL
+                           AND other.fired_at >= activations.queued_at)))",
+            params![
+                commitment.role,
+                commitment.id.to_string(),
+                super::text(&subject.kind)?,
+                subject.written_id(),
+                text_of(CommitmentState::Fired)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Drop the open commitments of `activation`'s kept helpers: a stop of
+    /// the activation stops them too. For the caller's transaction.
+    pub(super) fn drop_kept(&self, activation: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE commitments SET state = ?2, closed_at = ?3, closed_by = ?4,
+                 closed_text = 'its activation was stopped'
+             WHERE subject_kind IS NOT NULL AND activation = ?1 AND state = ?5",
+            params![
+                activation,
+                text_of(CommitmentState::Dropped)?,
+                self.now().0,
+                YARDD,
+                text_of(CommitmentState::Open)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The kept helpers of `role` for `subject` it has not read: what a
+    /// brief on the subject names, from the first. Those whose end started
+    /// an activation come first, the latest started leading, then the other
+    /// ended ones, whose end still starts one, then the running ones.
+    pub fn kept_for(&self, role: &str, subject: Subject) -> Result<Vec<super::Helper>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT jobs.id FROM jobs JOIN commitments
+                 ON commitments.trigger = 'job:' || jobs.id || ':ended'
+             WHERE jobs.keep = 1 AND commitments.role = ?1 AND commitments.state IN (?4, ?5)
+               AND commitments.subject_id IS ?3
+               AND (commitments.subject_kind = ?2
+                    OR (commitments.subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
+             ORDER BY commitments.fired_at IS NULL, commitments.fired_at DESC,
+                      jobs.ended_at IS NULL, jobs.id",
+        )?;
+        let ids = statement
+            .query_map(
+                params![
+                    role,
+                    super::text(&subject.kind)?,
+                    subject.written_id(),
+                    text_of(CommitmentState::Open)?,
+                    text_of(CommitmentState::Fired)?
+                ],
+                |row| row.get::<_, i64>(0),
+            )?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().map(|id| self.helper(JobId(id))).collect()
     }
 
     /// Fire every `host:<host>:free`, in one transaction. The dispatcher

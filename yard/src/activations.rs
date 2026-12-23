@@ -36,7 +36,7 @@ pub use edit::{
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
 pub use helpers::{
-    SlotPlace, cancel_helper, helper_output, may_run_as_caller, poll_caller_helpers,
+    SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
     run_caller_helper, run_helper, run_slot_helper, slot_checkout, sweep_slot_helpers, wait_helper,
 };
 use helpers::{cancel_helpers, poll_helpers};
@@ -64,10 +64,16 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
         }
     }
-    // The chief's and the owner token's helpers, which no activation
-    // polls: recorded as they end, so they count in the caller's figures.
+    // The chief's and the owner token's helpers, and kept helpers whose
+    // activation has ended, which no activation polls: recorded as they end,
+    // so they count in the caller's figures.
     if let Err(error) = poll_caller_helpers(store, jobs) {
-        eprintln!("yardd: helper jobs of the chief or the owner: {error}");
+        eprintln!("yardd: helper jobs with no running activation: {error}");
+    }
+    // A kept helper that ended while its role was reading it, when the
+    // reader is gone and its hold has run out.
+    if let Err(error) = store.wake_ended_kept() {
+        eprintln!("yardd: commitments on kept helper jobs: {error}");
     }
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_alerts()?;
@@ -192,8 +198,8 @@ fn end_if_over(
         Exit::Job { .. } | Exit::Timeout if unrestored(store, row.id, seen)? => Exit::Compacted,
         exit => exit,
     };
-    // Its helper jobs end with it (harness.md section 1), before its row
-    // does, so its delegated sums are whole when it ends.
+    // Its helper jobs end with it (harness.md section 1), but for kept ones
+    // unless it was stopped, before its row does, so its delegated sums are whole when it ends.
     let why = match exit {
         Exit::Stopped => "stopped",
         Exit::Timeout => "timeout",
@@ -201,7 +207,7 @@ fn end_if_over(
         Exit::Compacted => "compacted",
         Exit::Interrupted => "a restart of yardd cut it off",
     };
-    cancel_helpers(store, jobs, row.id, why)?;
+    cancel_helpers(store, jobs, row.id, why, matches!(exit, Exit::Stopped))?;
     store
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;

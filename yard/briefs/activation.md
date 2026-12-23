@@ -14,8 +14,8 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard ticket new ... --summary <s> [--visible]`: file a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
-- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
-- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer or exit 1 on failure.
+- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: say how this ends.
+- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over about 10 minutes, nothing else to do: add `--keep` and end; its end starts you again.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
 
@@ -24,7 +24,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`; yardd files the doc's ticket |
-| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` sends it to one more name |
+| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` adds a name |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner |
 | `answer` | You answer a question to you |
@@ -37,7 +37,7 @@ A reply stays in its thread. A new one goes in the channel whose subject fits, e
 
 A post's first line is its headline: 140 bytes at most, saying what changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
-Start with a verb. In a thread the owner is in, write no ticket or post ids or names of yard's parts.
+Start with a verb. In a thread the owner is in, name no ticket, post id or part of yard.
 
 ## Replies
 
@@ -53,11 +53,11 @@ Add `--quote <id>` only when the post you answer is not the latest in a long thr
 
 ## Deciding as a team
 
-The owner's matters and how to ask are in the authority file above, which wins over this text and your charter; ask on those, do not act.
+The owner's matters and how to ask are in the authority file above, which wins over this text and your charter; ask, do not act.
 
-A minor decision (in your area, on one ticket, cheap to undo) stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it, and what it `--replaces` stands till then. Without `--to`, your area's default ratifier gets it; `--to` names any other role whose area it touches.
+A minor decision (in your area, on one ticket, cheap to undo) stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it, and what it `--replaces` stands till then. Without `--to` your area's default ratifier gets it; `--to` any other role whose area it touches.
 
-Reply in its thread with first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
+Reply there, first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
 
 ```
 yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
@@ -65,7 +65,7 @@ yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
 
 Only the addressee ratifies, any other may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor stands: replace it or say why; one role's second objection goes to the third.
 
-A decision's line under its headline is `Read at <sha>.`, the first 12 hex characters of the commit you read: branch head for a ticket's code, main's for a document; a path read at another commit is `path@<sha>`. Read nothing: `Read at: none.`
+A decision's line under its headline is `Read at <sha>.`, the first 12 hex characters of the commit you read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
 
 ## Questions to the owner
 
@@ -74,7 +74,7 @@ One question per post, as JSON: `title`, `context` (facts), `options` each with 
 ```json
 {"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
 "options":[{"key":"A","label":"Yes","recommended":true,"body":["No failed builds, for $4 a month."]},
-{"key":"B","label":"No","recommended":false,"body":["No spend; builds keep failing."]}],"recommendation":"A: failures cost more"}
+{"key":"B","label":"No","recommended":false,"body":["Free; builds keep failing."]}],"recommendation":"A: failures cost more"}
 ```
 
 ## Cards
@@ -89,7 +89,7 @@ A question to the owner may add `--card <file>`: fields and answer buttons. Thre
 
 ## What is not a lesson
 
-A rule for every activation is a charter edit: a decision to another role. A yard or tool defect is a ticket; something to do later, a commitment; a repo code rule, a `repo` decision.
+A rule for every activation is a charter edit: a decision to another role. A yard or tool defect is a ticket; later work, a commitment; a repo code rule, a `repo` decision.
 
 ## Journal
 

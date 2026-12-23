@@ -366,7 +366,7 @@ fn a_guard_frees_its_slot_with_the_lane_token_an_owner_stop_revoked() {
         stdin: String::new(),
         token: None,
     };
-    let (_, freed) = world
+    let (_, freed, _) = world
         .server()
         .answer_bearer(&request, &token, "10.0.0.2:1", &mut || false);
     assert!(matches!(freed, Response::Ok(_)), "{freed:?}");

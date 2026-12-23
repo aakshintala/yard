@@ -90,6 +90,14 @@ impl Lanes for Stops {
         }
     }
 
+    fn activation_jobs(
+        &self,
+    ) -> Result<Box<dyn crate::ports::job_runner::JobRunner>, crate::ports::PortError> {
+        Ok(Box::new(
+            crate::ports::job_runner::fake::FakeJobRunner::new(),
+        ))
+    }
+
     fn stop_job(
         &self,
         _: TicketId,

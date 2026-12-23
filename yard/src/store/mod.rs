@@ -234,7 +234,7 @@ pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
     earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
-pub use helpers::{CANCELLED, Delegated, Helper, SlotHelper};
+pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
 pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
@@ -997,6 +997,39 @@ pub(crate) mod testing {
             )
             .unwrap();
         id
+    }
+
+    /// A kept helper of a running activation of `role`, whose token is
+    /// `token`, that ended done with its text at `log`.
+    pub(crate) fn ended_kept_helper(
+        store: Store,
+        role: &str,
+        token: &str,
+        log: &std::path::Path,
+    ) -> (Store, crate::types::JobId) {
+        let activation = running_activation(&store, role);
+        // Not `improve`, whose activations may not run a job.
+        execute(
+            &store,
+            "UPDATE activations SET subject_kind = 'post', subject_id = 1 WHERE id = ?1",
+            [activation],
+        );
+        let hash = crate::service::actor::hash(token);
+        store
+            .issue_activation_token(activation, role, &hash, Timestamp(i64::MAX))
+            .unwrap();
+        let store = store.with_activation(activation, role);
+        let (helper, _) = store.new_kept_helper("model-a", 1).unwrap();
+        store
+            .finish_helper(
+                helper.id,
+                crate::ports::job_runner::JobState::Succeeded,
+                &log.display().to_string(),
+                (None, &Default::default()),
+                None,
+            )
+            .unwrap();
+        (store, helper.id)
     }
 
     /// A running activation of `role` on `ticket`, started at `at`.

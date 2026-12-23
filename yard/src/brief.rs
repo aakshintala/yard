@@ -556,8 +556,9 @@ pub fn build_carrying(
     };
     parts.push(hold(journal(store, name, role, key.as_deref())?));
     parts.push(hold(factory(store, name, role, &about)?));
+    let kept = kept_helpers(store, name, subject)?;
     parts.push(match note {
-        Some(_) => triage_ask(subject),
+        Some(_) => triage_ask(subject, &kept),
         None => {
             let repeating = subject.kind == SubjectKind::Due
                 && match (subject.wake, subject.id) {
@@ -565,7 +566,7 @@ pub fn build_carrying(
                     (None, Some(id)) => store.commitment(id)?.repeat,
                     _ => false,
                 };
-            ask(subject, &about, repeating)
+            ask(subject, &about, repeating, &kept)
         }
     });
     Ok(Brief {
@@ -1673,8 +1674,41 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
     Ok(groups)
 }
 
+/// What the ask says of the kept helper jobs `role` started for `subject`
+/// (`yard job run --keep`) and has not read, at most
+/// [`crate::store::KEPT_NAMED`]; empty with none. The ones this activation
+/// was started for lead ([`Store::kept_for`]), so they are all named.
+fn kept_helpers(store: &Store, role: &str, subject: Subject) -> Result<String, BriefError> {
+    let mut helpers = store.kept_for(role, subject)?;
+    helpers.truncate(crate::store::KEPT_NAMED);
+    let (ended, running): (Vec<_>, Vec<_>) =
+        helpers.iter().partition(|helper| helper.state.is_some());
+    let mut parts = Vec::new();
+    if !ended.is_empty() {
+        let waits: Vec<String> = ended
+            .iter()
+            .map(|helper| format!("`yard job wait {}`", helper.id.0))
+            .collect();
+        parts.push(format!(
+            "Your kept helper job for this has ended, read it: {} (files: `yard job output <id>`).",
+            waits.join(", ")
+        ));
+    }
+    if !running.is_empty() {
+        let ids: Vec<String> = running
+            .iter()
+            .map(|helper| format!("job {}", helper.id.0))
+            .collect();
+        parts.push(format!(
+            "Still running for this, its end starts you here again: {}.",
+            ids.join(", ")
+        ));
+    }
+    Ok(parts.join("\n"))
+}
+
 /// The ask of a triage brief.
-fn triage_ask(subject: Subject) -> Part {
+fn triage_ask(subject: Subject, kept: &str) -> Part {
     let id = subject.id.unwrap_or_default();
     let body = format!(
         "Triage the owner's new thread P-{id}: place it, or when it repeats one of the owner's \
@@ -1689,12 +1723,16 @@ fn triage_ask(subject: Subject) -> Part {
         }
         _ => body,
     };
+    let body = match kept {
+        "" => body,
+        kept => format!("{body}\n\n{kept}"),
+    };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());
     part
 }
 
-fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
+fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
     let id = subject.id.unwrap_or_default();
     let ticket = about
         .ticket
@@ -1733,6 +1771,10 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
         ),
         SubjectKind::Alerts => alerts::ASK.to_string(),
         SubjectKind::Improve | SubjectKind::Status => String::new(),
+    };
+    let body = match kept {
+        "" => body,
+        kept => format!("{body}\n\n{kept}"),
     };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());

@@ -481,6 +481,10 @@ pub struct Commitment {
     pub repeat: bool,
     /// How many times it has fired.
     pub fires: i64,
+    /// On a kept helper job (`yard job run --keep`): the subject its end
+    /// starts the role on, written `<kind>:<id>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 impl Commitment {
@@ -491,7 +495,8 @@ impl Commitment {
 }
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
-     activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires";
+     activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
+     subject_kind, subject_id";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -515,6 +520,13 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
         closed_text: row.get(14)?,
         repeat: row.get(15)?,
         fires: row.get(16)?,
+        subject: match (
+            row.get::<_, Option<String>>(17)?,
+            row.get::<_, Option<String>>(18)?,
+        ) {
+            (Some(kind), Some(id)) => Some(format!("{kind}:{id}")),
+            (kind, _) => kind,
+        },
     })
 }
 
