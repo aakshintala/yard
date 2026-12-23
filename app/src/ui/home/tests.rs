@@ -74,6 +74,10 @@ fn pull_while_loading_starts_a_read_and_failure_ends_busy() {
         assert!(matches!(find(st).unwrap().read, Read::Loading));
         assert!(pull_read(st));
     });
+    let start = std::time::Instant::now();
+    while fake.blocked() == 0 && start.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
         if fake.blocked() > 0 {
