@@ -14,7 +14,8 @@
 //! permission again, so what the owner changed in system settings takes effect at once. Every
 //! device the console keeps for this one is remembered, not only the last: a new address or a new
 //! console takes the earlier ones back, and one the console can not be reached for stays kept until
-//! it is. A pin without Rune's Mac hook makes the Mac wait for its address (`platform::notify::WAITS`).
+//! it is, save that a console no longer in use is given up on [`GIVE_UP_MS`] after the first try
+//! that failed: it may be gone for good. A pin without Rune's Mac hook makes the Mac wait for its address (`platform::notify::WAITS`).
 
 use rune::prefs::{FromPrefsValue, ToPrefsValue};
 use rune::rune_json::Value;
@@ -23,10 +24,15 @@ use rune::{AppHandle, Tx};
 use super::{Screen, State};
 use crate::client::picture::WriteError;
 use crate::client::push;
-use crate::platform::notify::{self as system, Allowed};
+use crate::platform::notify::{self as system, Allowed, Press};
+use crate::profile::now_ms;
 
-/// Where the devices the console keeps for this one are remembered: a list of `{origin, id}`.
+/// Where the devices the console keeps for this one are remembered: a list of `{origin, id}`, with
+/// when its removal first failed once it has.
 const KEPT: &str = "push-devices";
+
+/// How long after the first failed try the app forgets a device of a console no longer in use.
+const GIVE_UP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// Where the label the owner gave this device is kept.
 const LABEL: &str = "push-label";
@@ -57,19 +63,39 @@ pub struct Status {
 struct Kept {
     origin: String,
     id: u64,
+    /// When its removal first failed while its console was not the one in use, in milliseconds
+    /// since 1970 UTC.
+    failed: Option<i64>,
 }
 
-/// Kept as `[origin, id]`: Rune's preferences take typed values, not serde's.
+impl Kept {
+    /// Whether `other` is the same registration, however its removal has gone.
+    fn is(&self, other: &Kept) -> bool {
+        self.origin == other.origin && self.id == other.id
+    }
+}
+
+/// Kept as `[origin, id]`, or `[origin, id, failed]`: Rune's preferences take typed values, not
+/// serde's.
 impl ToPrefsValue for Kept {
     fn to_prefs_value(&self) -> Result<Value, String> {
-        (self.origin.as_str(), self.id).to_prefs_value()
+        match self.failed {
+            None => (self.origin.as_str(), self.id).to_prefs_value(),
+            Some(at) => (self.origin.as_str(), self.id, at).to_prefs_value(),
+        }
     }
 }
 
 impl FromPrefsValue for Kept {
     fn from_prefs_value(value: &Value) -> Option<Self> {
-        let (origin, id) = <(String, u64)>::from_prefs_value(value)?;
-        Some(Kept { origin, id })
+        let (origin, id, failed) = match <(String, u64)>::from_prefs_value(value) {
+            Some((origin, id)) => (origin, id, None),
+            None => {
+                let (origin, id, at) = <(String, u64, i64)>::from_prefs_value(value)?;
+                (origin, id, Some(at))
+            }
+        };
+        Some(Kept { origin, id, failed })
     }
 }
 
@@ -191,9 +217,13 @@ fn sent(st: &mut State, origin: String, token: &str, got: Result<Option<u64>, Wr
         && st.notify.token.as_deref() == Some(token);
     if !current {
         if let Ok(Some(id)) = got {
-            let late = Kept { origin, id };
+            let late = Kept {
+                origin,
+                id,
+                failed: None,
+            };
             let mut all = kept(st);
-            if !all.contains(&late) {
+            if !all.iter().any(|k| k.is(&late)) {
                 all.push(late.clone());
             }
             match st.prefs.set(KEPT, &all) {
@@ -205,10 +235,14 @@ fn sent(st: &mut State, origin: String, token: &str, got: Result<Option<u64>, Wr
     }
     let line = match got {
         Ok(Some(id)) => {
-            let new = Kept { origin, id };
+            let new = Kept {
+                origin,
+                id,
+                failed: None,
+            };
             // Every earlier device of this one is taken back: another console, or another address
             // on this one, would go on sending to it.
-            let stale: Vec<Kept> = kept(st).into_iter().filter(|k| *k != new).collect();
+            let stale: Vec<Kept> = kept(st).into_iter().filter(|k| !k.is(&new)).collect();
             let mut all = stale.clone();
             all.push(new.clone());
             match st.prefs.set(KEPT, &all) {
@@ -251,7 +285,8 @@ fn save(st: &mut State, all: &[Kept]) -> Result<(), rune::prefs::PrefsError> {
 
 /// Asks each console to take its device back. A device stays kept until the console says it is
 /// gone (or never had it): while it can not be reached, wants a sign-in or refuses, the next
-/// launch, or the next return to the app, tries again.
+/// launch, or the next return to the app, tries again. One of a console no longer in use is given
+/// up on in the end ([`failed`]).
 fn take_back(st: &mut State, devices: Vec<Kept>) {
     for device in devices {
         let gone = device.clone();
@@ -264,13 +299,36 @@ fn take_back(st: &mut State, devices: Vec<Kept>) {
                     st.notify.removals += 1;
                 }
                 if got.is_ok() {
-                    let rest: Vec<Kept> = kept(st).into_iter().filter(|k| *k != gone).collect();
+                    let rest: Vec<Kept> = kept(st).into_iter().filter(|k| !k.is(&gone)).collect();
                     let _ = save(st, &rest);
                     super::settings::load(st);
+                } else {
+                    failed(st, &gone);
                 }
             },
         );
     }
+}
+
+/// A removal that failed. A device of a console other than the one in use is kept for
+/// [`GIVE_UP_MS`] from the first such failure, then forgotten.
+fn failed(st: &mut State, device: &Kept) {
+    if st.kept().as_deref() == Some(device.origin.as_str()) {
+        return;
+    }
+    let mut all = kept(st);
+    let Some(at) = all.iter().position(|k| k.is(device)) else {
+        return;
+    };
+    let now = now_ms();
+    match all[at].failed {
+        None => all[at].failed = Some(now),
+        Some(first) if now - first >= GIVE_UP_MS => {
+            all.remove(at);
+        }
+        Some(_) => return,
+    }
+    let _ = save(st, &all);
 }
 
 /// A device that could not be written down: one try, since nothing remembers it.
@@ -291,17 +349,25 @@ fn forget(st: &mut State) {
 }
 
 /// A press on a notification: its thread, or Home when it names none. A thread's id means
-/// something only to the console that sent it, and a notification does not say which: while a
-/// device of another console is still kept (its removal not answered), the press opens Home
-/// rather than that id on the wrong console.
-pub(super) fn pressed(st: &mut State, thread: Option<u64>) {
+/// something only to the console that sent it, and a press that may be another console's opens
+/// Home rather than that id on the wrong one. A notification names the device registration it was
+/// sent to: it is this console's when that id is one kept for it and none kept for another console
+/// (each console counts its own ids, D-1504-1). One sent before `yardd` named it is this
+/// console's only while no device of another console is kept.
+pub(super) fn pressed(st: &mut State, press: Press) {
     system::to_front();
     let here = st.kept();
-    let one_console = kept(st).iter().all(|k| Some(&k.origin) == here.as_ref());
-    match (thread, here) {
-        (Some(id), Some(origin)) if one_console => {
-            super::thread::open(st, origin, id, String::new())
+    let all = kept(st);
+    let ours = |k: &Kept| Some(&k.origin) == here.as_ref();
+    let from_here = match press.device {
+        Some(device) => {
+            all.iter().any(|k| k.id == device && ours(k))
+                && !all.iter().any(|k| k.id == device && !ours(k))
         }
+        None => all.iter().all(ours),
+    };
+    match (press.thread, here) {
+        (Some(id), Some(origin)) if from_here => super::thread::open(st, origin, id, String::new()),
         _ => super::home::go_home(st),
     }
 }
@@ -359,8 +425,25 @@ mod tests {
         all.push(Kept {
             origin: origin.into(),
             id,
+            failed: None,
         });
         st.prefs.set(KEPT, &all).unwrap();
+    }
+
+    /// A press on a notification that names no device.
+    fn unnamed(thread: Option<u64>) -> Press {
+        Press {
+            thread,
+            device: None,
+        }
+    }
+
+    /// A press on a notification about thread 10 that names `device`.
+    fn named(device: u64) -> Press {
+        Press {
+            thread: Some(10),
+            device: Some(device),
+        }
     }
 
     fn sheet(fake: &Arc<Fake>) -> Runtime<State> {
@@ -855,7 +938,7 @@ mod tests {
         rt.update(|st, _| {
             remember(st, "https://other.example", 7);
             remember(st, ORIGIN, 9);
-            pressed(st, Some(10));
+            pressed(st, unnamed(Some(10)));
         });
         until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
         // Once the other console has answered, the press opens its thread.
@@ -866,11 +949,40 @@ mod tests {
                     &vec![Kept {
                         origin: ORIGIN.into(),
                         id: 9,
+                        failed: None,
                     }],
                 )
                 .unwrap();
-            pressed(st, Some(10));
+            pressed(st, unnamed(Some(10)));
         });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 10),
+        );
+    }
+
+    /// The system's click, with what `yardd` puts in it, for a notification this console sent to
+    /// this device, while a console that is gone has not answered the removal of its device.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn a_press_for_this_console_opens_its_thread_while_a_gone_console_keeps_a_device() {
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        rt.update(|st, _| {
+            remember(st, "https://gone.example", 7);
+            answered(st, ORIGIN, Ok(Some(9)));
+        });
+        until(&mut rt, |st| st.notify.removals == 1);
+        let click = rune_notify::Click {
+            id: "thread-10".into(),
+            info: [("thread", "10"), ("device", "9")]
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        };
+        rt.update(|st, _| pressed(st, system::thread_of_click(&click)));
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::Thread(t) if t.id == 10),
@@ -881,12 +993,168 @@ mod tests {
     fn a_press_opens_its_thread_or_home() {
         let fake = Arc::new(Fake::console());
         let mut rt = settings(&fake);
-        rt.update(|st, _| pressed(st, Some(10)));
+        rt.update(|st, _| pressed(st, unnamed(Some(10))));
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::Thread(t) if t.id == 10),
         );
-        rt.update(|st, _| pressed(st, None));
+        rt.update(|st, _| pressed(st, unnamed(None)));
         until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+    }
+
+    fn on_thread_10(st: &State) -> bool {
+        matches!(st.top(), Screen::Thread(t) if t.id == 10)
+    }
+
+    /// The press reaches the app while a console that is gone still has a device remembered: the
+    /// app just launched by it (no session back yet), running, and coming back from the
+    /// background, where the removal is tried again.
+    #[test]
+    fn a_press_opens_its_thread_however_the_app_stood_while_a_gone_console_keeps_a_device() {
+        set_permission(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        let both = |st: &mut State| {
+            remember(st, "https://gone.example", 7);
+            remember(st, ORIGIN, 9);
+        };
+
+        let mut closed = runtime(&fake, Prefs::memory(), PHONE);
+        closed.update(move |st, _| {
+            st.prefs.set(super::super::ORIGIN, ORIGIN).unwrap();
+            both(st);
+            pressed(st, named(9));
+            super::super::signin::restore(st);
+        });
+        // The permission is read once the session is back.
+        until(&mut closed, |st| st.notify.allowed.is_some());
+        assert!(read(&mut closed, on_thread_10));
+
+        let mut rt = settings(&fake);
+        rt.update(move |st, _| {
+            both(st);
+            pressed(st, named(9));
+        });
+        until(&mut rt, on_thread_10);
+
+        rt.update(|st, _| super::super::home::go_home(st));
+        rt.update(|st, _| {
+            st.notify.allowed = Some(Allowed::Yes);
+            st.notify.token = Some("0a".into());
+            refresh(st);
+            pressed(st, named(9));
+        });
+        until(&mut rt, on_thread_10);
+    }
+
+    #[test]
+    fn a_press_naming_another_device_opens_home_and_one_naming_none_waits_for_one_console() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        rt.update(|st, _| {
+            remember(st, "https://gone.example", 7);
+            remember(st, ORIGIN, 9);
+        });
+        let opens = |rt: &mut Runtime<State>, press: Press| {
+            rt.update(move |st, _| {
+                super::super::home::go_home(st);
+                pressed(st, press);
+            });
+            rt.frame(1.0 / 60.0);
+            read(rt, on_thread_10)
+        };
+        assert!(opens(&mut rt, named(9)), "this console's device");
+        assert!(!opens(&mut rt, named(7)), "the other console's device");
+        assert!(!opens(&mut rt, named(3)), "a device kept for neither");
+        assert!(
+            !opens(&mut rt, unnamed(Some(10))),
+            "none named: two consoles"
+        );
+        rt.update(|st, _| save(st, &kept(st)[1..]).unwrap());
+        assert!(opens(&mut rt, unnamed(Some(10))), "none named: one console");
+        assert!(!opens(&mut rt, named(7)), "another id on one console");
+    }
+
+    /// Each console counts its own ids, so two can give this device the same one (D-1504-1).
+    #[test]
+    fn a_press_naming_an_id_that_two_consoles_gave_this_device_opens_home() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        rt.update(|st, _| {
+            remember(st, "https://gone.example", 9);
+            remember(st, ORIGIN, 9);
+            super::super::home::go_home(st);
+            pressed(st, named(9));
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(_))));
+    }
+
+    #[test]
+    fn an_old_consoles_device_is_dropped_seven_days_after_its_first_failed_removal() {
+        set_permission(Allowed::Yes);
+        let old = "https://gone.example";
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        // As a launch leaves it: this console's address sent, the old one's device asked for again.
+        let launch = |rt: &mut Runtime<State>, tries: u32| {
+            rt.update(|st, _| answered(st, ORIGIN, Ok(Some(9))));
+            until(rt, |st| st.notify.removals == tries);
+        };
+        let first_failed = |rt: &mut Runtime<State>| {
+            read(rt, |st| {
+                kept(st)
+                    .into_iter()
+                    .find(|k| k.origin == old)
+                    .map(|k| k.failed)
+            })
+        };
+        let failed_at = |rt: &mut Runtime<State>, at: i64| {
+            rt.update(move |st, _| {
+                let mut all = kept(st);
+                all.iter_mut()
+                    .filter(|k| k.origin == old)
+                    .for_each(|k| k.failed = Some(at));
+                save(st, &all).unwrap();
+            });
+        };
+
+        // An entry saved before this change: the days start at its first failed try.
+        rt.update(|st, _| st.prefs.set(KEPT, &vec![(old, 7_u64)]).unwrap());
+        let before = now_ms();
+        launch(&mut rt, 1);
+        let stamp = first_failed(&mut rt).expect("still kept").expect("stamped");
+        assert!((before..=now_ms()).contains(&stamp), "{stamp}");
+        // A later failure does not start them again.
+        let nearly = now_ms() - GIVE_UP_MS + 60_000;
+        failed_at(&mut rt, nearly);
+        launch(&mut rt, 2);
+        assert_eq!(first_failed(&mut rt), Some(Some(nearly)), "not before");
+        failed_at(&mut rt, now_ms() - GIVE_UP_MS);
+        launch(&mut rt, 3);
+        assert_eq!(first_failed(&mut rt), None, "dropped after 7 days");
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 9)]);
+    }
+
+    #[test]
+    fn the_console_in_use_is_never_given_up_on() {
+        set_permission(Allowed::Off);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        rt.update(|st, _| {
+            remember(st, ORIGIN, 7);
+            start(st);
+        });
+        until(&mut rt, |st| st.notify.removals == 1);
+        assert_eq!(
+            read(&mut rt, |st| kept(st)[0].failed),
+            None,
+            "no days counted against it"
+        );
     }
 }

@@ -26,6 +26,26 @@ pub enum Allowed {
 /// The longest label a device has (console-api.md, `devices[].label`).
 pub const LABEL_MAX: usize = 40;
 
+/// What a press on a notification says of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Press {
+    /// The thread it is about ([`thread_of`]); `None` opens the app at home.
+    pub thread: Option<u64>,
+    /// The id of the device registration it was sent to, which `yardd` sends as a string in the
+    /// user info, `device`; `None` in one sent before it did.
+    pub device: Option<u64>,
+}
+
+impl Press {
+    /// The press on the notification `id` whose user info holds `thread` and `device`.
+    pub fn of(id: &str, thread: Option<&str>, device: Option<&str>) -> Press {
+        Press {
+            thread: thread_of(id, thread),
+            device: device.and_then(|d| d.trim().parse().ok()),
+        }
+    }
+}
+
 /// The thread a press on a notification opens. `yardd` sends the thread as a string in the
 /// notification's user info, `thread`, which is taken first, and as its collapse id,
 /// `thread-<id>`, which the system gives as the notification's id when it keeps it. `None` opens the app at home.
@@ -46,10 +66,10 @@ pub fn allowed_of(p: rune_notify::Permission) -> Allowed {
     }
 }
 
-/// The thread a press on a notification opens: [`thread_of`] of its id and its `thread` field.
+/// What the system's click says: [`Press::of`] its id and its `thread` and `device` fields.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
-pub fn thread_of_click(c: &rune_notify::Click) -> Option<u64> {
-    thread_of(&c.id, c.get("thread"))
+pub fn thread_of_click(c: &rune_notify::Click) -> Press {
+    Press::of(&c.id, c.get("thread"), c.get("device"))
 }
 
 /// Reads the permission through `read`, `rune_notify::permission` or `request_permission`, and
@@ -63,12 +83,12 @@ fn permission_via(
     read(Box::new(move |p| done(allowed_of(p))));
 }
 
-/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` the thread each press
-/// opens. The entry point is a parameter so a test can press.
+/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` what each press
+/// says. The entry point is a parameter so a test can press.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn on_press_via(
     install: impl FnOnce(Box<dyn Fn(rune_notify::Click) + Send + Sync>),
-    pressed: impl Fn(Option<u64>) + Send + Sync + 'static,
+    pressed: impl Fn(Press) + Send + Sync + 'static,
 ) {
     install(Box::new(move |c| pressed(thread_of_click(&c))));
 }
@@ -156,9 +176,9 @@ pub fn open_settings() {
     OPENED.with(|n| n.set(n.get() + 1));
 }
 
-/// Calls `pressed` with the thread each press on a notification opens, `None` for Home, from any
-/// thread. Set it before the app runs: a press that launched the app comes too.
-pub fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
+/// Calls `pressed` with what each press on a notification says, from any thread. Set it before the
+/// app runs: a press that launched the app comes too.
+pub fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
     #[cfg(not(test))]
     system::on_press(pressed);
     #[cfg(test)]
@@ -223,7 +243,7 @@ pub fn settings_opened() -> u32 {
 /// The calls that reach the system, through `rune-notify` on the Mac and the iPhone.
 #[cfg(not(test))]
 mod system {
-    use super::Allowed;
+    use super::{Allowed, Press};
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     use super::{on_press_via, permission_via};
 
@@ -248,7 +268,7 @@ mod system {
         }
     }
 
-    pub(super) fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
+    pub(super) fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         on_press_via(rune_notify::on_click, pressed);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
@@ -352,6 +372,25 @@ mod tests {
     }
 
     #[test]
+    fn a_press_names_the_device_it_was_sent_to_when_the_notification_does() {
+        assert_eq!(
+            Press::of("A1B2", Some("412"), Some("9")),
+            Press {
+                thread: Some(412),
+                device: Some(9),
+            }
+        );
+        assert_eq!(
+            Press::of("thread-412", None, None),
+            Press {
+                thread: Some(412),
+                device: None,
+            },
+            "one sent before `yardd` named the device"
+        );
+    }
+
+    #[test]
     fn the_address_is_lower_case_hex() {
         assert_eq!(hex(&[0x0a, 0xff, 0x10]), "0aff10");
     }
@@ -408,12 +447,16 @@ mod tests {
                 .map(|(k, v)| ((*k).into(), (*v).into()))
                 .collect(),
         };
+        let to = |thread, device| Press { thread, device };
         assert_eq!(
-            thread_of_click(&press("A1B2", &[("thread", "412")])),
-            Some(412)
+            thread_of_click(&press("A1B2", &[("thread", "412"), ("device", "9")])),
+            to(Some(412), Some(9))
         );
-        assert_eq!(thread_of_click(&press("thread-412", &[])), Some(412));
-        assert_eq!(thread_of_click(&press("A1B2", &[])), None);
+        assert_eq!(
+            thread_of_click(&press("thread-412", &[])),
+            to(Some(412), None)
+        );
+        assert_eq!(thread_of_click(&press("A1B2", &[])), to(None, None));
     }
 
     #[cfg(any(target_os = "macos", target_os = "ios"))]
@@ -431,7 +474,10 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let to = seen.clone();
         let mut handler = None;
-        on_press_via(|f| handler = Some(f), move |t| to.lock().unwrap().push(t));
+        on_press_via(
+            |f| handler = Some(f),
+            move |p: Press| to.lock().unwrap().push(p.thread),
+        );
         let handler = handler.expect("the handler is installed");
         for (id, thread) in [("A1B2", Some("412")), ("thread-9", None), ("A1B2", None)] {
             handler(Click {

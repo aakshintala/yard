@@ -942,8 +942,8 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |thread| {
-        pressed.update(move |st, _| notify::pressed(st, thread));
+    crate::platform::notify::on_press(move |press| {
+        pressed.update(move |st, _| notify::pressed(st, press));
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
