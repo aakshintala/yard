@@ -4,6 +4,7 @@
 //! the host it runs on, so it has that host's build.
 
 use super::*;
+use crate::service::deploy::status;
 use crate::store::NewToken;
 
 const TOKEN: &str = "yard_worker_review-token-for-the-deploy-test";
@@ -46,6 +47,24 @@ fn begin(world: &World) -> Deploy {
     deploy.unwrap()
 }
 
+/// Whether yardd's last word to the review worker was a refusal of `build`.
+fn refused_on(world: &World, build: &str) -> bool {
+    let sent = world.yardd.shared.workers.sent(REVIEW_WORKER);
+    sent.is_some_and(|sent| sent.refused.is_some() && sent.version == format!("0.0.0+{build}"))
+}
+
+/// Whether the workers step waits for the review worker and nothing else, as
+/// `yard deploy status` says it.
+fn waits_only_for_the_review_worker(world: &World) -> bool {
+    let shared = &world.yardd.shared;
+    let status = status(&world.config, &world.store, shared, &*world.clock).unwrap();
+    let waits = status.value["waits_on"].as_array().unwrap();
+    let back = format!("{REVIEW_WORKER} to come back on the new build");
+    status.value["step"] == DeployStep::Workers.as_str()
+        && waits.len() == 1
+        && waits[0].as_str().unwrap().starts_with(&back)
+}
+
 fn deploys_with_the_review_worker_on(name: &str, on: &'static str) {
     let mut world = world(name, None);
     let _dir = review_worker(&world, on);
@@ -85,15 +104,13 @@ fn a_review_worker_that_does_not_come_back_has_every_host_put_back() {
     let lanes = world.lanes();
     world.wait_for(&[REVIEW_WORKER]);
     begin(&world);
-    world.drive("both lane hosts to be back on the new build", |world| {
-        world.step() == Some(DeployStep::Workers)
-            && HOSTS.iter().all(|host| world.yardd.connected(host))
-            && lanes.iter().all(|lane| lane.installed() == NEW)
+    // yardd refused it on the new build, and both lane hosts' helpers have
+    // answered: it is all the deploy waits for.
+    world.drive("the deploy to wait for the review worker only", |world| {
+        refused_on(world, NEW) && waits_only_for_the_review_worker(world)
     });
-    for _ in 0..20 {
-        world.turn();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    // The engine decides once more on that state, and chooses nothing yet.
+    world.turn();
     assert!(!world.yardd.connected(REVIEW_WORKER));
     assert_eq!(world.store.deploy().unwrap().unwrap().ending, None);
     world.clock.advance(Duration::from_secs(5 * 60));
