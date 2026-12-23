@@ -1394,21 +1394,89 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
 /// unpark starts a new one.
 #[test]
 fn a_stopped_merge_repair_gets_a_new_job_after_the_unpark() {
-    stopped_merge_repair(None);
+    stopped_merge_repair(None, None);
 }
 
 /// t-1510: the same, with the ticket placed at fix after the unpark.
 #[test]
 fn a_stopped_merge_repair_placed_at_fix_gets_a_new_job() {
-    stopped_merge_repair(Some("fix"));
+    stopped_merge_repair(Some("fix"), None);
+}
+
+/// t-1510: the worktree made again after the unpark holds no merge in
+/// progress: main is merged again, and the new job gets that merge.
+#[test]
+fn a_stopped_merge_repair_in_a_rerooted_worktree_merges_main_again() {
+    stopped_merge_repair(None, Some("c1"));
+    stopped_merge_repair(Some("fix"), Some("c1"));
+}
+
+/// t-1510: the merge made again in the new worktree may no longer conflict,
+/// or be in the branch already: the repair is over and no new job starts.
+#[test]
+fn a_rerooted_merge_repair_with_no_conflict_left_ends_without_a_job() {
+    for (merge, head) in [
+        (MergeMain::Merged(sha("m1")), "m1"),
+        (MergeMain::UpToDate, "c1"),
+    ] {
+        let world = World::new();
+        let ticket = stop_merge_repair(&world);
+        reroot(&world, ticket, "c1");
+        world.git.set_merge_main(merge);
+        let report = world.run(ticket);
+        assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+        let events = world.store.events(ticket).unwrap();
+        let merged = events
+            .iter()
+            .find(|event| event.name == "wait_ci.merged_main_before_rerun")
+            .unwrap_or_else(|| panic!("no merge: {:?}", world.record(ticket)));
+        assert_eq!(merged.payload["commit"], head);
+        assert_eq!(times(&world, ticket, "merge.repair_started"), 1);
+        assert_eq!(times(&world, ticket, "merge.repaired"), 0);
+    }
+}
+
+/// The next pass finds the worktree gone and gets one at `commit`.
+fn reroot(world: &World, ticket: TicketId, commit: &str) {
+    let mut worktree = world.git.worktree(REPO, ticket).unwrap();
+    worktree.path = "/elsewhere/worktrees/example/widgets/t-1".into();
+    world.git.locate_next(Located::Rerooted {
+        worktree,
+        commit: sha(commit),
+    });
 }
 
 /// Stop a merge repair, unpark, place the ticket at `node` if one is given,
-/// and run it while the conflict remains.
-fn stopped_merge_repair(node: Option<&str>) {
+/// make its worktree again at `rerooted` if that is given, and run it while
+/// the conflict remains.
+fn stopped_merge_repair(node: Option<&str>, rerooted: Option<&str>) {
     let world = World::new();
-    let ticket = ci_failed_after_main_moved(&world);
+    let ticket = stop_merge_repair(&world);
+    if let Some(node) = node {
+        world
+            .store
+            .place_ticket(ticket, node, "flywheel", "D-1-1", |_| Ok(()))
+            .unwrap();
+    }
+    if let Some(commit) = rerooted {
+        reroot(&world, ticket, commit);
+    }
     conflict_against(&world, 1);
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    // The stopped repair and the new one, then the placement's own fix.
+    let jobs = 2 + usize::from(node.is_some());
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), jobs);
+    assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+    let again = usize::from(rerooted.is_some());
+    assert_eq!(times(&world, ticket, "worktree.rerooted"), again);
+    assert_eq!(times(&world, ticket, "merge.repair_started"), 1 + again);
+}
+
+/// A ticket whose merge repair was stopped by a role and that is unparked.
+fn stop_merge_repair(world: &World) -> TicketId {
+    let ticket = ci_failed_after_main_moved(world);
+    conflict_against(world, 1);
     world
         .jobs
         .script(JobKind::Fix, JobState::Failed, JobOutput::None);
@@ -1445,17 +1513,5 @@ fn stopped_merge_repair(node: Option<&str>) {
     assert_eq!(report.reason, ParkReason::Stopped);
 
     world.store.unpark(ticket, "flywheel", || Ok(())).unwrap();
-    if let Some(node) = node {
-        world
-            .store
-            .place_ticket(ticket, node, "flywheel", "D-1-1", |_| Ok(()))
-            .unwrap();
-    }
-    conflict_against(&world, 1);
-    let report = world.run(ticket);
-    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
-    // The stopped repair and the new one, then the placement's own fix.
-    let jobs = 2 + usize::from(node.is_some());
-    assert_eq!(jobs_of(&world, JobKind::Fix).len(), jobs);
-    assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+    ticket
 }
