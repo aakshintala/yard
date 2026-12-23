@@ -1229,6 +1229,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: true,
             revision: 1,
             edited: false,
         })?;
@@ -1696,6 +1697,7 @@ mod tests {
                     card: None,
                     card_text: None,
                     card_answer: None,
+                    turn: false,
                     revision: 1,
                     edited: false,
                 })
@@ -2323,6 +2325,8 @@ mod tests {
             .unwrap();
         let [post] = due(&store, "surveyor").try_into().unwrap();
         assert!(below(&post).starts_with(&merged.name()));
+        // A due promise is a turn message, in no console read (D-1512-1).
+        assert!(post.turn);
         let old = store.commitments(Some("surveyor"), &[CommitmentState::Open]);
         assert_eq!(old.unwrap().len(), 1);
     }

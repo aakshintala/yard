@@ -731,10 +731,14 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     assert!(!lane.join("ran").exists(), "the cancelled job ran");
 
     let key = "t-1-check-1000-2".to_string();
+    // A Fiber home with no hub socket: nothing there answers.
+    let mut order = check_order(&lane);
+    let home = dir.join("fiber").display().to_string();
+    order.env = vec![("FIBER_HOME".to_string(), home)];
     let launch = Message::Launch {
         id: 3,
         key: key.clone(),
-        order: Box::new(check_order(&lane)),
+        order: Box::new(order),
         token: None,
     };
     assert!(matches!(yardd.call(launch, 3), Message::Started { .. }));
@@ -755,6 +759,15 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     };
     match yardd.call(tokens, 7) {
         Message::Reply { ok, .. } => assert!(ok.is_null(), "{ok}"),
+        other => panic!("{other:?}"),
+    }
+    let hub = Message::HubAnswers {
+        id: 8,
+        key: key.clone(),
+        within_ms: 5_000,
+    };
+    match yardd.call(hub, 8) {
+        Message::Reply { ok, .. } => assert_eq!(ok, false, "{ok}"),
         other => panic!("{other:?}"),
     }
     let cancel = Message::Cancel {
