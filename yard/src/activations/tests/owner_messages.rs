@@ -370,6 +370,116 @@ fn a_typed_yes_naming_no_post_says_a_card_in_the_thread_is_still_open() {
     assert!(format!("{sends:?}").contains(&note), "{sends:?}");
 }
 
+/// A keep-list question without a card, inside `thread` where given.
+fn ask_plain(h: &Harness, thread: Option<i64>) -> i64 {
+    let ask = NewPost {
+        sender: ROLE.to_string(),
+        addressee: Some("owner".to_string()),
+        kind: PostKind::Question,
+        ticket: None,
+        reply_to: thread,
+        body: json!({
+            "topic": "yard", "keep_list": true, "title": "May I delete it?",
+            "context": [], "options": [], "recommendation": "Yes.",
+        })
+        .to_string(),
+    };
+    match thread {
+        Some(_) => h.store.insert_old_post(&ask).unwrap().id,
+        None => h.store.new_post(&ask).unwrap().id,
+    }
+}
+
+/// The owner presses Yes on question `asked`.
+fn press_yes(h: &Harness, asked: i64) {
+    h.clock.advance(Duration::from_secs(60));
+    let answer = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Answer,
+        ticket: None,
+        reply_to: Some(asked),
+        body: "Yes".to_string(),
+    };
+    h.store.new_post(&answer).unwrap();
+}
+
+/// The note on a yes to a question that `state`.
+fn passed_over(asked: i64, state: &str) -> String {
+    format!(
+        "(yard: this reply approves nothing. Question P-{asked} {state}: a yes must quote it or \
+         follow it directly to answer it.)"
+    )
+}
+
+/// A yes that a role's later post kept from answering the question reaches
+/// the asking role with yard's note on the line before the quote (t-1461).
+#[test]
+fn a_typed_yes_after_a_later_post_is_delivered_with_the_note_before_the_quote() {
+    let h = harness("");
+    let asked = ask_plain(&h, None);
+    say(&h, ROLE, Some(asked), "Shall I also tidy the notes?");
+    let reply = say(&h, "owner", Some(asked), "yes");
+    h.jobs.hold(true);
+    h.tick();
+    let note = passed_over(asked, "is still open");
+    let (_, messages) = started(&h);
+    assert_eq!(
+        messages,
+        [format!(
+            "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n{note}\n\
+             > P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
+        )]
+    );
+    say(&h, "owner", Some(asked), "yes!");
+    let sends = h.store.pending_sends().unwrap();
+    assert_eq!(sends.len(), 1, "{sends:?}");
+    assert!(sends[0].text.contains(&note), "{sends:?}");
+}
+
+/// The note goes by the thread as it stood at the reply: the question being
+/// answered before the role starts does not remove it.
+#[test]
+fn a_typed_yes_keeps_its_note_when_the_question_is_answered_before_the_start() {
+    let h = harness("");
+    let asked = ask_plain(&h, None);
+    say(&h, ROLE, Some(asked), "Shall I also tidy the notes?");
+    let reply = say(&h, "owner", Some(asked), "yes");
+    press_yes(&h, asked);
+    h.jobs.hold(true);
+    h.tick();
+    // The reply and the answer each start the role.
+    let messages: Vec<String> = h.jobs.started().iter().flat_map(owner_messages).collect();
+    let note = passed_over(asked, "was still open after it, and has been settled since");
+    let framed = format!(
+        "[yard] post P-{reply} by owner to all, replying to P-{asked}:\n{note}\n\
+         > P-{asked}, question by {ROLE}: May I delete it?\n\nyes"
+    );
+    assert!(messages.contains(&framed), "{messages:?}");
+}
+
+/// Nor does another question opened since remove it, and a role's post after
+/// a yes gives that yes no note.
+#[test]
+fn posts_after_a_typed_yes_neither_remove_nor_add_its_note() {
+    let h = harness("");
+    let told = |id: i64| h.store.card_still_open(&h.store.post(id).unwrap()).unwrap();
+    let root = say(&h, ROLE, None, "Backups.");
+    let before = say(&h, "owner", Some(root), "yes");
+    let asked = ask_plain(&h, Some(root));
+    // Written straight to the store, so nothing records it as the answer.
+    let direct = say(&h, "owner", Some(root), "yes");
+    say(&h, ROLE, Some(root), "Shall I also tidy the notes?");
+    let after = say(&h, "owner", Some(root), "yes");
+    assert_eq!(told(before), None);
+    assert_eq!(told(direct), None);
+    let note = Some(passed_over(asked, "is still open"));
+    assert_eq!(told(after), note);
+    ask_plain(&h, Some(root));
+    assert_eq!(told(after), note);
+    assert_eq!(told(before), None);
+}
+
 /// The confirm card of a recorded answer is a card too.
 #[test]
 fn a_typed_yes_to_a_confirm_card_says_the_record_is_not_confirmed() {

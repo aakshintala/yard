@@ -318,6 +318,13 @@ impl Topic {
         self.root.headline()
     }
 
+    /// The topic as it stood when its post `id` was written: the root and the
+    /// replies before `id`, without subscribers or a stored title.
+    pub(super) fn before(&self, id: i64) -> Topic {
+        let earlier = self.replies.iter().filter(|post| post.id < id);
+        Topic::new(self.root.clone(), earlier.cloned().collect(), Vec::new())
+    }
+
     /// Whether `question`, the root or one inside the topic, has an answer.
     pub fn is_answered(&self, question: &Post) -> bool {
         self.replies.iter().any(|answer| {

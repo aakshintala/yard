@@ -479,7 +479,11 @@ fn a_yes_quoting_the_question_answers_it_after_later_posts() {
     );
     later(&world, "design", PostKind::Post, question, "Or the mock?");
     say(&world, &phone, question, Some(question), "yes");
-    assert!(!world.store.topic(question).unwrap().open);
+    let topic = world.store.topic(question).unwrap();
+    assert!(!topic.open);
+    // It did approve, so the role is not told otherwise.
+    let yes = topic.replies.iter().find(|post| post.body == "yes");
+    assert_eq!(world.store.card_still_open(yes.unwrap()).unwrap(), None);
 }
 
 #[test]

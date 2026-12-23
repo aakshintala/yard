@@ -158,8 +158,8 @@ impl Store {
     /// it is told only for a yes or no: other words there are the role's to
     /// act on. A yes or no that names no post is stored as a reply to the
     /// root, so it is also told of a card question further down the thread,
-    /// and of the thread's open keep-list question when a role has posted
-    /// since it.
+    /// and of the thread's keep-list question that a role's later post kept
+    /// the reply from answering, whatever was posted after the reply.
     pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
         // A reply whose answer follows is no reply to a card.
         if reply.sender != OWNER
@@ -183,14 +183,17 @@ impl Store {
         }
         if plain && to.topic.is_none() {
             let topic = self.topic(id)?;
-            let open = open_keep_lists(&topic, None);
+            // Later posts change neither what the reply answered nor this note.
+            let then = topic.before(reply.id);
+            let open = open_keep_lists(&then, None);
             if let [(question, _)] = open.as_slice() {
-                let waiting = topic.open
+                let passed_over = then.open
                     && !carded(question)
-                    && !recorded(reply, &topic)
-                    && newest_role_post(&topic) != Some(question.id);
-                if waiting {
-                    return Ok(Some(waiting_for_a_quote(question.id)));
+                    && newest_role_post(&then) != Some(question.id)
+                    && self.quote_of(reply.id)? != Some(question.id);
+                if passed_over {
+                    let still = topic.open && !topic.is_answered(question);
+                    return Ok(Some(waiting_for_a_quote(question.id, still)));
                 }
             }
         }
@@ -209,6 +212,12 @@ impl Store {
                      the button on its card confirms it.)"
                 )
             }))
+    }
+
+    /// The post that post `id` quotes, if any.
+    fn quote_of(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        let sql = "SELECT quote FROM posts WHERE id = ?1";
+        Ok(self.conn.query_row(sql, [id], |row| row.get(0))?)
     }
 
     /// The newest open question with a card that was in the thread of `root`
@@ -231,12 +240,17 @@ impl Store {
     }
 }
 
-/// The note for the open keep-list question `id` that a role has posted
-/// since: a yes must quote it or follow it directly to answer it.
-fn waiting_for_a_quote(id: i64) -> String {
+/// The note for the keep-list question `id` that a role had posted since when
+/// the owner replied: a yes must quote it or follow it directly to answer it.
+/// `still` is whether it is open now.
+fn waiting_for_a_quote(id: i64, still: bool) -> String {
+    let state = match still {
+        true => "is still open",
+        false => "was still open after it, and has been settled since",
+    };
     format!(
-        "(yard: this reply approves nothing. Question P-{id} is still open: a yes must quote it \
-         or follow it directly to answer it.)"
+        "(yard: this reply approves nothing. Question P-{id} {state}: a yes must quote it or \
+         follow it directly to answer it.)"
     )
 }
 
