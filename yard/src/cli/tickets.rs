@@ -19,27 +19,32 @@ pub(super) fn commitment_command(
             repeat,
             even_if_closed,
             on_time,
+            ticket,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
             if *on_time {
                 store.check_on_time(when)?;
             }
-            match repeat {
+            let add = || match repeat {
                 true => store.add_repeating_commitment(
                     role,
                     when,
                     then,
                     cap,
                     role_config.max_tokens_per_day,
-                )?,
+                ),
                 false if *on_time => {
-                    store.add_commitment_on_time(role, when, then, cap, *even_if_closed)?
+                    store.add_commitment_on_time(role, when, then, cap, *even_if_closed)
                 }
                 false if *even_if_closed => {
-                    store.add_commitment_even_if_closed(role, when, then, cap)?
+                    store.add_commitment_even_if_closed(role, when, then, cap)
                 }
-                false => store.add_commitment(role, when, then, cap)?,
+                false => store.add_commitment(role, when, then, cap),
+            };
+            match ticket {
+                Some(ticket) => store.add_commitment_about(*ticket, when, add)?,
+                None => add()?,
             }
         }
         CommitmentCommand::List { role, state } => {

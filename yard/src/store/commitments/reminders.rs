@@ -10,7 +10,7 @@ use rusqlite::params;
 
 use super::{Commitment, CommitmentState, Repeating, Trigger, resolve_in, text_of};
 use crate::store::{EndReason, Store, StoreError, Subject, SubjectKind, Wake};
-use crate::types::Timestamp;
+use crate::types::{TicketId, Timestamp};
 
 /// The refusal of `--on-time` on a repeating `every:` trigger.
 const ON_TIME_EVERY: &str = "--on-time works with at: or in: only; a repeating reminder waits \
@@ -34,7 +34,59 @@ pub(super) fn check_on_time(trigger: &str, now: Timestamp) -> Result<(), StoreEr
     Err(StoreError::OnTime(why.to_string()))
 }
 
+/// The refusal of `--ticket` on a trigger that waits for an event.
+const TICKET_EVENT: &str = "--ticket is for a timed reminder (at:, in: or every:); an event \
+                            reminder's trigger names what it waits for";
+
 impl Store {
+    /// Run `add` of a commitment on `trigger` and record `ticket` as the one
+    /// it is about, in place of the adding run's (`--ticket`, D-1477-1).
+    /// Refused, storing nothing, for a trigger that is not timed or a ticket
+    /// that does not exist. A closed one is taken.
+    pub fn add_commitment_about(
+        &self,
+        ticket: TicketId,
+        trigger: &str,
+        add: impl FnOnce() -> Result<Commitment, StoreError>,
+    ) -> Result<Commitment, StoreError> {
+        if !["at:", "in:", "every:"]
+            .iter()
+            .any(|timed| trigger.starts_with(timed))
+        {
+            return Err(StoreError::ReminderTicket(TICKET_EVENT.to_string()));
+        }
+        self.joined(|| {
+            self.ticket(ticket)?;
+            let id = add()?.id;
+            self.conn.execute(
+                "UPDATE commitments SET about_ticket = ?2 WHERE id = ?1",
+                params![id, ticket.0],
+            )?;
+            self.commitment(id)
+        })
+    }
+
+    /// The ticket the run of `role` now adding a reminder is about: its
+    /// activation's, or the one of the single reminder it runs on. A sweep's
+    /// run is about no one ticket.
+    pub(super) fn adding_run_ticket(&self, role: &str) -> Result<Option<TicketId>, StoreError> {
+        let Some(id) = self.activation_of(role) else {
+            return Ok(None);
+        };
+        let activation = self.activation(id)?;
+        if activation.ticket.is_some() {
+            return Ok(activation.ticket);
+        }
+        match activation
+            .subject
+            .strip_prefix("due:")
+            .and_then(|id| id.parse().ok())
+        {
+            Some(commitment) => Ok(self.commitment(commitment)?.about_ticket),
+            None => Ok(None),
+        }
+    }
+
     /// Leave a fired timed reminder for the role's next sweep. False, writing
     /// nothing, for an event reminder or one added with `--on-time`, whose
     /// fire starts its run at once. A fire already waiting keeps its place, so
