@@ -192,7 +192,7 @@ mod tests {
                         },
                         None,
                     );
-                    rich::typed(&mut e, &before, &[], None);
+                    rich::typed(&mut e, &before, &[], &Default::default(), None);
                 }
             }
         }

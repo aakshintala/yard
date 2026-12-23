@@ -1003,7 +1003,7 @@ A role that wants the owner to see a thread names the owner in `--to`.
 
 - A root still needs `--to`.
 - A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--to` also gives is refused.
-- On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A stand-up's chair report and a status note refuse it, as they refuse tags.
+- On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A status note refuses it, as it refuses tags.
 - A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
 - `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The console's responses and the app do not change.
 
@@ -1921,7 +1921,7 @@ A role may set the name the owner sees in place of its id. The id (roles.d) stay
 | Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored. An alert that goes to a role first keeps ids until the owner's card of it is written, which has the names of that moment. The line that ends an alert follows the same rule: names on the owner's card, ids in the role's thread |
 | Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role, such as the owner's card of an alert a role handed on (the role is a member of its thread). A card's buttons name a role by its id |
 
-The app's own labels still show the id (app.md).
+The app shows the label too, and reads a name typed after `@` (app.md, Role names).
 
 ## Notifications
 

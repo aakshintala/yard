@@ -65,6 +65,8 @@ impl Gated<'_> {
         ) {
             Ok(false) => Ok(()),
             Ok(true) => {
+                // A check that waits for a build slot waits no longer.
+                self.slots.free_key(key);
                 let message = format!(
                     "the spend brake stopped {} before its {} job; yard unpark lets it run",
                     spec.ticket, spec.kind

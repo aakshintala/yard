@@ -343,6 +343,7 @@ impl Harness {
             None,
             Default::default(),
             read_at,
+            row.standup.is_some(),
         )
         .unwrap()
     }

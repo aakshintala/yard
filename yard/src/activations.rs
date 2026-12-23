@@ -300,8 +300,8 @@ fn read_cut(
 
 /// The brief `name` gets for `subject` from the store as it is now, with
 /// `owners` given as messages of their own and `read_at` the `shown_seq` its
-/// prompt will record.
-#[allow(clippy::too_many_arguments)] // `build_carrying`'s, less the texts read here
+/// prompt will record. `turn` is whether it is for a stand-up's run.
+#[allow(clippy::too_many_arguments)] // what one brief is built from, each named at the call
 pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
@@ -311,6 +311,7 @@ pub(crate) fn brief_of(
     carried: Option<i64>,
     owners: Owners,
     read_at: i64,
+    turn: bool,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -339,7 +340,7 @@ pub(crate) fn brief_of(
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build_carrying(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
-                owners, read_at,
+                owners, read_at, turn,
             )
             .map_err(|error| error.to_string())
         }
@@ -368,6 +369,7 @@ fn activation_brief(
         carried,
         owners,
         read_at,
+        row.standup.is_some(),
     )?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic

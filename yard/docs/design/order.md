@@ -68,7 +68,7 @@ What the order does not touch:
 - Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4, unless the repo sets `red_main_holds_merges = false`; it holds no start.
 - A hold (move.md section 3) keeps a ticket off the ready list. A blocker keeps a ticket without a pushed head off it, but a ticket with a pushed head continues its passes; its merge waits until every blocker closes (DECISION-t-1318-1). Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
-- Model quota, CI runners and merges are not ordered by priority. Build slots are not either, with two exceptions: a red main's fix (section 4, The fix of a red main goes first for a build slot, which also goes first at a CI runner), and a started ticket's build, which goes ahead of an unstarted ticket's (worker.md section 6, Slot order), so work with an open PR finishes before new work takes the slots.
+- Model quota, CI runners and merges are not ordered by priority. Build slots are not either, with one exception: a red main's fix (section 4, The fix of a red main goes first for a build slot, which also goes first at a CI runner). Among equals they go by first wait (worker.md section 6, Slot order); a started ticket's build has no rank there, so the started rule is for job slots only.
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
 
@@ -321,6 +321,6 @@ Two larger designs were weighed and left until the data asks for them:
 | Amendment 2026-12-12 (main's known failing tests, inline in section 4) | Section 4, Main's known failing tests |
 | Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round | Section 4, The fix of a red main goes first for a build slot |
 | Amendment 2026-12-12: whether a red main holds merges is the repo's | Section 4, Whether a red main holds merges |
-| Amendment 2026-12-15: a started ticket's build goes ahead of an unstarted one's at a build slot | Section 3, What the order does not touch |
+| Amendment 2026-12-15: a started ticket's build goes ahead of an unstarted one's at a build slot (withdrawn 2026-12-23, D-1509-1: the rule is for job slots only) | Section 3, What the order does not touch |
 | Amendment 2026-12-16: open pull requests limit new starts | Section 3, Open pull requests limit new starts |
 | Amendment 2026-12-12 (2): upkeep has its own milestone | Section 7 |

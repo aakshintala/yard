@@ -551,12 +551,13 @@ impl Server {
         let lane = super::super::slot::caller(&caller.actor.name(), scope, command)?;
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
-            SlotCommand::Take { job, wait_ms } => super::super::slot::take(
+            SlotCommand::Take { job, wait_ms, run } => super::super::slot::take_run(
                 &self.config.get(),
                 &store,
                 &self.shared,
                 lane,
                 job,
+                run.as_deref(),
                 super::super::slot::take_wait(*wait_ms),
                 gone,
             ),
@@ -1001,6 +1002,16 @@ impl Server {
             _ => None,
         };
         let handoff = store.end_job_with_form(lane, token_job, job, outcome, &request.stdin)?;
+        // A split's slices are held to their two parts at the form; their
+        // length and any code in them are only said (descriptions.md).
+        let slices = handoff.form["split"].as_array().into_iter().flatten();
+        let notes: Vec<String> = slices
+            .enumerate()
+            .flat_map(|(n, slice)| {
+                let body = slice["body"].as_str().unwrap_or_default();
+                crate::ticket_body::warnings(&format!("slice {}", n + 1), body)
+            })
+            .collect();
         Ok(Output {
             value: serde_json::json!({
                 "job": handoff.job.0,
@@ -1010,7 +1021,7 @@ impl Server {
             text: "recorded".to_string(),
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes,
         })
     }
 

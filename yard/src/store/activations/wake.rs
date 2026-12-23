@@ -143,6 +143,9 @@ impl Store {
                    AND (subject_kind = ?2
                         OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
                    AND state IN ('queued', 'running')
+                   -- A stand-up turn takes no other start: the owner's post
+                   -- beside it is an ordinary run (D-1511-1).
+                   AND (standup IS NULL OR subject_kind != 'topic')
                  ORDER BY id LIMIT 1",
                 params![role, kind, id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -167,10 +170,12 @@ impl Store {
             }
             return Ok(None);
         }
-        self.insert_activation(role, subject, ticket, uncapped, started_by, None)
+        self.insert_activation(role, subject, ticket, uncapped, started_by, None, None)
             .map(Some)
     }
 
+    /// Queue a new activation; `standup` is the stand-up it is a run of.
+    #[allow(clippy::too_many_arguments)] // the row's columns, each named at the call
     pub(in crate::store) fn insert_activation(
         &self,
         role: &str,
@@ -179,11 +184,13 @@ impl Store {
         uncapped: bool,
         started_by: &str,
         retry_of: Option<i64>,
+        standup: Option<i64>,
     ) -> Result<i64, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO activations
-                 (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of)
-             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8) RETURNING id",
+                 (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of,
+                  standup)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8, ?9) RETURNING id",
             params![
                 role,
                 text(&subject.kind)?,
@@ -192,12 +199,13 @@ impl Store {
                 self.now().0,
                 uncapped,
                 started_by,
-                retry_of
+                retry_of,
+                standup
             ],
             |row| row.get(0),
         )?;
         // Its session, by the table of section 10, in the same transaction.
-        self.assign_session(id, role, subject, ticket)?;
+        self.assign_session(id, role, subject, ticket, standup.is_some())?;
         Ok(id)
     }
 
@@ -216,13 +224,10 @@ impl Store {
         {
             return Ok(());
         }
-        // A stand-up's topic starts only what the stand-up starts (section
-        // 4): its roles once each, then the chair, and an objection's one
-        // exchange.
         if let Some(root) = post.topic
             && self.standup_of_topic(root)?.is_some()
         {
-            return Ok(());
+            return self.activate_in_standup(root, post);
         }
         if post.sender == YARDD
             && let Some(root) = post.topic
@@ -338,6 +343,45 @@ impl Store {
                     post.sender == OWNER && self.is_standing_topic(topic.root.id)?,
                     YARDD,
                 )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A stand-up's topic starts only what the stand-up starts (section 4):
+    /// its roles once each, then the chair, and an objection's one exchange.
+    /// The owner's post there also starts, as an ordinary run, the roles it
+    /// tags and the role whose post it replies to, else the chair, before
+    /// and after the close (D-1511-1). One with no activations reads it in
+    /// its session's inbox.
+    fn activate_in_standup(&self, root: i64, post: &Post) -> Result<(), StoreError> {
+        if post.sender != OWNER
+            || post.kind != PostKind::Post
+            || self.attached_live(root)?.is_some()
+        {
+            return Ok(());
+        }
+        let replied = match post.reply_to {
+            Some(id) => Some(self.post(id)?.sender),
+            None => None,
+        };
+        let mut named: Vec<&str> = Vec::new();
+        for name in post.tags.iter().chain(&replied) {
+            if self.is_role(name) && !named.contains(&name.as_str()) {
+                named.push(name);
+            }
+        }
+        if named.is_empty() {
+            named.push(self.standup_chair());
+        }
+        for role in named {
+            if self.activating(role).is_some() {
+                if post.fyi.iter().any(|name| name == role) {
+                    self.record_fyi_unstarted(post.id, role)?;
+                    continue;
+                }
+                let subject = Subject::of(SubjectKind::Topic, Some(root));
+                self.queue_activation(role, subject, None, false, YARDD)?;
             }
         }
         Ok(())

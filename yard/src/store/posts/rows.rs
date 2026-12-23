@@ -234,7 +234,7 @@ impl Store {
     }
 
     /// [`Store::insert_post`] for a post that opens no thread whatever its
-    /// kind: a standup's summary, which asks nothing.
+    /// kind.
     pub(in crate::store) fn insert_unrooted(&self, post: Post) -> Result<Post, StoreError> {
         self.insert_row(post, false)
     }

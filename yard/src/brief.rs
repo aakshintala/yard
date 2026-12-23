@@ -466,6 +466,8 @@ pub fn build(
         None,
         Owners::fresh(store, name, subject)?,
         store.write_seq()?,
+        // A preview on a stand-up's topic is of the role's turn there.
+        true,
     )
 }
 
@@ -477,6 +479,8 @@ pub fn build(
 /// `read_at` is the write sequence number the prompt will record as its
 /// session's `shown_seq`, taken before anything was read: no "For your
 /// information" post after it is listed, since the next prompt lists it.
+/// `turn` is whether it is for a stand-up's run, whose session on the topic
+/// is not an ordinary run's.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build_carrying(
     store: &Store,
@@ -490,6 +494,7 @@ pub fn build_carrying(
     carried: Option<i64>,
     owners: Owners,
     read_at: i64,
+    turn: bool,
 ) -> Result<Brief, BriefError> {
     if subject.kind.own_brief() {
         return Err(BriefError::Improve);
@@ -551,7 +556,7 @@ pub fn build_carrying(
     parts.push(hold(decisions(store, role, &about, None, &owners)?));
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
-    let session = store.find_session(name, subject, about.ticket)?;
+    let session = store.find_session(name, subject, about.ticket, turn)?;
     let none = std::collections::BTreeSet::new();
     // The posts that did not start the role take their room out of the
     // headlines' (D-1464-1), and are not listed beside themselves.

@@ -23,8 +23,8 @@ A ticket's body opens with two short parts, before `## Done when`. The parts are
 | Title | The outcome as a sentence a user of the system would say: "A parked ticket shows who must act". A design document's code may follow in brackets: "(parks P1)" | One line, at most `[tickets] title_max` characters (section 6) |
 | Summary | Not in the body: the `--summary` field. What the change does for the owner or the team, in plain English with no code names, file names or ticket jargon: "The app tells you when a review finds a bug in a merged change" | One line, at most 140 bytes |
 | Visible | Not in the body: the `--visible` field, yes or no, default no. Yes when the owner will notice the change: the app's behaviour, what they spend, an alert they get, something they must do | |
-| `## Problem` | What goes wrong today, in words a reader who has not seen the code follows, with one concrete case | About 3 sentences |
-| `## After this` | What a user sees or can do that they could not before. For a change no user sees: what stops going wrong, or what becomes cheaper | About 3 sentences |
+| `## Problem` | What goes wrong today, in words a reader who has not seen the code follows, with one concrete case | About 3 sentences, at most 600 characters |
+| `## After this` | What a user sees or can do that they could not before. For a change no user sees: what stops going wrong, or what becomes cheaper | About 3 sentences, at most 600 characters |
 | `## Done when` | The checklist the lane builds to | |
 | `## Not in scope` | Optional. What a reader might expect here that another ticket holds | |
 
@@ -32,17 +32,21 @@ The summary and the visible mark are set at filing (t-1180): `yard ticket new` i
 
 "User" is whoever uses what the ticket changes: the person the product answers to, a role, a lane, an operator.
 
-The two parts are prose, not lists, and name no file, function or table: those belong in Done when.
+The two parts are prose, not lists, written for the owner, and name no file, function or table: those belong in Done when.
+
+A split writes them for each part (pipeline.md, "Splitting a big ticket"). Every slice's body opens with `## Problem` then `## After this`, for that slice alone, then `## Done when` and the rest. The parent's problem follows at the end under `## The problem of the ticket this was split from`, so a slice keeps its evidence and has one `## Problem`; it is left out when it is the slice's own text.
 
 Not every ticket needs them. A ticket a tool files from a failure (a flake sighting, a review finding filed as its own ticket) opens with the failure itself: its problem is that text and its outcome is always that the failure stops. Asking for two paragraphs there gets boilerplate. The rule covers tickets a role or a person writes.
 
 ## 3. Who checks it, and what a miss costs
 
-Nothing refuses, parks or holds a ticket because of what its body leaves out. A missing part is reported, counted and shown; it never stops a build.
+Nothing refuses, parks or holds a ticket because of what its body leaves out, with the one exception of a job's own form, below. A missing part is reported, counted and shown; it never stops a build.
 
 | Where | What happens |
 |---|---|
 | The filer | Writes the two parts, as `yard ticket template` prints them (section 5). Each role's charter points at the command |
+| `yard ticket new`, `yard ticket edit --body-file` | File the ticket and print a warning on stderr for each part that is missing, over 600 characters, or holds code, naming the part and saying that such text goes further down. None for a ticket `yardd` filed from a failure. `yard ticket close --split` prints the same for each slice; yard moves and fills nothing |
+| `yard job end` on a split | The exception: it refuses a slice whose body does not open with `## Problem` then `## After this`, each with text, naming the slice and the part. The job is still running and fixes its own form, as for an empty title; nothing parks. Length and code are warnings in the answer |
 | The question pass | Already reads every ticket before a build (`briefs/questions.md`, `briefs/questions-task.md`). Its brief gains one check, below. When the check fails, `yardd` sends the filer one notice naming the ticket and the missing part, in no thread, which wakes a role it is to (console-api.md, What `yardd` posts; t-697), and the pass carries on to the build. It asks no question for it and parks nothing |
 | The count | Each such note is counted against the filer in the rounds report (review-rounds.md), beside its other figures |
 | The console | A ticket with neither part says so on its page (console-api.md) |
@@ -52,6 +56,8 @@ The check, word for word:
 > Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`.
 
 `description` is one of `ok`, `problem`, `after`, `problem,after`, a field of the question pass's form (pipeline.md, section 3). A missing one counts as `ok` and sends no note; `yard job end` refuses any other value, so the job corrects it.
+
+What counts as code is a shape, not a judgement: a backtick, a path (`src/bin`, `config/settings.ini`) or source file name, a name like `a_b`, `aB`, `a::b` or `f()`, or a `--flag`. A link is not code, nor are two plain words with a slash between them, as in and/or: one slash makes a path only beside a usual directory's name (`src`, `bin`, `docs`) or before a file name with an extension.
 
 Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 
@@ -148,7 +154,7 @@ A ticket's parts and a PR body's parts are config, so a repo that wants other pa
 | Item | Rule |
 |---|---|
 | Where | Two Markdown files, `ticket.md` and `pr.md`, in the directory `[jobs] templates` names (default `"templates"`), resolved as `briefs` is. A repo may name its own with `[repos."<owner>/<name>"] ticket_template` and `pr_template`, each a file path resolved the same way; a repo's key wins over the directory's file, per file. Both tables refuse unknown keys, so each key is in its table. Yard ships `ticket.md` holding section 2's parts and `pr.md` holding section 4's, without `{decisions}` and `{note}` and their headings. The PR's title and the squash commit's subject are the repo's `pr_title` and `commit_message` (repos.md section 2) |
-| `ticket.md` | The parts a ticket's body opens with: each a `##` heading and, under it, one or two lines saying what goes there. The file is text for a writer, not a schema. `yard ticket template [--repo <owner>/<name>]` prints it: the repo's file with `--repo`, the directory's without it. The roles' charters point at the command instead of copying the parts |
+| `ticket.md` | The parts a ticket's body opens with: each a `##` heading and, under it, a few lines saying what goes there. The shipped file says the two parts are written for the owner and shows one good example of each. The file is text for a writer, not a schema. `yard ticket template [--repo <owner>/<name>]` prints it: the repo's file with `--repo`, the directory's without it. The roles' charters point at the command instead of copying the parts |
 | `pr.md` | The PR body, with one placeholder per part of section 4: `{link}`, `{problem}`, `{after}`, `{changed}`, `{check}`, `{left_out}`, `{weakened}`, `{done_when}`, `{decisions}`, `{evidence}`, `{repairs}`, `{forgiven}`, `{note}`. The conductor fills it at every body write, in the file's order. A placeholder is `{name}`, `name` of letters, digits and `_`, and must be one of those above; a `{` not starting such a name, or not closed by `}` after it, is text. A directory named by default, with no `templates` directory beside the config, gives the shipped files; one that exists must hold both files. A part is empty when its text is empty or only whitespace. A line holding only one placeholder whose part is empty is removed, and so is the nearest non-blank line above it when that line is a Markdown heading (starts with `#`) and no other non-empty part sits between them; runs of blank lines left behind collapse to one. A placeholder inside other text is replaced by its text, empty or not. Closing keywords are made plain on the assembled text of each line outside `{link}`, so a keyword in the file and a reference in a part count together. Text outside placeholders is sent as written, through the redaction of section 4 |
 | What stays code | Where each placeholder's text comes from, the 5-line cut, the redaction and the link line's keyword handling. Those are rules about safety and truth, not shape |
 | A bad template | Config load fails, naming the file: a missing file, a `pr.md` without `{link}` (the link line is the only thing that closes an issue), or an unknown placeholder |

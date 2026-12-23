@@ -305,6 +305,7 @@ fn every_activation_brief_entry_point_names_the_worked_cards() {
             None,
             Default::default(),
             world.store.write_seq().unwrap(),
+            false,
         )
         .unwrap();
         assert!(built.text().contains(&named), "{subject}: {}", built.text());
