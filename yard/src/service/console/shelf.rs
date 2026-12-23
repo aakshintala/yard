@@ -1,8 +1,9 @@
 //! The channel's shelf as the console reads it (`docs/design/console-api.md`,
 //! The channel's shelf, Contract): `GET /api/works/{slug}/shelf` and
-//! `GET /api/general/shelf`, `shelf[]` on a topic and `shelves[]` on a
-//! ticket. And its writes, each a session write by the owner:
-//! `POST /api/works/{slug}/shelf` and `/api/general/shelf`,
+//! `GET /api/general/shelf`, a role's `GET /api/direct/{role}/shelf`,
+//! `shelf[]` on a topic and `shelves[]` on a ticket. And its writes, each a
+//! session write by the owner: `POST /api/works/{slug}/shelf`,
+//! `/api/general/shelf` and `/api/direct/{role}/shelf`,
 //! `POST /api/shelf/{id}/pin` and `DELETE /api/shelf/{id}`. The rows
 //! themselves are `crate::store::shelf`'s.
 //!
@@ -14,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::writes::{Refusal, parse};
-use crate::store::{OWNER, ShelfItem, ShelfKind, ShelfPut, Store, StoreError};
+use crate::store::{OWNER, ShelfItem, ShelfKind, ShelfPlace, ShelfPut, Store, StoreError};
 use crate::types::TicketId;
 
 /// The body of a put: `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`.
@@ -39,13 +40,15 @@ struct Pin {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
-/// `POST /api/works/{slug}/shelf`, or with no `work` `/api/general/shelf`:
+/// `POST /api/works/{slug}/shelf`, `/api/general/shelf` or
+/// `/api/direct/{role}/shelf`, as `place` names; the route refuses a role
+/// that is not configured first ([`configured`]):
 /// 400 `body` for a body with neither `ticket` nor `url`, both, or a
 /// `title` beside `ticket`; 400 `title` for a link with no title or a blank
 /// one; then the store's refusals (`ref`, 404 `work`, 409 `duplicate`).
 pub(super) fn put(
     store: &Store,
-    work: Option<&str>,
+    place: ShelfPlace<'_>,
     body: &[u8],
 ) -> Result<(Value, Option<i64>), Refusal> {
     let Put { ticket, url, title } = parse(body)?;
@@ -63,7 +66,7 @@ pub(super) fn put(
             ));
         }
     };
-    let item = store.put_on_shelf(work, &put, OWNER)?;
+    let item = store.put_on_shelf(place, &put, OWNER)?;
     let reply = json!({ "ok": true, "text": "Put on the shelf", "item": item_json(store, &item)? });
     Ok((reply, None))
 }
@@ -104,9 +107,7 @@ fn item_id(id: &str) -> Result<i64, Refusal> {
 }
 
 /// `GET /api/works/{slug}/shelf`, or with no `work` `GET /api/general/shelf`;
-/// `None` for a slug no channel or piece of work has. Sections: `pinned`,
-/// oldest pin first; `tickets`, the unpinned ticket items, open first and
-/// then newest first; `items`, the unpinned files and links, newest first.
+/// `None` for a slug no channel or piece of work has. [`sections`]' shape.
 pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, StoreError> {
     if let Some(slug) = work {
         match store.work(slug) {
@@ -115,10 +116,43 @@ pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, Store
             Err(error) => return Err(error),
         }
     }
+    sections(store, work.into()).map(Some)
+}
+
+/// `GET /api/direct/{role}/shelf`, `roles` being the configured ones: read
+/// for one of them, and for any other name that has a standing conversation
+/// or a shelf row (a retired role, D-1508-1 point 4); else `None`.
+pub fn direct(store: &Store, roles: &[&str], role: &str) -> Result<Option<Value>, StoreError> {
+    let place = ShelfPlace::Direct(role);
+    if !roles.contains(&role)
+        && store.standing_topic(role)?.is_none()
+        && store.shelf(place)?.is_empty()
+    {
+        return Ok(None);
+    }
+    sections(store, place).map(Some)
+}
+
+/// Refuses a put on the Direct shelf of a name that is not one of `roles`,
+/// the configured ones: a retired role's shelf is read only.
+pub fn configured(roles: &[&str], role: &str) -> Result<(), StoreError> {
+    if roles.contains(&role) {
+        return Ok(());
+    }
+    Err(StoreError::Shelf {
+        code: "role",
+        reason: format!("no configured role is named {role}"),
+    })
+}
+
+/// A shelf's read. Sections: `pinned`, oldest pin first; `tickets`, the
+/// unpinned ticket items, open first and then newest first; `items`, the
+/// unpinned files and links, newest first.
+fn sections(store: &Store, place: ShelfPlace<'_>) -> Result<Value, StoreError> {
     let mut pinned = Vec::new();
     let mut tickets = Vec::new();
     let mut items = Vec::new();
-    for item in store.shelf(work)? {
+    for item in store.shelf(place)? {
         if item.pinned_at.is_some() {
             pinned.push(item);
         } else if item.kind == ShelfKind::Ticket {
@@ -136,11 +170,11 @@ pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, Store
         cards.push((Reverse(open), Reverse((item.at, item.id)), card));
     }
     cards.sort_by_key(|(open, newest, _)| (*open, *newest));
-    Ok(Some(json!({
+    Ok(json!({
         "pinned": all_json(store, &pinned)?,
         "tickets": cards.into_iter().map(|(_, _, card)| card).collect::<Vec<_>>(),
         "items": all_json(store, &items)?,
-    })))
+    }))
 }
 
 /// `shelf[]` on `GET /api/topics/{id}`: the items whose `topic` is the
@@ -150,16 +184,18 @@ pub fn of_topic(store: &Store, root: i64) -> Result<Vec<Value>, StoreError> {
 }
 
 /// `shelves[]` on `GET /api/tickets/{id}`: each shelf the ticket is on, as
-/// `{work, title}`: the slug and name of its piece of work or stream, or
-/// null and "General".
+/// `{work, direct, title}`: the slug of its piece of work or stream and its
+/// name; or the role of its Direct shelf and "Direct · <role>"; or two nulls
+/// and "General".
 pub fn of_ticket(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
     let mut shelves = Vec::new();
-    for work in store.shelves_of_ticket(ticket)? {
-        let title = match &work {
-            Some(slug) => store.work(slug)?.name,
-            None => "General".to_string(),
+    for (work, direct) in store.shelves_of_ticket(ticket)? {
+        let title = match (&work, &direct) {
+            (Some(slug), _) => store.work(slug)?.name,
+            (None, Some(role)) => format!("Direct · {role}"),
+            (None, None) => "General".to_string(),
         };
-        shelves.push(json!({ "work": work, "title": title }));
+        shelves.push(json!({ "work": work, "direct": direct, "title": title }));
     }
     Ok(shelves)
 }

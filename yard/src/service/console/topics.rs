@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use serde_json::{Value, json};
 
 use super::tickets::repo_name;
-use crate::conductor::{Event, Facts, STOP_AT};
+use crate::conductor::{Event, Facts};
 use crate::store::{
-    DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, StandupState, Store,
-    StoreError, Topic, Work, resolves,
+    DmMarks, OWNER, Pickup, Post, PostKind, QuestionBody, StandupState, Store, StoreError, Topic,
+    Work, resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -29,6 +29,7 @@ mod history_cost_tests;
 pub mod inbox;
 mod list;
 mod nav;
+mod needs_you;
 #[cfg(test)]
 mod read_legacy;
 pub mod search;
@@ -36,12 +37,11 @@ mod standup;
 #[cfg(test)]
 mod standup_tests;
 pub use nav::nav;
+pub use needs_you::{needs_you, needs_you_count};
+use needs_you::{needs_you_with, owner_parks};
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
-
-/// How far back `needs-you` reads alert posts.
-const ALERT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// A question's body, or, for one written before bodies were checked, its
 /// first line as the title and nothing else.
@@ -321,156 +321,6 @@ fn entry_json((state, since, role): &(u8, i64, String)) -> Value {
 fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     let entries = activity_entries(store, topic)?;
     Ok(json!(entries.iter().map(entry_json).collect::<Vec<_>>()))
-}
-
-/// `GET /api/needs-you`.
-pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    let live = store
-        .owner_needs_roots(true)?
-        .into_iter()
-        .map(|root| Thread::read(store, store.topic(root)?))
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    needs_you_with(store, &live)
-}
-
-/// [`needs_you`] over `live`, the request's [`live_threads`].
-fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
-    let all: Vec<Topic> = live
-        .iter()
-        .filter(|thread| thread.mine() && thread.topic.open)
-        .map(|thread| thread.topic.clone())
-        .collect();
-    // The sender of the oldest post that waits on the owner: the one that
-    // has waited longest; `yardd` for its own alert.
-    let asked_by: BTreeMap<i64, Option<String>> = all
-        .iter()
-        .filter_map(|topic| {
-            let post = topic.needs(OWNER)?;
-            Some((topic.root.id, Some(post.sender.clone())))
-        })
-        .collect();
-    let open = shown(all);
-    let thread_of = |root: i64| live.iter().find(|thread| thread.topic.root.id == root);
-    let mut owed: Vec<&Topic> = open
-        .iter()
-        .filter(|topic| topic.needs(OWNER).is_some())
-        .collect();
-    owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
-    let topics_open = owed
-        .into_iter()
-        .map(|topic| {
-            let mut value = summary(store, topic)?;
-            value["asked_by"] = json!(asked_by.get(&topic.root.id));
-            value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
-            if let Some(thread) = thread_of(topic.root.id) {
-                value["place"] = json!(thread.place());
-                inbox::direct(store, thread, false, &mut value)?;
-            }
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    // A park the owner takes opens no thread: its entry opens the ticket's
-    // page (console-api.md, Read endpoints), the longest parked first.
-    let mut topics: Vec<Value> = owner_parks(store)?
-        .iter()
-        .map(|park| {
-            let title = store.ticket(park.ticket).map(|ticket| ticket.title)?;
-            Ok(json!({
-                "kind": "park",
-                "ticket": park.ticket.to_string(),
-                "title": title,
-                "reason": park.reason,
-                "since": park.since.0,
-            }))
-        })
-        .collect::<Result<_, StoreError>>()?;
-    topics.extend(topics_open);
-    let mut alerts = alert_posts(store)?;
-    alerts.extend(round_alerts(store)?);
-    alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
-    // Each record that waits to be confirmed is its confirm card in Needs
-    // you, the longest waiting first (app.md, Needs you).
-    let waiting: Vec<Value> = store
-        .pending_answers()?
-        .iter()
-        .map(super::recorded_row)
-        .collect();
-    Ok(json!({ "topics": topics, "alerts": alerts, "recorded_answers": waiting }))
-}
-
-/// The parks the owner takes, the longest parked first. A park thread of
-/// old the owner takes is one too: it is listed here, not as a thread.
-fn owner_parks(store: &Store) -> Result<Vec<crate::store::Park>, StoreError> {
-    let mut parks: Vec<_> = store
-        .parks()?
-        .into_iter()
-        .filter(|park| park.taker == OWNER)
-        .collect();
-    parks.sort_by_key(|park| (park.since, park.ticket));
-    Ok(parks)
-}
-
-/// Alert posts to the owner or `all` from the last 24 hours, but those that
-/// are topic roots: those show as threads, so `nav.needs_you` counts each
-/// once. An alert post has no state yet, so each is `open`.
-fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let since = Timestamp(store.now().0 - ALERT_WINDOW_MS);
-    let posts = store.read_posts_since(
-        &PostFilter {
-            addressee: OWNER,
-            after: store.post_id_before(since)?,
-            kind: Some(PostKind::Alert),
-            open_questions: false,
-        },
-        Some(since),
-    )?;
-    let mut alerts = Vec::new();
-    for post in &posts {
-        if store.is_root(post)? {
-            continue;
-        }
-        alerts.push(post);
-    }
-    Ok(alerts
-        .into_iter()
-        .map(|post| {
-            json!({
-                "at": post.at.0,
-                "kind": "alert",
-                "state": "open",
-                "text": post.headline(),
-                "ticket": post.ticket.map(|ticket| ticket.to_string()),
-                "topic": null,
-            })
-        })
-        .collect())
-}
-
-/// An open ticket whose next round is round 4 or later: the round `place`
-/// says is starting, as the conductor counts it, so a ticket stopped before
-/// its round shows too.
-fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
-    let alerts = store.round_alerts()?.into_iter().map(|alert| {
-        let (ticket, round) = (alert.ticket, alert.round);
-        let text = match alert.stop {
-            true => format!(
-                "{ticket} is stopped before review round {round} until a role acknowledges."
-            ),
-            false if round < STOP_AT => format!(
-                "{ticket} is starting review round {round}; round {STOP_AT} waits for a role to acknowledge."
-            ),
-            false => format!("{ticket} is starting review round {round}."),
-        };
-        json!({
-            "at": alert.at.0,
-            "kind": "alert",
-            "state": "open",
-            "text": text,
-            "ticket": ticket.to_string(),
-            "topic": null,
-        })
-    });
-    Ok(alerts.collect())
 }
 
 /// Threads to a page in started order: `order=started`, and Direct.
@@ -1315,12 +1165,6 @@ fn ci_failed(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 }
 
 pub use direct::direct;
-/// The Needs you count, as `nav.needs_you` gives it: the app's badge.
-pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
-    let owed = store.owner_needs_roots(false)?.len();
-    Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
-}
-
 #[cfg(test)]
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;
