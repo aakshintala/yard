@@ -1,5 +1,6 @@
 //! Search (app.md, ticket 20; console-api.md, Amendment 2026-12-06 (11)): the field drawn as a
-//! capsule, the Kind, In and From chips, and the threads and tickets that hold the words. It opens
+//! capsule, the Kind, In and From chips, the channels and roles whose names hold the words
+//! (`search/named.rs`), and the threads and tickets that hold them. It opens
 //! from the bottom bar's Search tab under 900 points (Amendment 2026-12-09 (23)), and from the
 //! left column and Command-K from 900, where it sits in the main column, 640 points wide at most.
 //!
@@ -9,6 +10,8 @@
 //! listing what Home's nav holds when the picker opens (point 2). The next page is read when the
 //! end of the list is reached, by scrolling, by focus or by the Down key (point 4). From 900
 //! points Up and Down move through the rows and Return opens one (Amendment (11), Keys).
+
+mod named;
 
 use crate::ui::Fit as _;
 use rune::{El, Key, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
@@ -111,7 +114,14 @@ pub struct Search {
     pub more: bool,
     /// The read of the next page failed: a row says so and offers to try again.
     pub more_failed: bool,
-    /// The row Up and Down stand on; `None` is the field.
+    /// The channels and roles whose names hold the field's words; `None` before Home's read is
+    /// in, and with too few words.
+    found: Option<Vec<named::Named>>,
+    /// "Show all" was pressed for these words.
+    all_named: bool,
+    /// The owner has made a choice in In or From.
+    chose_scope: bool,
+    /// The row Up and Down stand on, the group's rows before the results; `None` is the field.
     pub sel: Option<usize>,
     /// The chip whose picker is open.
     pub picker: Option<Chip>,
@@ -140,6 +150,9 @@ impl Search {
             next_before: None,
             more: false,
             more_failed: false,
+            found: None,
+            all_named: false,
+            chose_scope: false,
             sel: None,
             picker: None,
         }
@@ -148,8 +161,7 @@ impl Search {
     pub fn query(&self) -> Query {
         let value = |c: &Option<(String, String)>| c.as_ref().map(|(v, _)| v.clone());
         let kind = value(&self.kind);
-        // In and From do not narrow sessions, and are not drawn with Sessions alone.
-        let posts = kind.as_deref() != Some("session");
+        let posts = narrows_posts(kind.as_deref());
         Query {
             words: self.edit.text.trim().to_owned(),
             place: value(&self.place).filter(|_| posts),
@@ -163,6 +175,37 @@ impl Search {
             Chip::Kind => &mut self.kind,
             Chip::In => &mut self.place,
             Chip::From => &mut self.from,
+        }
+    }
+
+    /// Whether the chips ask for channels and roles alone.
+    fn places_alone(&self) -> bool {
+        self.kind.as_ref().is_some_and(|(v, _)| v == named::KIND)
+    }
+
+    /// Whether the console's results are on screen.
+    fn lists_results(&self) -> bool {
+        matches!(self.read, Read::Ready) && !self.places_alone()
+    }
+
+    /// The keys of the rows Up and Down walk: the group's, then the console's results.
+    fn rows(&self) -> Vec<String> {
+        let mut out = self.group_keys();
+        if self.lists_results() {
+            out.extend(self.results.iter().map(row_key));
+        }
+        out
+    }
+
+    /// Makes `change` to the rows and keeps the selection on the row it stood on; a row that
+    /// went leaves it at the same place in the list.
+    fn keeping(&mut self, change: impl FnOnce(&mut Search)) {
+        let at = self.sel.and_then(|i| Some((i, self.rows().get(i)?.clone())));
+        change(self);
+        if let Some((i, key)) = at {
+            let rows = self.rows();
+            let moved = rows.iter().position(|r| *r == key);
+            self.sel = moved.or((i < rows.len()).then_some(i));
         }
     }
 
@@ -196,6 +239,7 @@ impl Search {
                 out.push(("topic".into(), "Conversations".into()));
                 out.push(("ticket".into(), "Tickets".into()));
                 out.push(("session".into(), "Sessions".into()));
+                out.push((named::KIND.into(), "Channels and roles".into()));
             }
             Chip::In => {
                 out.push(("general".into(), "General".into()));
@@ -220,6 +264,12 @@ impl Search {
         }
         out
     }
+}
+
+/// Whether In and From apply with this Kind: they describe posts, so not with Sessions alone,
+/// nor with channels and roles alone, and are not drawn then.
+fn narrows_posts(kind: Option<&str>) -> bool {
+    !matches!(kind, Some("session" | named::KIND))
 }
 
 /// Search on the stack. At most one is open: opening it again replaces it.
@@ -315,12 +365,14 @@ pub fn open(st: &mut State) {
 /// Runs each frame: starts the quiet time when the words or a chip change, and asks when it
 /// is over. Returns whether anything changed.
 pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if let Some(s) = find(st) {
+        cap(s);
+    }
+    let mut changed = named::refresh(st);
     let Some(s) = find(st) else {
         return false;
     };
-    cap(s);
     let query = s.query();
-    let mut changed = false;
     if s.edit.text != s.typed {
         s.typed = s.edit.text.clone();
         // A key that leaves the trimmed words as they were, a space, still starts the quiet
@@ -330,6 +382,9 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         }
     }
     if query != s.seen {
+        if query.words != s.seen.words {
+            s.all_named = false;
+        }
         s.seen = query;
         s.due = Some(now + QUIET);
         // The words changed: no answer to an ask before this one is wanted now, so one that
@@ -388,9 +443,11 @@ fn ask(st: &mut State) {
     s.more_failed = false;
     s.sessions = Sessions::Ok;
     s.tail = 0;
-    s.sel = None;
+    // A selection among the channels and roles stands: they do not wait for the console.
+    let group = s.group_keys().len();
+    s.sel = s.sel.filter(|i| *i < group);
     s.next_before = None;
-    if query.words.len() < SHORTEST {
+    if query.words.len() < SHORTEST || query.kind.as_deref() == Some(named::KIND) {
         s.read = Read::Idle;
         s.results.clear();
         return;
@@ -414,7 +471,7 @@ fn more(st: &mut State) {
     let Some(before) = s.next_before.clone() else {
         return;
     };
-    if s.more || s.more_failed || !matches!(s.read, Read::Ready) {
+    if s.more || s.more_failed || !s.lists_results() {
         return;
     }
     s.more = true;
@@ -511,8 +568,12 @@ fn retry_more(st: &mut State) {
 /// Sets `chip` to `value`; Any, `None`, clears it. The picker closes.
 fn choose(st: &mut State, chip: Chip, value: Option<(String, String)>) {
     if let Some(s) = find(st) {
-        *s.chip(chip) = value;
         s.picker = None;
+        // A choice in In or From can take the group away with the query unchanged.
+        s.keeping(|s| {
+            *s.chip(chip) = value;
+            s.chose_scope |= chip != Chip::Kind;
+        });
     }
 }
 
@@ -551,9 +612,9 @@ fn row_key(f: &Found) -> String {
 }
 
 /// Up, Down and Return on the panel (Amendment (11), Keys): Down goes from the field to the
-/// first row and on, Up back to the field, Return opens the row. Going to the last row reads
-/// the next page. Returns whether the key was taken; with a picker open or the panel not drawn,
-/// or Return with the field's own, it is not.
+/// first row and on, Up back to the field, Return opens the row. The channels and roles come
+/// before the results. Going to the last result reads the next page. Returns whether the key was
+/// taken; with a picker open or the panel not drawn, or Return with the field's own, it is not.
 pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
     let Some(s) = drawn(st) else {
         return false;
@@ -563,18 +624,21 @@ pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
     if matches!(st.top(), Screen::Thread(_)) && !s.edit.focused {
         return false;
     }
-    if s.picker.is_some() || !matches!(s.read, Read::Ready) || s.results.is_empty() {
+    if s.picker.is_some() {
         return false;
     }
-    let last = s.results.len() - 1;
-    let to = match (key, s.sel) {
+    let rows = s.rows();
+    let Some(last) = rows.len().checked_sub(1) else {
+        return false;
+    };
+    let sel = s.sel.filter(|i| *i <= last);
+    let to = match (key, sel) {
         (Key::Down, None) => Some(0),
         (Key::Down, Some(i)) => Some((i + 1).min(last)),
         (Key::Up, Some(0)) => None,
         (Key::Up, Some(i)) => Some(i - 1),
         (Key::Enter, Some(i)) => {
-            let (f, typed) = (s.results[i].clone(), s.asked.words.clone());
-            open_result(st, &f, &typed);
+            open_row(st, i);
             return true;
         }
         _ => return false,
@@ -583,14 +647,31 @@ pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
         return false;
     };
     s.sel = to;
-    let at = to.map(|i| row_key(&s.results[i]));
-    if let Some(at) = at {
-        tx.scroll_into_view(at);
-        if to == Some(last) {
+    let at_last_result = to == Some(last) && s.lists_results() && !s.results.is_empty();
+    if let Some(i) = to {
+        tx.scroll_into_view(rows[i].clone());
+        if at_last_result {
             more(st);
         }
     }
     true
+}
+
+/// Return on row `i`.
+fn open_row(st: &mut State, i: usize) {
+    let Some(s) = find(st) else {
+        return;
+    };
+    let (places, more) = s.group();
+    let group = places.len() + usize::from(more.is_some());
+    if let Some(place) = places.get(i).map(|n| n.place.clone()) {
+        named::open(st, place);
+    } else if i < group {
+        named::show_all(st);
+    } else if let Some(f) = s.results.get(i - group).cloned() {
+        let typed = s.asked.words.clone();
+        open_result(st, &f, &typed);
+    }
 }
 
 /// The byte ranges of `words` in `line`, in order, without overlaps.
@@ -780,14 +861,17 @@ fn field(s: &Search, k: &Kit) -> El {
 /// The three chips; each opens its picker. A chip that is set has a ×, which clears it in one
 /// press (Amendment (11)).
 fn chips(s: &Search, k: &Kit) -> El {
-    let mut out = row().w_full().px(16.0).pb(8.0).gap(8.0);
-    let posts = s.kind.as_ref().is_none_or(|(v, _)| v != "session");
+    let mut out = row().w_full().px(16.0).pb(8.0).gap(8.0).flex_wrap();
+    let posts = narrows_posts(s.kind.as_ref().map(|(v, _)| v.as_str()));
     for chip in [Chip::Kind, Chip::In, Chip::From].into_iter().filter(|c| posts || *c == Chip::Kind) {
         let set = s.label(chip);
         let shown = match set {
             Some(l) => format!("{}: {l}", chip.title()),
             None => chip.title().to_owned(),
         };
+        // "Kind: Channels and roles" is wider than a phone at the largest text, so it wraps:
+        // `ui::wrapping`, with the kit's key left on the label.
+        let label = shown.clone();
         let button = Button::new(shown)
             .variant(if set.is_some() {
                 ButtonVariant::Neutral
@@ -799,13 +883,23 @@ fn chips(s: &Search, k: &Kit) -> El {
                     s.picker = Some(chip);
                 }
             })
+            .label_with(move |font, ink| {
+                let words = text(label).key("label").font(font).color(ink);
+                words.wrap().min_w(0.0)
+            })
             .build(k)
+            .h_fit()
+            .min_h(k.text_size(24.0))
+            .min_w(0.0)
+            .shrink()
             .key(format!("chip-{}", chip.name()));
-        let mut one = row().gap(2.0).center_y().child(
+        let mut one = row().gap(2.0).center_y().min_w(0.0).shrink().child(
             Menu::new(format!("chip-{}", chip.name()))
                 .trigger(button)
                 .open(s.picker == Some(chip))
-                .build_trigger(k),
+                .build_trigger(k)
+                .min_w(0.0)
+                .shrink(),
         );
         if set.is_some() {
             one = one.child(
@@ -822,7 +916,7 @@ fn chips(s: &Search, k: &Kit) -> El {
 
 /// The chips set, as the empty list names them.
 fn chips_line(s: &Search) -> Option<String> {
-    let posts = s.kind.as_ref().is_none_or(|(v, _)| v != "session");
+    let posts = narrows_posts(s.kind.as_ref().map(|(v, _)| v.as_str()));
     let set: Vec<String> = [Chip::Kind, Chip::In, Chip::From]
         .into_iter()
         .filter(|c| posts || *c == Chip::Kind)
@@ -839,53 +933,51 @@ fn note(words: &str, key: &str, k: &Kit) -> El {
         .key(key.to_owned())
 }
 
-/// The results, which read the next page on reaching their end.
-fn list(s: &Search, k: &Kit) -> El {
+/// The console's results, which read the next page on reaching their end. `grouped` says that
+/// channels or roles stand above them.
+fn found(s: &Search, k: &Kit, grouped: bool) -> Vec<El> {
     let typed = s.asked.words.clone();
     let words = thread::words(&typed);
-    let mut rows = col().w_full().pb(16.0);
+    let mut rows = Vec::new();
     match s.read {
         Read::Idle => {}
-        Read::TooLong => {
-            rows = rows.child(note(
-                "Search is limited to 200 bytes",
-                "search-too-long",
-                k,
-            ))
-        }
-        Read::Loading => rows = rows.child(note("Loading", "search-loading", k)),
-        Read::SignIn => rows = rows.child(super::session::search_sign_in(k, retry)),
-        Read::Failed => {
-            rows = rows.child(
-                col()
-                    .px(16.0)
-                    .gap(8.0)
-                    .child(
-                        text("Could not search")
-                            .font(k.ty.ui)
-                            .color(k.c.text_base)
-                            .key("search-error"),
-                    )
-                    .child(
-                        row().child(
-                            Button::new("Try again")
-                                .on_press(retry)
-                                .build(k)
-                                .key("search-try-again"),
-                        ),
+        Read::TooLong => rows.push(note(
+            "Search is limited to 200 bytes",
+            "search-too-long",
+            k,
+        )),
+        Read::Loading => rows.push(note("Loading", "search-loading", k)),
+        Read::SignIn => rows.push(super::session::search_sign_in(k, retry)),
+        Read::Failed => rows.push(
+            col()
+                .px(16.0)
+                .gap(8.0)
+                .child(
+                    text("Could not search")
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .key("search-error"),
+                )
+                .child(
+                    row().child(
+                        Button::new("Try again")
+                            .on_press(retry)
+                            .build(k)
+                            .key("search-try-again"),
                     ),
-            )
-        }
+                ),
+        ),
         Read::Ready if s.results.is_empty() => {
-            rows = rows.child(note("No threads or tickets match", "search-empty", k));
-            if let Some(line) = chips_line(s) {
-                rows = rows.child(small(line, k).px(16.0).pt(4.0).key("search-empty-chips"));
+            if !grouped {
+                rows.extend(nothing(s, k));
             }
         }
         Read::Ready => {
             let last = s.results.len() - 1;
+            // The group's rows stand before these in what Up and Down walk.
+            let before = s.group_keys().len();
             for (i, f) in s.results.iter().enumerate() {
-                let mut r = result(f, &words, &typed, s.sel == Some(i), k);
+                let mut r = result(f, &words, &typed, s.sel == Some(before + i), k);
                 if i == last {
                     // The last row reached by VoiceOver or the keyboard reads the next page.
                     r = r.on_focus_change(|st: &mut State, focused, _| {
@@ -896,7 +988,7 @@ fn list(s: &Search, k: &Kit) -> El {
                 }
                 if i > 0 {
                     // Rows are ruled: a line between one and the next.
-                    rows = rows.child(
+                    rows.push(
                         el().key(format!("search-rule-{i}"))
                             .w_full()
                             .h(1.0)
@@ -904,13 +996,13 @@ fn list(s: &Search, k: &Kit) -> El {
                             .a11y_hidden(),
                     );
                 }
-                rows = rows.child(r);
+                rows.push(r);
             }
             if s.more {
-                rows = rows.child(note("Loading", "search-more", k));
+                rows.push(note("Loading", "search-more", k));
             }
             if s.more_failed {
-                rows = rows.child(
+                rows.push(
                     col()
                         .px(16.0)
                         .py(8.0)
@@ -936,9 +1028,47 @@ fn list(s: &Search, k: &Kit) -> El {
     if matches!(s.read, Read::Ready) {
         match s.sessions {
             Sessions::Ok => {}
-            Sessions::SignIn => rows = rows.child(super::session::search_sign_in(k, retry_sessions)),
-            Sessions::Failed => rows = rows.child(super::session::search_failed(k, retry_sessions)),
+            Sessions::SignIn => rows.push(super::session::search_sign_in(k, retry_sessions)),
+            Sessions::Failed => rows.push(super::session::search_failed(k, retry_sessions)),
         }
+    }
+    rows
+}
+
+/// What says that nothing was found, and the chips set.
+fn nothing(s: &Search, k: &Kit) -> Vec<El> {
+    let mut out = vec![note("Nothing matches", "search-empty", k)];
+    if let Some(line) = chips_line(s) {
+        out.push(small(line, k).px(16.0).pt(4.0).key("search-empty-chips"));
+    }
+    out
+}
+
+/// The channels and roles, then what the console found.
+fn list(s: &Search, k: &Kit) -> El {
+    let mut rows = col().w_full().pb(16.0);
+    let group = named::view(s, k);
+    let grouped = group.is_some();
+    if let Some(group) = group {
+        rows = rows.child(group);
+    }
+    let below = match s.places_alone() {
+        // The console is not searched.
+        true if s.named().is_some_and(<[_]>::is_empty) => nothing(s, k),
+        true => Vec::new(),
+        false => found(s, k, grouped),
+    };
+    if grouped && !below.is_empty() {
+        rows = rows.child(
+            el().key("search-named-rule")
+                .w_full()
+                .h(1.0)
+                .fill(k.c.border_muted)
+                .a11y_hidden(),
+        );
+    }
+    for one in below {
+        rows = rows.child(one);
     }
     col()
         .key("search-list")
@@ -1053,7 +1183,7 @@ mod tests {
     /// Draws frames until `done` holds. A read lands on the frame after it posts its answer, so
     /// between frames the test waits on the post, or 5 ms when none comes: a change that needs
     /// only another frame, with no post, is seen too. Fails after 10 s, naming `done`.
-    fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    pub(super) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
         let start = std::time::Instant::now();
         loop {
             let seen = crate::ui::posted::count();
@@ -1071,14 +1201,14 @@ mod tests {
         }
     }
 
-    fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    pub(super) fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
         rt
     }
 
-    fn open(rt: &mut Runtime<State>, from: &str) {
+    pub(super) fn open(rt: &mut Runtime<State>, from: &str) {
         crate::ui_tests::tap(rt, from);
         rt.frame(1.0 / 60.0);
         assert!(
@@ -1087,20 +1217,20 @@ mod tests {
         );
     }
 
-    fn typed(rt: &mut Runtime<State>, s: &str) {
+    pub(super) fn typed(rt: &mut Runtime<State>, s: &str) {
         for c in s.chars() {
             press(rt, Key::Text(c.to_string()));
         }
     }
 
     /// Types `s` and waits for its answer.
-    fn search(rt: &mut Runtime<State>, s: &str) {
+    pub(super) fn search(rt: &mut Runtime<State>, s: &str) {
         typed(rt, s);
         rt.frame(QUIET);
         until(rt, settled);
     }
 
-    fn searches(fake: &Fake) -> Vec<String> {
+    pub(super) fn searches(fake: &Fake) -> Vec<String> {
         fake.asked()
             .into_iter()
             .filter_map(|u| u.split_once("/api/search?").map(|(_, q)| q.to_owned()))
@@ -1122,7 +1252,7 @@ mod tests {
         })
     }
 
-    fn cmd(rt: &mut Runtime<State>, key: Key) {
+    pub(super) fn cmd(rt: &mut Runtime<State>, key: Key) {
         rt.key(KeyEvent {
             key,
             mods: Mods {
@@ -1445,7 +1575,7 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "search-field");
         search(&mut rt, "box");
         let shown = texts(&rt);
-        assert!(shown.iter().any(|t| t == "No threads or tickets match"));
+        assert!(shown.iter().any(|t| t == "Nothing matches"), "{shown:?}");
         assert!(shown.iter().any(|t| t == "Kind: Tickets"), "{shown:?}");
     }
 

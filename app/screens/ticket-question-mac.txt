@@ -49,43 +49,32 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-49" 368 52 35 21 bg=#e0e0e0 ink=#202020
 - "Renamed panes" 411 56 84 12 bg=#e0e0e0 ink=#808080
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
-- "Renamed panes" 324 89 504 29 bg=#e0e0e0 ink=#202020
-ticket-block "" 324 130 504 126 bg=#e0e0e0 ink=#202020
-- "●" 336 142 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Surveyor: waiting on answers to its questions." 358 142 458 20 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions" 358 164 458 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 10:40." 358 178 458 12 bg=#e0e0e0 ink=#606060
-- "Unpark" 348 202 45 20 bg=#e0e0e0 ink=#202020
-- "Answer" 423 202 47 20 bg=#e0e0e0 ink=#202020
-- "Activity" 324 284 51 21 bg=#e0e0e0 ink=#202020
-- "4 steps, 0 failures" 383 288 445 12 bg=#e0e0e0 ink=#606060
-- "Expand all" 336 315 64 20 bg=#e0e0e0 ink=#202020
-- "✓" 324 349 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Filed" 344 349 30 20 bg=#e0e0e0 ink=#202020
-- "Filed" 381 353 284 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40 – 2 Dec 10:40" 673 353 138 12 bg=#e0e0e0 ink=#808080
-- "▸" 819 349 9 20 bg=#e0e0e0 ink=#808080
-- "●" 324 385 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Build" 344 385 31 20 bg=#e0e0e0 ink=#202020
-- "Parked: waiting on answers to its questions" 383 389 358 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 749 389 62 12 bg=#e0e0e0 ink=#808080
-- "▾" 819 385 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 10:40" 348 417 62 20 bg=#e0e0e0 ink=#808080
-- "Claimed on box" 418 417 410 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 348 441 62 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1 found" 418 441 410 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 348 465 62 20 bg=#e0e0e0 ink=#808080
-- "Parked: waiting on answers to its questions" 418 465 410 20 bg=#e0e0e0 ink=#202020
-- "Sessions" 324 513 60 21 bg=#e0e0e0 ink=#202020
-- "2" 392 517 436 12 bg=#e0e0e0 ink=#606060
-- "Review review" 324 548 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 420 552 380 12 bg=#e0e0e0 ink=#606060
-- "Build" 324 588 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 362 592 438 12 bg=#e0e0e0 ink=#606060
-ticket-rail "" 852 89 240 623 bg=#e0e0e0 ink=#202020
-- "State" 868 97 208 12 bg=#e0e0e0 ink=#606060
-- "●" 868 111 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 886 111 43 20 bg=#e0e0e0 ink=#202020
-- "Filed" 868 143 208 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 868 157 208 20 bg=#e0e0e0 ink=#202020
-- "Issue #5290" 868 189 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
+- "Renamed panes" 340 89 712 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 340 130 712 126 bg=#e0e0e0 ink=#202020
+- "●" 352 142 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked for Surveyor: waiting on answers to its questions." 374 142 666 20 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 374 164 666 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 374 178 666 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 364 202 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 439 202 47 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 340 256 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 264 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 274 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 414 264 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
+- "Activity" 424 274 39 12 bg=#e0e0e0 ink=#202020
+- "2" 469 274 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 490 264 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 500 274 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 564 264 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
+- "Runs" 574 274 26 12 bg=#e0e0e0 ink=#202020
+- "2" 606 274 7 12 bg=#e0e0e0 ink=#606060
+ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
+- "Details" 340 324 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 355 712 122 bg=#e0e0e0 ink=#202020
+- "State" 340 364 112 22 bg=#e0e0e0 ink=#606060
+- "●" 464 365 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked" 482 364 50 22 bg=#e0e0e0 ink=#202020
+- "Issue" 340 405 112 22 bg=#e0e0e0 ink=#606060
+- "#5290" 464 405 588 22 bg=#e0e0e0 ink=#202020 label="#5290"
+- "Filed" 340 446 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 464 446 588 22 bg=#e0e0e0 ink=#202020

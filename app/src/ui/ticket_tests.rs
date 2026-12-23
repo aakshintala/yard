@@ -8,9 +8,10 @@ use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::fixtures::tickets::DETAILS;
+use crate::ui::tickets;
 use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_settled, kept, read, rect, runtime, texts, until};
 
-fn settled(st: &State) -> bool {
+pub(super) fn settled(st: &State) -> bool {
     match st.top() {
         Screen::Ticket(t) => !matches!(t.read, Read::Loading),
         Screen::TicketSheet(s) => !s.busy,
@@ -18,7 +19,7 @@ fn settled(st: &State) -> bool {
     }
 }
 
-fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+pub(super) fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     fake.set_token(KEPT, Some("tok".into()));
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
@@ -27,7 +28,7 @@ fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// Home read from `fake`, with ticket `id`'s page opened over it and read.
-fn opened(fake: &Arc<Fake>, size: (f32, f32), id: &str) -> Runtime<State> {
+pub(super) fn opened(fake: &Arc<Fake>, size: (f32, f32), id: &str) -> Runtime<State> {
     let mut rt = home(fake, size);
     let id = id.to_owned();
     rt.update(move |st, _| open(st, id));
@@ -35,17 +36,35 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32), id: &str) -> Runtime<State> {
     rt
 }
 
-fn click(rt: &mut Runtime<State>, key: &str) {
+pub(super) fn click(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key}");
     crate::ui_tests::click(rt, key);
     until(rt, settled);
 }
 
-fn shows(rt: &Runtime<State>, words: &str) -> bool {
+/// Clicks `key`, scrolled to first when it is under the page's foot.
+fn reach(rt: &mut Runtime<State>, key: &str) {
+    let ([x, y, w, h], at) = (rect(rt, "ticket-main"), rect(rt, key));
+    if at[1] + at[3] > y + h {
+        rt.wheel(x + w / 2.0, y + h / 2.0, y + h / 2.0 - at[1]);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    click(rt, key);
+}
+
+/// Opens `tab` of the ticket's page by a press.
+pub(super) fn turn(rt: &mut Runtime<State>, tab: Tab) {
+    click(rt, tab.key());
+    rt.frame(1.0 / 60.0);
+}
+
+pub(super) fn shows(rt: &Runtime<State>, words: &str) -> bool {
     texts(rt).iter().any(|t| t == words)
 }
 
-fn top_ticket(rt: &mut Runtime<State>) -> Option<String> {
+pub(super) fn top_ticket(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Ticket(t) => Some(t.id.clone()),
         _ => None,
@@ -62,7 +81,7 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 
 /// t-38 with the phases console ticket 73's read gives: a closed phase, one holding a failure,
 /// and the current park. Its fixture carries none yet.
-fn with_phases(fake: &Fake) {
+pub(super) fn with_phases(fake: &Fake) {
     let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
     let at = 1_796_200_000_000_i64;
     let step = |kind: &str, text: &str, out: bool| json!({"at": at, "source": "yard", "kind": kind, "text": text, "stands_out": out});
@@ -87,11 +106,13 @@ fn focused_in(rt: &mut Runtime<State>, key: &str) -> bool {
     })
 }
 
-/// The labels of the facts drawn in the rail or the panel, in order.
-fn facts_order(rt: &Runtime<State>) -> Vec<String> {
-    let order = ["State", "Milestone", "PR", "Review", "Cost", "Labels", "Threads", "Filed"];
-    let within = if has(rt, "ticket-rail") { "ticket-rail" } else { "ticket-facts" };
-    let [x, y, w, h] = rect(rt, within);
+/// The labels of the facts drawn in Details, in order.
+pub(super) fn facts_order(rt: &Runtime<State>) -> Vec<String> {
+    let order = [
+        "State", "Pull request", "Changes", "Issue", "Milestone", "Review", "Priority", "Labels", "Filed",
+        "On the shelf", "Waits on", "Holds up",
+    ];
+    let [x, y, w, h] = rect(rt, "ticket-facts");
     crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter(|e| {
@@ -120,73 +141,57 @@ fn phased(fake: &Fake, id: &str) -> usize {
     n
 }
 
-/// The section keys of the page that are drawn.
-fn sections_drawn(rt: &Runtime<State>) -> Vec<&'static str> {
-    [
-        "ticket-problem",
-        "ticket-done-when",
-        "ticket-activity",
-        "ticket-decisions",
-        "ticket-sessions",
-        "ticket-spend",
-        "ticket-blocks",
-    ]
-    .into_iter()
-    .filter(|k| has(rt, k))
-    .collect()
-}
-
+/// Everything a ticket's read holds is on one of its tabs, and a fact it lacks has no row.
 #[test]
-fn every_fixture_draws_the_facts_the_sections_and_the_session_rows_it_holds() {
-    let order = ["State", "Milestone", "PR", "Review", "Cost", "Labels", "Threads", "Filed"];
+fn every_fixture_draws_what_it_holds_on_its_tabs() {
     for (id, _, _) in DETAILS {
         let fake = Arc::new(Fake::console());
         fake.set_token(KEPT, Some("tok".into()));
         let d = crate::client::ticket::get(&*fake, KEPT, id).unwrap().expect(id);
         let runs = crate::client::ticket::sessions(&*fake, KEPT, id).unwrap();
-        let mut facts = vec!["State"];
-        for (label, held) in [
+        let facts: Vec<&str> = [
+            ("State", true),
+            ("Pull request", d.pr.is_some()),
+            ("Changes", d.pr_url.is_some()),
+            ("Issue", d.issue.is_some() && d.issue_url.is_some()),
             ("Milestone", d.milestone().is_some()),
-            ("PR", d.pr.is_some()),
             ("Review", d.review.is_some()),
-            ("Cost", d.spend.as_ref().is_some_and(|s| s.jobs > 0)),
+            ("Priority", d.priority_effective.as_deref() == Some("urgent")),
             ("Labels", !d.labels.is_empty()),
-            ("Threads", !d.threads.is_empty()),
-            ("Filed", d.filed_at().is_some()),
-        ] {
-            if held {
-                facts.push(label);
-            }
-        }
-        let mut sections = Vec::new();
-        for (key, held) in [
-            ("ticket-problem", d.problem.as_deref().or(d.intro.as_deref()).is_some_and(|p| !p.is_empty())),
-            ("ticket-done-when", !d.done_when.is_empty()),
-            ("ticket-activity", true),
-            ("ticket-decisions", !d.decisions.is_empty()),
-            ("ticket-sessions", true),
-            ("ticket-spend", d.spend.as_ref().is_some_and(|s| s.jobs > 0)),
-            ("ticket-blocks", !d.blocked_by.is_empty() || !d.blocks.is_empty()),
-        ] {
-            if held {
-                sections.push(key);
-            }
-        }
+            ("Filed", d.filed_at().is_some() || d.filed_by.is_some()),
+            ("On the shelf", !d.shelves.is_empty()),
+            ("Waits on", !d.blocked_by.is_empty()),
+            ("Holds up", !d.blocks.is_empty()),
+        ]
+        .into_iter()
+        .filter_map(|(label, held)| held.then_some(label))
+        .collect();
+        let spent = d.spend.as_ref().is_some_and(|s| s.jobs > 0);
         for size in [PHONE, MAC] {
-            let rt = opened(&fake, size, id);
-            assert!(shows(&rt, &d.title), "{id}: {:?}", texts(&rt));
-            assert!(has(&rt, "ticket-status"), "{id}");
-            let drawn = facts_order(&rt);
-            assert_eq!(drawn, facts, "{id} on {size:?}");
-            assert!(drawn.iter().all(|f| order.contains(&f.as_str())));
-            assert_eq!(sections_drawn(&rt), sections, "{id} on {size:?}");
+            let mut rt = opened(&fake, size, id);
+            assert!(shows(&rt, &d.title) && has(&rt, "ticket-status"), "{id}: {:?}", texts(&rt));
+            assert_eq!(has(&rt, "ticket-answer"), Kind::of(&d) == Kind::Parked, "{id}");
+            assert_eq!(facts_order(&rt), facts, "{id} on {size:?}");
+            assert_eq!(has(&rt, "ticket-problem"), d.problem.is_some(), "{id}");
+            assert_eq!(has(&rt, "ticket-after"), d.after.is_some() || d.summary.is_some(), "{id}");
+            assert_eq!(has(&rt, "ticket-done-when"), !d.done_when.is_empty(), "{id}");
+            turn(&mut rt, Tab::Activity);
+            for i in 0..d.phases.len() {
+                assert!(has(&rt, &format!("phase-{i}")), "{id}: phase {i}");
+            }
+            turn(&mut rt, Tab::Decisions);
+            for dec in &d.decisions {
+                assert!(has(&rt, &format!("decision-{}", dec.id)), "{id}: {}", dec.id);
+            }
+            for th in &d.threads {
+                assert!(has(&rt, &format!("ticket-thread-{}", th.topic)), "{id}: {}", th.title);
+            }
+            turn(&mut rt, Tab::Runs);
             for r in &runs {
                 assert!(has(&rt, &format!("session-{}", r.id)), "{id}: session {}", r.id);
             }
-            if runs.is_empty() {
-                assert!(shows(&rt, "No sessions yet."), "{id}");
-            }
-            assert_eq!(has(&rt, "ticket-answer"), Kind::of(&d) == Kind::Parked, "{id}");
+            assert_eq!(shows(&rt, "No sessions yet."), runs.is_empty(), "{id}");
+            assert_eq!(has(&rt, "ticket-spend"), spent, "{id}");
         }
     }
 }
@@ -198,6 +203,7 @@ fn every_fixture_draws_its_phases_when_the_read_has_them() {
             let fake = Arc::new(Fake::console());
             let steps = phased(&fake, id);
             let mut rt = opened(&fake, size, id);
+            turn(&mut rt, Tab::Activity);
             assert!(has(&rt, "phase-0"), "{id}: {:?}", texts(&rt));
             assert!(shows(&rt, "Work"), "{id}");
             let held: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| t == id).unwrap().1).unwrap();
@@ -222,37 +228,30 @@ fn every_fixture_draws_its_phases_when_the_read_has_them() {
 }
 
 #[test]
-fn from_900_points_the_facts_are_a_rail_and_narrower_a_tinted_panel() {
+fn the_page_is_one_centred_column_of_at_most_760_points() {
     let fake = Arc::new(Fake::console());
-    let rt = opened(&fake, MAC, "t-38");
-    assert_eq!(rect(&rt, "ticket-rail")[2], 240.0);
-    assert!(!has(&rt, "ticket-facts"));
-    let rt = opened(&fake, (899.0, 720.0), "t-38");
-    assert!(has(&rt, "ticket-facts") && !has(&rt, "ticket-rail"));
-}
-
-#[test]
-fn on_a_wide_window_the_ticket_is_680_points_with_its_rail_beside_it_and_the_pair_centred() {
-    let fake = Arc::new(Fake::console());
-    let rt = opened(&fake, (2000.0, 900.0), "t-38");
-    let page = rect(&rt, "ticket");
-    let main = rect(&rt, "ticket-main");
-    let rail = rect(&rt, "ticket-rail");
-    assert_eq!(main[2], 680.0, "the ticket is 680 points wide");
-    assert_eq!(rail[2], 240.0);
-    assert!((rail[0] - (main[0] + main[2])).abs() < 0.5, "the rail is beside the ticket");
-    let (left, right) = (main[0] - page[0], (page[0] + page[2]) - (rail[0] + rail[2]));
-    assert!((left - right).abs() < 0.5, "centred: {left} left, {right} right");
-    assert!(left > 0.0);
+    for (width, column) in [(2000.0, 760.0), (899.0, 760.0), (PHONE.0, PHONE.0)] {
+        let rt = opened(&fake, (width, 900.0), "t-38");
+        let (page, title, facts) = (rect(&rt, "ticket"), rect(&rt, "ticket-title"), rect(&rt, "ticket-facts"));
+        let side = if page[2] >= crate::ui::WIDE { 24.0 } else { 16.0 };
+        let wide = f32::min(column, page[2]) - 2.0 * side;
+        assert!((facts[2] - wide).abs() < 0.5, "{width}: the facts {facts:?} in {page:?}");
+        assert!((facts[0] - title[0]).abs() < 0.5, "{width}: the head and the content share the column");
+        let (left, right) = (facts[0] - page[0], page[0] + page[2] - facts[0] - facts[2]);
+        assert!((left - right).abs() < 1.0, "{width}: centred, {left} left and {right} right");
+    }
 }
 
 #[test]
 fn a_wrapped_title_has_room_between_its_lines() {
     for size in [PHONE, MAC] {
         let fake = Arc::new(Fake::console());
+        served(&fake, "t-44", |d| {
+            d["title"] = json!("Replay a Mac lane's events after a network break, in the order they were made, once each");
+        });
         let rt = opened(&fake, size, "t-44");
         let [_, _, _, h] = rect(&rt, "ticket-title");
-        // t-44's title takes two lines at both sizes, in 24 point type.
+        // The title takes two lines or more at both sizes, in 24 point type.
         assert!(h >= 2.0 * 24.0 * 1.2, "{size:?}: two lines of 24 point title are {h} high");
     }
 }
@@ -264,10 +263,16 @@ fn the_pages_are_drawn() {
         with_phases(&fake);
         let mut rt = opened(&fake, size, "t-38");
         compare(&mut rt, &format!("ticket-parked-{tag}"));
+        turn(&mut rt, Tab::Activity);
+        compare(&mut rt, &format!("ticket-activity-{tag}"));
         let mut rt = opened(&fake, size, "t-49");
         compare(&mut rt, &format!("ticket-question-{tag}"));
+        turn(&mut rt, Tab::Runs);
+        compare(&mut rt, &format!("ticket-runs-{tag}"));
         let mut rt = opened(&fake, size, "t-44");
         compare(&mut rt, &format!("ticket-running-{tag}"));
+        turn(&mut rt, Tab::Decisions);
+        compare(&mut rt, &format!("ticket-decisions-{tag}"));
     }
 }
 
@@ -290,8 +295,8 @@ fn activity_opens_only_the_phases_that_are_current_or_hold_a_failure_and_expand_
     let fake = Arc::new(Fake::console());
     with_phases(&fake);
     let mut rt = opened(&fake, MAC, "t-38");
+    turn(&mut rt, Tab::Activity);
     assert!(!has(&rt, "phase-0-steps") && has(&rt, "phase-1-steps") && has(&rt, "phase-2-steps"));
-    assert!(shows(&rt, "4 steps, 1 failure"), "{:?}", texts(&rt));
     click(&mut rt, "phase-1");
     assert!(!has(&rt, "phase-1-steps"));
     click(&mut rt, "ticket-expand");
@@ -470,7 +475,7 @@ fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
         .expect("text has an ink")
 }
 
-fn served(fake: &Fake, id: &str, edit: impl FnOnce(&mut Value)) {
+pub(super) fn served(fake: &Fake, id: &str, edit: impl FnOnce(&mut Value)) {
     let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
     edit(&mut d);
     fake.serve(&format!("/api/tickets/{id}"), d.to_string());
@@ -486,10 +491,9 @@ fn a_blocked_unclaimed_ticket_reads_blocked_not_ready() {
 }
 
 #[test]
-fn the_blocks_section_lists_open_then_closed_and_a_closed_row_is_quiet_and_opens_its_ticket() {
+fn waits_on_lists_open_then_closed_and_a_closed_row_is_quiet_and_opens_its_ticket() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-51");
-    assert!(has(&rt, "ticket-blocks") && shows(&rt, "Blocks") && shows(&rt, "1 open"), "{:?}", texts(&rt));
     assert!(shows(&rt, "Waits on") && !shows(&rt, "Holds up"));
     assert!(has(&rt, "edge-waits-t-50") && has(&rt, "edge-waits-t-39"));
     assert!(rect(&rt, "edge-waits-t-50")[1] < rect(&rt, "edge-waits-t-39")[1], "open first");
@@ -500,9 +504,9 @@ fn the_blocks_section_lists_open_then_closed_and_a_closed_row_is_quiet_and_opens
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-39"));
     // t-39 holds t-51 up: that group is drawn, and the other is not.
     assert!(shows(&rt, "Holds up") && !shows(&rt, "Waits on") && has(&rt, "edge-holds-t-51"));
-    // A ticket with neither has no section.
+    // A ticket with neither has no such row.
     let rt = opened(&fake, PHONE, "t-38");
-    assert!(!has(&rt, "ticket-blocks"));
+    assert!(!shows(&rt, "Waits on") && !shows(&rt, "Holds up"));
 }
 
 #[test]
@@ -571,13 +575,13 @@ fn the_milestone_and_each_label_open_tickets_filtered_and_back_returns() {
         assert!(shows(&rt, "App") && shows(&rt, "improve"));
         let before = read(&mut rt, |st| st.screens.len());
         // t-44 is running: the list opens on Running.
-        click(&mut rt, "ticket-milestone");
+        reach(&mut rt, "ticket-milestone");
         until(&mut rt, tickets::settled);
         assert_eq!(listed(&mut rt), Some((tickets::Tab::Running, None, Some(Some("App".into())), true)));
         assert_eq!(read(&mut rt, |st| st.screens.len()), before + 1);
         click(&mut rt, "back");
         assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-44"));
-        click(&mut rt, "ticket-label-improve");
+        reach(&mut rt, "ticket-label-improve");
         until(&mut rt, tickets::settled);
         assert_eq!(listed(&mut rt), Some((tickets::Tab::Running, Some("improve".into()), None, true)));
         assert!(has(&rt, "tickets-row-t-44"));
@@ -589,7 +593,7 @@ fn the_milestone_and_each_label_open_tickets_filtered_and_back_returns() {
     for (id, label, tab) in [("t-40", "area:panes", tickets::Tab::Done), ("t-58", "area:status", tickets::Tab::Open)] {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, id);
-        click(&mut rt, &format!("ticket-label-{label}"));
+        reach(&mut rt, &format!("ticket-label-{label}"));
         until(&mut rt, tickets::settled);
         assert_eq!(listed(&mut rt), Some((tab, Some(label.into()), None, true)));
         assert!(has(&rt, &format!("tickets-row-{id}")));
@@ -597,7 +601,7 @@ fn the_milestone_and_each_label_open_tickets_filtered_and_back_returns() {
 }
 
 /// t-38 with one step of each kind that stands out.
-fn with_standouts(fake: &Fake) {
+pub(super) fn with_standouts(fake: &Fake) {
     let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap().1).unwrap();
     let at = 1_796_200_000_000_i64;
     d["phases"] = json!([
@@ -618,8 +622,7 @@ fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_m
     let fake = Arc::new(Fake::console());
     with_standouts(&fake);
     let mut rt = opened(&fake, MAC, "t-38");
-    // A finding is not a failure: the heading counts the one failure of four steps.
-    assert!(shows(&rt, "4 steps, 1 failure"), "{:?}", texts(&rt));
+    turn(&mut rt, Tab::Activity);
     assert!(has(&rt, "phase-0-steps"));
     for words in ["P2", "app/src/ui.rs", "Unused import in the poll", "Open", "P1", "app/src/lib.rs", "A panic on empty", "Resolved: fixed in round 2"] {
         assert!(shows(&rt, words), "{words}: {:?}", texts(&rt));
@@ -642,6 +645,7 @@ fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_m
 fn a_completed_session_row_says_when_it_ended_and_pressing_it_opens_its_run_page() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-49");
+    turn(&mut rt, Tab::Runs);
     let rows = texts(&rt);
     assert!(rows.iter().any(|t| t.starts_with("claude-opus-5-5 ·") && t.contains("· ended ") && t.ends_with("· 6 events")), "{rows:?}");
     assert!(rows.iter().any(|t| t.starts_with("codex/gpt-6-luna ·") && t.contains("· running ·")), "{rows:?}");
@@ -732,7 +736,10 @@ fn the_pages_markdown_shows_no_marks_as_typed_and_its_references_are_links() {
     let fake = Arc::new(Fake::console());
     written_in_markdown(&fake);
     let mut rt = opened(&fake, MAC, "t-51");
-    let shown = texts(&rt);
+    let mut shown = texts(&rt);
+    turn(&mut rt, Tab::Decisions);
+    shown.extend(texts(&rt));
+    turn(&mut rt, Tab::Overview);
     for typed in ["**", "`", "- ", "[ ]", "[x]", "](", "D\\-"] {
         assert!(!shown.iter().any(|t| t.contains(typed)), "{typed:?} drawn as typed: {shown:?}");
     }
@@ -766,8 +773,11 @@ fn a_decision_and_a_park_reason_are_markdown_of_their_own_and_done_when_items_dr
         }]);
         d["done_when"] = json!(["- [ ] read it", "- [x] write it"]);
     });
-    let rt = opened(&fake, MAC, "t-51");
-    let shown = texts(&rt);
+    let mut rt = opened(&fake, MAC, "t-51");
+    turn(&mut rt, Tab::Decisions);
+    let mut shown = texts(&rt);
+    turn(&mut rt, Tab::Overview);
+    shown.extend(texts(&rt));
     // The id is its own text, so the list in the decision is a list, not a literal "- first".
     assert!(shown.iter().any(|t| t == "D-51-1"), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("- first") || t.contains("D-51-1: ")), "{shown:?}");

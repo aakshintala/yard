@@ -524,6 +524,10 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# The role that gets the app's report of a launch that ended badly, posted
+# by yardd. A configured role. Unset, yardd refuses the report and the app
+# keeps it. A role with no max_tokens_per_day is not started by it.
+# app_reports = "surveyor"
 # Tokens one thread summary may use: taken from the day's cap when the owner
 # presses Summarise, and the job's limit.
 # summary_reserve_tokens = 20000

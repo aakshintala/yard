@@ -707,12 +707,16 @@ impl Store {
 
     /// The role that reads the owner's reply in a thread `yardd` started:
     /// the role that handed the card on when one did (console-api.md
-    /// Amendment 15); else the taker of the open park of the thread's
+    /// Amendment 15); else, for the app's report, the role it was posted
+    /// to; else the taker of the open park of the thread's
     /// ticket when that is a role; else `[console] yardd_replies_to`, else
     /// `unknown_filer`.
     fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
         if let Some(role) = self.handed_by(root.id)? {
             return Ok(role);
+        }
+        if self.is_app_report(root.id)? {
+            return Ok(root.addressee.clone());
         }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?

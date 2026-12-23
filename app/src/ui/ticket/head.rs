@@ -1,0 +1,131 @@
+//! The ticket page's head, on every tab: the title, then the status block with Unpark and
+//! Answer (console-api.md, "The ticket page").
+
+use rune::{El, TextStyle, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle};
+
+use super::{Kind, Ticket, answer, capital, known, sheet, toggle_more};
+use crate::client::ticket::Detail;
+use crate::ui::ticket_sheet::Which;
+use crate::ui::{home, links};
+
+/// The time of its newest step: when a park or a run began, or a merge happened.
+pub(super) fn latest(d: &Detail) -> Option<i64> {
+    d.phases
+        .iter()
+        .rev()
+        .find_map(|p| p.steps.iter().rev().find_map(|s| s.at))
+        .or_else(|| d.steps.iter().rev().find_map(|s| s.at))
+}
+
+/// The status block's sentence, then its quiet second part: Markdown text (a park's or wait's
+/// reason, drawn on its own) and plain words after it.
+pub(super) fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option<String>) {
+    let position = d.position.clone().unwrap_or_default();
+    let since = latest(d).map(crate::ui::when);
+    match Kind::of(d) {
+        Kind::Parked => {
+            let cause = position.strip_prefix("parked: ").unwrap_or(&position).trim_end_matches('.');
+            let cause = if cause.is_empty() {
+                d.park.as_ref().map(|p| p.step.clone()).unwrap_or_default()
+            } else {
+                cause.to_owned()
+            };
+            let reason = d.park.as_ref().map(|p| p.reason.trim().to_owned());
+            let since = since.map(|s| format!("Since {s}."));
+            (format!("Parked for {}: {cause}.", home::name(taker)), reason, since)
+        }
+        Kind::Running => {
+            let on = d.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
+            (format!("{}{on}", capital(&position)), None, since.map(|s| format!("Started {s}")))
+        }
+        Kind::Done => {
+            let rounds = d.review.as_ref().map_or(d.rounds, |r| r.round.max(d.rounds));
+            let at = d.closed_at.or_else(|| latest(d)).map(crate::ui::when);
+            let plural = if rounds == 1 { "" } else { "s" };
+            let when = at.map(|a| format!(" {a}")).unwrap_or_default();
+            (format!("Merged{when} after {rounds} review round{plural}."), None, None)
+        }
+        Kind::Ready | Kind::Blocked | Kind::Held => {
+            let words = if position.is_empty() { Kind::of(d).word().to_owned() } else { capital(&position) };
+            (words, d.waiting.as_ref().map(|w| w.reason.clone()), None)
+        }
+    }
+}
+
+pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
+    // 24 point type at 1.2 times its size: body_medium's 21 kept from a 14 point style packs the
+    // lines of a wrapped title into 0.875 of the font size.
+    let title = TextStyle { size: 24.0, weight: 650.0, ..k.ty.body_medium }.lh(24.0 * 1.2);
+    let mut out = col()
+        .w_full()
+        .gap(12.0)
+        .child(text(d.title.clone()).font(title).color(k.c.text_base).wrap().key("ticket-title"));
+    let kind = Kind::of(d);
+    let (sentence, second, after) = status(d, &t.taker);
+    let mut words = col()
+        .grow(1.0)
+        .min_w(120.0)
+        .gap(2.0)
+        .child(text(sentence).font(k.ty.ui_medium).color(k.c.text_base).wrap().key("ticket-status"));
+    if let Some(s) = second {
+        let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
+        let s = links::drawn(&links::link(&s, &known(t, d))).style(quiet).build(k);
+        let s = crate::ui::theme::select_tree(s, k);
+        words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
+    }
+    if let Some(a) = after {
+        words = words.child(text(a).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-since-at"));
+    }
+    let mut block = row().key("ticket-block").w_full().flex_wrap().gap(10.0).padding(12.0).radius(8.0);
+    block = block.child(kind.mark(k)).child(words);
+    if kind == Kind::Parked {
+        block = block
+            .fill(k.c.warning.bg)
+            .border_sides([0.0, 0.0, 0.0, 4.0], k.c.warning.fg)
+            .child(
+                row()
+                    .w_full().flex_wrap().gap(6.0)
+                    .child(
+                        Button::new("Unpark")
+                            .variant(ButtonVariant::Contrast)
+                            .on_press(sheet(at, Which::Unpark))
+                            .build(k)
+                            .key("ticket-unpark"),
+                    )
+                    .child(
+                        Button::new("Answer")
+                            .variant(ButtonVariant::Neutral)
+                            .on_press(answer(at))
+                            .build(k)
+                            .key("ticket-answer"),
+                    )
+                    .child(
+                        crate::ui::icons::glyph(&crate::ui::icons::MORE, "More")
+                            .on_press(toggle_more(at))
+                            .build(k)
+                            .key("ticket-more"),
+                    ),
+            );
+    } else {
+        block = block.border(1.0, k.c.border_muted);
+    }
+    out = out.child(block);
+    if t.more && kind == Kind::Parked {
+        out = out.child(
+            row()
+                .key("ticket-move")
+                .w_full()
+                .px(12.0)
+                .py(8.0)
+                .role("button")
+                .label("Move to a role")
+                .on_press(sheet(at, Which::Move))
+                .child(text("Move to a role").font(k.ty.ui).color(k.c.text_base)),
+        );
+    }
+    if let Some(l) = &t.line {
+        out = out.child(text(l.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-line"));
+    }
+    out
+}
