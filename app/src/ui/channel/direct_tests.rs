@@ -1183,3 +1183,41 @@ fn on_the_mac_a_file_on_a_direct_message_offers_its_removal() {
     right_click(&mut rt, "file-21");
     assert!(has(&rt, "menu-remove-file"), "a Direct message's picture offers removal");
 }
+
+#[test]
+fn a_role_renamed_while_its_page_is_open_renames_what_it_already_said() {
+    let fake = Arc::new(Fake::console());
+    let nav = |name: &str, design: &str| {
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["coordinator"]["name"] = json!(name);
+        nav["roles"]["design"]["name"] = json!(design);
+        nav.to_string()
+    };
+    fake.serve("/api/nav", nav("Lantern", "Night Owl"));
+    serve(&fake, &[(91, 1, "coordinator", "Ask @design about it.")]);
+    let mut rt = opened(&fake, PHONE);
+    let said = |rt: &mut Runtime<State>, word: &str| {
+        crate::ui_tests::texts(rt).iter().any(|t| t.contains(word))
+    };
+    until(&mut rt, home_settled);
+    rt.frame(1.0 / 60.0);
+    assert!(said(&mut rt, "Lantern") && said(&mut rt, "@Night Owl"), "{:?}", crate::ui_tests::texts(&rt));
+    fake.serve("/api/nav", nav("Beacon", "Heron"));
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let seen = crate::ui_tests::texts(&rt);
+    assert!(said(&mut rt, "Beacon") && said(&mut rt, "@Heron"), "{seen:?}");
+    assert!(!said(&mut rt, "Lantern") && !said(&mut rt, "Night Owl"), "{seen:?}");
+    // What is stored is the id, and nothing is written but that it was seen.
+    let stored = read(&mut rt, |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Channel(c) => Some(c.messages.iter().map(|p| p.text.clone()).collect::<Vec<_>>()),
+            _ => None,
+        })
+    });
+    assert_eq!(stored, Some(vec!["Ask @design about it.".to_owned()]));
+    assert!(fake.written().iter().all(|(_, url, _)| url.ends_with("/seen")));
+}
