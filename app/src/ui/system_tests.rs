@@ -894,14 +894,10 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
         |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
     );
     rt.frame(1.0 / 60.0);
-    // Under 900 More stays for its Shelf line; it holds no Hide.
-    assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && has(&rt, "channel-more"));
+    // A hidden channel holds no Hide, so it has no More; the Shelf glyph stays at the top.
+    assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && has(&rt, "channel-shelf"));
+    assert!(!has(&rt, "channel-more"), "{:?}", texts(&rt));
     compare(&mut rt, "channel-show-in-sidebar");
-    crate::ui_tests::tap(&mut rt, "channel-more");
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "channel-menu-shelf") && !has(&rt, "channel-hide"));
-    rt.update(|st, _| st.channel_more = false);
-    rt.frame(1.0 / 60.0);
     crate::ui_tests::tap(&mut rt, "channel-show");
     let mut tries = 0;
     while sent(&fake, "/hidden").is_empty() && tries < 200 {

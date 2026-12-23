@@ -147,6 +147,70 @@ fn a_remote_runner_asks_the_worker_whether_a_jobs_hub_answers() {
     assert!(!answers("t-0-review-1000-1", 2));
 }
 
+/// Before such a retry the job's worker is asked to stop the session the
+/// job left behind, and answers with what it saw of it.
+#[test]
+fn a_remote_runner_asks_the_worker_to_stop_a_jobs_session() {
+    use crate::ports::job_runner::SessionStop;
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::StopSession {
+            id,
+            key,
+            session,
+            within_ms,
+        })) = read(&mut reader)
+        {
+            let ok = serde_json::to_value(SessionStop {
+                stopped: key.ends_with("-1") && session == "s_1" && within_ms == 3_000,
+                input_tokens: Some(9),
+                ..SessionStop::default()
+            })
+            .unwrap();
+            replies
+                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                .unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-stop-session");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+
+    let stopped = runner
+        .stop_session(
+            &JobHandle("t-0-review-1000-1".to_string()),
+            "s_1",
+            Duration::from_secs(3),
+        )
+        .unwrap();
+
+    assert!(stopped.stopped);
+    assert_eq!(stopped.input_tokens, Some(9));
+}
+
 #[test]
 fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() {
     let job = JobHandle("t-1-build-1000-1".to_string());

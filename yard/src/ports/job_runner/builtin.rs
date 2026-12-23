@@ -1134,7 +1134,9 @@ mod tests {
         let program = dir.path().join("fake-claude");
         fs::write(
             &program,
-            format!("#!/bin/sh\ncat > {}/stdin\nexit 0\n", job.display()),
+            // The prompt is one line, and the harness holds stdin open: a
+            // `cat` would sit until the idle limit ends it.
+            format!("#!/bin/sh\nhead -n 1 > {}/stdin\nexit 0\n", job.display()),
         )
         .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();

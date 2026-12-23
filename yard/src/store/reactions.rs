@@ -264,6 +264,7 @@ impl Store {
                 // In no thread, and marked as it is stored: the owner sees
                 // the reaction on the post itself (D-1512-1).
                 let sent = self.insert_post(Post {
+                    fyi: Vec::new(),
                     id: 0,
                     at: self.now(),
                     sender: YARDD.to_string(),
