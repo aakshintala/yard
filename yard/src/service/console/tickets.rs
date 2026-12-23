@@ -585,6 +585,7 @@ fn detail(
         })
         .collect();
     let (findings, round_causes) = rounds(store, read)?;
+    let without_session = store.jobs_without_session(ticket.id)?;
     let fields = json!({
         "host": host,
         "pr": pr,
@@ -618,7 +619,11 @@ fn detail(
         // The shelves it is on (console-api.md, The channel's shelf).
         "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
-        "jobs_without_session": store.jobs_without_session(ticket.id)?,
+        "jobs_without_session": without_session.len(),
+        "checks_without_session": without_session
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .count(),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -1465,7 +1470,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             .open_park(read.ticket.id)?
             .map_or(Value::Null, |topic| json!(topic.addressee)))
     };
-    Ok(match stop(read) {
+    let mut park = match stop(read) {
         Some(Event::Parked(ParkReport {
             step, reason, seen, ..
         })) => json!({
@@ -1481,7 +1486,13 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             "who": who()?,
         }),
         _ => Value::Null,
-    })
+    };
+    // Null but on a park a `yard job stop --until` holds.
+    if park.is_object() {
+        let until = store.pending_until(read.ticket.id)?;
+        park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
+    }
+    Ok(park)
 }
 
 /// `blocked_by[]` or `blocks[]`: each ticket as `{ticket, title, state}`,

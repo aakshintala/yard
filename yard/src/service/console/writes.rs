@@ -470,6 +470,13 @@ struct Seen {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
+/// `POST /api/seen?in=inbox`: the newest post id the Inbox read held.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Through {
+    through: i64,
+}
+
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -515,6 +522,19 @@ pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
         return Err(bad_body("it must be an object".into()));
     }
     from_value(value)
+}
+
+/// Whether `POST /api/seen?in=<slug>` with this body is a channel's Mark all
+/// read: no body or an empty object, and a channel has the slug.
+fn marks_a_channel(store: &Store, slug: &str, body: &[u8]) -> Result<bool, Refusal> {
+    if !body.iter().all(u8::is_ascii_whitespace) && parse::<Nothing>(body).is_err() {
+        return Ok(false);
+    }
+    match store.work(slug) {
+        Ok(_) => Ok(true),
+        Err(StoreError::Board(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A body already read as an object, as `T`.
@@ -791,6 +811,21 @@ pub fn run(
             }
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        // The Inbox's Unread. A channel with that slug, opened before it was
+        // refused, keeps its own Mark all read, which sends no `through`.
+        Target::SeenIn(name) if name == "inbox" && !marks_a_channel(store, name, body)? => {
+            let Through { through } = parse(body)?;
+            let newest = store.last_post_id()?;
+            if through > newest {
+                return Err(Refusal::new(
+                    400,
+                    format!("through {through} is past the newest post, {newest}"),
+                ));
+            }
+            let marked = super::topics::inbox::mark(store, through)?;
+            let text = format!("Marked {marked} threads read");
+            Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
         Target::SeenIn(name) => {
             // The body is none; an empty object is taken too.

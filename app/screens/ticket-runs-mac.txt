@@ -65,11 +65,24 @@ ticket-tab-activity "" 413 264 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
 - "2" 468 274 7 12 bg=#e0e0e0 ink=#606060
 ticket-tab-decisions "" 489 264 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
 - "Decisions" 499 274 51 12 bg=#e0e0e0 ink=#202020
-ticket-tab-runs "" 564 264 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
+ticket-tab-runs "" 564 264 59 32 bg=#e0e0e0 ink=#202020 label="Runs 4"
 - "Runs" 574 274 26 12 bg=#e0e0e0 ink=#202020
-- "2" 606 274 7 12 bg=#e0e0e0 ink=#606060
+- "4" 606 274 7 12 bg=#e0e0e0 ink=#606060
 ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
-- "Review review" 340 332 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 436 336 588 12 bg=#e0e0e0 ink=#606060
-- "Build" 340 369 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 378 373 646 12 bg=#e0e0e0 ink=#606060
+- "At least $1.84 so far" 340 324 712 22 bg=#e0e0e0 ink=#202020
+- "1 job recorded no cost" 340 348 712 12 bg=#e0e0e0 ink=#606060
+- "Review" 340 392 576 20 bg=#e0e0e0 ink=#202020
+- "Running · 12 min" 924 392 100 20 bg=#e0e0e0 ink=#202020
+- "box · claude-opus-5-5 · 2 Dec 11:48" 340 414 684 12 bg=#e0e0e0 ink=#606060
+- "Repair" 340 443 642 20 bg=#e0e0e0 ink=#202020
+- "9 min" 990 443 34 20 bg=#e0e0e0 ink=#202020
+- "Failed · box · claude-opus-5-5 · 2 Dec 11:00" 340 465 684 12 bg=#e0e0e0 ink=#606060
+- "Verify review" 340 494 642 20 bg=#e0e0e0 ink=#202020
+- "9 min" 990 494 34 20 bg=#e0e0e0 ink=#202020
+- "Stopped · $0.00 · 2 Dec 11:00" 340 516 684 12 bg=#e0e0e0 ink=#606060
+- "Build" 340 545 642 20 bg=#e0e0e0 ink=#202020
+- "9 min" 990 545 34 20 bg=#e0e0e0 ink=#202020
+- "box · claude-opus-5-5 · $1.84 · 2 Dec 11:00" 340 567 684 12 bg=#e0e0e0 ink=#606060
+- "7 checks ran without a session" 340 595 712 12 bg=#e0e0e0 ink=#606060
+- "Spend" 340 631 53 23 bg=#e0e0e0 ink=#202020
+- "3 jobs ended." 340 662 712 21 bg=#e0e0e0 ink=#202020
