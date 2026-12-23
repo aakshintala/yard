@@ -238,6 +238,15 @@ fn ls_and_put_take_a_roles_direct_shelf() {
         yard(&["shelf", "ls", "--general"]).unwrap(),
         "the shelf is empty"
     );
+    let row = id.to_string();
+    yard(&["shelf", "pin", &row, "--by", "flywheel"]).unwrap();
+    let pinned = yard(&["shelf", "ls", "--direct", "flywheel"]).unwrap();
+    assert!(pinned.starts_with("Pinned\n"), "{pinned}");
+    yard(&["shelf", "unpin", &row, "--by", "flywheel"]).unwrap();
+    assert_eq!(
+        yard(&["shelf", "ls", "--direct", "flywheel"]).unwrap(),
+        listed
+    );
     // `--direct` before the subcommand is still the database flag.
     let cli = Cli::try_parse_from(["yard", "--direct", "shelf", "ls", "--direct", "lead"]).unwrap();
     assert!(cli.direct);
@@ -266,6 +275,22 @@ fn ls_and_put_take_a_roles_direct_shelf() {
     assert_eq!(
         yard(&["shelf", "ls", "--direct", "glazer"]).unwrap(),
         "the shelf is empty"
+    );
+    let old = crate::store::ShelfPut::Link {
+        url: "https://example.com/old".to_string(),
+        title: "Old".to_string(),
+    };
+    let place = crate::store::ShelfPlace::Direct("glazer");
+    let old = world.store.put_on_shelf(place, &old, "owner").unwrap().id;
+    let row = old.to_string();
+    let listed = yard(&["shelf", "ls", "--direct", "glazer"]).unwrap();
+    yard(&["shelf", "pin", &row, "--by", "flywheel"]).unwrap();
+    let pinned = yard(&["shelf", "ls", "--direct", "glazer"]).unwrap();
+    assert!(pinned.starts_with("Pinned\n"), "{pinned}");
+    yard(&["shelf", "unpin", &row, "--by", "flywheel"]).unwrap();
+    assert_eq!(
+        yard(&["shelf", "ls", "--direct", "glazer"]).unwrap(),
+        listed
     );
     for args in [
         [

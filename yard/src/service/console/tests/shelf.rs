@@ -626,10 +626,17 @@ fn a_direct_shelf_reads_and_writes_as_a_channels_does() {
     let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": true}));
     assert_eq!(code, "200", "{reply}");
     assert_eq!(refs(&json_of(&world, path)["pinned"]), [filed.as_str()]);
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": false}));
+    assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, path);
+    assert_eq!(read["pinned"], json!([]));
+    assert_eq!(refs(&read["tickets"]), [filed.as_str()]);
     let item = format!("/api/shelf/{id}");
     let (code, reply) = sent(&world, &phone, "DELETE", &item, &json!({}));
     assert_eq!(code, "200", "{reply}");
-    assert_eq!(json_of(&world, path)["pinned"], json!([]));
+    let read = json_of(&world, path);
+    assert_eq!(read["pinned"], json!([]));
+    assert_eq!(read["tickets"], json!([]));
 }
 
 #[test]
@@ -668,10 +675,18 @@ fn a_retired_roles_direct_shelf_is_read_only_and_an_unknown_names_is_404() {
     for path in ["/api/direct/nobody/shelf", "/api/direct//shelf"] {
         assert_eq!(status(&owner_get(&world, path)), "404", "{path}");
     }
-    // Pin and remove go by id, and still work.
+    // Pin, unpin and remove go by id, and still work.
     let pin = format!("/api/shelf/{old}/pin");
     let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": true}));
     assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, "/api/direct/packer/shelf");
+    assert_eq!(refs(&read["pinned"]), [row.1]);
+    assert_eq!(read["items"], json!([]));
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": false}));
+    assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, "/api/direct/packer/shelf");
+    assert_eq!(read["pinned"], json!([]));
+    assert_eq!(refs(&read["items"]), [row.1]);
     let item = format!("/api/shelf/{old}");
     let (code, reply) = sent(&world, &phone, "DELETE", &item, &json!({}));
     assert_eq!(code, "200", "{reply}");
