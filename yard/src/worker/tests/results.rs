@@ -116,8 +116,8 @@ fn a_remote_runner_asks_the_worker_whether_a_jobs_hub_answers() {
     let mut replies = server.try_clone().unwrap();
     std::thread::spawn(move || {
         let mut reader = BufReader::new(server);
-        while let Ok(Some(Message::HubAnswers { id, key })) = read(&mut reader) {
-            let ok = serde_json::json!(key.ends_with("-1"));
+        while let Ok(Some(Message::HubAnswers { id, key, within_ms })) = read(&mut reader) {
+            let ok = serde_json::json!(key.ends_with("-1") && within_ms == 3_000);
             replies
                 .write_all(Message::Reply { id, ok }.line().as_bytes())
                 .unwrap();
@@ -136,8 +136,15 @@ fn a_remote_runner_asks_the_worker_whether_a_jobs_hub_answers() {
         send_mid_run: true,
     };
     let job = |key: &str| JobHandle(key.to_string());
-    assert!(runner.hub_answers(&job("t-0-review-1000-1")).unwrap());
-    assert!(!runner.hub_answers(&job("t-0-review-1000-2")).unwrap());
+    let answers = |key: &str, secs| {
+        runner
+            .hub_answers(&job(key), Duration::from_secs(secs))
+            .unwrap()
+    };
+    assert!(answers("t-0-review-1000-1", 3));
+    assert!(!answers("t-0-review-1000-2", 3));
+    // The worker is told how long the hub has.
+    assert!(!answers("t-0-review-1000-1", 2));
 }
 
 #[test]

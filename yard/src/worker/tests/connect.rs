@@ -764,6 +764,7 @@ fn a_cancel_before_launch_tombstones_the_key_and_one_after_stops_the_job() {
     let hub = Message::HubAnswers {
         id: 8,
         key: key.clone(),
+        within_ms: 5_000,
     };
     match yardd.call(hub, 8) {
         Message::Reply { ok, .. } => assert_eq!(ok, false, "{ok}"),

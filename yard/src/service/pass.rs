@@ -999,8 +999,8 @@ impl JobRunner for FreshJobs<'_> {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         self.held().reported_tokens(job)
     }
-    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
-        self.held().hub_answers(job)
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.held().hub_answers(job, within)
     }
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held().send(job, text)

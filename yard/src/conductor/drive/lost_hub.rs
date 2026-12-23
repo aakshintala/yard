@@ -7,9 +7,10 @@ use super::*;
 /// What the harness says on a job that lost the hub mid-run or with its
 /// `start` unanswered (`harness/src/fiber/hub.rs`).
 const LOST_HUB_LINE: &str = "No answer before the connection was lost";
-/// How long the retry of such a job waits for the hub to answer.
+/// How long the retry of such a job waits for the hub to answer, the asks
+/// themselves included.
 const HUB_WAIT: Duration = Duration::from_secs(120);
-/// The pause between two asks.
+/// The pause between two asks, and the most one ask gives the hub.
 const ASK_EVERY: Duration = Duration::from_secs(5);
 
 /// Whether the job's final text or its harness's error output says it lost
@@ -39,18 +40,23 @@ impl Conductor<'_> {
     ) -> Result<bool, Halt> {
         let lease = self.settings().lease();
         let pause = ASK_EVERY.min(lease / 2).max(Duration::from_millis(1));
-        let mut left = HUB_WAIT;
+        let began = self.store.monotonic();
+        let left = || HUB_WAIT.saturating_sub(self.store.monotonic().saturating_sub(began));
         loop {
-            let answers = self.jobs.hub_answers(handle);
-            if answers.map_err(|e| self.wait_failed(step, spec, job, key, e))? {
-                return Ok(true);
-            }
-            if left.is_zero() {
+            let within = pause.min(left());
+            if within.is_zero() {
                 return Ok(false);
             }
-            let now = pause.min(left);
-            self.store.sleep(now);
-            left -= now;
+            let answers = self
+                .jobs
+                .hub_answers(handle, within)
+                .map_err(|e| self.wait_failed(step, spec, job, key, e))?;
+            // An answer that came back past the deadline is too late: a
+            // worker's reply can take longer than its ask of the hub.
+            if answers && !left().is_zero() {
+                return Ok(true);
+            }
+            self.store.sleep(pause.min(left()));
             if !self.store.renew_claim(spec.ticket, &self.holder, lease)? {
                 Err(StoreError::ClaimLost {
                     ticket: spec.ticket,

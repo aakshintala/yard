@@ -275,8 +275,8 @@ impl JobRunner for Gated<'_> {
         self.jobs.reads_result(kind)
     }
 
-    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
-        self.jobs.hub_answers(job)
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.jobs.hub_answers(job, within)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {

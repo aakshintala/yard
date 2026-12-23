@@ -221,8 +221,9 @@ fn a_review_that_loses_the_hub_with_empty_text_is_retried_once() {
     assert_eq!(world.jobs.hub_asked(), 1);
 }
 
-/// The next job of `kind` ends as one that lost the hub does: exit 0, so
-/// no harness crash of yard's, empty text and the reason on its error output.
+/// The next job of `kind` ends as the runner reads one that lost the hub:
+/// failed, with empty text and the reason on its error output. That the live
+/// runner reads its exit 0 so is `lost_hub_live.rs`'s.
 fn lose_hub(world: &World, kind: JobKind) {
     let errors = "No answer before the connection was lost. Session s_0 gave no verdict; \
 the session may still be running; last reconnect error: cannot connect to hub socket\n\
@@ -276,6 +277,71 @@ fn a_hub_down_past_two_minutes_parks_and_does_not_spend_the_retry() {
     assert_eq!(world.run(ticket), done());
     assert_eq!(count(&world, JobKind::Review), 3);
     assert_eq!(retries(&world, ticket).len(), 1);
+}
+
+/// The two minutes are elapsed time: a hub that takes each connection and
+/// stays silent uses them up in its asks too.
+#[test]
+fn asks_of_a_silent_hub_count_against_the_two_minutes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    // 5 seconds an ask and 5 between two: 12 asks, and a hub that would
+    // answer the 13th is back too late.
+    world.jobs.use_hub_down(12);
+    world
+        .jobs
+        .use_hub_ask_takes(world.clock.clone(), Duration::from_secs(5));
+    let before = world.store.now();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert_eq!(world.jobs.hub_asked(), 12);
+    let waited = world.store.now().0 - before.0;
+    assert!((120_000..125_000).contains(&waited), "{waited}");
+    assert!(retries(&world, ticket).is_empty());
+}
+
+/// The last ask gives the hub only what is left of the two minutes.
+#[test]
+fn an_ask_of_the_hub_is_bounded_by_what_is_left_of_the_two_minutes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    world.jobs.use_hub_down(u32::MAX);
+    world
+        .jobs
+        .use_hub_ask_takes(world.clock.clone(), Duration::from_secs(4));
+
+    assert!(matches!(world.run(ticket).outcome, Outcome::Park(_)));
+
+    // An ask each 9 seconds: the 14th starts at 117.
+    let bounds = world.jobs.hub_bounds();
+    assert_eq!(bounds.len(), 14);
+    assert!(bounds[..13].iter().all(|b| *b == Duration::from_secs(5)));
+    assert_eq!(bounds[13], Duration::from_secs(3));
+}
+
+#[test]
+fn a_hub_whose_answer_comes_after_the_two_minutes_parks_with_no_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    world
+        .jobs
+        .use_hub_ask_takes(world.clock.clone(), Duration::from_secs(121));
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert_eq!(world.jobs.hub_asked(), 1);
+    assert_eq!(count(&world, JobKind::Review), 1);
+    assert!(retries(&world, ticket).is_empty());
 }
 
 #[test]

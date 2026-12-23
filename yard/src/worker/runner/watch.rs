@@ -330,8 +330,11 @@ impl Runner {
         ))
     }
 
-    pub(super) fn hub_answers(&self, key: &str) -> Result<Answer, PortError> {
-        let answers = self.live(key).hub_answers(&JobHandle(key.to_string()))?;
+    pub(super) fn hub_answers(&self, key: &str, within_ms: u64) -> Result<Answer, PortError> {
+        let answers = self.live(key).hub_answers(
+            &JobHandle(key.to_string()),
+            Duration::from_millis(within_ms),
+        )?;
         Ok(Answer::Value(answers.into()))
     }
 

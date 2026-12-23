@@ -62,8 +62,8 @@ impl JobRunner for PlacedRouter {
         self.by_key(&job.0).reported_tokens(job)
     }
 
-    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
-        self.by_key(&job.0).hub_answers(job)
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.by_key(&job.0).hub_answers(job, within)
     }
 
     fn compactions_confirmed(
