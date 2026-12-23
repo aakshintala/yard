@@ -155,6 +155,9 @@ pub enum StoreError {
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
+    /// A channel's name or slug that another place already has.
+    #[error("{0}")]
+    Taken(String),
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },

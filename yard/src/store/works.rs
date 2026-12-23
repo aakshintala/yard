@@ -17,7 +17,7 @@ pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
-const GENERAL: &str = "general";
+pub(super) const GENERAL: &str = "general";
 /// `POST /api/seen?in=inbox` is the Inbox's, so no channel is opened with this slug. A store
 /// may hold one from before it was refused.
 const INBOX: &str = "inbox";
@@ -102,7 +102,7 @@ fn check_slug(slug: &str) -> Result<(), StoreError> {
 }
 
 /// A name or scope is one line, not blank, of at most 140 bytes.
-fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
+pub(super) fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
     let why = if text.trim().is_empty() {
         "is blank"
     } else if text.contains(['\n', '\r']) {
@@ -122,7 +122,8 @@ impl Store {
 
     /// Open a channel, with or without a keeper. Any configured role or
     /// the owner opens one; a keeper must be a configured role. Fails,
-    /// writing nothing, on a bad slug, name or scope, and on a slug in use.
+    /// writing nothing, on a bad slug, name or scope, on a name another
+    /// place shows, and on a slug in use.
     pub fn open_work(&self, new: &NewWork) -> Result<Work, StoreError> {
         let by = new.by.as_str();
         if by != OWNER && !self.is_role(by) {
@@ -136,22 +137,23 @@ impl Store {
             )));
         }
         check_slug(&new.slug)?;
+        check_line("name", &new.name)?;
+        check_line("scope", &new.scope)?;
+        let tx = self.join()?;
+        self.check_shown_name(&new.name, None)?;
         if new.slug == GENERAL {
             return Err(StoreError::Board(format!("{GENERAL} is General's name")));
         }
         if new.slug == INBOX {
             return Err(StoreError::Board(format!("{INBOX} is the Inbox's name")));
         }
-        check_line("name", &new.name)?;
-        check_line("scope", &new.scope)?;
-        let tx = self.join()?;
         let taken: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM works WHERE slug = ?1)",
             [&new.slug],
             |row| row.get(0),
         )?;
         if taken {
-            return Err(StoreError::Board(format!(
+            return Err(StoreError::Taken(format!(
                 "slug {} is taken: a channel has it",
                 new.slug
             )));
@@ -609,8 +611,13 @@ mod tests {
 
         refused(
             store.open_work(&work("design", "owner")),
-            "slug design is taken",
+            "The design is already a channel",
         );
+        let renamed = NewWork {
+            name: "Another".to_string(),
+            ..work("design", "owner")
+        };
+        refused(store.open_work(&renamed), "slug design is taken");
         refused(
             store.open_work(&work("Bad", "owner")),
             "is not [a-z][a-z0-9-]*",

@@ -171,7 +171,7 @@ fn general_is_refused_by_the_write_and_no_work_can_have_that_slug() {
     // refusal is General's alone.
     let opened = world.store.open_work(&NewWork {
         slug: "general".to_string(),
-        name: "general".to_string(),
+        name: "Everything".to_string(),
         scope: "All of general.".to_string(),
         keeper: None,
         by: "surveyor".to_string(),
