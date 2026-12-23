@@ -12,6 +12,8 @@ use crate::client::{Fetch, Method};
 /// The most reports kept on the device: the newest ones.
 const MAX_WAITING: usize = 5;
 const PREFIX: &str = "report-";
+/// A report whose end's own files are not all removed yet. It is not sent.
+const COLLECTED: &str = "collected-";
 /// The line an older app put ahead of a report whose send got no answer. It is not sent.
 const OLD_MAYBE: &str = "(An earlier send of this report got no answer and may have arrived: this may be its twin.)\n\n";
 
@@ -24,23 +26,50 @@ fn hash(text: &str) -> u64 {
 
 /// Keeps `text` as a report of its own, made at `at` milliseconds since 1970.
 pub(super) fn keep(dir: &Path, text: &str, at: u128) -> std::io::Result<()> {
+    write(dir, PREFIX, text, at)
+}
+
+/// Keeps `text` as the report of the end whose files are still in `dir`, for `finish`.
+pub(super) fn collected(dir: &Path, text: &str, at: u128) -> std::io::Result<()> {
+    write(dir, COLLECTED, text, at)
+}
+
+fn write(dir: &Path, prefix: &str, text: &str, at: u128) -> std::io::Result<()> {
     // Written beside and renamed, so a write cut short is never sent as a report.
     let tmp = dir.join("new-report.tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(
         &tmp,
-        dir.join(format!("{PREFIX}{at:013}-{:016x}", hash(text))),
+        dir.join(format!("{prefix}{at:013}-{:016x}", hash(text))),
     )
+}
+
+/// Removes the files `left` by the end a collected report tells of, then makes it a waiting
+/// report under the same id. Each step can be repeated, so a launch ended part way is finished
+/// by the next. True when no collected report is left.
+pub(super) fn finish(dir: &Path, left: &[&str]) -> bool {
+    named(dir, COLLECTED).into_iter().all(|(id, path)| {
+        for name in left {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+        left.iter().all(|name| !dir.join(name).exists())
+            && std::fs::rename(path, dir.join(format!("{PREFIX}{id}"))).is_ok()
+    })
 }
 
 /// The reports waiting in `dir`, oldest first: each one's id and file.
 pub(super) fn waiting(dir: &Path) -> Vec<(String, PathBuf)> {
+    named(dir, PREFIX)
+}
+
+/// The files in `dir` named `prefix` and an id, in the order of their ids.
+fn named(dir: &Path, prefix: &str) -> Vec<(String, PathBuf)> {
     let mut all: Vec<(String, PathBuf)> = std::fs::read_dir(dir)
         .into_iter()
         .flatten()
         .flatten()
         .filter_map(|e| {
-            let id = e.file_name().to_str()?.strip_prefix(PREFIX)?.to_string();
+            let id = e.file_name().to_str()?.strip_prefix(prefix)?.to_string();
             Some((id, e.path()))
         })
         .collect();
@@ -155,6 +184,35 @@ mod tests {
             ["first", "second"]
         );
         assert_ne!(sent[0].0, sent[1].0);
+    }
+
+    #[test]
+    fn a_report_that_grows_as_json_still_fits_a_write_and_holds_up_no_other() {
+        // `yardd`'s limit on a write's body (`MAX_BODY` in yard/src/service/console.rs).
+        const MAX_BODY: usize = 64 * 1024;
+        let every = (0..0x80u8).map(char::from).collect::<String>();
+        for (n, c) in ["\u{1}", "\n", "\"", "é", "\u{1f600}", &every]
+            .into_iter()
+            .enumerate()
+        {
+            let dir = scratch(&format!("json-{n}"));
+            // Ends in a letter: a log's closing blank lines are dropped.
+            let long = c.repeat(MAX_REPORT) + "x";
+            std::fs::write(dir.join(REPORT), &long).unwrap();
+            std::fs::write(dir.join(super::super::PANIC), &long).unwrap();
+            collect(&dir);
+            keep(&dir, "later", now_ms() + 1000).unwrap();
+            let fake = Fake::console();
+            assert!(send(&fake, ORIGIN, &dir));
+            let written = fake.written();
+            assert_eq!(written.len(), 3);
+            for (_, _, body) in &written {
+                assert!(body.len() <= MAX_BODY, "{c:?}: {} bytes", body.len());
+            }
+            for (_, text) in &posted(&fake)[..2] {
+                assert!(text.len() <= MAX_REPORT && text.ends_with("(cut short)"));
+            }
+        }
     }
 
     #[test]

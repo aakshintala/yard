@@ -13,6 +13,8 @@
 //!   there at the next launch, with no `panic` and no `exit`, the process was ended from outside
 //!   while in front: a kill, a watchdog, a memory limit or a signal; the footprint tells a memory
 //!   kill from the others.
+//! - `collected-<id>`: a report whose `panic`, `exit` and `running` are still being removed, so
+//!   a launch ended part way through does not report the same end twice.
 //! - `report-<id>`: a report waiting to be sent. `report`: the one an older app left.
 //!
 //! Only `main` installs the hooks, so tests and `--snap` runs write nothing here.
@@ -33,9 +35,12 @@ const RUNNING: &str = "running";
 const REPORT: &str = "report";
 /// The least time between two rewrites of `running` while in front, in milliseconds.
 const EVERY_MS: u64 = 10_000;
-/// The longest report sent, in bytes: under the 64 KB `yardd` takes as a write's body, with
-/// room for the JSON around it.
+/// The longest report sent, in bytes.
 pub const MAX_REPORT: usize = 32 * 1024;
+/// The longest a report's text may be once escaped as JSON: under the 64 KB `yardd` takes as a
+/// write's body, with 1 KB for the id and the JSON around it. A control character is six bytes
+/// there, so `MAX_REPORT` alone does not keep a report under it.
+const MAX_ESCAPED: usize = 63 * 1024;
 
 /// Where the files are kept: `ended/` beside the settings. `None` when the settings are kept
 /// nowhere, as in a test.
@@ -317,17 +322,22 @@ fn now_ms() -> u128 {
         .map_or(0, |d| d.as_millis())
 }
 
+/// What a launch that ended badly leaves.
+const LEFT: [&str; 3] = [PANIC, EXIT, RUNNING];
+
 /// Turns `panic`, `exit` and `running` left by the last launch into a report of its own, and
-/// removes them.
+/// removes them. Ended at any point, the next launch goes on from there with the same report:
+/// it is first kept as collected, and becomes a waiting one only once those files are gone.
 pub fn collect(dir: &Path) {
     report::adopt(dir);
-    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-    let (panic, exit, running) = (read(PANIC), read(EXIT), read(RUNNING));
-    if let Some(text) = describe(panic.as_deref(), exit.as_deref(), running.as_deref())
-        && report::keep(dir, &fit(&text, MAX_REPORT), now_ms()).is_ok()
-    {
-        for name in [PANIC, EXIT, RUNNING] {
-            let _ = std::fs::remove_file(dir.join(name));
+    // A launch ended while collecting: what is left is the end it had already collected.
+    if report::finish(dir, &LEFT) {
+        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+        let (panic, exit, running) = (read(PANIC), read(EXIT), read(RUNNING));
+        if let Some(text) = describe(panic.as_deref(), exit.as_deref(), running.as_deref())
+            && report::collected(dir, &fit(&text, MAX_REPORT), now_ms()).is_ok()
+        {
+            report::finish(dir, &LEFT);
         }
     }
     report::trim(dir);
@@ -381,14 +391,28 @@ pub fn describe(panic: Option<&str>, exit: Option<&str>, running: Option<&str>) 
     Some(text)
 }
 
-/// `text` cut to `max` bytes at a character's edge, a closing fence added when cut.
+/// The bytes `c` takes in a JSON string, as `serde_json` writes it.
+fn escaped(c: char) -> usize {
+    match c {
+        '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+        c if c < ' ' => 6,
+        c => c.len_utf8(),
+    }
+}
+
+/// `text` cut at a character's edge to `max` bytes, and to `MAX_ESCAPED` as JSON; a closing
+/// fence is added when cut.
 fn fit(text: &str, max: usize) -> String {
-    if text.len() <= max {
+    if text.len() <= max && text.chars().map(escaped).sum::<usize>() <= MAX_ESCAPED {
         return text.to_string();
     }
-    let mut end = max.saturating_sub(32);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    let (mut end, mut json) = (0, 0);
+    for c in text.chars() {
+        json += escaped(c);
+        if end + c.len_utf8() > max.saturating_sub(32) || json > MAX_ESCAPED - 32 {
+            break;
+        }
+        end += c.len_utf8();
     }
     format!("{}\n```\n(cut short)", &text[..end])
 }
@@ -475,6 +499,31 @@ mod tests {
         let cut = fit(&long, MAX_REPORT);
         assert!(cut.len() <= MAX_REPORT);
         assert!(cut.ends_with("(cut short)"));
+    }
+
+    #[test]
+    fn a_collection_ended_part_way_leaves_one_report_of_the_end() {
+        // The launch was ended with the report kept and this many of the files removed.
+        for removed in 0..=LEFT.len() {
+            let dir = scratch(&format!("part-way-{removed}"));
+            for name in LEFT {
+                std::fs::write(dir.join(name), format!("{name} left")).unwrap();
+            }
+            // The queue is full, so a second report of the end would push one more out.
+            for n in 1..=5 {
+                report::keep(&dir, &format!("end {n}"), n).unwrap();
+            }
+            report::collected(&dir, "The app panicked.", 6).unwrap();
+            for name in &LEFT[..removed] {
+                std::fs::remove_file(dir.join(name)).unwrap();
+            }
+            collect(&dir);
+            let want = ["end 2", "end 3", "end 4", "end 5", "The app panicked."];
+            assert_eq!(reports(&dir), want, "{removed} removed");
+            collect(&dir);
+            assert_eq!(reports(&dir), want, "{removed} removed, the launch after");
+            assert!(LEFT.iter().all(|name| !dir.join(name).exists()));
+        }
     }
 
     #[test]
