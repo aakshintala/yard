@@ -54,14 +54,23 @@ impl Conductor<'_> {
             .iter()
             .filter(|job| job.kind == JobKind::Check)
             .map(|job| job.id);
-        let after = checked.fold(failure.job, JobId::max);
-        let recovered = jobs
+        let checked = checked.fold(failure.job, JobId::max);
+        // A repair or build the ticket was placed at is a job from after the
+        // placement, whether its head's check failed or has no result: an
+        // earlier one that finished unrecorded is not it (t-1534).
+        let placed = failure.job == JobId(0) || self.placed_repair_owed(ticket, facts);
+        let placed_after = match placed {
+            true => self.placed_after(ticket.id, facts)?,
+            false => JobId(0),
+        };
+        let newest = jobs
             .into_iter()
             .rev()
-            .find(|job| job.kind == kind && job.id > after);
-        let running = recovered.as_ref().is_some_and(|job| job.state.is_none());
-        let recovered = recovered
-            .filter(|job| job.state == Some(JobState::Succeeded))
+            .find(|job| job.kind == kind && job.id > checked);
+        let running = newest.as_ref().is_some_and(|job| job.state.is_none());
+        let left_running = running && newest.as_ref().is_some_and(|job| job.id <= placed_after);
+        let recovered = newest
+            .filter(|job| job.id > placed_after && job.state == Some(JobState::Succeeded))
             .filter(|job| !self.asked_question(job.id));
         if !running
             && recovered.is_none()
@@ -133,6 +142,9 @@ impl Conductor<'_> {
             build_only: false,
             failed_first: Vec::new(),
         };
+        if left_running {
+            self.wait_out_earlier_repair(run, &spec)?;
+        }
         let job = match recovered {
             Some(done) => done.id,
             // A retry (the first job never reached a model) is judged as the
@@ -182,6 +194,24 @@ impl Conductor<'_> {
             },
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// Wait on the repair left running from before the placement, so no job
+    /// starts beside it. However it ends, a failure, a red main, a question
+    /// or a block included, its outcome is not the placed repair's: it parks
+    /// nothing and spends no retry, and the placed one starts next (t-1534).
+    /// Only `yard job stop` still parks, since a person stopped the ticket's
+    /// work; the placement is kept for the unpark.
+    #[inline(never)]
+    fn wait_out_earlier_repair(&self, run: RunId, spec: &JobSpec) -> Result<(), Halt> {
+        match self.run_job(Step::Check, run, spec, None, false) {
+            Ok(_) => {}
+            Err(Halt::Park(report)) if report.reason != ParkReason::Stopped => {}
+            Err(halt) => return Err(halt),
+        }
+        // Its end is written now: a job still unfinished would be taken up
+        // again in place of the placed one.
+        Ok(self.store.write_held(self.held(spec.ticket), || Ok(()))?)
     }
 
     /// Send the merge of main left in progress to a fix job with the merge
@@ -600,6 +630,36 @@ impl Conductor<'_> {
     /// with none, `None`.
     pub(super) fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         Ok(self.main_read(ticket)?.0)
+    }
+
+    /// Whether the ticket was placed at a job node a failed check's repair
+    /// answers, its repair or its build, and no repair has ended since.
+    fn placed_repair_owed(&self, ticket: &Ticket, facts: &Facts) -> bool {
+        use crate::conductor::pipeline::{Brief, NodeType};
+        let nodes = &self.shape(ticket).pipeline.nodes;
+        let placed = nodes
+            .iter()
+            .find(|node| facts.placed.as_ref() == Some(&node.name));
+        !facts.placed_repaired
+            && placed.is_some_and(|node| {
+                matches!(node.kind, NodeType::Job(Brief::Repair | Brief::Build))
+            })
+    }
+
+    /// The newest job from before the ticket's last placement, `JobId(0)` with
+    /// none. A placement recorded without its `after_job` counts the jobs
+    /// started up to its time.
+    fn placed_after(&self, ticket: TicketId, facts: &Facts) -> Result<JobId, Halt> {
+        if let Some(job) = facts.placed_after {
+            return Ok(job);
+        }
+        let events = self.store.events(ticket)?;
+        let Some(placed) = events.iter().rfind(|e| e.name == "ticket.placed") else {
+            return Ok(JobId(0));
+        };
+        let jobs = self.store.jobs(ticket)?;
+        let before = jobs.iter().filter(|job| job.started_at <= placed.at);
+        Ok(before.map(|job| job.id).max().unwrap_or(JobId(0)))
     }
 
     /// [`Self::red_main`], and whether main is still running checks with no

@@ -28,6 +28,7 @@ fn verified(n: i64, findings: &[&str]) -> Event {
 
 fn placed(node: &str) -> Event {
     Event::TicketPlaced {
+        after_job: None,
         node: node.to_string(),
         by: "flywheel".to_string(),
         decision: "D-1-1".to_string(),
