@@ -637,6 +637,9 @@ fn two_stores_in_one_process_have_different_folders() {
 /// last start (t-1375).
 #[test]
 fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
+    let _alone = crate::ended::PANIC_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // The stub numbers its runs in a counter file, so each start's stderr names its attempt.
     let stub = std::env::temp_dir().join(format!("yard-live-stub-{}", std::process::id()));
     let count = stub.with_extension("count");
@@ -731,5 +734,8 @@ fn building_and_taking_the_programs_holds_the_lock_from_end_to_end() {
 #[test]
 #[should_panic(expected = "signal: 9")]
 fn a_program_that_a_signal_ends_is_named_in_the_panic() {
+    let _alone = crate::ended::PANIC_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     run(Path::new("/bin/sh"), |c| c.args(["-c", "kill -9 $$"]));
 }

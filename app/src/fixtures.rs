@@ -112,6 +112,10 @@ pub struct Fake {
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
     reads_held: (Mutex<Vec<String>>, Condvar),
+    /// The next read of this path is held, then answered with this body whatever is served by then.
+    held_next: Mutex<Option<(String, String)>>,
+    /// While set, the read held by `held_next` waits.
+    next_held: (Mutex<bool>, Condvar),
     blocked: Mutex<usize>,
     /// A read whose path starts with this is answered with the status.
     failing: Mutex<Option<(String, u16)>>,
@@ -157,6 +161,8 @@ impl Fake {
             readers: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
             reads_held: (Mutex::new(Vec::new()), Condvar::new()),
+            held_next: Mutex::new(None),
+            next_held: (Mutex::new(false), Condvar::new()),
             blocked: Mutex::new(0),
             failing: Mutex::new(None),
             timing_out: Mutex::new(None),
@@ -332,6 +338,19 @@ impl Fake {
         self.reads_held.0.lock().unwrap().push(path.to_owned());
     }
 
+    /// Holds the next read of `path` alone, and answers it with `body` once
+    /// [`Fake::release_next_read`] lets it go, whatever the console serves by then.
+    pub fn hold_next_read(&self, path: &str, body: impl Into<String>) {
+        *self.held_next.lock().unwrap() = Some((path.to_owned(), body.into()));
+        *self.next_held.0.lock().unwrap() = true;
+    }
+
+    /// Lets the read held by [`Fake::hold_next_read`] go.
+    pub fn release_next_read(&self) {
+        *self.next_held.0.lock().unwrap() = false;
+        self.next_held.1.notify_all();
+    }
+
     /// Lets the held reads go.
     pub fn release_reads(&self) {
         self.reads_held.0.lock().unwrap().clear();
@@ -470,6 +489,21 @@ impl Fake {
     fn answer(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
+        let next = {
+            let mut next = self.held_next.lock().unwrap();
+            match next.as_ref() {
+                Some((held, _)) if *held == path => next.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, body)) = next {
+            let mut held = self.next_held.0.lock().unwrap();
+            while *held {
+                held = self.next_held.1.wait(held).unwrap();
+            }
+            drop(held);
+            return Ok(Answer { status: 200, body });
+        }
         let mut held = self.reads_held.0.lock().unwrap();
         if held.contains(&path) {
             *self.blocked.lock().unwrap() += 1;
