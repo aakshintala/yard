@@ -80,16 +80,16 @@ confirm-D-132-1-no "" 410 482 116 24 bg=#e0e0e0 ink=#202020 label="Not what I sa
 - "Not what I said" 422 484 92 20 bg=#e0e0e0 ink=#202020
 - "Dismiss" 1132 545 41 12 bg=#e0e0e0 ink=#808080
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 534 717 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 556 717 12 bg=#e0e0e0 ink=#606060
+- "Switchyard in Direct" 350 556 717 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 1077 545 64 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 1132 595 41 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 584 720 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 606 720 12 bg=#e0e0e0 ink=#606060
+- "Surveyor in Direct" 350 606 720 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 1080 595 61 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 1132 645 41 12 bg=#e0e0e0 ink=#808080
 swipe-215-content "" 300 626 891 50 bg=#e0e0e0 ink=#202020
 - "t-38 parked twice on the same step: merge conflict after updating from main." 350 634 720 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 656 720 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 350 656 720 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1080 645 61 12 bg=#e0e0e0 ink=#808080
 inbox-unread "Unread" 300 676 891 28 bg=#e0e0e0 ink=#808080
 unread-50 "" 300 704 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
