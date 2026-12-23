@@ -15,6 +15,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::brief::Owners;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
@@ -286,11 +287,13 @@ fn read_cut(
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
+        owner_unread: result.usage.owner_unread,
     };
     Ok(((ended, seen), result.cut))
 }
 
-/// The brief `name` gets for `subject` from the store as it is now.
+/// The brief `name` gets for `subject` from the store as it is now, with
+/// `owners` given as messages of their own.
 pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
@@ -298,6 +301,7 @@ pub(crate) fn brief_of(
     charter_path: &Path,
     subject: Subject,
     carried: Option<i64>,
+    owners: Owners,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -326,6 +330,7 @@ pub(crate) fn brief_of(
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build_carrying(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
+                owners,
             )
             .map_err(|error| error.to_string())
         }
@@ -341,8 +346,17 @@ fn activation_brief(
     charter_path: &Path,
     subject: Subject,
     carried: Option<i64>,
+    owners: Owners,
 ) -> Result<crate::brief::Brief, String> {
-    let mut brief = brief_of(store, config, &row.role, charter_path, subject, carried)?;
+    let mut brief = brief_of(
+        store,
+        config,
+        &row.role,
+        charter_path,
+        subject,
+        carried,
+        owners,
+    )?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
     {
@@ -376,7 +390,9 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
     // Taken before the brief reads the store, as at a start.
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
-    let brief = activation_brief(store, config, &row, charter_path, subject, None)?;
+    // One text and no messages after it: the owner's posts are whole in it.
+    let owners = Owners::default();
+    let brief = activation_brief(store, config, &row, charter_path, subject, None, owners)?;
     let text = crate::brief::restore(store, &role, &brief, subject)
         .map_err(|error| error.to_string())?
         + &store
@@ -685,9 +701,22 @@ fn start(
             }
             _ => None,
         });
+    // A restart sent one line gets the owner's messages the ledger marks
+    // unread beside it. When the run it would go on from is not known to
+    // have used a token, its session may hold nothing at all: the restart
+    // is a fresh one, which gives them (section 10, The owner's words).
+    let words_unread = match &unsettled {
+        Some(earlier) if earlier.tokens.unwrap_or(0) == 0 => {
+            !Owners::fresh(store, &row.role, subject)
+                .map_err(|error| error.to_string())?
+                .below
+                .is_empty()
+        }
+        _ => false,
+    };
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = match (&unsettled, &session) {
-            (Some(_), _) if earlier_reset => return None,
+            (Some(_), _) if earlier_reset || words_unread => return None,
             (Some(_), _) => None,
             (None, Some(session)) if session.job.is_some() => Some(session),
             (None, _) => return None,
@@ -731,7 +760,8 @@ fn start(
         _ => (String::new(), None),
     };
     // The fixed part between its two lines, as after every compaction.
-    let brief = activation_brief(store, config, row, charter_path, subject, carried)?;
+    let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
+    let brief = activation_brief(store, config, row, charter_path, subject, carried, owners)?;
     if subject.kind == SubjectKind::Alerts
         && store
             .skip_empty_alert_activation(row.id)
@@ -744,6 +774,8 @@ fn start(
         true => text,
         false => format!("{}\n\n{handoff}", text.trim_end()),
     };
+    let text = brief.owners.close(text);
+    let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief
@@ -759,7 +791,7 @@ fn start(
                 key: key.clone(),
                 model: Some(name.clone()),
                 family: Some(model.family.clone()),
-                brief_bytes: text.len(),
+                brief_bytes: text.len() + owner_messages.iter().map(String::len).sum::<usize>(),
                 stable_bytes: brief.stable_bytes,
                 stable_hash: brief.stable_hash(),
                 lessons_applied: applied,
@@ -830,6 +862,7 @@ fn start(
             token,
             compact_window_tokens: role.compact_window_tokens,
             auto_mode_settings: Some(auto_mode_settings),
+            owner_messages,
         }),
         slot: None,
         build_only: false,
@@ -844,15 +877,32 @@ fn start(
         Some((before, session, from)) => {
             // Set when the session gets only the one line: it saw nothing new.
             let mut one_line = session.is_none().then(|| before.clone());
-            let (prompt, listed) = match session {
-                None => (
-                    match stopped.as_deref() {
+            let (prompt, listed, owners) = match session {
+                None => {
+                    let line = match stopped.as_deref() {
                         Some(reason) => crate::brief::stopped_prompt(subject, row.ticket, reason),
                         None => crate::brief::unsettled_prompt(subject, row.ticket),
-                    },
-                    held_event,
-                ),
+                    };
+                    // The earlier run's own session, which this restart may
+                    // not share, says what its conversation did not take.
+                    let owners = match before.session_id {
+                        Some(earlier) => {
+                            store
+                                .record_sent_posts(earlier, before.id)
+                                .map_err(|error| error.to_string())?;
+                            Owners::unread(store, &row.role, earlier)
+                                .map_err(|error| error.to_string())?
+                        }
+                        None => Owners::default(),
+                    };
+                    (owners.close(line), held_event, owners)
+                }
                 Some(session) => {
+                    // What the last run was sent while it ran is in its
+                    // conversation, as what its prompts gave is.
+                    store
+                        .record_sent_posts(session.id, before.id)
+                        .map_err(|error| error.to_string())?;
                     // A session from before the cursor was kept has read
                     // the store up to its last start.
                     let shown_seq = match session.shown_seq {
@@ -893,23 +943,28 @@ fn start(
                                 .map_err(|error| error.to_string())?
                                 .is_empty()
                             || !store
+                                .posts_unread(session.id)
+                                .map_err(|error| error.to_string())?
+                                .is_empty()
+                            || !store
                                 .written_after(last.shown_seq)
                                 .map_err(|error| error.to_string())?
                                 .is_empty());
                     match line {
                         Some(line) if !unseen => {
                             one_line = Some(before.clone());
-                            (line, held_event)
+                            (line, held_event, Owners::default())
                         }
                         line => {
-                            let (prompt, listed) = crate::brief::resume_prompt_shown(
+                            let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
                                 store, &row.role, &role, &brief, subject, &last,
                             )
                             .map_err(|error| error.to_string())?;
-                            match line {
-                                Some(line) => (format!("{line}\n\n{prompt}"), listed),
-                                None => (prompt, listed),
-                            }
+                            let prompt = match line {
+                                Some(line) => format!("{line}\n\n{prompt}"),
+                                None => prompt,
+                            };
+                            (owners.close(prompt), listed, owners)
                         }
                     }
                 }
@@ -921,21 +976,24 @@ fn start(
                 prompt,
                 listed.or(session.as_ref().and_then(|held| held.shown_event)),
                 one_line,
+                owners,
             ))
         }
         // The adopt prompt lists no events: the cursor stays where it was.
         None => adopt.map(|(run, from)| {
             let prompt = crate::standup::adopt_prompt(run.id, &brief);
+            let prompt = brief.owners.close(prompt);
             (
                 run.id,
                 from,
                 prompt,
                 session.as_ref().and_then(|s| s.shown_event),
                 None,
+                brief.owners.clone(),
             )
         }),
     };
-    let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line)| {
+    let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line, owners)| {
         // The one line shows no decision: the session has read what the
         // earlier activation had, no more. The horizon moves before the
         // resumed job can run a command, and goes back if it never runs.
@@ -952,8 +1010,13 @@ fn start(
             },
             None => None,
         };
-        match jobs.resume(&key, &from, &spec, &prompt) {
-            Ok(handle) => Some((handle, prompt, event, one_line)),
+        // Its own owner posts, not the ones a fresh start is given.
+        let mut resumed = spec.clone();
+        if let Some(activation) = &mut resumed.activation {
+            activation.owner_messages = owners.texts();
+        }
+        match jobs.resume(&key, &from, &resumed, &prompt) {
+            Ok(handle) => Some((handle, prompt, event, one_line, owners)),
             Err(error) => {
                 eprintln!(
                     "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
@@ -978,8 +1041,8 @@ fn start(
         _ => brief.fixed_record(),
     };
     let fresh = resumed.is_none();
-    let (handle, shown, revisions, shown_event, one_line) = match resumed {
-        Some((handle, prompt, event, one_line)) => {
+    let (handle, mut shown, mut revisions, shown_event, one_line, owners) = match resumed {
+        Some((handle, prompt, event, one_line, owners)) => {
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
@@ -990,6 +1053,7 @@ fn start(
                     .map_err(|error| error.to_string())?,
                 event,
                 one_line,
+                owners,
             )
         }
         None => (
@@ -999,8 +1063,15 @@ fn start(
                 .map_err(|error| error.to_string())?,
             brief.shown_event,
             None,
+            brief.owners.clone(),
         ),
     };
+    for message in &owners.below {
+        if !shown.contains(&message.post) {
+            shown.push(message.post);
+        }
+    }
+    revisions.extend(owners.revisions());
     store
         .set_activation_handle(row.id, &handle.0)
         .map_err(|error| error.to_string())?;
@@ -1014,6 +1085,12 @@ fn start(
     if let Some(session) = &session {
         store
             .record_post_deliveries(session.id, &revisions, fresh)
+            .map_err(|error| error.to_string())?;
+        // Whether the session took the owner's messages is known when the
+        // run ends (`Store::end_activation`).
+        let given: Vec<i64> = owners.below.iter().map(|message| message.post).collect();
+        store
+            .record_owner_messages(session.id, row.id, &given)
             .map_err(|error| error.to_string())?;
         // A one-line resume showed neither the new writes nor the brief's
         // fixed part: the cursor and hash stay where the session last

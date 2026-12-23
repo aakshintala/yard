@@ -221,6 +221,7 @@ fn in_process_jobs_under_a_yard_config() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 150_000,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -273,6 +274,7 @@ fn a_job_with_a_token_does_not_start_when_the_config_gives_no_api_address() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 150_000,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     };

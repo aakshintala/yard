@@ -19,6 +19,7 @@ mod failures;
 mod handoff;
 mod helpers;
 mod limits;
+mod owner_messages;
 mod pass;
 mod post_edits;
 mod resume;
@@ -323,6 +324,15 @@ impl Harness {
         let row = self.row(id);
         let charter = self.config.role(ROLE).charter.unwrap();
         let subject = Subject::parse(&row.subject).unwrap();
-        brief_of(&self.store, &self.config, ROLE, &charter, subject, None).unwrap()
+        brief_of(
+            &self.store,
+            &self.config,
+            ROLE,
+            &charter,
+            subject,
+            None,
+            Default::default(),
+        )
+        .unwrap()
     }
 }

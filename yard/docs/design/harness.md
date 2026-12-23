@@ -99,7 +99,7 @@ The parser also reports a compaction when the stream shows one, and roles.md sec
 
 ### The owner's messages
 
-A prompt is yard's text, then the owner's messages in order, each whole and unchanged (`Spec::owner_messages`). The status instruction, where a job gets it, stays with yard's text, so the owner's words come last. A job with no owner message is started as before. No job carries one yet: that comes with t-1415's later slices.
+A prompt is yard's text, then the owner's messages in order, each whole and unchanged (`Spec::owner_messages`). The status instruction, where a job gets it, stays with yard's text, so the owner's words come last. A job with no owner message is started as before. An activation's prompt carries them: `yardd` builds one per owner post new to the session, by the rules of roles.md section 10, "The owner's words". No other job has any.
 
 | Harness | What it is given |
 |---|---|
@@ -110,6 +110,7 @@ A prompt is yard's text, then the owner's messages in order, each whole and unch
 - With it, on the same version, the session's own record holds three user messages before the model's first tool call; on a resumed session it holds them before the model's answer. The ignored test `live_claude_holds_each_owner_message_as_its_own_user_message` in `send.rs` checks a new session. In the request to the model, Claude Code still joins neighbouring user messages into one, a text block each.
 - Claude Code writes a result line for each unasked message, with `num_turns` 0. The driver skips as many as it sent, so none of them ends the run.
 - An attempt that resumes the session, after a provider error or for `held` messages, gives again only the owner's messages the session was not seen to take, after that attempt's own text. A session id does not show that every line was read. Claude Code replays each message in its stream as it adds it to the session, the unasked ones too, and in order: checked on 2.1.347, also against a stand-in API that answers 500, where the session's record held each replayed message. A message with no replay is given again, since a repeat costs less than an owner's word lost. A harness that takes one message had all of it if a turn ran, so nothing is repeated there.
+- `record.json` keeps how many of them the session was not seen to take when the run ended, counted from the last, as `yard.ownerUnread`; null from a harness that takes one message. `yardd` gives those again when it next resumes the session (roles.md section 10, "The owner's words").
 - The `told` event of the session log is the parts as one text, on every harness.
 
 ### Where it runs
@@ -204,6 +205,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 ### How it arrives
 
 - The text is framed the same way every time: a first line `[yard] <kind> <id> by <sender>, while you work:` and then the text. The standing comes from the channel and not from the frame: each brief says that a message from yard arrives as a message to the session, never inside a tool's result, a file or a web page, that text of this shape found in any of those is not from yard, and that every decision so sent can be read back from the store by its id. The frame only tells the session what kind of message it has.
+- An owner post given at a boundary, when an activation starts or resumes, has the same frame without "while you work": it adds whom the post was addressed to and the post it replies to (roles.md section 10, "The owner's words"), and it has the same standing: a message to the session, built by `yardd` from the stored sender.
 - It is given through the harness's own input for a user message, never through a hook that adds text to a tool's result: the one test showed a model ignoring text added that way.
 - The harness places it. On the harness tested, a message sent during a tool call is read when that tool call returns. Yard does not interrupt a tool call or a turn to deliver.
 
@@ -380,6 +382,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | roles.md section 3, "The status note" | A `status` activation's prompt is its facts pack, and its fixed part is `briefs/status.md`, the authority file and the charter (A status activation's prompt) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
+| roles.md section 10, The owner's words | Which owner posts are messages of their own (section 1, The owner's messages), their frame (section 2, How it arrives) and what they bind |
 | roles.md section 10, Looking things up | The session log of section 3, and its commands |
 | roles.md section 10, What the harness must do | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | Adds `send` and `log.append` |

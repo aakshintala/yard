@@ -179,11 +179,11 @@ mod tests {
         for said in [
             "`--card <file>`",
             "several values, a pick plus a reason, a date or a number",
-            "Use options when a few argued choices are the whole answer",
+            "options for a few argued choices;",
             "One decision per card",
-            "Ask only for what you will act on",
-            "`says` states what pressing it does",
-            "the other buttons. Read them before acting",
+            "Ask only what you will act on",
+            "`says` states what it does",
+            "the owner turned down the others: read them before acting",
             "Run `yard card check <file>` before posting",
         ] {
             assert!(cards.contains(said), "{said}\n{cards}");
@@ -217,8 +217,12 @@ mod tests {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let preamble = activation_preamble(&shipped).unwrap();
         let said = "Nobody reads your final text. Anything for the owner or a role is a yard \
-                    post; an owner's post to you needs a reply post.";
+                    post.";
         assert!(preamble.contains(said), "{preamble}");
+        assert!(
+            preamble.contains("; the owner's post to you needs a reply."),
+            "{preamble}"
+        );
     }
 
     /// A briefs directory of any length the host allows still builds the
