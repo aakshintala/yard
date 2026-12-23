@@ -114,6 +114,15 @@ fn release_macos_uses_macos_latest() {
     ));
 }
 
+/// The Linux suite outgrew 25 minutes, and a cancelled job gives no verdict
+/// (t-1527).
+#[test]
+fn check_job_has_35_minutes() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    assert!(workflow.contains("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35 "));
+}
+
 /// The files the text checks read, as paths under `yard/`.
 const READ: &[&str] = &[
     "deploy/INSTALL.md",

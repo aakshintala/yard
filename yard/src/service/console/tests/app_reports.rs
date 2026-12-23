@@ -1,0 +1,173 @@
+//! `POST /api/app-reports` through a socket (console-api.md, "The app's
+//! reports").
+
+use super::passkey::{Authenticator, enrolled_in, request};
+use super::writes::root;
+use super::*;
+use crate::store::{PostKind, YARDD};
+
+const PATH: &str = "/api/app-reports";
+
+/// A role that starts activations, with a daily budget.
+const ROLE: &str = "charter = \"charter.md\"\n\
+    model = { model = \"model-a\", effort = \"medium\", family = \"family-a\" }\n\
+    max_tokens_per_day = 1000000\n";
+
+/// A console whose `[console] app_reports` is `named`, over roles that yard
+/// starts, with the owner signed in.
+fn console(name: &str, named: Option<&str>) -> (World, Authenticator) {
+    let world = world_with_signed_writes(name, false);
+    let mut config = (*world.live.get()).clone();
+    let role: crate::config::Role = toml::from_str(ROLE).unwrap();
+    config.roles = Some(
+        ["surveyor", "flywheel"]
+            .map(|name| (name.to_string(), role.clone()))
+            .into(),
+    );
+    config.console.as_mut().unwrap().app_reports = named.map(str::to_string);
+    world.live.replace(config, world.live.file());
+    enrolled_in(world)
+}
+
+/// `body` posted to [`PATH`], in `session` when there is one.
+fn send(world: &World, session: Option<&str>, body: &str) -> (String, Value) {
+    let answer = request(world.addr, session, "POST", PATH, body, None);
+    let value = serde_json::from_str(super::body(&answer)).unwrap_or(Value::Null);
+    (status(&answer).to_string(), value)
+}
+
+fn report(id: &str, text: &str) -> String {
+    json!({"id": id, "text": text}).to_string()
+}
+
+/// The id the next post takes, so two calls with no post between them differ
+/// by one.
+fn marker(world: &World) -> i64 {
+    root(world, "owner", "surveyor", PostKind::Post, "marker")
+}
+
+#[test]
+fn a_report_is_yardds_thread_that_wakes_the_role_and_asks_nothing_of_the_owner() {
+    let (world, phone) = console("app-report", Some("flywheel"));
+    let session = Some(phone.session.as_str());
+    let (status, value) = send(&world, session, &report("r1", "The app panicked."));
+    assert_eq!(status, "200", "{value}");
+
+    let id = value["topic"].as_i64().unwrap();
+    let post = world.store.post(id).unwrap();
+    assert_eq!(
+        (
+            post.sender.as_str(),
+            post.addressee.as_str(),
+            post.kind,
+            post.topic,
+        ),
+        (YARDD, "flywheel", PostKind::Post, None)
+    );
+    assert_eq!(
+        post.body,
+        "Automatic report from the app\n\nThe app panicked."
+    );
+    let made = world.store.owner_answer_of(post.clone()).unwrap();
+    assert_eq!(made.passkey, None, "not recorded as the owner's write");
+    let woken = world.store.activations(Some("flywheel"), None).unwrap();
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert_eq!(woken[0].subject, format!("topic:{id}"));
+
+    assert!(
+        crate::push::notice_for(&world.store, &post)
+            .unwrap()
+            .is_none()
+    );
+    let needs = request(world.addr, session, "GET", "/api/needs-you", "", None);
+    let needs: Value = serde_json::from_str(super::body(&needs)).unwrap();
+    assert_eq!(needs["topics"], json!([]), "{needs}");
+
+    // The owner reads it and replies; the reply goes to the app's role, not
+    // to whoever reads the owner's replies to `yardd`'s other posts.
+    let path = format!("/api/topics/{id}/reply");
+    let answer = request(
+        world.addr,
+        session,
+        "POST",
+        &path,
+        r#"{"text": "look into it"}"#,
+        None,
+    );
+    let reply: Value = serde_json::from_str(super::body(&answer)).unwrap();
+    let reply = world.store.post(reply["post"].as_i64().unwrap()).unwrap();
+    assert_eq!(reply.tags, ["flywheel"]);
+}
+
+#[test]
+fn a_report_reading_yes_answers_no_open_question() {
+    let (world, phone) = console("app-report-yes", Some("flywheel"));
+    let asked = json!({"topic": "Old backups", "keep_list": true,
+        "title": "May I delete them?", "context": [], "options": [],
+        "recommendation": "Yes."})
+    .to_string();
+    let question = root(&world, "switchyard", "owner", PostKind::Question, &asked);
+    let (status, value) = send(&world, Some(&phone.session), &report("r1", "yes"));
+    assert_eq!(status, "200", "{value}");
+    assert!(world.store.topic(question).unwrap().replies.is_empty());
+    let needs = request(
+        world.addr,
+        Some(&phone.session),
+        "GET",
+        "/api/needs-you",
+        "",
+        None,
+    );
+    let needs: Value = serde_json::from_str(super::body(&needs)).unwrap();
+    assert_eq!(needs["topics"][0]["id"], question, "{needs}");
+}
+
+#[test]
+fn the_same_id_twice_makes_one_post() {
+    let (world, phone) = console("app-report-twice", Some("flywheel"));
+    let session = Some(phone.session.as_str());
+    let before = marker(&world);
+    let (_, first) = send(&world, session, &report("r1", "The app panicked."));
+    let (status, again) = send(&world, session, &report("r1", "The app panicked."));
+    assert_eq!(status, "200", "{again}");
+    assert_eq!(again["topic"], first["topic"]);
+    let between = marker(&world);
+    assert_eq!(between, before + 2, "one post between the markers");
+    let (_, other) = send(&world, session, &report("r2", "The app panicked."));
+    assert_ne!(other["topic"], first["topic"]);
+    assert_eq!(marker(&world), between + 2);
+}
+
+#[test]
+fn a_report_with_no_session_a_bad_body_or_no_role_set_makes_no_post() {
+    let (world, phone) = console("app-report-refused", Some("flywheel"));
+    let session = Some(phone.session.as_str());
+    let before = marker(&world);
+    let (status, _) = send(&world, None, &report("r1", "gone"));
+    assert_eq!(status, "401");
+    for body in [
+        report("", "gone"),
+        report(&"x".repeat(65), "gone"),
+        report("r1", "  "),
+        // The route sets the sender and picks the role.
+        r#"{"id": "r1", "text": "gone", "sender": "owner"}"#.to_string(),
+        r#"{"id": "r1", "text": "gone", "to": "surveyor"}"#.to_string(),
+    ] {
+        let (status, value) = send(&world, session, &body);
+        assert_eq!(status, "400", "{body}: {value}");
+    }
+    assert_eq!(marker(&world), before + 1, "nothing written");
+
+    let (world, phone) = console("app-report-unset", None);
+    let before = marker(&world);
+    let (status, value) = send(&world, Some(&phone.session), &report("r1", "gone"));
+    assert_eq!(status, "409", "{value}");
+    assert!(
+        value["error"]
+            .as_str()
+            .unwrap()
+            .contains("[console] app_reports"),
+        "{value}"
+    );
+    assert_eq!(marker(&world), before + 1, "nothing written");
+}

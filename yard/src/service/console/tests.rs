@@ -202,6 +202,7 @@ fn world_from(
         signed_writes: false,
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
+        app_reports: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
@@ -253,6 +254,7 @@ fn world_from(
             signed_writes,
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
+            app_reports: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
             stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
@@ -1373,6 +1375,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 }
 
 mod activity;
+mod app_reports;
 mod backup_push;
 mod between;
 mod command;
@@ -1408,6 +1411,7 @@ mod shelf;
 mod standing;
 mod system;
 mod threads;
+mod ticket_tabs;
 mod tickets;
 mod topics;
 mod typed_answer;

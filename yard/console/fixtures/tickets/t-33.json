@@ -9,6 +9,8 @@
   "host": "box",
   "id": "t-33",
   "intro": null,
+  "sections": [],
+  "filed_by": "surveyor",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -60,6 +62,7 @@
       }
     ]
   },
+  "jobs_without_session": 7,
   "title": "Doc: how tab titles are chosen for unnamed panes",
   "summary": null,
   "visible": false,

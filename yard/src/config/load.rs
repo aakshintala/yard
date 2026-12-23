@@ -309,6 +309,10 @@ impl Config {
                 .console
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
+            app_reports: self
+                .console
+                .as_ref()
+                .and_then(|console| console.app_reports.clone()),
             alerts: self.alerts.clone(),
             questions: self.questions.clone(),
             ratifiers: self.ratifiers(),
@@ -1215,6 +1219,13 @@ impl Config {
                     "[console] yardd_replies_to = {role:?} names no configured role"
                 )));
             }
+            if let Some(role) = &console.app_reports
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] app_reports = {role:?} names no configured role"
+                )));
+            }
             if console.workflow_diff_max_lines < 20 {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
@@ -1360,6 +1371,25 @@ impl Config {
         let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
             Some((format!("[roles.{name}] model"), role.model.as_ref()?))
         });
+        for (name, role) in self.roles.iter().flatten() {
+            if role.prompt_cache.is_none() {
+                continue;
+            }
+            let on_claude = role
+                .model
+                .iter()
+                .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+                .any(|entry| {
+                    self.harness_for(&entry.model)
+                        .is_some_and(|(harness, _)| harness == "claude")
+                });
+            if !on_claude {
+                return Err(format!(
+                    "[roles.{name}] prompt_cache is set, but no model of its model step runs \
+                     on Claude Code: the key is for a role with a model on [harness.claude]"
+                ));
+            }
+        }
         for (place, step) in steps.chain(roles) {
             for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
                 let model = entry.model.as_str();
