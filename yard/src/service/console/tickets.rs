@@ -1298,6 +1298,8 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::WorktreeRemoved { .. }
         | Event::CheckWorktreeMade { .. }
         | Event::CheckWorktreeRemoved { .. }
+        | Event::HostCheckLost { .. }
+        | Event::HostCheckCompleted { .. }
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }

@@ -480,7 +480,10 @@ fn posts_after_a_typed_yes_neither_remove_nor_add_its_note() {
     assert_eq!(told(before), None);
 }
 
-/// The confirm card of a recorded answer is a card too.
+/// A yes to `yardd`'s post of a pending record is told that it confirms
+/// nothing. Pending records no longer write that post, so this covers the
+/// posts written before they stopped, which the owner can still reply to:
+/// the test writes one itself.
 #[test]
 fn a_typed_yes_to_a_confirm_card_says_the_record_is_not_confirmed() {
     let h = harness("");
@@ -498,12 +501,18 @@ fn a_typed_yes_to_a_confirm_card_says_the_record_is_not_confirmed() {
     };
     let decision = h.store.record_owner_said_with(&said, &terms).unwrap();
     let name = decision.name();
-    let posts: Vec<_> = (1..).map_while(|id| h.store.post(id).ok()).collect();
-    let names = |detail: &String| detail.lines().any(|line| line == name);
-    let card = posts
-        .iter()
-        .find(|post| post.detail.as_ref().is_some_and(names));
-    let card = card.unwrap_or_else(|| panic!("{name}: {posts:?}")).id;
+    let now = h.store.now();
+    let labels = h.store.labels().unwrap();
+    let mut card =
+        crate::store::cards::recorded_answer_card(ROLE, said.text, said.said_at, now, &labels);
+    card.detail = Some(name.clone());
+    let card = h
+        .store
+        .write_card(PostKind::Post, "owner", None, None, &card)
+        .unwrap();
+    let detail = card.detail.unwrap();
+    assert_eq!(detail.lines().last(), Some(name.as_str()), "{detail}");
+    let card = card.id;
     let reply = say(&h, "owner", Some(card), "yes");
     let note = h.store.card_still_open(&h.store.post(reply).unwrap());
     assert_eq!(

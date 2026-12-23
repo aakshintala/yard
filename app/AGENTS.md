@@ -84,7 +84,7 @@ Every reply is `{"ok":true,...}` with the fields below, or `{"ok":false,"error":
 | `swipe <key> <dx>` | Drags from the element's centre by `dx` points, right when positive, by touch at every size; it is horizontal only | `at` |
 | `scroll <key> <dy>` | Scrolls the scrollable element `key`, or the innermost scrollable under it, by `dy` points, positive down, through the wheel input (D-1027-2) | `at`: where the wheel was sent |
 | `scroll-to <key>` | Scrolls the nearest scrollable holding `key` until it is fully visible; refused with "not found" when no element has the key or no scrollable holds it | `at`: the element's centre |
-| `type <key> <text>` | Taps the element, then types the text; `\n` in it is Return | `at` |
+| `type <key> <text>` | Types the text into the text field keyed `key`, or the only one inside it, else into the field that tapping `key` focuses; a field that has focus is not tapped again. `\n` in the text is Return. Refused when no text field has focus | `at` |
 | `back` | The platform's back. An open sheet or dialog closes first, on every size, and the screens stay. Else on iPhone and iPad the back gesture, a swipe from the left edge; on the Mac Escape. With nothing to go back to it is refused, "nothing to go back to" | |
 | `frames <n>` | Runs `n` frames of 1/60 s, at most 1,200 a command; it does not wait on the clock, so a read off the UI thread lands on a later frame and the caller reads `elements` again | |
 | `shot <name>` | Writes `<name>.png` (letters, digits, `-` and `_`) under `QA_SHOTS`, else a `yard-qa-shots` directory in the system's temporary directory, through `shots::write` | `path` |
