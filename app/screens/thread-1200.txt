@@ -76,13 +76,13 @@ compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
-back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 766 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 995 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1041 56 5 12 bg=#e0e0e0 ink=#806000
+thread-heading "Thread" 648 52 58 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 714 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-rail "" 943 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 989 56 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 1002 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
-thread-more "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
 thread-top "" 648 -1721 528 16 empty
 - "Wed 2 Dec 2026" 868 -1693 88 12 empty
@@ -143,7 +143,7 @@ tick-13 "" 903 -586 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 - "Flywheel" 686 -67 56 20 empty
 - "11:52" 748 -63 25 12 empty
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 686 -45 490 45 cut by the top
-- "Reply" 671 46 29 12 bg=#e0e0e0 ink=#202020
+- "Reply" 671 46 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Switchyard" 686 12 69 20 bg=#e0e0e0 ink=#e0e0e0
 - "11:58" 761 16 25 12 bg=#e0e0e0 ink=#e0e0e0
 - "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12." 686 34 490 67 bg=#e0e0e0 ink=#202020

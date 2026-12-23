@@ -686,94 +686,61 @@ fn a_ticket_card_is_beside_the_list_from_900_and_no_narrower_than_460() {
     assert_eq!(rect(&pane.rt, "side-card")[2], 460.0);
 }
 
-/// A ticket's page with its facts in a rail beside the text: the rail scrolls apart from the
-/// text, and the header's line follows both.
-#[test]
-fn the_facts_rail_scrolling_shows_the_headers_line() {
+/// A ticket's page over the whole window, too short for its content, scrolled with the line
+/// showing.
+fn page_scrolled() -> Pane {
     let mut pane = ticket((1400.0, 800.0));
     pane.rt.click("ticket-page");
     pane.rt.set_viewport((1400.0, 200.0), 2.0);
     frames(&mut pane.rt, 60);
-    let pane = &mut Pane {
+    let mut pane = Pane {
         card: "main-card",
         rule: "main-rule",
         ..pane
     };
-    assert!(
-        has(&pane.rt, "ticket-rail"),
-        "the page is wide enough for its rail"
-    );
-    let wheel = |pane: &mut Pane, key: &str, dy: f32| {
-        let [x, y, w, h] = info(&pane.rt, key).rect;
-        pane.rt.wheel(x + w / 2.0, y + h / 2.0, dy);
-        frames(&mut pane.rt, 20);
-    };
-    wheel(pane, "ticket-rail", 5000.0);
     assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
-    wheel(pane, "ticket-rail", -60.0);
-    assert_eq!(
-        opacity(&pane.rt, pane.rule),
-        1.0,
-        "the line while the rail is scrolled"
-    );
-    // The text scrolled and back to its top does not hide the line while the rail is down.
-    wheel(pane, "ticket-main", -60.0);
-    wheel(pane, "ticket-main", 5000.0);
-    assert_eq!(
-        opacity(&pane.rt, pane.rule),
-        1.0,
-        "the rail is still scrolled"
-    );
-    wheel(pane, "ticket-rail", 5000.0);
-    assert_eq!(
-        opacity(&pane.rt, pane.rule),
-        0.0,
-        "no line with both at the top"
-    );
-}
-
-/// A ticket page open with its facts in a rail, the rail scrolled and the line showing.
-fn rail_scrolled() -> Pane {
-    let mut pane = ticket((1400.0, 800.0));
-    pane.rt.click("ticket-page");
-    pane.rt.set_viewport((1400.0, 200.0), 2.0);
-    frames(&mut pane.rt, 60);
-    assert!(has(&pane.rt, "ticket-rail"), "the page has its rail");
-    let [x, y, w, h] = info(&pane.rt, "ticket-rail").rect;
-    pane.rt.wheel(x + w / 2.0, y + h / 2.0, -60.0);
-    frames(&mut pane.rt, 20);
-    let pane = Pane {
-        card: "main-card",
-        rule: "main-rule",
-        ..pane
-    };
-    assert_eq!(opacity(&pane.rt, pane.rule), 1.0, "the rail is scrolled");
+    wheel_page(&mut pane, -60.0);
+    assert_eq!(opacity(&pane.rt, pane.rule), 1.0, "the page is scrolled");
     pane
 }
 
-/// Back from the page to the Tickets list: the rail is not drawn, so its scroll goes with it
-/// and the list, at its top, has no line.
+fn wheel_page(pane: &mut Pane, dy: f32) {
+    let [x, y, w, h] = info(&pane.rt, "ticket-main").rect;
+    pane.rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+    frames(&mut pane.rt, 20);
+}
+
+/// The header's line follows a ticket's page back to its top.
 #[test]
-fn a_rail_that_goes_with_its_page_no_longer_holds_the_line() {
-    let mut pane = rail_scrolled();
-    pane.rt.click("back");
-    until(&mut pane.rt, |st| matches!(st.top(), Screen::Tickets(_)));
-    frames(&mut pane.rt, 30);
-    assert!(!has(&pane.rt, "ticket-rail"), "the page is gone");
+fn a_tickets_page_scrolling_shows_the_headers_line() {
+    let mut pane = page_scrolled();
+    wheel_page(&mut pane, 5000.0);
     assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
 }
 
-/// Another pane in the rail's place does not inherit its scroll.
+/// Back from the page to the Tickets list: the page is not drawn, so its scroll goes with
+/// it and the list, at its top, has no line.
 #[test]
-fn a_pane_that_replaces_a_scrolled_rail_starts_with_no_line() {
-    let mut pane = rail_scrolled();
+fn a_scrolled_page_that_goes_no_longer_holds_the_line() {
+    let mut pane = page_scrolled();
+    pane.rt.click("back");
+    until(&mut pane.rt, |st| matches!(st.top(), Screen::Tickets(_)));
+    frames(&mut pane.rt, 30);
+    assert!(!has(&pane.rt, "ticket-main"), "the page is gone");
+    assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
+}
+
+/// Another pane in the page's place does not inherit its scroll.
+#[test]
+fn a_pane_that_replaces_a_scrolled_page_starts_with_no_line() {
+    let mut pane = page_scrolled();
     pane.rt.update(|st, _| crate::ui::settings::open(st));
     until(
         &mut pane.rt,
         |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
     );
     frames(&mut pane.rt, 30);
-    assert!(!has(&pane.rt, "ticket-rail"));
+    assert!(!has(&pane.rt, "ticket-main"));
     assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
 }
 

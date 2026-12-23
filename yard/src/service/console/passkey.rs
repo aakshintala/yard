@@ -342,6 +342,7 @@ impl Console {
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
+                | Target::AppReport
                 | Target::Place(_)
                 | Target::Subscribe(_)
                 | Target::Unsubscribe(_)

@@ -5,6 +5,7 @@
   "decisions": [],
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "ready",
   "host": null,
   "id": "t-56",
@@ -29,6 +30,7 @@
     "jobs": 0,
     "cost_usd": 0.0,
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -54,6 +56,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Show a version skew between the box and a Mac lane host",
   "summary": null,
   "visible": false,

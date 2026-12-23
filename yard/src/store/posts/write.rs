@@ -86,6 +86,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })?;
@@ -350,7 +351,23 @@ impl Store {
             Some(root) => self.standup_of_topic(root.id)?,
             None => None,
         };
-        let standup_word = standup.and_then(|_| super::super::standup::standup_line(&new.body));
+        // The chair's reply to the owner there: one that tags `owner` (a
+        // reply's `--to` is a tag) or replies to a post of the owner's.
+        let chair_to_owner = standup.is_some()
+            && new.kind == PostKind::Post
+            && new.sender == self.standup_chair()
+            && (tags.iter().any(|name| name == OWNER)
+                || match new.reply_to {
+                    Some(id) => self.post(id)?.sender == OWNER,
+                    None => false,
+                });
+        // What a stand-up turn or a session writes there counts for the
+        // stand-up; an ordinary run's reply does not (D-1511-1).
+        let counted = match &thread {
+            Some(root) if !self.ordinary_run_on(&new.sender, root.id)? => standup,
+            _ => None,
+        };
+        let standup_word = counted.and_then(|_| super::super::standup::standup_line(&new.body));
         // A post in a role's standing topic (kind `dm`) is stored as
         // addressed to that role, whatever the client sent, so no other
         // role's `post:<kind>` wake matches it; the role's own post there
@@ -367,7 +384,10 @@ impl Store {
             None => None,
         };
         // The chair's summary of a stand-up.
-        let summary = self.check_summary(new)?;
+        let summary = match counted.filter(|_| chair_to_owner) {
+            Some(standup) => self.check_summary(standup, new)?,
+            None => None,
+        };
         let given = work.is_some();
         let work = match work {
             Some(slug) => Some(self.work(slug)?),
@@ -495,33 +515,26 @@ impl Store {
             PostKind::Decision => self.decision_at()?,
             _ => self.now(),
         };
-        // A standup's summary asks nothing, so it opens no thread.
-        let insert = match summary {
-            Some(_) => Self::insert_unrooted,
-            None => Self::insert_post,
-        };
-        let post = insert(
-            self,
-            Post {
-                id: 0,
-                at,
-                sender: new.sender.clone(),
-                addressee,
-                kind: new.kind,
-                ticket: new.ticket,
-                reply_to: new.reply_to,
-                body: new.body.clone(),
-                topic,
-                tags: tags.to_vec(),
-                decision: reach,
-                detail: None,
-                card: None,
-                card_text: None,
-                card_answer: None,
-                revision: 1,
-                edited: false,
-            },
-        )?;
+        let post = self.insert_post(Post {
+            id: 0,
+            at,
+            sender: new.sender.clone(),
+            addressee,
+            kind: new.kind,
+            ticket: new.ticket,
+            reply_to: new.reply_to,
+            body: new.body.clone(),
+            topic,
+            tags: tags.to_vec(),
+            decision: reach,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
+        })?;
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;
@@ -696,12 +709,16 @@ impl Store {
 
     /// The role that reads the owner's reply in a thread `yardd` started:
     /// the role that handed the card on when one did (console-api.md
-    /// Amendment 15); else the taker of the open park of the thread's
+    /// Amendment 15); else, for the app's report, the role it was posted
+    /// to; else the taker of the open park of the thread's
     /// ticket when that is a role; else `[console] yardd_replies_to`, else
     /// `unknown_filer`.
     fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
         if let Some(role) = self.handed_by(root.id)? {
             return Ok(role);
+        }
+        if self.is_app_report(root.id)? {
+            return Ok(root.addressee.clone());
         }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?

@@ -993,7 +993,9 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
         | HeldBack::MainFix { .. }
-        | HeldBack::Marked { .. } => held.cause(),
+        | HeldBack::Queued { .. }
+        | HeldBack::Marked { .. }
+        | HeldBack::Stopped => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
     let mut words = Vec::new();
@@ -1755,4 +1757,18 @@ fn a_build_slot_wait_noted_for_a_ticket_that_stopped_waiting_opens_no_row() {
         assert_eq!(store.wait_rows(id).unwrap(), [], "{id}");
     }
     assert_eq!(store.wait_rows(waiting).unwrap().len(), 1);
+}
+
+/// t-1509: a free slot goes to the equal build that began waiting first,
+/// though a later one asks for it first (D-1509-1: a check between asks).
+#[test]
+fn a_free_slot_is_not_given_past_an_older_equal_build() {
+    let slots = BuildSlots::new(1);
+    slots.reserve("x", None);
+    let small = need("small", 0, 0);
+    assert!(slots.take("older", Duration::ZERO, &small).is_err());
+    slots.free_key("x");
+    let later = slots.take("later", Duration::ZERO, &small);
+    assert!(later.is_err(), "the later build took the slot: {later:?}");
+    assert_eq!(slots.take("older", Duration::ZERO, &small), Ok(1));
 }

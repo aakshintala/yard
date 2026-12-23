@@ -85,7 +85,9 @@ const COLUMNS: &str = "r.id, r.job, r.session_id, r.ticket, r.role, r.kind, r.si
      r.harness, r.model, r.started_at, r.ended_at, r.removed, r.events, r.pruned_at, \
      (SELECT COALESCE(jobs.slot_host, jobs.host, runs.host) FROM jobs \
       LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = r.job), \
-     (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = r.job)";
+     (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = r.job), \
+     (SELECT jobs.state FROM jobs WHERE jobs.key = r.job), \
+     (SELECT jobs.reason FROM jobs WHERE jobs.key = r.job)";
 
 /// [`READABLE`]'s parameters for a reader.
 struct Readable {

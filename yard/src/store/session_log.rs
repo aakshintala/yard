@@ -45,6 +45,9 @@ pub struct SessionRun {
     /// What its job cost, estimated or not; none until the job gave one, and
     /// for an activation.
     pub cost_usd: Option<f64>,
+    /// How its job ended: `done`, `failed` or `stopped`; none while the job
+    /// runs, and for an activation.
+    pub outcome: Option<String>,
 }
 
 /// A `session_events` row.
@@ -62,7 +65,21 @@ pub(super) const RUN_COLUMNS: &str = "id, job, session_id, ticket, role, kind, s
      started_at, ended_at, removed, events, pruned_at, \
      (SELECT COALESCE(jobs.slot_host, jobs.host, runs.host) FROM jobs \
       LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = session_runs.job), \
-     (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = session_runs.job)";
+     (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = session_runs.job), \
+     (SELECT jobs.state FROM jobs WHERE jobs.key = session_runs.job), \
+     (SELECT jobs.reason FROM jobs WHERE jobs.key = session_runs.job)";
+
+/// How a job with this `state` and `reason` ended, as a run shows it. A job
+/// that asked a question or gave findings ends `failed` in its row
+/// (`docs/design/pipeline.md`, "Why a job failed"), and did its work.
+fn outcome(state: Option<&str>, reason: Option<&str>) -> Option<String> {
+    let outcome = match (state?, reason) {
+        ("succeeded", _) | (_, Some("question" | "findings")) => "done",
+        (_, Some("stopped" | "discarded")) => "stopped",
+        _ => "failed",
+    };
+    Some(outcome.to_string())
+}
 
 pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
     Ok(SessionRun {
@@ -83,6 +100,10 @@ pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
         pruned_at: row.get::<_, Option<i64>>(14)?.map(Timestamp),
         host: row.get(15)?,
         cost_usd: row.get(16)?,
+        outcome: outcome(
+            row.get::<_, Option<String>>(17)?.as_deref(),
+            row.get::<_, Option<String>>(18)?.as_deref(),
+        ),
     })
 }
 

@@ -14,7 +14,7 @@ use crate::types::{IssueNumber, TicketId};
 pub fn of(store: &Store, topic: &Topic) -> Result<Vec<Value>, StoreError> {
     let posts: Vec<_> = std::iter::once(&topic.root)
         .chain(&topic.replies)
-        .filter(|post| post.kind != PostKind::Event)
+        .filter(|post| post.kind != PostKind::Event && !post.turn)
         .collect();
     let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
     let parked = topic

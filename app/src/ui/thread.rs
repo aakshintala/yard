@@ -126,6 +126,9 @@ pub struct Thread {
     edit_next: Option<u64>,
     /// The role list the Mac reply's `@` has open (`mention.rs`).
     mention: Option<mention::Mention>,
+    /// The `@` names picked or typed in the iPhone's reply box: its pills, which it has as
+    /// plain text. Those still in a reply are its tags.
+    picked: mention::Picks,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
@@ -307,6 +310,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
+    let picked = mention::Picks::kept(st, &key, &draft.text);
     let mut thread = Thread {
         origin,
         id,
@@ -341,6 +345,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         find,
         quoting: None,
         mention: None,
+        picked,
         goto,
         lit: None,
         cards,
@@ -496,12 +501,13 @@ pub fn refresh(st: &mut State, id: u64) {
         Some(words) => client::find(fetch, &origin, id, &words),
         None => client::get(fetch, &origin, id),
     };
+    let written = menu::written(st, id);
     let started = super::run(st, work, move |st, answer, tx| {
-        landed(st, id, (uid, seq), answer.ok(), tx);
+        landed(st, id, (uid, seq), answer.ok(), written, tx);
     });
     read_nav(st, id);
     if !started {
-        landed(st, id, (uid, seq), None, &mut Tx::default());
+        landed(st, id, (uid, seq), None, written, &mut Tx::default());
     }
 }
 
@@ -536,10 +542,26 @@ fn read_nav(st: &mut State, id: u64) {
     );
 }
 
-/// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
-/// landed keeps what is drawn.
-fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client::Thread>, tx: &mut Tx) {
+/// The answer to read `seq` of screen `uid`, or `None` for none, asked when the owner's follow
+/// writes for the thread were `written` in number. A failed read after one that landed keeps what
+/// is drawn.
+fn landed(
+    st: &mut State,
+    id: u64,
+    (uid, seq): (u64, u64),
+    answer: Option<client::Thread>,
+    written: u64,
+    tx: &mut Tx,
+) {
     let now = st.clock;
+    // A follow the owner wrote while this read was in flight is newer than what the read says.
+    let answer = match answer {
+        Some(mut th) if menu::written(st, id) != written => {
+            menu::as_written(st, id, &mut th);
+            Some(th)
+        }
+        other => other,
+    };
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
@@ -872,9 +894,20 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     if answer && t.editing.is_some() {
         return;
     }
+    if !answer && t.editing.is_none() {
+        mention::finish(t);
+        t.before = t.draft.text.clone();
+        // A name the send settled is kept with the draft, so a retry after a restart tags it.
+        keep_draft(st, id);
+    }
+    let Some(t) = find(st, id) else {
+        return;
+    };
     let draft = rich::to_markdown(edit::reply_draft(t));
-    let tags = rich::tags(edit::reply_draft(t));
-    let words = draft.trim().to_owned();
+    let nav = t.nav.clone();
+    let sendable = sendable(nav.as_ref(), edit::reply_draft(t));
+    let tags = mention::tags(t);
+    let words = sendable.trim().to_owned();
     let pick = if answer { t.cards.pick.clone() } else { None };
     if answer && pick.is_none() {
         return;
@@ -1084,6 +1117,7 @@ pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut
             *draft = TextEdit::default();
             if !editing {
                 t.before.clear();
+                t.picked.clear();
             }
         }
         t.quoting = None;
@@ -1114,12 +1148,19 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     let key = draft_key(origin, id);
     if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
         st.unset(&key);
+        st.unset(&mention::picked_key(&key));
     }
 }
 
 /// The roles the nav names: what `@role` makes a pill of.
 pub(super) fn roles(nav: Option<&Nav>) -> Vec<String> {
     nav.map(|n| n.roles.keys().cloned().collect()).unwrap_or_default()
+}
+
+/// What `edit` sends ([`rich::sendable`]), with the roles and names of `nav`.
+pub(super) fn sendable(nav: Option<&Nav>, edit: &TextEdit) -> String {
+    let names = nav.map(Nav::display_names).unwrap_or_default();
+    rich::sendable(edit, &roles(nav), &names)
 }
 
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
@@ -1158,7 +1199,11 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     mention::follow(t, &t.before.clone());
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
-        rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
+        let names = t.nav.as_ref().map(|n| n.display_names()).unwrap_or_default();
+        if rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), &names, at) {
+            // The name the list was open on is picked: the list is done with.
+            mention::picked(t);
+        }
     }
     t.before = t.draft.text.clone();
     if t.editing.is_some() {
@@ -1166,7 +1211,14 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
     let words = rich::to_markdown(&t.draft);
     let (key, pills) = (draft_key(&t.origin, id), rich::pills(&t.draft));
+    let picked = mention::keep_picked(t);
     mac_box::keep_pills(st, &key, &words, pills);
+    let picked_key = mention::picked_key(&key);
+    if picked.is_empty() {
+        st.unset(&picked_key);
+    } else {
+        st.put(&picked_key, &picked);
+    }
     if words.is_empty() {
         st.unset(&key);
     } else {
@@ -1401,13 +1453,13 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     if let Some(c) = super::owner_cards::controls(t, p, k) {
         said = said.child(c);
     }
-    if let Some(files) = image::on_post(&t.origin, &p.files, k) {
+    let at = at(t, p);
+    if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
         said = said.child(files);
     }
     if tick::carries(p) && !ticked {
         said = said.child(tick::own_line(t, p, k));
     }
-    let at = at(t, p);
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
     }

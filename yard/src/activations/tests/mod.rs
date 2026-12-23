@@ -31,6 +31,7 @@ mod role_alerts;
 mod sessions;
 mod standing;
 mod standup;
+mod standup_console;
 mod starts;
 mod status;
 mod sweeps;
@@ -336,6 +337,7 @@ impl Harness {
             subject,
             None,
             Default::default(),
+            row.standup.is_some(),
         )
         .unwrap()
     }

@@ -1,0 +1,37 @@
+back "" 16 9 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Lantern" 116 6 258 21 bg=#e0e0e0 ink=#202020
+sheet-id "flywheel" 116 29 258 12 bg=#e0e0e0 ink=#606060
+- "Working for under a minute" 116 43 258 12 bg=#e0e0e0 ink=#606060 label="Working for under a minute"
+- "Now" 0 61 390 32 bg=#e0e0e0 ink=#808080
+- "t-38 Split the panes" 16 99 358 20 bg=#e0e0e0 ink=#202020
+- "1 queued" 0 125 390 20 bg=#e0e0e0 ink=#606060
+- "Waiting on" 0 145 390 32 bg=#e0e0e0 ink=#808080
+- "CI on t-41" 16 183 358 20 bg=#e0e0e0 ink=#202020
+- "t-38's lane agent to clear the conflict" 16 215 358 20 bg=#e0e0e0 ink=#202020
+- "t-58's plan" 16 247 358 20 bg=#e0e0e0 ink=#202020
+- "Today" 22 295 32 12 bg=#e0e0e0 ink=#202020
+- "4" 60 295 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 91 295 43 12 bg=#e0e0e0 ink=#202020
+- "3" 140 295 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 171 295 29 12 bg=#e0e0e0 ink=#202020
+- "5" 206 295 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 237 295 43 12 bg=#e0e0e0 ink=#202020
+- "3" 286 295 7 12 bg=#e0e0e0 ink=#606060
+- "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher." 16 329 266 20 bg=#e0e0e0 ink=#202020
+- "13:58 · Decision" 292 333 82 12 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on a merge conflict. Lane agent started." 16 365 286 20 bg=#e0e0e0 ink=#202020
+- "13:56 · Alert" 312 369 62 12 bg=#e0e0e0 ink=#606060
+- "Red main on yard at the t-35 merge. Launches held; revert PR #47 opened." 16 401 288 20 bg=#e0e0e0 ink=#202020
+- "10:31 · Alert" 314 405 60 12 bg=#e0e0e0 ink=#606060
+- "Box lane cap 3 → 4 while builds stay under 2 slots." 16 437 263 20 bg=#e0e0e0 ink=#202020
+- "08:00 · Decision" 289 441 85 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
