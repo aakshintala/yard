@@ -23,7 +23,7 @@ use rune::{AppHandle, Tx};
 use super::{Screen, State};
 use crate::client::picture::WriteError;
 use crate::client::push;
-use crate::platform::notify::{self as system, Allowed};
+use crate::platform::notify::{self as system, Allowed, Press};
 
 /// Where the devices the console keeps for this one are remembered: a list of `{origin, id}`.
 const KEPT: &str = "push-devices";
@@ -290,14 +290,23 @@ fn forget(st: &mut State) {
     take_back(st, all);
 }
 
-/// A press on a notification: its thread, or Home when it names none. A thread's id means
-/// something only to the console that sent it, and a notification does not say which: while a
-/// device of another console is still kept (its removal not answered), the press opens Home
-/// rather than that id on the wrong console.
-pub(super) fn pressed(st: &mut State, thread: Option<u64>) {
+/// A press on a notification: the confirm card of the record it names, in Needs you; else its
+/// thread, or Home when it names none. An id means something only to the console that sent it,
+/// and a notification does not say which: while a device of another console is still kept (its
+/// removal not answered), the press opens Home rather than that id on the wrong console.
+pub(super) fn pressed(st: &mut State, press: impl Into<Press>) {
+    let Press { thread, confirm } = press.into();
     system::to_front();
+    super::answers::forget(st);
     let here = st.kept();
     let one_console = kept(st).iter().all(|k| Some(&k.origin) == here.as_ref());
+    if let Some(decision) = confirm.filter(|_| one_console && here.is_some()) {
+        super::answers::show(st, decision);
+        super::home::open_needs(st);
+        // The record is newer than the last read may be: its card comes with this one.
+        super::home::refresh(st);
+        return;
+    }
     match (thread, here) {
         (Some(id), Some(origin)) if one_console => {
             super::thread::open(st, origin, id, String::new())

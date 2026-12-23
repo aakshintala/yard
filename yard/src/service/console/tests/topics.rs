@@ -264,6 +264,28 @@ fn topic_reads_rebuild_the_fixtures() {
     board.close(204, "owner", 203, C204);
     at(&world, 1_796_210_000_000);
     board.reply(211, "flywheel", PostKind::Post, 100, R211);
+    // A record waiting to be confirmed: Needs you draws its card.
+    let t131 = ticket_n(&world, 131, "example/fiber", "Deploy key", "", None);
+    at(&world, 1_796_211_060_000);
+    world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(t131),
+                topic: None,
+                text: "Yes, rotate the deploy key.",
+                recorded_by: "coordinator",
+                said_at: crate::types::Timestamp(1_796_211_000_000),
+            },
+            &crate::store::Terms {
+                asked: Some("May I rotate the deploy key for the docs repo?"),
+                covers: Some("rotating the docs repo's deploy key, once"),
+                keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
     at(&world, 1_796_213_000_000);
     board.reply(212, "owner", PostKind::Post, 1, R212);
     at(&world, 1_796_216_000_000);

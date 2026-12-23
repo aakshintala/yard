@@ -271,6 +271,10 @@ fn finish_pull(home: &mut Home) {
 
 /// Needs you's read of this pass landed (`None`: it failed and the last list stays).
 fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
+    // Only a read of Needs you says what a confirm card's write came to.
+    if let Some(n) = &got {
+        st.confirms.landed_on(&n.recorded_answers);
+    }
     let Some(home) = find(st) else { return };
     home.needs_pending = false;
     finish_pull(home);
@@ -309,13 +313,14 @@ fn land_needs(st: &mut State) {
         return;
     };
     let Some(n) = &lists.needs else { return };
-    let (owed, nav, unread, pending) = (
+    let (owed, recorded, nav, unread, pending) = (
         n.topics.clone(),
+        n.recorded_answers.clone(),
         lists.nav.clone(),
         lists.unread.clone(),
         home.unread_pending,
     );
-    needs::land(st, &owed, unread.as_deref(), &nav, pending);
+    needs::land(st, &owed, &recorded, unread.as_deref(), &nav, pending);
     if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
         open_needs(st);
     }

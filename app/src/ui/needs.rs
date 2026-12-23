@@ -3,7 +3,8 @@
 //! option A), and Unread, every other unread thread from `GET /api/inbox`: its place, its root
 //! cut at two lines and "<Name>: <first line>" of its latest post; a press opens the thread
 //! (D-1019-1). "<n> more" opens it on iPhone, and on the Mac it is the main column until a place
-//! is picked.
+//! is picked. Above its rows, each answer a role recorded in the owner's name that waits to be
+//! confirmed is its confirm card (`answers.rs`; t-1450).
 //!
 //! An alert's or a question's row is dismissed by a swipe left in one motion, a touch's or the Mac trackpad's two
 //! fingers, committing as swipe-to-reply does (`post_actions::swipe_commits`, D-1145-1), or
@@ -26,16 +27,19 @@ use super::card;
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
 use super::post_actions::{SWIPE_COMMIT, swipe_commit, swipe_commits, swipe_haptic};
-use super::{Device, Fit, Screen, State};
+use super::{Device, Fit, Screen, State, answers};
 use crate::client::inbox::Unread;
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
+use crate::client::system::Recorded;
 
 /// How long a dismissed row shows "Dismissed" before it leaves.
 const SHOWN: f64 = 1.0;
 
 pub struct Needs {
     pub owed: Vec<Owed>,
+    /// The recorded answers that wait to be confirmed.
+    pub recorded: Vec<Recorded>,
     /// `GET /api/inbox`'s unread threads, as Home last read them.
     /// `None` while no read of it has landed: unknown, not empty.
     pub unread: Option<Vec<Unread>>,
@@ -54,6 +58,7 @@ impl Needs {
         let dismiss = Dismissing::default();
         Needs {
             owed,
+            recorded: Vec::new(),
             unread: None,
             unread_pending: false,
             nav,
@@ -104,6 +109,8 @@ pub struct Dismissing {
     /// The trackpad's sideways gesture over a row.
     wheel: Option<Wheel>,
     writes: Writes,
+    /// What the owner is doing with the confirm cards, as at the last [`sync`].
+    confirms: answers::Cards,
 }
 
 /// A trackpad's two fingers moving sideways over a row.
@@ -139,9 +146,10 @@ pub(super) fn pulled(st: &mut State) -> bool {
     changed
 }
 
-/// Gives every Needs you drawn the writes `State` holds.
+/// Gives every Needs you drawn the writes and the confirm cards' state `State` holds.
 pub(super) fn sync(st: &mut State) {
     let writes = &st.dismissals;
+    let confirms = &st.confirms;
     for (_, s) in &mut st.screens {
         let d = match s {
             Screen::Needs(n) => &mut n.dismiss,
@@ -151,6 +159,9 @@ pub(super) fn sync(st: &mut State) {
         if d.writes != *writes {
             d.writes = writes.clone();
         }
+        if d.confirms != *confirms {
+            d.confirms = confirms.clone();
+        }
     }
 }
 
@@ -158,6 +169,7 @@ pub(super) fn sync(st: &mut State) {
 pub(super) fn land(
     st: &mut State,
     owed: &[Owed],
+    recorded: &[Recorded],
     unread: Option<&[Unread]>,
     nav: &Nav,
     unread_pending: bool,
@@ -169,6 +181,7 @@ pub(super) fn land(
         let d = match s {
             Screen::Needs(n) => {
                 n.owed = owed.to_vec();
+                n.recorded = recorded.to_vec();
                 n.unread = unread.map(<[Unread]>::to_vec);
                 n.unread_pending = unread_pending;
                 n.nav = nav.clone();
@@ -182,24 +195,22 @@ pub(super) fn land(
     sync(st);
 }
 
-/// Answers a role recorded in the owner's name wait in Settings > Answers, where the confirm card is
-/// (D-300-1 (3)): the page's line, which opens it. None while none waits.
-pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
-    let line = match nav.pending_answers {
-        0 => return None,
-        1 => "An answer a role recorded in your name waits for you to confirm.".to_owned(),
-        n => format!("{n} answers roles recorded in your name wait for you to confirm."),
-    };
-    Some(
-        home::press_row("needs-recorded".into(), line.clone(), super::answers::open).child(
-            text(line)
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .wrap()
-                .grow(1.0)
-                .min_w(0.0),
-        ),
-    )
+/// A confirm card's write was taken: the card leaves every list at once, ahead of the read.
+pub(super) fn answered(st: &mut State, decision: &str) {
+    for (_, s) in &mut st.screens {
+        match s {
+            Screen::Needs(n) => n.recorded.retain(|a| a.decision != decision),
+            Screen::Home(Home {
+                read: Read::Ready(lists),
+                ..
+            }) => {
+                if let Some(n) = &mut lists.needs {
+                    n.recorded_answers.retain(|a| a.decision != decision);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The id of Needs you's screen: the open Needs you screen, else Home, whose read the Mac's main
@@ -753,6 +764,7 @@ fn quiet(words: &str, k: &Kit) -> El {
 #[allow(clippy::too_many_arguments)]
 fn list(
     owed: &[Owed],
+    recorded: &[Recorded],
     unread: Option<&[Unread]>,
     unread_pending: bool,
     nav: &Nav,
@@ -777,10 +789,10 @@ fn list(
             )
         }))
         .child(heading("Needs you", "inbox-needs", k));
-    if let Some(line) = recorded(nav, k) {
-        rows = rows.child(line);
+    if !recorded.is_empty() {
+        rows = rows.child(answers::waiting(&d.confirms, recorded, d.selecting, k));
     }
-    if owed.is_empty() && nav.pending_answers == 0 {
+    if owed.is_empty() && recorded.is_empty() {
         rows = rows.child(quiet("Nothing needs you", k));
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, mac, k)));
@@ -892,13 +904,19 @@ pub(super) fn phone_bar(st: &State, k: &Kit) -> Option<El> {
 
 /// Inbox's count: "<n> need you, <m> unread", where `n` is every entry Needs you draws and `m`
 /// the unread threads not among them.
-fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) -> String {
+fn counted(
+    owed: &[Owed],
+    recorded: &[Recorded],
+    unread: Option<&[Unread]>,
+    nav: &Nav,
+    d: &Dismissing,
+) -> String {
+    // The nav's count holds each record that waits; the cards drawn take their place.
     let listed = owed.len() + nav.pending_answers as usize;
     // What the nav counts beyond the rows listed (it also counts what else is owed) still needs
     // the owner.
     let beyond = (nav.needs_you as usize).saturating_sub(listed);
-    let needs =
-        owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
+    let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + recorded.len() + beyond;
     let need = if needs == 1 { "needs" } else { "need" };
     match unread {
         Some(u) => format!(
@@ -936,6 +954,7 @@ fn words(counts: String, device: &Device, k: &Kit) -> El {
 #[allow(clippy::too_many_arguments)]
 fn screen(
     owed: &[Owed],
+    recorded: &[Recorded],
     unread: Option<&[Unread]>,
     unread_pending: bool,
     nav: &Nav,
@@ -950,7 +969,7 @@ fn screen(
     if back {
         top = top.child(super::icons::back(k));
     }
-    top = top.child(words(counted(owed, unread, nav, d), device, k));
+    top = top.child(words(counted(owed, recorded, unread, nav, d), device, k));
     if d.selecting {
         top = top.child(
             Button::new("Done")
@@ -980,8 +999,18 @@ fn screen(
         .children(card::on(device).then(|| card::rule(device, k)))
         // The card's clip is inside its hairline: a swipe's Dismiss at the list's edge keeps 1 in.
         .child(card::follow(
-            list(owed, unread, unread_pending, nav, d, !device.phone, k, pull)
-                .pr(if card::on(device) { 1.0 } else { 0.0 }),
+            list(
+                owed,
+                recorded,
+                unread,
+                unread_pending,
+                nav,
+                d,
+                !device.phone,
+                k,
+                pull,
+            )
+            .pr(if card::on(device) { 1.0 } else { 0.0 }),
             device,
         ))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
@@ -991,6 +1020,7 @@ pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
     screen(
         &n.owed,
+        &n.recorded,
         n.unread.as_deref(),
         n.unread_pending,
         &n.nav,
@@ -1013,6 +1043,7 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
                 let unread = lists.unread.as_deref();
                 screen(
                     &n.topics,
+                    &n.recorded_answers,
                     unread,
                     home.unread_pending,
                     &lists.nav,
