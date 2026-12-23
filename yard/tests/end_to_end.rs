@@ -1,5 +1,6 @@
 //! One ticket through the conductor, in process: the in-memory store and the
-//! fakes for GitHub, git and the job runner. No network, no child process.
+//! fakes for GitHub, git and the job runner. No network, and no child process
+//! but in `lost_hub_live.rs`, whose job's supervisor is the real one.
 //!
 //! Holds: One ticket through the conductor on fakes.
 //!
@@ -49,6 +50,8 @@ mod hermetic;
 mod host_checks;
 #[path = "end_to_end/job_retries.rs"]
 mod job_retries;
+#[path = "end_to_end/lost_hub_live.rs"]
+mod lost_hub_live;
 #[path = "end_to_end/merge_conflicts.rs"]
 mod merge_conflicts;
 #[path = "end_to_end/merge_follow_ups.rs"]

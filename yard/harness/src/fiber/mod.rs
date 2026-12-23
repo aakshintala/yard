@@ -25,9 +25,11 @@
 //! environment through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
-//! lane's session compacts at as `compaction.tokens`; and [`forget`], which
-//! deletes a removed worktree's sessions through the hub.
+//! lane's session compacts at as `compaction.tokens`; [`answers`], which says
+//! whether the hub answers; and [`forget`], which deletes a removed
+//! worktree's sessions through the hub.
 
+pub mod answers;
 pub mod forget;
 pub mod hub;
 
@@ -159,8 +161,12 @@ fn start_overrides(spec: &Spec) -> Vec<String> {
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
 pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
-    let given = spec
-        .env
+    socket_in(&spec.env)
+}
+
+/// [`socket`] for a job whose environment is `env`.
+fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
+    let given = env
         .iter()
         .rev()
         .find(|(k, _)| k == "FIBER_HOME")

@@ -102,6 +102,7 @@ pub use owner_rulings::OwnerRuling;
 mod board_memory_tests;
 mod owner_said;
 mod park_offers;
+mod park_until;
 mod park_waits;
 mod parks;
 mod passes;
@@ -261,6 +262,7 @@ pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredentia
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
+pub use park_until::Until;
 pub use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
@@ -669,6 +671,11 @@ impl Store {
     /// The store's clock: the one time source a pass reads, so tests control it.
     pub fn now(&self) -> Timestamp {
         self.clock.now()
+    }
+
+    /// Time on the store's clock that never steps back: for a wait's length.
+    pub fn monotonic(&self) -> Duration {
+        self.clock.monotonic()
     }
 
     /// Let `duration` pass on the store's clock (a fake one moves on).
