@@ -481,11 +481,14 @@ impl Conductor<'_> {
             })
         };
         let cut = result.cut;
-        let logs = vec![result.log];
+        let context = self.context_seen(spec.ticket, kind, job, &result)?;
+        let logs = park_logs(kind, &result);
         let retried = facts
             .retried
             .into_iter()
-            .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
+            .filter(|(k, c, rule)| {
+                *k == kind && *c == facts.head && rule != QUOTA && rule != CONTEXT_FULL
+            })
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
         // The retry that spent the shared budget (`no_result`, `cut` or
@@ -541,7 +544,7 @@ impl Conductor<'_> {
         Ok(Halt::Park(ParkReport {
             step,
             reason: ParkReason::JobFailed,
-            seen,
+            seen: context.unwrap_or(seen),
             logs,
         }))
     }
