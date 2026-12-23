@@ -100,6 +100,11 @@ fn a_fixture_missing_a_field_the_contract_names_fails_the_fixture_check_alone() 
         text.contains("contract.sh: fixtures/system.json: missing hosts[].builds_busy"),
         "{text}"
     );
+    // The last line names the scan for yardd (t-1531).
+    assert!(
+        text.contains("contract.sh: failed: scan:contract\n"),
+        "{text}"
+    );
 }
 
 #[test]

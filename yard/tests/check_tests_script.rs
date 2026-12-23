@@ -112,3 +112,56 @@ fn a_name_in_neither_workspace_prints_no_line_and_a_repo_without_app_skips_it() 
     assert!(!out.contains("test ui::t ... "), "{out}");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A `scan:<name>` argument runs that scan alone, for a failed check's base
+/// run (t-1531).
+#[test]
+fn a_scan_name_runs_its_scan_and_no_test() {
+    let root = repo(None);
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    // Scan scripts as they were before they named their failures, as an older
+    // base has them: the script names each scan that failed itself. `gone` is
+    // a scan that base does not have, a usage error.
+    write(
+        "yard/scripts/repo-checks.sh",
+        "echo \"ran $*\"\n[ \"$1\" = gone ] && exit 2\n[ \"$1\" = deploy ] && exit 0\n\
+         echo \"repo-checks.sh: failed: $1\"\nexit 1\n",
+    );
+    write("yard/console/contract.sh", "echo ran the contract\n");
+    let out = hermetic::command("bash")
+        .arg(root.join("yard/scripts/check-tests.sh"))
+        .args(["scan:hermetic", "scan:contract", "scan:gone", "scan:deploy"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    for ran in ["hermetic", "the contract", "gone", "deploy"] {
+        assert!(text.contains(&format!("ran {ran}\n")), "{text}");
+    }
+    let named = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|line| line.strip_prefix("check-tests.sh: failed: "))
+            .map(str::to_string)
+            .collect()
+    };
+    assert_eq!(named(&text), ["scan:hermetic"], "{text}");
+
+    // The contract's older script printed only its findings.
+    write(
+        "yard/console/contract.sh",
+        "echo 'contract.sh: a.json: missing b'\nexit 1\n",
+    );
+    let out = hermetic::command("bash")
+        .arg(root.join("yard/scripts/check-tests.sh"))
+        .arg("scan:contract")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert_eq!(named(&text), ["scan:contract"], "{text}");
+    let _ = std::fs::remove_dir_all(&root);
+}

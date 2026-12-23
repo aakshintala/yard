@@ -879,6 +879,19 @@ impl LiveJobRunner {
         Ok((named, running))
     }
 
+    /// The scans the failed check under `key` names, in the log its failure
+    /// is read from. None when its rerun passed.
+    pub(super) fn check_scans(&self, key: &str) -> Result<Vec<String>, PortError> {
+        for run in [key.to_string(), rerun_key(key)] {
+            let exit = read(&self.dir(&run).join("exit"))?;
+            if exit.is_some_and(|exit| exit.trim() == "0") {
+                return Ok(Vec::new());
+            }
+        }
+        let log = read(&self.after_rerun(key)?.log)?.unwrap_or_default();
+        Ok(failed_scans(&log))
+    }
+
     /// The test report the run under `key` left, when the repo sets one.
     pub(super) fn report(&self, key: &str) -> Option<Report> {
         let _ = self.config.test_report.as_ref()?;

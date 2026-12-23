@@ -379,7 +379,7 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     let reminder = post.kind == PostKind::Event
         && post.sender == YARDD
         && post.body.starts_with(STILL_FAILING);
-    if post.sender == OWNER || (post.kind == PostKind::Event && !reminder) {
+    if post.sender == OWNER || post.turn || (post.kind == PostKind::Event && !reminder) {
         return Ok(None);
     }
     let to_owner = post.addressee == OWNER || post.addressee == "all";
@@ -420,16 +420,26 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     if !topic.is_subscribed(OWNER) {
         return Ok(None);
     }
+    // A stand-up's reports and the roles' discussion send nothing; its
+    // summary does, after the close too (D-1503-1).
+    let standup = store.standup_state(root)?;
+    if standup.is_some_and(|state| !state.for_owner(&topic, post)) {
+        return Ok(None);
+    }
+    let summary = standup.is_some_and(|state| state.summary == Some(post.id));
     // A standing topic is titled by its role (t-1257). A post in a thread
     // inside one is sent with that thread's headline and opens it.
     let (title, root) = match store.dm_thread(post.id)? {
-        Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
-        _ => (labelled_title(store, root, topic.title())?, root),
+        Some(thread) if thread.root.id != post.id => {
+            (thread.shown_root().headline(), thread.root.id)
+        }
+        _ => (labelled_title(store, root, topic.shown_title())?, root),
     };
     let title = if reminder { post.body.clone() } else { title };
     let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
         Why::Alert
-    } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
+    } else if summary
+        || topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
         || (post.tags.iter().any(|tag| tag == OWNER)
             && topic
                 .waiting_on(OWNER)
@@ -952,6 +962,7 @@ impl Pusher {
         };
         let to = apns::To {
             device: &device.endpoint,
+            id: device.id,
             environment: device.environment.as_deref().unwrap_or(""),
             key: device.device_key.as_deref(),
             origin: console.origin.as_deref(),

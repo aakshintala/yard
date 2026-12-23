@@ -34,7 +34,10 @@ pub fn standing_of(store: &Store, topic: &Topic) -> Result<Option<i64>, StoreErr
 /// standing topic's, `read` its own seen mark. `event` posts are left out.
 pub fn threads_json(replies: &[Post], marks: &DmMarks, read: i64) -> BTreeMap<i64, Value> {
     let mut held: BTreeMap<i64, Vec<&Post>> = BTreeMap::new();
-    for post in replies.iter().filter(|post| post.kind != PostKind::Event) {
+    for post in replies
+        .iter()
+        .filter(|post| post.kind != PostKind::Event && !post.turn)
+    {
         if let Some(top) = marks.tops.get(&post.id) {
             held.entry(*top).or_default().push(post);
         }

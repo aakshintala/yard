@@ -258,6 +258,44 @@ fn a_thread_comes_back_scrolled_where_it_was() {
     assert!((back - at).abs() < 1.0, "where it was: {back}, not {at}");
 }
 
+/// A role's sheet stays between its Direct page and the thread. A thread a route replaced over
+/// it is kept for the page; Close does not bring that one back.
+#[test]
+fn close_over_a_roles_sheet_does_not_reopen_the_thread_a_route_replaced() {
+    let fake = std::sync::Arc::new(Fake::console());
+    for id in [500, 501] {
+        let body = serde_json::json!({
+            "id": id, "title": "T", "state": "open", "direct_in": 80,
+            "direct_role": "coordinator", "members": ["owner", "coordinator"], "posts": [],
+        });
+        fake.serve(&format!("/api/topics/{id}"), body.to_string());
+    }
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "role-coordinator");
+    rt.update(|st, _| super::sheet::open(st, "coordinator"));
+    rt.frame(1.0 / 60.0);
+    for id in [500, 501] {
+        rt.update(move |st, _| {
+            let origin = st.kept().unwrap();
+            super::places::route(st, id, |st| thread::open(st, origin, id, "T".into()));
+        });
+        until(&mut rt, thread_ready(id));
+        rt.frame(1.0 / 60.0);
+    }
+    let kept = read(&mut rt, |st| {
+        st.open().any(|s| matches!(s, Screen::Sheet(_)))
+    });
+    assert!(kept, "the sheet is under the thread");
+    rt.click("thread-close");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !has(&rt, "thread-bar"),
+        "the replaced thread does not come back"
+    );
+    assert!(has(&rt, "sheet"), "the sheet is still there");
+    assert_eq!(place(&mut rt).as_deref(), Some("role-coordinator"));
+}
+
 #[test]
 fn a_route_opens_the_thread_beside_its_home() {
     let mut rt = home(WIDE);

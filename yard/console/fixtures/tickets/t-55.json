@@ -11,10 +11,13 @@
   "decisions": [],
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "ready",
   "host": null,
   "id": "t-55",
   "intro": null,
+  "sections": [],
+  "filed_by": "surveyor",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -57,6 +60,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Copy mode: select a whole word on double press",
   "summary": null,
   "visible": false,

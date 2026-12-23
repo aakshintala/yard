@@ -109,7 +109,7 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<Brief, StoreError> 
         topic
             .replies
             .iter()
-            .filter(|post| post.kind != PostKind::Event && post.id <= upto)
+            .filter(|post| post.kind != PostKind::Event && !post.turn && post.id <= upto)
     };
     for post in posts().collect::<Vec<_>>().into_iter().rev() {
         let entry = entry(post);

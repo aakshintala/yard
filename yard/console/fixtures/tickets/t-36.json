@@ -5,10 +5,13 @@
   "decisions": [],
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "done",
   "host": "box",
   "id": "t-36",
   "intro": null,
+  "sections": [],
+  "filed_by": null,
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -60,6 +63,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Fix flaky resize test on narrow terminals",
   "summary": null,
   "visible": false,

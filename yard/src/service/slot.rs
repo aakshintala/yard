@@ -96,6 +96,22 @@ pub fn take(
     bound: Duration,
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
+    take_run(config, store, shared, holder, job, None, bound, gone)
+}
+
+/// [`take`] for one `yard slot run`, named by `run`: all its asks use one
+/// key, which keeps its place in the order (worker.md section 6).
+#[allow(clippy::too_many_arguments)]
+pub fn take_run(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    holder: impl Into<Holder>,
+    job: &str,
+    run: Option<&str>,
+    bound: Duration,
+    gone: &mut dyn FnMut() -> bool,
+) -> Result<Output, CliError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let (repo, host, copy_back, mut need) = match holder.into() {
         Holder::Lane(lane) => {
@@ -132,12 +148,19 @@ pub fn take(
             (helper.repo, helper.host, true, need)
         }
     };
-    // Unique across restarts: a hold kept from before one keeps its key.
-    let key = format!(
-        "{job}{MARK}{}-{}",
-        crate::ports::job_runner::remote::now_ms(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    );
+    // Unique across restarts: a hold kept from before one keeps its key. A
+    // run's name is digits and dashes, or it is named here.
+    let run = run.filter(|run| {
+        !run.is_empty() && run.len() <= 64 && run.chars().all(|c| c.is_ascii_digit() || c == '-')
+    });
+    let key = match run {
+        Some(run) => format!("{job}{MARK}{run}"),
+        None => format!(
+            "{job}{MARK}{}-{}",
+            crate::ports::job_runner::remote::now_ms(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ),
+    };
     let settings = config.repos.get(&repo);
     let timeout = settings.map_or_else(
         || config.check_timeout(),
@@ -838,6 +861,7 @@ mod tests {
         let take = |job: &str| SlotCommand::Take {
             job: job.to_string(),
             wait_ms: None,
+            run: None,
         };
         let free = |key: &str| SlotCommand::Free {
             key: key.to_string(),
@@ -960,6 +984,64 @@ mod tests {
         assert_eq!(waited.value["slot"], 1);
     }
 
+    /// Every ask of one `yard slot run` uses one key, so it keeps one place
+    /// in the order (t-1509); a name that is not digits and dashes is named
+    /// by yardd.
+    #[test]
+    fn all_asks_of_one_run_use_one_key() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(4);
+        let (id, job) = lane(&store, &config.service.host);
+        let ask = |run: &str| {
+            take_run(
+                &config,
+                &store,
+                &shared,
+                id,
+                &job,
+                Some(run),
+                Duration::ZERO,
+                &mut never(),
+            )
+            .unwrap()
+        };
+        let first = ask("17-4");
+        assert_eq!(first.value["key"], format!("{job}{MARK}17-4"));
+        assert_eq!(ask("17-4").value["slot"], first.value["slot"]);
+        assert_ne!(ask("a b").value["key"], format!("{job}{MARK}a b"));
+    }
+
+    /// A run can end at its cap on an ask of the full length whose answer
+    /// was delivered, and say nothing: a rerun at once has its job's place.
+    #[test]
+    fn a_rerun_at_once_after_a_full_length_last_ask_keeps_the_jobs_place() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let (id, job) = lane(&store, &config.service.host);
+        let slots = shared.slots(&config.service.host);
+        slots.reserve("x", None);
+        let ask = |run: &str, bound: Duration, gone: &mut dyn FnMut() -> bool| {
+            take_run(&config, &store, &shared, id, &job, Some(run), bound, gone)
+                .unwrap()
+                .value
+        };
+        // One yes ends the wait where its bound would, without the 30 s; the
+        // caller is there for the answer.
+        let mut ends = [true].into_iter();
+        let last = ask("1-1", TAKE_WAIT, &mut || ends.next().unwrap_or(false));
+        assert_eq!(last["held"], "full");
+        let check = Need {
+            retry_secs: 60,
+            ..Need::default()
+        };
+        assert!(slots.take("check", Duration::ZERO, &check).is_err());
+        slots.free_key("x");
+        let again = ask("2-1", Duration::ZERO, &mut never());
+        assert_eq!(again["slot"], 1, "{again}");
+    }
+
     /// The reproduction of t-1224: `yard slot run -- true` from a helper
     /// job an activation started with `yard job run --slot`. Its token
     /// takes a slot for its own job on the host it was placed on, waits
@@ -983,6 +1065,7 @@ mod tests {
         let take_of = |job: &str| SlotCommand::Take {
             job: job.to_string(),
             wait_ms: None,
+            run: None,
         };
         // By its token: its own job only, and only with the token's scope.
         let holder = caller(&name, Some(&scope), &take_of(&helper.key)).unwrap();

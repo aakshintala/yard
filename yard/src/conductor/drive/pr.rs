@@ -877,18 +877,7 @@ impl Conductor<'_> {
                 Ok(false)
             }
             Located::Rerooted { worktree, commit } => {
-                let mut events = vec![Event::WorktreeRerooted {
-                    from: recorded.path.clone(),
-                    worktree,
-                    commit: commit.clone(),
-                }];
-                if facts.head.as_ref().is_some_and(|head| *head != commit) {
-                    events.push(Event::WorktreeMoved { commit });
-                }
-                // One transaction: a pass cut between the two would find the
-                // new worktree located and never record its head.
-                let rows = events.iter().map(row).collect::<Result<Vec<_>, _>>()?;
-                self.store.append_held_all(self.held(ticket.id), &rows)?;
+                self.record_reroot(ticket.id, facts, recorded, worktree, commit)?;
                 *located = true;
                 Ok(true)
             }
@@ -904,6 +893,30 @@ impl Conductor<'_> {
         }
     }
 
+    /// Record that `recorded` was made again as `worktree`, at `commit`.
+    fn record_reroot(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        recorded: &Worktree,
+        worktree: Worktree,
+        commit: CommitSha,
+    ) -> Result<(), ConductorError> {
+        let mut events = vec![Event::WorktreeRerooted {
+            from: recorded.path.clone(),
+            worktree,
+            commit: commit.clone(),
+        }];
+        if facts.head.as_ref().is_some_and(|head| *head != commit) {
+            events.push(Event::WorktreeMoved { commit });
+        }
+        // One transaction: a pass cut between the two would find the
+        // new worktree located and never record its head.
+        let rows = events.iter().map(row).collect::<Result<Vec<_>, _>>()?;
+        self.store.append_held_all(self.held(ticket), &rows)?;
+        Ok(())
+    }
+
     /// The first step after an unpark: whether the worktree, clean, is at a
     /// head other than the one the record gives, as a role that committed a
     /// repair there leaves it. When it is, that head is recorded before any
@@ -912,7 +925,10 @@ impl Conductor<'_> {
     /// reviews (with `merge.resolved` when git's own merge does not give its
     /// tree), and any other commit as `worktree.moved`, which both reviews
     /// read again. A dirty worktree is
-    /// left to the step, which parks as before.
+    /// left to the step, which parks as before. A worktree this read made
+    /// again while a merge repair is pending is recorded here: made at the
+    /// recorded path, the step would find it in place and not know that the
+    /// merge is gone from it.
     pub(super) fn unparked_head(
         &self,
         ticket: &Ticket,
@@ -931,8 +947,16 @@ impl Conductor<'_> {
             return Ok(false);
         }
         // A worktree not where the record has it is re-rooted by the step.
-        if self.locate(ticket, worktree)? != Located::Here {
-            return Ok(false);
+        match self.locate(ticket, worktree)? {
+            Located::Here => {}
+            Located::Rerooted {
+                worktree: made,
+                commit,
+            } if facts.merge_repair.is_some() => {
+                self.record_reroot(ticket.id, facts, worktree, made, commit)?;
+                return Ok(true);
+            }
+            Located::Rerooted { .. } | Located::Missing => return Ok(false),
         }
         let ticket = ticket.id;
         let commit = self.git.current_head(worktree)?;
