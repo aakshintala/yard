@@ -49,6 +49,8 @@
       "tags": [],
       "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     }
   ],
@@ -81,6 +83,7 @@
   },
   "ticket": null,
   "ticket_repo": null,
+  "ticket_title": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "to": "switchyard",
   "triage_note": false,

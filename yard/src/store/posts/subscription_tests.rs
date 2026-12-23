@@ -158,9 +158,17 @@ fn a_post_starts_each_subscribed_role_but_its_writer_under_its_budget() {
     let store = store.with_routing(routing());
     let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
     store.subscribe_topic(root, "flywheel").unwrap();
-    // No tag: surveyor's reply starts switchyard, and flywheel, with no
-    // budget, is counted instead of started.
+    // A reply that concerns neither starts neither (t-1465).
     let line = store.new_post(&reply("surveyor", root)).unwrap();
+    assert!(starts(&store, &line).is_empty());
+    // surveyor answers flywheel's post naming them, and names switchyard:
+    // switchyard starts, and flywheel, with no budget, is counted instead.
+    let asked = store
+        .new_post_tagged(&reply("flywheel", root), &names(&["surveyor"]))
+        .unwrap();
+    let line = store
+        .new_post_tagged(&reply("surveyor", asked.id), &names(&["switchyard"]))
+        .unwrap();
     assert_eq!(
         starts(&store, &line),
         [
@@ -180,7 +188,7 @@ fn a_post_starts_each_subscribed_role_but_its_writer_under_its_budget() {
     );
     // An unsubscribed role is not started.
     store.unsubscribe_topic(root, "switchyard").unwrap();
-    let line = store.new_post(&reply("surveyor", root)).unwrap();
+    let line = store.new_post(&reply("surveyor", asked.id)).unwrap();
     assert_eq!(
         starts(&store, &line),
         [PostActivation::Unbudgeted("flywheel".into()),]
@@ -280,9 +288,17 @@ fn a_post_in_a_thread_with_a_subscriber_with_no_budget_is_stored_and_starts_noth
         starts(&store, &tagged)
     );
     assert!(store.is_subscribed(root, "flywheel").unwrap());
-    // A role's post in the thread is stored and starts the subscribers but
-    // flywheel, which it counts as unstarted.
-    let asked = store.new_post(&reply("surveyor", root)).unwrap();
+    // A role's post that concerns flywheel is stored and starts whom it
+    // names but flywheel, which it counts as unstarted.
+    let told = store
+        .new_post_tagged(
+            &reply("flywheel", root),
+            &names(&["surveyor", "switchyard"]),
+        )
+        .unwrap();
+    let asked = store
+        .new_post_tagged(&reply("surveyor", told.id), &names(&["switchyard"]))
+        .unwrap();
     assert_eq!(
         starts(&store, &asked),
         [
@@ -290,7 +306,9 @@ fn a_post_in_a_thread_with_a_subscriber_with_no_budget_is_stored_and_starts_noth
             PostActivation::Starts("switchyard".into())
         ]
     );
-    let again = store.new_post(&reply("switchyard", root)).unwrap();
+    let again = store
+        .new_post_tagged(&reply("switchyard", told.id), &names(&["surveyor"]))
+        .unwrap();
     assert_eq!(
         starts(&store, &again),
         [
@@ -496,8 +514,13 @@ fn a_root_to_all_starts_every_activating_role_but_its_writer_and_its_replies_sta
     );
     let owners = store.new_post(&note(OWNER, "all")).unwrap();
     assert_eq!(starts(&store, &owners).len(), 3);
-    // Its reply reaches only the subscribers.
+    // A role's reply naming nobody starts none; one naming the root's
+    // writer starts them.
     let line = store.new_post(&reply("switchyard", root.id)).unwrap();
+    assert!(starts(&store, &line).is_empty());
+    let line = store
+        .new_post_tagged(&reply("switchyard", root.id), &names(&["surveyor"]))
+        .unwrap();
     assert_eq!(
         starts(&store, &line),
         [PostActivation::Starts("surveyor".into())]
@@ -561,8 +584,10 @@ fn a_root_to_all_queues_an_activation_for_each_budgeted_role_but_its_writer() {
     // switchyard is queued though not subscribed; flywheel, with no
     // budget, is not started by a role; the writer is not.
     assert_eq!(queued(&store), names(&["switchyard"]));
-    // A reply starts only the subscribers: switchyard is not one.
-    store.new_post(&reply("design", root)).unwrap();
+    // A reply starts the subscriber it names.
+    store
+        .new_post_tagged(&reply("design", root), &names(&["surveyor"]))
+        .unwrap();
     assert_eq!(queued(&store), names(&["surveyor", "switchyard"]));
 }
 

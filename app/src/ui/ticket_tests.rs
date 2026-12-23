@@ -421,6 +421,11 @@ fn a_running_row_of_system_opens_its_ticket() {
     rt.update(|st, _| super::super::system::open(st));
     until(&mut rt, |_| true);
     let start = std::time::Instant::now();
+    while !has(&rt, "system-tab-work") {
+        assert!(start.elapsed().as_secs() < 10, "{:?}", texts(&rt));
+        rt.frame(1.0 / 60.0);
+    }
+    click(&mut rt, "system-tab-work");
     while !has(&rt, "running-t-41") {
         assert!(start.elapsed().as_secs() < 10, "{:?}", texts(&rt));
         rt.frame(1.0 / 60.0);
@@ -802,4 +807,297 @@ fn a_parked_reason_ending_in_a_fence_is_not_joined_to_the_since_words() {
     let shown = texts(&rt);
     assert!(shown.iter().any(|t| t.contains("yard wait") && !t.contains("Since")), "{shown:?}");
     assert!(shown.iter().any(|t| t.starts_with("Since ") && !t.contains("yard wait")), "{shown:?}");
+}
+
+/// Types the reason the Stop form sends.
+fn reason(rt: &mut Runtime<State>, why: &str) {
+    let why = why.to_owned();
+    rt.update(move |st, _| {
+        if let Screen::Act(a) = st.top_mut() {
+            a.why.text = why.clone();
+        }
+    });
+}
+
+/// The reason the form on top holds, as typed.
+fn typed(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| match st.top() {
+        Screen::Act(a) => a.why.text.clone(),
+        _ => String::new(),
+    })
+}
+
+/// Once the Stop has landed: the form is still open and not busy, or the page is back on top
+/// and its read has landed.
+fn after_stop(st: &State) -> bool {
+    match st.top() {
+        Screen::Act(a) => !a.busy,
+        Screen::Ticket(t) => !matches!(t.read, Read::Loading),
+        _ => true,
+    }
+}
+
+/// The page on top shows its ticket parked.
+fn parked_read(st: &State) -> bool {
+    matches!(st.top(), Screen::Ticket(t) if matches!(&t.read, Read::Ready(d) if Kind::of(d) == Kind::Parked))
+}
+
+#[test]
+fn stop_shows_for_a_running_ticket_and_one_waiting_on_ci_and_not_for_the_rest() {
+    let fake = Arc::new(Fake::console());
+    served(&fake, "t-47", |d| d["position"] = json!("waiting on CI"));
+    for id in ["t-41", "t-47"] {
+        let rt = opened(&fake, PHONE, id);
+        assert!(has(&rt, "ticket-stop"), "{id} is in flight");
+        assert!(shows(&rt, "Stop"), "{id} is in flight");
+    }
+    for id in ["t-38", "t-55", "t-51", "t-39"] {
+        let rt = opened(&fake, PHONE, id);
+        assert!(!has(&rt, "ticket-stop"), "{id} is not in flight");
+    }
+}
+
+#[test]
+fn stop_sends_the_ticket_and_reason_signed_and_a_blank_reason_sends_nothing() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each("/api/actions/stop-lane", &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)]);
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    assert!(has(&rt, "act-why") && has(&rt, "pick-t-41"), "the form opens with the ticket picked");
+    click(&mut rt, "act-confirm");
+    assert!(shows(&rt, "Say why you are stopping it"), "{:?}", texts(&rt));
+    assert!(sent(&fake, "/api/actions/stop-lane").is_empty(), "a blank reason sends nothing");
+    reason(&mut rt, "wrong plan");
+    click(&mut rt, "act-confirm");
+    until(&mut rt, after_stop);
+    assert_eq!(sent(&fake, "/api/actions/stop-lane"), [json!({"ticket": "t-41", "why": "wrong plan"})]);
+    let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
+    assert_eq!(asked["path"], "/api/actions/stop-lane");
+}
+
+#[test]
+fn an_accepted_stop_closes_the_form_and_the_head_says_stopping_until_a_read_shows_it_parked() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each("/api/actions/stop-lane", &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)]);
+    let mut rt = opened(&fake, PHONE, "t-41");
+    let mut parked: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-41").unwrap().1).unwrap();
+    parked["group"] = json!("parked");
+    fake.hold_next_read("/api/tickets/t-41", parked.to_string());
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    click(&mut rt, "act-confirm");
+    // The page reads the ticket again once the Stop lands (6373): that GET is held until released,
+    // so the test waits for it to be asked, and for the form to close, before it looks at the page.
+    let watch = Arc::clone(&fake);
+    until(&mut rt, move |st| asked_ticket(&watch, "t-41") == 2 && matches!(st.top(), Screen::Ticket(_)));
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"), "the form closes");
+    assert!(shows(&rt, "Stopping…") && has(&rt, "ticket-stop"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "ticket-warning"), "an answer with no warning adds no line");
+    fake.release_next_read();
+    until(&mut rt, parked_read);
+    assert!(!shows(&rt, "Stopping…") && !has(&rt, "ticket-stop") && has(&rt, "ticket-unpark"));
+}
+
+#[test]
+fn an_accepted_stop_with_a_warning_shows_it_under_the_head_until_it_is_closed_or_the_ticket_parks() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(200, "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nthe box kept a half-written commit\"}")],
+    );
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    let (before, gets) = (read(&mut rt, |st| st.ran), asked_ticket(&fake, "t-41"));
+    click(&mut rt, "act-confirm");
+    until(&mut rt, move |st| st.ran > before && after_stop(st));
+    assert!(asked_ticket(&fake, "t-41") > gets, "the accepted Stop reads the ticket again");
+    assert!(shows(&rt, "the box kept a half-written commit"), "{:?}", texts(&rt));
+    assert!(has(&rt, "ticket-warning") && has(&rt, "ticket-warning-close"));
+    click(&mut rt, "ticket-warning-close");
+    assert!(!has(&rt, "ticket-warning"), "closing it removes the line");
+
+}
+
+#[test]
+fn a_warning_goes_when_a_read_shows_the_ticket_parked() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(200, "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nagain\"}")],
+    );
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "still wrong");
+    let before = read(&mut rt, |st| st.ran);
+    click(&mut rt, "act-confirm");
+    until(&mut rt, move |st| st.ran > before && after_stop(st));
+    assert!(has(&rt, "ticket-warning"));
+    served(&fake, "t-41", |d| d["group"] = json!("parked"));
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(&mut rt, parked_read);
+    assert!(!has(&rt, "ticket-warning"), "a read that shows it parked clears the line");
+}
+
+#[test]
+fn a_refused_stop_keeps_the_form_and_its_reason_and_reads_the_ticket_again_when_it_closes() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each("/api/actions/stop-lane", &[(409, r#"{"ok":false,"error":"t-41 is not running"}"#)]);
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    click(&mut rt, "act-confirm");
+    until(&mut rt, after_stop);
+    assert!(has(&rt, "act-why") && shows(&rt, "Not sent: t-41 is not running"), "{:?}", texts(&rt));
+    assert_eq!(typed(&mut rt), "wrong plan", "the reason stays typed after a refusal");
+    served(&fake, "t-41", |d| d["group"] = json!("parked"));
+    rt.update(|st, _| crate::ui::back(st));
+    until(&mut rt, parked_read);
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"));
+    assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "the page read the ticket again");
+}
+
+#[test]
+fn a_stop_on_a_ticket_that_parked_before_the_press_says_so_and_reads_it_again() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(409, r#"{"ok":false,"error":"t-41 is already parked"}"#)],
+    );
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    click(&mut rt, "act-confirm");
+    until(&mut rt, after_stop);
+    assert!(shows(&rt, "Not sent: t-41 is already parked"), "{:?}", texts(&rt));
+    served(&fake, "t-41", |d| d["group"] = json!("parked"));
+    rt.update(|st, _| crate::ui::back(st));
+    until(&mut rt, parked_read);
+    assert!(!has(&rt, "ticket-stop") && has(&rt, "ticket-unpark"));
+}
+
+#[test]
+fn a_stop_the_owner_backs_out_of_still_lands_on_the_page_with_its_warning() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Stopped t-41; it is parked\nagain"}"#);
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    fake.hold_writes();
+    crate::ui_tests::click(&mut rt, "act-confirm");
+    until(&mut rt, |st| matches!(st.top(), Screen::Act(a) if a.busy));
+    rt.update(|st, _| crate::ui::back(st));
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"), "Back leaves the page on top");
+    fake.release_writes();
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.stopping && t.warning.is_some()));
+    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1);
+    assert!(has(&rt, "ticket-warning"), "the accepted answer's warning reaches the page");
+    assert!(shows(&rt, "Stopping…"), "the page shows the stop until a read says parked");
+}
+
+#[test]
+fn a_stop_the_console_does_not_answer_keeps_the_form_and_says_so() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    fake.fall_silent();
+    click(&mut rt, "act-confirm");
+    until(&mut rt, after_stop);
+    assert!(has(&rt, "act-why") && shows(&rt, "Not sent: Yard did not answer"), "{:?}", texts(&rt));
+    assert_eq!(typed(&mut rt), "wrong plan", "the reason stays typed after no answer");
+}
+
+/// How many reads of ticket `id` the console has been asked for.
+fn asked_ticket(fake: &Fake, id: &str) -> usize {
+    let tail = format!("/api/tickets/{id}");
+    fake.asked().iter().filter(|url| url.ends_with(&tail)).count()
+}
+
+#[test]
+fn a_read_begun_before_an_accepted_stop_does_not_put_back_the_running_ticket() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#);
+    let running = DETAILS.iter().find(|(t, _, _)| *t == "t-41").unwrap().1.to_owned();
+    let mut rt = opened(&fake, PHONE, "t-41");
+    served(&fake, "t-41", |d| d["group"] = json!("parked"));
+    fake.hold_next_read("/api/tickets/t-41", running);
+    rt.update(|st, _| {
+        tick(st);
+    });
+    let watch = Arc::clone(&fake);
+    until(&mut rt, move |_| asked_ticket(&watch, "t-41") == 2);
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    click(&mut rt, "act-confirm");
+    until(&mut rt, parked_read);
+    assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "{:?}", texts(&rt));
+    let before = read(&mut rt, |st| st.ran);
+    fake.release_next_read();
+    until(&mut rt, move |st| st.ran > before);
+    assert!(read(&mut rt, parked_read), "a read begun before the Stop put back the running ticket");
+    assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_warning_goes_when_another_ticket_is_opened_over_its_page() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_each(
+        "/api/actions/stop-lane",
+        &[(200, "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nagain\"}")],
+    );
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "still wrong");
+    click(&mut rt, "act-confirm");
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.warning.is_some()));
+    assert!(has(&rt, "ticket-warning"));
+    rt.update(|st, _| crate::ui::ticket::open(st, "t-47".into()));
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-47"));
+    until(&mut rt, settled);
+    rt.update(|st, _| crate::ui::back(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-41"));
+    until(&mut rt, settled);
+    assert!(!has(&rt, "ticket-warning"), "a page another ticket was opened over loses its warning");
+}
+
+#[test]
+fn a_stop_in_flight_sends_once_and_the_form_is_busy_until_it_lands() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#);
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    fake.hold_writes();
+    crate::ui_tests::click(&mut rt, "act-confirm");
+    until(&mut rt, |st| matches!(st.top(), Screen::Act(a) if a.busy));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1, "the first press is in flight");
+    assert!(shows(&rt, "Sending"), "{:?}", texts(&rt));
+    crate::ui_tests::click(&mut rt, "act-confirm");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1, "a second press while in flight sends nothing");
+    fake.release_writes();
+    until(&mut rt, after_stop);
+    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1);
+}
+
+#[test]
+fn the_stop_form_from_a_running_ticket_and_the_stopping_page_are_drawn() {
+    for (size, tag) in [(PHONE, "phone"), (MAC, "mac")] {
+        let fake = Arc::new(Fake::console());
+        fake.answer_each(
+            "/api/actions/stop-lane",
+            &[(200, "{\"ok\":true,\"text\":\"Stopped t-41; it is parked\\nthe box kept a half-written commit\"}")],
+        );
+        let mut rt = opened(&fake, size, "t-41");
+        click(&mut rt, "ticket-stop");
+        reason(&mut rt, "wrong plan");
+        compare(&mut rt, &format!("ticket-stop-form-{tag}"));
+        click(&mut rt, "act-confirm");
+        until(&mut rt, after_stop);
+        compare(&mut rt, &format!("ticket-stopping-{tag}"));
+    }
 }

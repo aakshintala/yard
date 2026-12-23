@@ -53,6 +53,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `ticket new` | | yes | yes | yes | yes (flake and host tickets) | |
 | `ticket close` | | yes | yes | | held (after merge only) | |
 | `ticket tier` | | yes | yes | | | |
+| `ticket reopen` (move.md 4a) | | yes | yes | | | |
 | `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | | | |
 | `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
 | `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
@@ -259,7 +260,7 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 - Every record's actor field (`by` in event payloads, `ratified_by`, a decision's author, a post's sender, a claim's holder) is filled by `yardd` from the actor.
 - During migration `--by` stays accepted and must equal the actor's name; a mismatch is an error under `enforce = "on"` and a logged warning under `"warn"`. A later release removes `--by` from `ack`, `unpark`, `answer`, `settle`, `ticket close` and `ticket tier`.
 - `yard post` is built without `--from`. The sender is the actor.
-- Until then the socket refuses `post --from owner` and `post --from admin` from every peer, admin included, and `warn` logs a `--from` that is not the actor (#114). It refuses `close --by owner` and `close --by admin` the same way, and `owner` as the `--by` of `ack`, `unpark`, `adopt`, `answer`, `settle`, `ticket close` and `ticket tier` and the `--role` of `status` and `commitment add`, under every `enforce` value: a write as owner comes only from the console (#139). `yardd` is reserved the same way: it refuses `ticket new --by yardd`, since yardd files its own tickets in the store. A note to the lane (`post --to lane`) holds its `--from` to the caller under every `enforce` value, except that `admin` may name a configured role: a role whose session shares `yardd`'s uid reaches the socket as `admin`, and without this no `--from` would let it send a running job a note (#t-817).
+- Until then the socket refuses `post --from owner` and `post --from admin` from every peer, admin included, and `warn` logs a `--from` that is not the actor (#114). It refuses `close --by owner` and `close --by admin` the same way, and `owner` as the `--by` of `ack`, `unpark`, `adopt`, `answer`, `settle`, `ticket close`, `ticket reopen` and `ticket tier` and the `--role` of `status` and `commitment add`, under every `enforce` value: a write as owner comes only from the console (#139). `yardd` is reserved the same way: it refuses `ticket new --by yardd`, since yardd files its own tickets in the store. A note to the lane (`post --to lane`) holds its `--from` to the caller under every `enforce` value, except that `admin` may name a configured role: a role whose session shares `yardd`'s uid reaches the socket as `admin`, and without this no `--from` would let it send a running job a note (#t-817).
 - `yard claim --holder` and `yard run --holder` are accepted only from admin. A worker's holder is always `run@<host>` for its own host.
 - `ticket block --by` and `unblock --by` name a ticket, not an actor, and are unchanged.
 - `--direct` opens the database file, which only the `yard` uid can read. Records it writes carry `by: "direct:<uid>"`.

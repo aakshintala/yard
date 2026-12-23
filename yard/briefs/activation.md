@@ -7,12 +7,12 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board.
-- `yard post` `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: post; a reply takes `--reply-to <id>`, no `--to`. `--fyi <name>` only informs. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: post; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe|unsubscribe <id> --by <role>`: posting or a tag subscribes you.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: for a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
-- `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines. Ticket close ends most unless `--even-if-closed`.
+- `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: await events; `at:` only for deadlines (`--on-time`). Close ends most unless `--even-if-closed`.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: how this ends.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
@@ -24,7 +24,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`; yardd files the doc's ticket |
-| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread; `--to <name>` adds a name |
+| `post` | Other posts. Use `--reply-to` in its thread; every subscriber gets it |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner |
 | `answer` | You answer a question to you |
@@ -38,7 +38,7 @@ Open with the point in a normal sentence, what changes for its reader; no title 
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
-A reply starts every role subscribed to the thread but `--fyi`, so ask one question whose answer changes your next step, or give one thing to do; do not ask "Agreed?" on what you may do: act.
+Name with `--to` only a role that must act or answer, with `--fyi` one that only needs to know; a reply to a role's question reaches it unnamed. Ask one question whose answer changes your next step, or give one thing to do; do not ask "Agreed?" on what you may do: act.
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
@@ -112,4 +112,4 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 
 ## When to stop
 
-Stop once the subject is settled (answered, ratified, resolved, unparked, closed, done, dropped) or you have posted and wait: a reply starts a new activation.
+Stop once the subject is settled (answered, ratified, resolved, unparked, closed, done, dropped) or you have posted and wait: a reply to you starts a new activation.

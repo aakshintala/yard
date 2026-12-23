@@ -421,6 +421,11 @@ title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]
+# Optional. Which of [repos] is yard's own: the repo `yard deploy` reads.
+# With one repo served it is that one; with several, `yard deploy start` is
+# refused until this names it. A build from before this key refuses a config
+# that holds it.
+# own_repo = "example/widgets"
 # The Unix socket the CLI talks to yardd on.
 socket = "yardd.sock"
 # The host, from [hosts], yardd runs conductor passes on.
@@ -433,8 +438,8 @@ wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
-# Where yardd writes backups of the database (VACUUM INTO), each gzipped
-# as yard-<ms>.db.gz. To go back, gunzip the newest and restore it.
+# Where yardd writes backups of the database (VACUUM INTO), each compressed
+# as yard-<ms>.db.zst. To go back, unpack the newest (zstd -d) and restore it.
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600

@@ -677,7 +677,10 @@ impl Console {
             && !(read
                 && matches!(
                     write,
-                    writes::Target::Open | writes::Target::Settings | writes::Target::Shelve(_)
+                    writes::Target::Open
+                        | writes::Target::Settings
+                        | writes::Target::Shelve(_)
+                        | writes::Target::ShelveDirect(_)
                 ))
         {
             // `by` is there only for a write past the tiers. A reaction is
@@ -866,6 +869,16 @@ impl Console {
                     let jobs = config.job_roles();
                     self.read("/api/roles/{name}", |store| {
                         roles::one(store, &names, &jobs, name)
+                    })
+                } else if let Some(role) = path
+                    .strip_prefix("/api/direct/")
+                    .and_then(|rest| rest.strip_suffix("/shelf"))
+                    .filter(|role| !role.is_empty() && !role.contains('/'))
+                {
+                    let config = self.config.get();
+                    let roles = config.role_names();
+                    self.read("/api/direct/{role}/shelf", |store| {
+                        shelf::direct(store, &roles, role)
                     })
                 } else if let Some(role) = path.strip_prefix("/api/direct/") {
                     let config = self.config.get();
@@ -1668,8 +1681,8 @@ fn query_of(target: &str) -> &str {
     target.split_once('?').map_or("", |(_, query)| query)
 }
 
-/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.gz` or one
-/// from before gzip, `yard-<ms>.db`.
+/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.zst` or one
+/// from before zstd, `yard-<ms>.db.gz` or `yard-<ms>.db`.
 fn newest_backup(dir: &Path) -> Option<Timestamp> {
     std::fs::read_dir(dir)
         .ok()?

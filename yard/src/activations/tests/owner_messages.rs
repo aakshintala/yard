@@ -16,7 +16,12 @@ fn say(h: &Harness, sender: &str, reply_to: Option<i64>, body: &str) -> i64 {
         reply_to,
         body: body.to_string(),
     };
-    h.store.new_post(&new).unwrap().id
+    // Another role's reply names the role, to start it (t-1465).
+    let tags = match reply_to {
+        Some(_) if sender == "surveyor" => vec![ROLE.to_string()],
+        _ => Vec::new(),
+    };
+    h.store.new_post_tagged(&new, &tags).unwrap().id
 }
 
 fn owner_messages(spec: &JobSpec) -> Vec<String> {

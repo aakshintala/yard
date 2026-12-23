@@ -67,6 +67,11 @@ pub enum TicketCommand {
     /// The next `yard run` posts the note on the issue and closes it.
     Close(TicketCloseArgs),
 
+    /// Open again a closed flake ticket that noted a failure of its test
+    /// without reopening (`docs/design/move.md`, section 4a). It starts
+    /// again at diagnose.
+    Reopen(TicketReopenArgs),
+
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
     Tier(TicketTierArgs),
@@ -138,7 +143,8 @@ pub struct PostArgs {
     /// thread's root each name is an addressee and is subscribed; with
     /// more than one, each is a configured role or `owner`. In a thread
     /// each name not yet subscribed is brought in and gets this post and
-    /// the rest; one already subscribed changes nothing. An answer goes
+    /// the rest; a role's post also starts each role it names, subscribed
+    /// or not, so name only a role that must act or answer. An answer goes
     /// to its question's writer, so needs none, and when given it must
     /// be that. Only a role or the owner names a recipient of a reply
     /// or several of a root; nothing in the body does. `lane` with

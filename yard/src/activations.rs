@@ -22,7 +22,7 @@ use crate::service::actor::Kind;
 use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, EndReason, Ended, Exit, Started, Store, StoreError, Subject,
-    SubjectKind, TicketKind,
+    SubjectKind, TicketKind, Wake,
 };
 use crate::types::{TicketId, Tier};
 
@@ -77,6 +77,7 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     }
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_alerts()?;
+    store.sweep_reminders()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         // A previous launch in this same batch may have tripped the hold.
@@ -790,6 +791,15 @@ fn start(
         (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
         _ => (String::new(), None),
     };
+    // A batch's run is counted as having delivered each of its reminders, so
+    // those its brief has no room for leave the batch before it is built.
+    if let (Some(Wake::Reminders), Some(batch)) = (subject.wake, subject.id) {
+        let over =
+            crate::brief::reminders_over(store, &role, batch).map_err(|error| error.to_string())?;
+        store
+            .leave_to_next_sweep(batch, &over)
+            .map_err(|error| error.to_string())?;
+    }
     // The fixed part between its two lines, as after every compaction.
     let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
     let brief = activation_brief(
@@ -802,10 +812,9 @@ fn start(
         owners,
         shown_seq,
     )?;
-    if subject.kind == SubjectKind::Alerts
-        && store
-            .skip_empty_alert_activation(row.id)
-            .map_err(|error| error.to_string())?
+    if store
+        .skip_empty_batch_activation(row.id)
+        .map_err(|error| error.to_string())?
     {
         return Ok(false);
     }

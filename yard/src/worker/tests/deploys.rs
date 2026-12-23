@@ -205,7 +205,7 @@ impl World {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         let without: Vec<String> = without.iter().map(|host| host.to_string()).collect();
         self.store
-            .begin_deploy_without(commit, &hosts, &without)
+            .begin_deploy_without(commit, &hosts, &without, self.config.own_repo())
             .unwrap()
             .unwrap()
     }
@@ -215,9 +215,21 @@ impl World {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         let without: Vec<String> = without.iter().map(|host| host.to_string()).collect();
         self.store
-            .begin_rollback(OLD, &hosts, &without)
+            .begin_rollback(OLD, &hosts, &without, self.config.own_repo())
             .unwrap()
             .unwrap()
+    }
+
+    /// Serve `example/gears` too, with the repo served before named as yard's
+    /// own, and give that one.
+    fn serve_two(&mut self) -> String {
+        let repos = &mut self.config.repos;
+        let mut second = repos.values().next().unwrap().clone();
+        second.base_branch = "main".to_string();
+        let own = repos.keys().next().unwrap().clone();
+        repos.insert("example/gears".to_string(), second);
+        self.config.service.own_repo = Some(own.clone());
+        own
     }
 
     /// yardd ends and starts again, on the build installed.
@@ -319,6 +331,40 @@ impl World {
         let job = self.store.new_job(run, ticket, JobKind::Build).unwrap();
         self.store.set_job_handle(job.id, "1").unwrap();
         job.id
+    }
+}
+
+#[test]
+fn every_host_fetches_from_yards_own_repo_with_another_served() {
+    let mut world = world("deploy-two-repos", None);
+    let own = world.serve_two();
+    world.restart();
+    let lanes = world.lanes();
+    world.begin(&[]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    assert_eq!(world.yardd.shared.helpers.asked_for(), Some(own));
+    drop(lanes);
+}
+
+/// The config changes before the fetch, and yardd restarts in each step.
+#[test]
+fn a_deploy_fetches_from_the_own_repo_it_began_with_after_a_reload_and_a_restart() {
+    for (name, now) in [
+        ("deploy-repo-changed", Some("example/gears")),
+        ("deploy-repo-unset", None),
+    ] {
+        let mut world = world(name, None);
+        let own = world.serve_two();
+        world.restart();
+        let lanes = world.lanes();
+        world.begin(&[]);
+        world.config.service.own_repo = now.map(str::to_string);
+        world.restart();
+        world.drive_to_end();
+        assert_eq!(world.outcome().as_deref(), Some("done"), "{name}");
+        assert_eq!(world.yardd.shared.helpers.asked_for(), Some(own), "{name}");
+        drop(lanes);
     }
 }
 

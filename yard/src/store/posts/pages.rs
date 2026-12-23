@@ -29,8 +29,27 @@ pub(crate) struct DirectTopic {
 }
 
 impl Store {
+    /// The current title of each of `tickets`, by its number, in one
+    /// statement; none is run when it names none.
+    pub(crate) fn ticket_titles(
+        &self,
+        tickets: &[i64],
+    ) -> Result<HashMap<i64, String>, StoreError> {
+        if tickets.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.conn
+            .prepare("SELECT id, title FROM tickets WHERE id IN (SELECT value FROM json_each(?1))")?
+            .query_map([serde_json::to_string(tickets)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()
+            .map_err(StoreError::from)
+    }
+
     /// Load a keyed Direct page in five indexed statements, rather than a
-    /// separate set of lookups for every row. Standing topics use their
+    /// separate set of lookups for every row. A page whose roots name a
+    /// ticket takes one more, for the titles. Standing topics use their
     /// richer thread marks and are handled separately by the caller.
     pub(crate) fn direct_topics(&self, roots: &[i64]) -> Result<Vec<DirectTopic>, StoreError> {
         let ids = serde_json::to_string(roots)?;
@@ -72,6 +91,11 @@ impl Store {
             let (root, title, key, post, at, triage) = row?;
             facts.insert(root, (title, key, post.zip(at), triage));
         }
+        let named: Vec<i64> = root_posts
+            .iter()
+            .filter_map(|root| root.ticket.map(|ticket| ticket.0))
+            .collect();
+        let ticket_titles = self.ticket_titles(&named)?;
         let mut reacted = HashMap::new();
         for row in self
             .conn
@@ -99,6 +123,7 @@ impl Store {
             .into_iter()
             .filter_map(|root| {
                 let id = root.id;
+                let ticket = root.ticket;
                 let (title, key, read, triage_note) = facts.remove(&id)?;
                 let mut topic = Topic::new(
                     root,
@@ -106,6 +131,7 @@ impl Store {
                     subscriptions.remove(&id).unwrap_or_default(),
                 );
                 topic.stored_title = title;
+                topic.ticket_title = ticket.and_then(|t| ticket_titles.get(&t.0).cloned());
                 Some(DirectTopic {
                     topic,
                     key,

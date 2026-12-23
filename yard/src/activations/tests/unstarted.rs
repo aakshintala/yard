@@ -270,11 +270,11 @@ fn the_restart_of_a_run_with_its_own_session_lists_an_unstarted_post_once() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.resumable();
         h.jobs.hold(true);
+        h.store.start_yardd_run_of("before").unwrap();
         h.store
-            .add_commitment(ROLE, "in:5m", "water the plants", 30)
+            .add_commitment(ROLE, "deploy:done", "water the plants", 30)
             .unwrap();
-        h.clock.advance(Duration::from_secs(6 * 60));
-        h.store.fire_due().unwrap();
+        h.store.start_yardd_run_of("after").unwrap();
         let [first] = h.tick().try_into().unwrap();
         let post = fyi(&h, None, "Read this later");
         match end {

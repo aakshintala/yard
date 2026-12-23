@@ -275,6 +275,10 @@ pub struct Topic {
     /// The title a rename stored on the root, if any. Read [`Topic::title`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_title: Option<String>,
+    /// The current title of the root's ticket, for the console's line naming
+    /// it: `None` for a thread with no ticket, or one the store has no row for.
+    #[serde(skip)]
+    pub ticket_title: Option<String>,
     /// Whether `yardd` resolved the alert at its root: an `event` from it
     /// with detail [`RESOLVED_DETAIL`]. Kept here, so a reader that drops
     /// the thread's events still knows it.
@@ -313,6 +317,7 @@ impl Topic {
             subscribers,
             subscribed_at,
             stored_title: None,
+            ticket_title: None,
             resolved,
             dismissed,
             settled_by,
@@ -889,7 +894,9 @@ pub enum PostActivation {
 
 /// The one place that decides which activations `post` starts: one for
 /// its addressee, each name it tags, and each of `subscribers`, the
-/// thread's subscribers once it is written, other than its writer and the
+/// thread's subscribers once it is written that it concerns (a role's post
+/// does not concern them all: `Store::post_activations` passes those it
+/// does), other than its writer and the
 /// names its `--fyi` marks, among the roles `yardd` activates (console-api.md, The board, "Who gets a
 /// post"). A report, a close and `yardd`'s own `due`, `park`, `event` and
 /// `action` posts start none here (a park and a fired commitment start

@@ -1,11 +1,12 @@
-//! System (app.md, tickets 7 and 12): the page as console-api.md's "System" draws it (drawn in
-//! `system_page.rs`, its head's ⋯ menu and Pause sheet in `pause.rs`). The answers recorded for
-//! the owner are not on System: their confirm cards are in Settings (`answers.rs`).
+//! System (app.md, tickets 7 and 12): its reads and its head, the page as console-api.md's
+//! "System" draws it (tabs in `system_tabs.rs`, their content in `system_page.rs`, the head's ⋯
+//! menu and Pause sheet in `pause.rs`). The answers recorded for the owner are not on System:
+//! their confirm cards are in Settings (`answers.rs`).
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, Kit};
 
-use super::{Device, Screen, State, rounds, system_page};
+use super::{Device, Screen, State, system_page, system_tabs, tabbed};
 use crate::client::picture::WriteError;
 use crate::client::rounds::Rounds;
 use crate::client::system as client;
@@ -38,21 +39,30 @@ pub struct System {
     /// A pause (true) or resume (false) that got no reply: the next read says whether the console
     /// took it.
     pub(super) unanswered: Option<bool>,
-    /// The last rounds report read (`GET /api/rounds`), drawn under the page; none until one lands.
+    /// The open tab and fold, as the app keeps them.
+    pub(super) kept: system_tabs::Kept,
+    /// The check times' rows that are open, by repo and machine.
+    pub(super) checks_rows: Vec<(String, String)>,
+    /// What the tabbed page last measured.
+    pub(super) room: tabbed::Room,
+    /// The last rounds report read (`GET /api/rounds`), drawn in Work's fold; none until one
+    /// lands.
     pub(super) rounds: Option<Box<Rounds>>,
     /// When the report drawn was read.
     pub(super) rounds_at: i64,
-    /// The newest read of the report failed while the page's read landed.
+    /// The newest read of the report failed.
     pub(super) rounds_failed: bool,
     /// "Blocked on a ticket" shows every row, not the first ten: the page's alone, never kept.
     pub(super) blocked_all: bool,
     /// Counts the reads; only the newest one lands.
     seq: u64,
+    /// Counts the reads of the rounds report.
+    rounds_seq: u64,
     /// The newest read whose report landed whole, and the newest whose report failed. A report
     /// is stale while the failure is the newer; an older report that comes late never replaces a
     /// newer one, and a failure never drops a report that is whole.
     rounds_ok: u64,
-    rounds_bad: u64,
+    pub(super) rounds_bad: u64,
     /// The newest read has not landed.
     reading: bool,
 }
@@ -87,10 +97,11 @@ impl System {
         self.reading
     }
 
-    /// The newest read's rounds report has landed, whole or failed.
+    /// The newest read of the rounds report has landed, whole or failed, when there is one to
+    /// wait for.
     #[cfg(test)]
     pub(super) fn rounds_landed(&self) -> bool {
-        self.rounds_ok.max(self.rounds_bad) >= self.seq
+        !self.kept.rounds_wanted() || self.rounds_ok.max(self.rounds_bad) >= self.rounds_seq
     }
 }
 
@@ -118,6 +129,11 @@ pub fn open(st: &mut State) {
         Some((at, sys)) => (at, Read::Ready(sys)),
         None => (0, Read::Loading),
     };
+    let (rounds_at, rounds_failed, rounds) = match st.last.rounds(&origin) {
+        Some((at, failed, report)) => (at, failed, Some(report)),
+        None => (0, false, None),
+    };
+    let kept = st.system_kept;
     super::open_place(
         st,
         Screen::System(System {
@@ -134,11 +150,15 @@ pub fn open(st: &mut State) {
             note: None,
             to_section: None,
             unanswered: None,
-            rounds: None,
-            rounds_at: 0,
-            rounds_failed: false,
+            kept,
+            checks_rows: Vec::new(),
+            room: tabbed::Room::default(),
+            rounds,
+            rounds_at,
+            rounds_failed,
             blocked_all: false,
             seq: 0,
+            rounds_seq: 0,
             rounds_ok: 0,
             rounds_bad: 0,
             reading: false,
@@ -147,14 +167,14 @@ pub fn open(st: &mut State) {
     refresh(st);
 }
 
-/// Runs each frame: scrolls System to the section a Needs attention row opened, once drawn.
+/// Runs each frame: opens the tab a Needs attention row or a link asked for, once drawn.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Screen::System(s) = st.top_mut() else { return false };
     if !matches!(s.read, Read::Ready(_)) {
         return false;
     }
     let Some(key) = s.to_section.take() else { return false };
-    tx.scroll_center_in_instant("system-list", key.to_owned());
+    system_tabs::open_section(st, key, tx);
     true
 }
 
@@ -164,16 +184,26 @@ pub fn refresh(st: &mut State) {
     s.seq += 1;
     s.reading = true;
     let (origin, seq) = (s.origin.clone(), s.seq);
-    // The report is read apart from the page and lands by itself, so a slow report holds nothing
-    // up; a report that fails keeps the last one read, as of when it was read.
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
     let started = super::run(st, work, move |st, answer, _| landed(st, id, seq, now, answer));
     if !started {
         landed(st, id, seq, now, None);
         return;
     }
-    let Some(s) = find(st) else { return };
-    let origin = s.origin.clone();
+    read_rounds(st);
+}
+
+/// Reads the rounds report while its fold is open on Work (D-1541-1): when it is opened, and
+/// with each read of the page. It is read apart from the page and lands by itself, so a slow
+/// report holds nothing up; a read that fails keeps the last report, as of when it was read.
+pub(super) fn read_rounds(st: &mut State) {
+    let now = (st.device.now)();
+    let Some((id, s)) = find_with_id(st) else { return };
+    if !s.kept.rounds_wanted() {
+        return;
+    }
+    s.rounds_seq += 1;
+    let (origin, seq) = (s.origin.clone(), s.rounds_seq);
     let work = move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
     let started = super::run(st, work, move |st, report, _| landed_rounds(st, id, seq, now, report));
     if !started {
@@ -181,16 +211,27 @@ pub fn refresh(st: &mut State) {
     }
 }
 
-/// The rounds report asked for with read `seq` of the screen `id` came back, or `None` when it
-/// failed. A read of an earlier screen of System changes nothing: its `seq` counts from the
+/// "Try again" on a first read of the report that failed.
+pub(super) fn retry_rounds(st: &mut State) {
+    if let Some(s) = find(st) {
+        s.rounds_bad = 0;
+        s.rounds_failed = false;
+    }
+    read_rounds(st);
+}
+
+/// The rounds report asked for with its read `seq` of the screen `id` came back, or `None` when
+/// it failed. A read of an earlier screen of System changes nothing: its `seq` counts from the
 /// same start as this screen's.
 fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Rounds>) {
     let Some((now, s)) = find_with_id(st) else { return };
     if now != id {
         return;
     }
+    let mut newest = None;
     match report {
         Some(report) if seq > s.rounds_ok => {
+            newest = Some(report.clone());
             s.rounds = Some(Box::new(report));
             s.rounds_at = at;
             s.rounds_ok = seq;
@@ -199,6 +240,11 @@ fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Roun
         None => s.rounds_bad = s.rounds_bad.max(seq),
     }
     s.rounds_failed = s.rounds_bad > s.rounds_ok;
+    let (origin, failed) = (s.origin.clone(), s.rounds_failed);
+    if let Some(report) = newest {
+        st.last.keep_rounds(&origin, at, report);
+    }
+    st.last.mark_rounds(&origin, failed);
 }
 
 /// Lands a rounds answer as if read `seq` returned it.
@@ -293,50 +339,33 @@ fn head(s: &System, k: &Kit, back: bool, device: &Device) -> El {
 pub(super) const MOST_WIDE: f32 = 860.0;
 
 pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
-    let mut body = col().w_full().max_w(MOST_WIDE).px(16.0).pb(16.0).gap(16.0);
-    match &s.read {
-        Read::Loading => body = body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
-        Read::Failed => {
-            body = body.child(
-                col()
-                    .gap(8.0)
-                    .child(text("Could not read System").font(k.ty.ui).color(k.c.text_base).key("system-error"))
-                    .child(row().child(Button::new("Try again").on_press(refresh).build(k).key("system-try-again"))),
-            )
-        }
-        Read::Ready(sys) => {
-            body = body.children(system_page::page(s, sys, &s.origin, device, k));
-            match &s.rounds {
-                Some(r) => body = body.children(rounds::view(s, r, device, k)),
-                None if s.rounds_failed => {
-                    body = body.child(
-                        text("Could not read the rounds report")
-                            .font(k.ty.ui)
-                            .color(k.c.text_muted)
-                            .wrap()
-                            .key("rounds-error"),
-                    )
-                }
-                None => {}
-            }
-        }
-    }
-    col()
+    let root = col()
         .key("system")
         .w_full()
         .h_full()
         .child(head(s, k, back, device))
-        .children(super::card::on(device).then(|| super::card::rule(device, k)))
-        .child(super::card::follow(
+        .children(super::card::on(device).then(|| super::card::rule(device, k)));
+    let mut body = col().w_full().max_w(MOST_WIDE).px(16.0).pb(16.0).gap(16.0);
+    body = match &s.read {
+        Read::Ready(sys) => return root.child(system_tabs::page(s, sys, device, k)),
+        Read::Loading => body.child(text("Loading").font(k.ty.ui).color(k.c.text_muted)),
+        Read::Failed => body.child(
             col()
-                .key("system-list")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(row().w_full().child(rune::el().grow(1.0)).child(body).child(rune::el().grow(1.0))),
-            device,
-        ))
+                .gap(8.0)
+                .child(text("Could not read System").font(k.ty.ui).color(k.c.text_base).key("system-error"))
+                .child(row().child(Button::new("Try again").on_press(refresh).build(k).key("system-try-again"))),
+        ),
+    };
+    root.child(super::card::follow(
+        col()
+            .key("system-list")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(row().w_full().child(rune::el().grow(1.0)).child(body).child(rune::el().grow(1.0))),
+        device,
+    ))
 }
 
 /// What the tests wait on: the System on top has its read.
@@ -352,6 +381,7 @@ mod tests {
     use super::*;
     use crate::fixtures::Fake;
     use crate::fixtures::system::SYSTEM;
+    use crate::ui::system_tests::tab;
     use serde_json::{Value, json};
     use crate::ui_tests::{
         KEPT, PHONE, WIDE, compare, has, home_settled, kept, runtime, texts, until,
@@ -474,6 +504,7 @@ mod tests {
         rt.update(|st, _| open(st));
         until(&mut rt, settled);
         rt.frame(1.0 / 60.0);
+        tab(&mut rt, "machines");
         rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-machines"));
         // Let what fades in finish.
         for _ in 0..60 {
@@ -500,6 +531,7 @@ mod tests {
         rt.update(|st, _| open(st));
         until(&mut rt, settled);
         rt.frame(1.0 / 60.0);
+        tab(&mut rt, "machines");
         let all = rt.elements();
         let one = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
         let off = |row: &str| frames_under(&all, one(row)).iter().any(|f| f.name == "Off");
@@ -530,6 +562,9 @@ mod tests {
             rt.update(|st, _| open(st));
             until(&mut rt, super::super::system_tests::settled);
             rt.frame(1.0 / 60.0);
+            if part == "system-machines" {
+                tab(&mut rt, "machines");
+            }
             rt.update(move |_, tx| tx.scroll_into_view_in("system-list", part));
             rt.frame(1.0 / 60.0);
             compare(&mut rt, name);
@@ -542,6 +577,10 @@ mod tests {
         system["hosts"][0]["lanes"] = json!(18);
         system["hosts"][0]["lanes_busy"] = json!(18);
         system["hosts"][0]["waiting"]["lanes"] = json!(14);
+        // A version other than yard's, so each block draws its worker's row too.
+        for host in 0..2 {
+            system["hosts"][host]["worker"]["version"] = json!("0.0.9");
+        }
         let fake = Arc::new(Fake::console());
         fake.serve("/api/system", system.to_string());
         // Wide, where a card holds the dots on one line, and the phone, where it must wrap them;
@@ -553,6 +592,7 @@ mod tests {
             rt.update(|st, _| open(st));
             until(&mut rt, settled);
             rt.frame(1.0 / 60.0);
+            tab(&mut rt, "machines");
             let all = rt.elements();
             let mut paths: Vec<_> = all.iter().map(|e| e.path.as_str()).collect();
             paths.sort();

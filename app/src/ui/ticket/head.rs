@@ -4,7 +4,7 @@
 use rune::{El, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle};
 
-use super::{Kind, Ticket, answer, capital, known, sheet, toggle_more};
+use super::{Kind, Ticket, answer, capital, dismiss_warning, known, sheet, stop, toggle_more};
 use crate::client::ticket::Detail;
 use crate::ui::ticket_sheet::Which;
 use crate::ui::{home, links};
@@ -109,6 +109,17 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             );
     } else {
         block = block.border(1.0, k.c.border_muted);
+        // Stop takes a ticket that holds a live claim (D-1518-1), so only a running one has it.
+        if kind == Kind::Running {
+            block = block.child(
+                Button::new(if t.stopping { "Stopping…" } else { "Stop" })
+                    .variant(ButtonVariant::Neutral)
+                    .disabled(t.stopping)
+                    .on_press(stop(at))
+                    .build(k)
+                    .key("ticket-stop"),
+            );
+        }
     }
     out = out.child(block);
     if t.more && kind == Kind::Parked {
@@ -126,6 +137,30 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     }
     if let Some(l) = &t.line {
         out = out.child(text(l.clone()).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-line"));
+    }
+    // The console's warning on an accepted Stop: one line, in its words, with a close button.
+    if let Some(w) = &t.warning {
+        out = out.child(
+            row()
+                .key("ticket-warning")
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(w.clone())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    crate::ui::icons::glyph(&crate::ui::icons::CLOSE, "Close")
+                        .on_press(dismiss_warning(at))
+                        .build(k)
+                        .key("ticket-warning-close"),
+                ),
+        );
     }
     out
 }
