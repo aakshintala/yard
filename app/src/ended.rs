@@ -13,8 +13,9 @@
 //!   there at the next launch, with no `panic` and no `exit`, the process was ended from outside
 //!   while in front: a kill, a watchdog, a memory limit or a signal; the footprint tells a memory
 //!   kill from the others.
-//! - `collected-<id>`: a report whose `panic`, `exit` and `running` are still being removed, so
-//!   a launch ended part way through does not report the same end twice.
+//! - `collected-<id>.<mark>...`: a report whose `panic`, `exit` and `running` are still being
+//!   removed, so a launch ended part way through does not report the same end twice. The marks
+//!   are hashes of those files, so a later launch's are not taken for them.
 //! - `report-<id>`: a report waiting to be sent. `report`: the one an older app left.
 //!
 //! Only `main` installs the hooks, so tests and `--snap` runs write nothing here.
@@ -336,16 +337,16 @@ const LEFT: [&str; 3] = [PANIC, EXIT, RUNNING];
 
 /// Turns `panic`, `exit` and `running` left by the last launch into a report of its own, and
 /// removes them. Ended at any point, the next launch goes on from there with the same report:
-/// it is first kept as collected, and becomes a waiting one only once those files are gone.
+/// it is first kept as collected, and becomes a waiting one only once those files are gone. An
+/// older report that cannot be finished yet does not hold up the report of a later end.
 pub fn collect(dir: &Path) {
     report::adopt(dir);
-    // A launch ended while collecting: what is left is the end it had already collected.
-    if report::finish(dir, &LEFT) {
-        let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
-        let (panic, exit, running) = (read(PANIC), read(EXIT), read(RUNNING));
-        if let Some(text) = describe(panic.as_deref(), exit.as_deref(), running.as_deref())
-            && report::collected(dir, &fit(&text, MAX_REPORT), now_ms()).is_ok()
-        {
+    report::finish(dir, &LEFT);
+    let left = LEFT.map(|name| report::left(dir, name));
+    let [panic, exit, running] = left.each_ref().map(|f| f.as_ref().map(|f| f.text.as_str()));
+    if let Some(text) = describe(panic, exit, running) {
+        let from = left.iter().flatten();
+        if report::collected(dir, &fit(&text, MAX_REPORT), now_ms(), from).is_ok() {
             report::finish(dir, &LEFT);
         }
     }
@@ -510,6 +511,69 @@ mod tests {
         assert!(cut.ends_with("(cut short)"));
     }
 
+    /// Keeps `text` as the collected report of the files now in `dir`, none of them removed.
+    fn collected(dir: &Path, text: &str, at: u128) {
+        let left = LEFT.map(|name| report::left(dir, name));
+        report::collected(dir, text, at, left.iter().flatten()).unwrap();
+    }
+
+    #[test]
+    fn an_end_after_a_collection_that_could_not_remove_its_files_is_its_own_report() {
+        // The older end's files stayed, and the launch after it left these over them.
+        for later in 1..1 << LEFT.len() {
+            let dir = scratch(&format!("not-removed-{later}"));
+            for name in LEFT {
+                std::fs::write(dir.join(name), format!("older {name}")).unwrap();
+            }
+            collected(&dir, "The older end.", 6);
+            for (n, name) in LEFT.iter().enumerate() {
+                if later & (1 << n) != 0 {
+                    std::fs::write(dir.join(name), format!("later {name}")).unwrap();
+                }
+            }
+            collect(&dir);
+            let all = reports(&dir);
+            assert_eq!(all.len(), 2, "{later}: {all:?}");
+            assert_eq!(all[0], "The older end.");
+            for (n, name) in LEFT.iter().enumerate() {
+                let told = all[1].contains(&format!("later {name}"));
+                assert_eq!(told, later & (1 << n) != 0, "{later}: {}", all[1]);
+            }
+            assert!(!all[1].contains("older"), "{later}: {}", all[1]);
+            assert!(LEFT.iter().all(|name| !dir.join(name).exists()));
+            collect(&dir);
+            assert_eq!(reports(&dir), all, "the launch after has nothing new");
+        }
+    }
+
+    #[test]
+    fn an_end_after_a_collection_that_could_not_be_renamed_is_its_own_report() {
+        let dir = scratch("not-renamed");
+        std::fs::write(dir.join(PANIC), "older panic").unwrap();
+        collected(&dir, "The older end.", 6);
+        let older = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.unwrap().file_name().into_string().ok())
+            .find_map(|n| Some(n.strip_prefix("collected-")?.split('.').next()?.to_string()))
+            .unwrap();
+        // A directory holds the name the report is renamed to, so the rename fails.
+        let blocked = dir.join(format!("report-{older}"));
+        std::fs::create_dir(&blocked).unwrap();
+        collect(&dir);
+        assert!(!dir.join(PANIC).exists());
+
+        // The next launch panics, and the rename still fails at the one after it.
+        std::fs::write(dir.join(PANIC), "later panic").unwrap();
+        collect(&dir);
+        assert!(!dir.join(PANIC).exists());
+        std::fs::remove_dir(&blocked).unwrap();
+        let later = only_report(&dir);
+        assert!(later.contains("later panic"), "{later}");
+
+        collect(&dir);
+        assert_eq!(reports(&dir), ["The older end.".to_string(), later]);
+    }
+
     #[test]
     fn a_collection_ended_part_way_leaves_one_report_of_the_end() {
         // The launch was ended with the report kept and this many of the files removed.
@@ -522,7 +586,7 @@ mod tests {
             for n in 1..=5 {
                 report::keep(&dir, &format!("end {n}"), n).unwrap();
             }
-            report::collected(&dir, "The app panicked.", 6).unwrap();
+            collected(&dir, "The app panicked.", 6);
             for name in &LEFT[..removed] {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }

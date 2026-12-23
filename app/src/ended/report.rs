@@ -12,49 +12,94 @@ use crate::client::{Fetch, Method};
 /// The most reports kept on the device: the newest ones.
 const MAX_WAITING: usize = 5;
 const PREFIX: &str = "report-";
-/// A report whose end's own files are not all removed yet. It is not sent.
+/// A report whose end's own files are not all removed yet: its id, then the mark of each of those
+/// files, each after a dot. It is not sent.
 const COLLECTED: &str = "collected-";
 /// The line an older app put ahead of a report whose send got no answer. It is not sent.
 const OLD_MAYBE: &str = "(An earlier send of this report got no answer and may have arrived: this may be its twin.)\n\n";
 
 /// FNV-1a.
-fn hash(text: &str) -> u64 {
-    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// What tells a file one end left from the file of the same name a later one did: each holds the
+/// time it was written or its launch began, so no two are alike.
+fn mark(bytes: &[u8]) -> String {
+    format!("{:016x}", hash(bytes))
+}
+
+/// A file a bad end left.
+pub(super) struct Left {
+    pub(super) text: String,
+    mark: String,
+}
+
+/// The file `name` as a bad end left it; `None` when there is none, or when a collected report
+/// already tells of it.
+pub(super) fn left(dir: &Path, name: &str) -> Option<Left> {
+    let bytes = std::fs::read(dir.join(name)).ok()?;
+    let mark = mark(&bytes);
+    let told = named(dir, COLLECTED)
+        .iter()
+        .any(|(name, _)| name.split('.').skip(1).any(|m| m == mark));
+    (!told).then(|| Left {
+        text: String::from_utf8_lossy(&bytes).into_owned(),
+        mark,
     })
 }
 
 /// Keeps `text` as a report of its own, made at `at` milliseconds since 1970.
 pub(super) fn keep(dir: &Path, text: &str, at: u128) -> std::io::Result<()> {
-    write(dir, PREFIX, text, at)
+    write(dir, PREFIX, text, at, "")
 }
 
-/// Keeps `text` as the report of the end whose files are still in `dir`, for `finish`.
-pub(super) fn collected(dir: &Path, text: &str, at: u128) -> std::io::Result<()> {
-    write(dir, COLLECTED, text, at)
+/// Keeps `text` as the report of the end that left the files `from`, for `finish`.
+pub(super) fn collected<'a>(
+    dir: &Path,
+    text: &str,
+    at: u128,
+    from: impl IntoIterator<Item = &'a Left>,
+) -> std::io::Result<()> {
+    let marks: String = from.into_iter().map(|f| format!(".{}", f.mark)).collect();
+    write(dir, COLLECTED, text, at, &marks)
 }
 
-fn write(dir: &Path, prefix: &str, text: &str, at: u128) -> std::io::Result<()> {
+fn write(dir: &Path, prefix: &str, text: &str, at: u128, marks: &str) -> std::io::Result<()> {
     // Written beside and renamed, so a write cut short is never sent as a report.
     let tmp = dir.join("new-report.tmp");
     std::fs::write(&tmp, text)?;
-    std::fs::rename(
-        &tmp,
-        dir.join(format!("{prefix}{at:013}-{:016x}", hash(text))),
-    )
+    let id = format!("{at:013}-{:016x}", hash(text.as_bytes()));
+    std::fs::rename(&tmp, dir.join(format!("{prefix}{id}{marks}")))
 }
 
-/// Removes the files `left` by the end a collected report tells of, then makes it a waiting
-/// report under the same id. Each step can be repeated, so a launch ended part way is finished
-/// by the next. True when no collected report is left.
-pub(super) fn finish(dir: &Path, left: &[&str]) -> bool {
-    named(dir, COLLECTED).into_iter().all(|(id, path)| {
-        for name in left {
-            let _ = std::fs::remove_file(dir.join(name));
+/// For each collected report, removes those of the files `names` it was made from, then makes it
+/// a waiting report under the same id. A file a later launch left under the same name stays. Each
+/// step can be repeated, so what fails or is cut short here is finished by the next launch.
+pub(super) fn finish(dir: &Path, names: &[&str]) {
+    for (name, path) in named(dir, COLLECTED) {
+        let mut parts = name.split('.');
+        let id = parts.next().unwrap_or_default();
+        let marks: Vec<&str> = parts.collect();
+        let mut gone = true;
+        for file in names {
+            gone &= remove_marked(&dir.join(file), &marks);
         }
-        left.iter().all(|name| !dir.join(name).exists())
-            && std::fs::rename(path, dir.join(format!("{PREFIX}{id}"))).is_ok()
-    })
+        if gone {
+            let _ = std::fs::rename(path, dir.join(format!("{PREFIX}{id}")));
+        }
+    }
+}
+
+/// Removes `file` when its mark is one of `marks`. True when no file with such a mark is left; a
+/// file that cannot be read may be one.
+fn remove_marked(file: &Path, marks: &[&str]) -> bool {
+    match std::fs::read(file) {
+        Ok(bytes) => !marks.contains(&mark(&bytes).as_str()) || std::fs::remove_file(file).is_ok(),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// The reports waiting in `dir`, oldest first: each one's id and file.
