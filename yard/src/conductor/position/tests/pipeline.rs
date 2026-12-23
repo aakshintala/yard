@@ -329,6 +329,45 @@ fn a_command_node_runs_on_the_head_and_its_failure_goes_to_the_repair() {
     assert_eq!(read(&rows(std::slice::from_ref(&failed))), vec![failed]);
 }
 
+/// A failed command is not a failed check: the last failed check stays the
+/// one a repair placed on a later head is told of, and there is none when only
+/// a command failed (t-1534).
+#[test]
+fn a_failed_command_is_not_the_last_failed_check() {
+    let command = Event::CommandFailed {
+        job: JobId(4),
+        commit: sha("c2"),
+        node: "format".to_string(),
+        files: Vec::new(),
+        log: "Diff in src/lib.rs".to_string(),
+    };
+    let merged = Event::MainMerged { commit: sha("m1") };
+    let mut events = built_to("c1");
+    events.extend([command.clone(), merged.clone()]);
+    assert_eq!(Facts::fold(&events).last_check_failed, None);
+
+    let mut events = built_to("c1");
+    events.extend([
+        Event::CheckFailed {
+            job: JobId(2),
+            commit: sha("c1"),
+            tests: vec!["widgets::holds_three".to_string()],
+            running: None,
+            log: "check log".to_string(),
+        },
+        Event::CheckRepaired {
+            job: JobId(3),
+            commit: sha("c2"),
+            node: None,
+        },
+        command,
+        merged,
+    ]);
+    let last = Facts::fold(&events).last_check_failed.unwrap();
+    assert_eq!((last.job, last.commit), (JobId(2), sha("c1")));
+    assert_eq!(last.tests, ["widgets::holds_three"]);
+}
+
 /// A cycle through a `park` node released twice holds at the park on
 /// the third lap: the walk goes round the cycle without a cap, each lap
 /// using up one release.

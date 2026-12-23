@@ -533,51 +533,155 @@ fn a_placed_repair_that_dies_runs_again_after_the_unpark() {
     assert_eq!(started[1].0, JobKind::Check, "{:?}", world.record(ticket));
 }
 
-/// t-1534: main is merged after a placement made on a head no check ran on.
-/// The repair still runs next, and the build from before the placement is
-/// not taken for it.
+/// t-1534: a build from before the placement is not taken for the placed
+/// repair, on a head no check ran on. Nor is it for a placement recorded
+/// before `after_job` was: the jobs started up to its time are before it.
 #[test]
-fn a_placed_repair_runs_next_when_main_is_merged_after_the_placement() {
+fn a_build_from_before_the_placement_is_not_taken_for_the_placed_repair() {
+    for recorded in [true, false] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let run = world.store.start_run(ticket, "test-host").unwrap();
+        for kind in [JobKind::Questions, JobKind::Build] {
+            let job = world.store.new_job(run, ticket, kind).unwrap();
+            world
+                .store
+                .finish_job(job.id, JobState::Succeeded, &empty_report(&world), None)
+                .unwrap();
+        }
+        for event in [
+            Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: world.worktree(ticket),
+            },
+            Event::QuestionsAsked {
+                job: JobId(1),
+                questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
+                node: None,
+            },
+            Event::Built {
+                job: JobId(2),
+                commit: sha("A"),
+                node: None,
+            },
+        ] {
+            append(&world, ticket, &event);
+        }
+        place_at_repair(&world, ticket, "t1534 repair the widget");
+        if !recorded {
+            // The same placement as an older yard recorded it.
+            let events = world.store.events(ticket).unwrap();
+            let placed = events.iter().rfind(|e| e.name == "ticket.placed").unwrap();
+            let decision = placed.payload["decision"].as_str().unwrap().to_string();
+            let placed = Event::TicketPlaced {
+                node: "repair".to_string(),
+                by: "flywheel".to_string(),
+                decision,
+                after_job: None,
+            };
+            append(&world, ticket, &placed);
+        }
+        world.git.set_head(sha("A"));
+        world.clock.advance(std::time::Duration::from_secs(1));
+
+        let started = run_from_here(&world, ticket);
+
+        let record = world.record(ticket);
+        assert_eq!(started[0].0, JobKind::Build, "{recorded}: {record:?}");
+        let brief = &started[0].1;
+        assert!(brief.contains("t1534 repair the widget"), "{brief}");
+        assert!(!record.contains(&"check.unchanged".to_string()));
+    }
+}
+
+/// t-1534: a merge of main owed when the ticket was placed at repair is made
+/// first. The repair starts next, on the merge, and then the check runs.
+#[test]
+fn a_placed_repair_starts_after_the_owed_merge_of_main() {
     let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    for kind in [JobKind::Questions, JobKind::Build] {
-        let job = world.store.new_job(run, ticket, kind).unwrap();
-        world
-            .store
-            .finish_job(job.id, JobState::Succeeded, &empty_report(&world), None)
-            .unwrap();
-    }
-    for event in [
-        Event::Claimed {
-            holder: "lane-a".to_string(),
-            worktree: world.worktree(ticket),
-        },
-        Event::QuestionsAsked {
-            job: JobId(1),
-            questions: Vec::new(),
-            description: Default::default(),
-            warning: None,
-            node: None,
-        },
-        Event::Built {
-            job: JobId(2),
-            commit: sha("A"),
-            node: None,
-        },
-    ] {
-        append(&world, ticket, &event);
-    }
-    place_at_repair(&world, ticket, "t1534 repair the widget");
-    let merged = Event::MainMergedBeforeRerun {
-        commit: sha("m1"),
-        failed: Vec::new(),
-        check_failed: Vec::new(),
+    let ticket = conflicting_at_ci_wait(&world);
+    world.git.set_merge_main(MergeMain::UpToDate);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
     };
-    append(&world, ticket, &merged);
-    world.git.set_head(sha("m1"));
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    place_at_repair(&world, ticket, "t1534 repair the widget");
+    unpark_ruling(&world, ticket, "merge current main");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    let before = world.record(ticket).len();
 
     let started = run_from_here(&world, ticket);
 
-    assert_eq!(started[0].0, JobKind::Build, "{:?}", world.record(ticket));
+    let record = world.record(ticket);
+    assert_eq!(
+        record[before..before + 3],
+        ["wait_ci.merged_main", "check.repaired", "check.done"],
+        "{record:?}"
+    );
+    // No build or fix made the merge, so its repair is a fix job.
+    assert_eq!(started[0].0, JobKind::Fix, "{record:?}");
+    assert_eq!(started[1].0, JobKind::Check, "{record:?}");
+    let brief = &started[0].1;
+    assert!(brief.contains("t1534 repair the widget"), "{brief}");
+    assert!(
+        brief.contains("The local check has no result on m1"),
+        "{brief}"
+    );
+}
+
+/// t-1534: a placed repair that ends blocked on a red main waits, with no new
+/// job, while main is red and while its checks run. Once main is green it is
+/// merged in, if it moved, and the repair the placement still buys runs before
+/// the check.
+#[test]
+fn a_placed_repair_blocked_on_a_red_main_runs_again_once_main_is_green() {
+    for merge in [MergeMain::Merged(sha("m1")), MergeMain::UpToDate] {
+        let moved = merge != MergeMain::UpToDate;
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        stop_check(&world, ticket, 1);
+        place_at_repair(&world, ticket, "t1534 repair the widget");
+        world.github.set_main_red("m-red", &["ci"]);
+        let blocked = JobOutput::MainRed {
+            what: "ci fails on main".to_string(),
+        };
+        world.jobs.script(JobKind::Build, JobState::Failed, blocked);
+        let before = world.record(ticket).len();
+        let waits = |what: &str| {
+            let started = world.jobs.started().len();
+            let outcome = world.run(ticket).outcome;
+            assert!(
+                matches!(&outcome, Outcome::Wait { on: Wait::MainRed(on), .. } if on == what),
+                "{outcome:?}"
+            );
+            world.jobs.started().len() - started
+        };
+
+        assert_eq!(waits("ci"), 1, "the placed repair");
+        assert_eq!(waits("ci"), 0, "main is red");
+        world.github.set_main_red("m-new", &[]);
+        world.github.set_base(BaseCi::Pending);
+        assert_eq!(waits("the checks still running on main"), 0);
+        assert_eq!(world.record(ticket)[before..], ["check.main_red"]);
+
+        world.github.set_base(BaseCi::Green);
+        world.git.set_merge_main(merge);
+        let started = run_from_here(&world, ticket);
+
+        let record = world.record(ticket);
+        let mut expected = vec!["check.main_red"];
+        expected.extend(moved.then_some("wait_ci.merged_main_before_rerun"));
+        expected.extend(["check.repaired", "check.done"]);
+        assert_eq!(
+            record[before..before + expected.len()],
+            expected,
+            "{record:?}"
+        );
+        assert_eq!(started[0].0, JobKind::Build, "{record:?}");
+        assert_eq!(started[1].0, JobKind::Check, "{record:?}");
+        let brief = &started[0].1;
+        assert!(brief.contains("t1534 repair the widget"), "{brief}");
+    }
 }

@@ -287,7 +287,8 @@ pub enum Event {
     /// before it, so the check runs next (t-1463).
     ///
     /// `after_job`: the ticket's newest job when it was placed. A job up to it
-    /// is never taken for the repair the placement asks for (t-1534).
+    /// is never taken for the repair the placement asks for (t-1534). An older
+    /// placement has none: the jobs started up to its time count instead.
     #[serde(rename = "ticket.placed")]
     TicketPlaced {
         node: String,

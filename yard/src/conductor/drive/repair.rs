@@ -59,7 +59,7 @@ impl Conductor<'_> {
         // since the job that made it: only a job from after the placement is
         // that repair (t-1534).
         if failure.job == JobId(0) {
-            after = facts.placed_after.map_or(after, |placed| after.max(placed));
+            after = self.placed_after(ticket.id, facts)?.max(after);
         }
         let recovered = jobs
             .into_iter()
@@ -595,6 +595,22 @@ impl Conductor<'_> {
     /// with none, `None`.
     pub(super) fn red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         Ok(self.main_read(ticket)?.0)
+    }
+
+    /// The newest job from before the ticket's last placement, `JobId(0)` with
+    /// none. A placement recorded without its `after_job` counts the jobs
+    /// started up to its time.
+    fn placed_after(&self, ticket: TicketId, facts: &Facts) -> Result<JobId, Halt> {
+        if let Some(job) = facts.placed_after {
+            return Ok(job);
+        }
+        let events = self.store.events(ticket)?;
+        let Some(placed) = events.iter().rfind(|e| e.name == "ticket.placed") else {
+            return Ok(JobId(0));
+        };
+        let jobs = self.store.jobs(ticket)?;
+        let before = jobs.iter().filter(|job| job.started_at <= placed.at);
+        Ok(before.map(|job| job.id).max().unwrap_or(JobId(0)))
     }
 
     /// [`Self::red_main`], and whether main is still running checks with no

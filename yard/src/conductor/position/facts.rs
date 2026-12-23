@@ -409,8 +409,8 @@ pub struct Facts {
     /// The ticket's newest job at the last placement
     /// (`ticket.placed`, `after_job`).
     pub placed_after: Option<JobId>,
-    /// The last failed check or command on record, on whatever head: a
-    /// repair placed on an unchecked head is told of it (t-1534).
+    /// The last failed check on record, on whatever head: a repair placed on
+    /// an unchecked head is told of it. A failed command is not one (t-1534).
     pub last_check_failed: Option<CheckFailed>,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,

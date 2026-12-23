@@ -512,7 +512,6 @@ impl Facts {
                         running: None,
                         log,
                     });
-                    facts.last_check_failed = facts.check_failed.clone();
                 }
                 Event::TicketPlaced {
                     node,

@@ -244,12 +244,37 @@ impl Conductor<'_> {
                 }));
             }
         }
+        // The repair ended blocked on a red main: wait for main, then
+        // merge it in, which the check runs on, or first the repair a
+        // placement still asks for (t-1534).
+        if facts.check_failed.is_none() && facts.check_main_red.as_ref() == Some(commit) {
+            // Only a main that is not red ends the wait: one still
+            // running its checks has not shown the failure gone, and
+            // one whose failed checks are all outside `main_checks`
+            // is not red (repos.md section 4).
+            let (red, running) = self.main_read(ticket)?;
+            if running || red.is_some() {
+                let what = red.map_or_else(
+                    || "the checks still running on main".to_string(),
+                    |red| red.what(),
+                );
+                return Err(Halt::Wait(step, Wait::MainRed(what)));
+            }
+            if self.merge_main_before_rerun(
+                ticket.id,
+                step,
+                worktree,
+                commit,
+                Vec::new(),
+                Vec::new(),
+            )? {
+                return Ok(());
+            }
+        }
         // A placement at a repair node: its repair runs next, whether the
-        // head's check passed (t-1037) or has no result (t-1534). A repair
-        // that ended blocked on a red main waits below first.
+        // head's check passed (t-1037) or has no result (t-1534).
         let shape = self.shape(ticket);
         let placed = (facts.check_failed.is_none()
-            && facts.check_main_red.as_ref() != Some(commit)
             && shape
                 .pipeline
                 .placed_job_decision(shape, facts, step)
@@ -274,32 +299,6 @@ impl Conductor<'_> {
                 brief,
                 authors.to_vec(),
             );
-        }
-        // The repair ended blocked on a red main: wait for main, then
-        // merge it in, which the check runs on.
-        if facts.check_main_red.as_ref() == Some(commit) {
-            // Only a main that is not red ends the wait: one still
-            // running its checks has not shown the failure gone, and
-            // one whose failed checks are all outside `main_checks`
-            // is not red (repos.md section 4).
-            let (red, running) = self.main_read(ticket)?;
-            if running || red.is_some() {
-                let what = red.map_or_else(
-                    || "the checks still running on main".to_string(),
-                    |red| red.what(),
-                );
-                return Err(Halt::Wait(step, Wait::MainRed(what)));
-            }
-            if self.merge_main_before_rerun(
-                ticket.id,
-                step,
-                worktree,
-                commit,
-                Vec::new(),
-                Vec::new(),
-            )? {
-                return Ok(());
-            }
         }
         // A merge of main a pass made and died before recording is
         // recorded as such, so it keeps its repair grant.
