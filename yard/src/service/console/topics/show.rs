@@ -1,0 +1,310 @@
+//! Turning a post, a question or a thread into the console API's JSON
+//! (`docs/design/console-api.md`): the thread summary the lists share, the
+//! posts and pointers of one thread, and its `summary` and `ci_failed`
+//! fields. Edit this file to change how one of them reads. Which threads a
+//! list shows, and `one`'s assembly of a whole thread, are in `topics.rs`.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+use super::{
+    REPLIERS_MAX, ROOT_TEXT_MAX, SIGHTINGS_MS, Thread, closing, cut, question_of, replies_shown,
+    resolution, standup, summary_with,
+};
+use crate::conductor::{Event, Facts};
+use crate::store::{OWNER, Pickup, Post, PostKind, QuestionBody, Store, StoreError, Topic};
+
+pub(super) fn question_json(question: &QuestionBody) -> Value {
+    let mut value = json!({
+        "context": question.context,
+        "options": question.options.iter().map(|option| {
+            let mut value = json!({
+                "key": option.key,
+                "label": option.label,
+                "recommended": option.recommended,
+                "for": option.for_.clone().unwrap_or_default(),
+                "against": option.against.clone().unwrap_or_default(),
+            });
+            // An option written in prose (console-api.md Amendment 20).
+            if !option.body.is_empty() {
+                value["body"] = json!(option.body);
+            }
+            value
+        }).collect::<Vec<_>>(),
+        "recommendation": question.recommendation,
+    });
+    // Only a workflow-permissions question carries its diffs
+    // (console-api.md Amendment 14, "The whole change").
+    if !question.diffs.is_empty() {
+        value["diffs"] = json!(
+            question
+                .diffs
+                .iter()
+                .map(|diff| json!({
+                    "path": diff.path,
+                    "text": diff.text,
+                    "shown": diff.shown,
+                }))
+                .collect::<Vec<_>>()
+        );
+    }
+    value
+}
+
+/// A post's text: a question's title, else its body.
+fn text_of(post: &Post) -> String {
+    match question_of(post) {
+        Some(question) => question.title,
+        None => post.body.clone(),
+    }
+}
+
+/// Post `post`'s reactions as a read draws them: `{emoji, by}` in the order
+/// each emoji was first used (console-api.md Amendment 22).
+fn reactions_of(store: &Store, post: i64) -> Result<Value, StoreError> {
+    let mut on = store.reactions_on(&[post])?;
+    Ok(json!(on.remove(&post).unwrap_or_default()))
+}
+
+/// The thread summary: the shape of `GET /api/topics`.
+pub(super) fn thread_summary(
+    store: &Store,
+    roles: &[&str],
+    thread: &Thread,
+) -> Result<Value, StoreError> {
+    thread_summary_with(store, roles, thread, None)
+}
+
+pub(super) fn thread_summary_with(
+    store: &Store,
+    roles: &[&str],
+    thread: &Thread,
+    jobs: Option<&[crate::store::Activation]>,
+) -> Result<Value, StoreError> {
+    let topic = &thread.topic;
+    let mut value = summary_with(store, topic, jobs)?;
+    let last = thread.last();
+    let closing = closing(topic);
+    let owes: Vec<&str> = match thread.owed() {
+        true => vec![OWNER],
+        false => Vec::new(),
+    };
+    let since = store.now().0 - SIGHTINGS_MS;
+    // A sighting is the root or a reply from a configured role, in the last
+    // 7 days. A reply carries no key; the owner's posts and yardd's events
+    // are not sightings, the root's included.
+    let sightings = thread.key.is_some().then(|| {
+        std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
+            .count()
+    });
+    let first = topic.shown_root();
+    // A stand-up's entry reads as its summary, or the line in its place.
+    let shown = thread.standup.map(|state| standup::line(state, topic));
+    // A standing topic's root is `yardd`'s note, never shown (t-1257).
+    let full = match &shown {
+        Some((Some(post), _)) => post.body.clone(),
+        Some((None, line)) => line.clone(),
+        None if thread.hides(first) => String::new(),
+        None => text_of(first),
+    };
+    let (headline, last_from) = match &shown {
+        Some((post, line)) => (
+            line.clone(),
+            post.map_or_else(|| first.sender.clone(), |post| post.sender.clone()),
+        ),
+        None => (thread.line_of(last), last.sender.clone()),
+    };
+    let (root_text, root_more) = cut(&full, ROOT_TEXT_MAX);
+    let mut repliers: Vec<&str> = Vec::new();
+    for post in topic.replies.iter().rev() {
+        let sender = post.sender.as_str();
+        if roles.contains(&sender) && !repliers.contains(&sender) {
+            repliers.push(sender);
+        }
+    }
+    repliers.truncate(REPLIERS_MAX);
+    let fields = json!({
+        "last_at": last.at.0,
+        "owes": owes,
+        "replies": replies_shown(topic),
+        "last": headline,
+        "closed_at": closing.map(|post| post.at.0),
+        "closed_by": closing.map(|post| post.sender.clone()),
+        "resolution": resolution(topic),
+        "work": thread.work.as_ref().map(|work| work.slug.clone()),
+        "headline": headline,
+        "standup": standup::json(thread),
+        "subscribers": topic.subscribers,
+        "root_tags": first.tags,
+        "triage_note": thread.triage_note,
+        "sightings_7d": sightings,
+        "last_id": last.id,
+        "last_from": last_from,
+        "root_text": root_text,
+        "root_more": root_more,
+        "root_edited": first.edited && !thread.hides(first),
+        "repliers": repliers,
+        "unread": thread.unread(),
+        "reactions": reactions_of(store, first.id)?,
+        "root_files": store.post_files(&[first.id])?.remove(&first.id).unwrap_or_default(),
+    });
+    if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
+        value.extend(fields);
+    }
+    Ok(value)
+}
+
+/// On the owner's post, who picked it up and whether every role whose
+/// pick-up counts has: each role subscribed when it was written
+/// (`Topic::subscribed_at_post`). `[]` and `false` on every other post.
+fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) -> (Value, bool) {
+    if post.sender != OWNER {
+        return (json!([]), false);
+    }
+    let picked = pickups.get(&post.id).map_or(&[][..], Vec::as_slice);
+    let counted = topic.subscribed_at_post(post.id);
+    let all = !counted.is_empty()
+        && counted
+            .iter()
+            .all(|name| picked.iter().any(|pickup| pickup.role == *name));
+    let list: Vec<Value> = picked
+        .iter()
+        .map(|pickup| json!({ "role": pickup.role, "at": pickup.at.0 }))
+        .collect();
+    (json!(list), all)
+}
+
+/// The most a quote line holds of the quoted post's headline or first line.
+const QUOTE_LINE_MAX: usize = 140;
+
+/// What `post` quotes, as a thread shows it: `{id, sender, line}`, the
+/// quoted post's sender and its headline or first line cut at 140 bytes;
+/// null when it quotes none (console-cards.md, A quoted post).
+fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
+    let Some(quoted) = quotes.get(&post.id).and_then(|id| {
+        std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .find(|post| post.id == *id && !post.turn)
+    }) else {
+        return Value::Null;
+    };
+    json!({
+        "id": quoted.id,
+        "sender": quoted.sender,
+        "line": cut(&quoted.headline(), QUOTE_LINE_MAX).0,
+    })
+}
+
+/// A post as a thread shows it. `answers` are the topic's answers, each
+/// with the question it answers; `pickups` the topic's pick-ups by post;
+/// `quotes` what each of its posts that quotes one quotes.
+pub(super) fn post_json(
+    post: &Post,
+    answers: &[(i64, i64)],
+    topic: &Topic,
+    pickups: &HashMap<i64, Vec<Pickup>>,
+    files: &[crate::store::FileRow],
+    quotes: &HashMap<i64, i64>,
+) -> Value {
+    let (picked, by_all) = picked_up(post, topic, pickups);
+    let question = question_of(post);
+    let answered = question.as_ref().and_then(|_| {
+        answers
+            .iter()
+            .find(|(question, _)| *question == post.id)
+            .map(|(_, answer)| *answer)
+    });
+    json!({
+        "id": post.id,
+        "at": post.at.0,
+        "sender": post.sender,
+        "kind": post.kind.word(),
+        "text": text_of(post),
+        "revision": post.revision,
+        "edited": post.edited,
+        "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
+        "headline": post.headline(),
+        "tags": post.tags,
+        "reply_to": post.reply_to,
+        "quote": quote_json(post, topic, quotes),
+        "question": question.as_ref().map(question_json),
+        "answered": answered,
+        "to": question.as_ref().map(|_| post.addressee.clone()),
+        "picked_up": picked,
+        "picked_up_by_all": by_all,
+        "files": files,
+    })
+}
+
+/// Each answer in `topic` with the question it answers: the question inside
+/// the topic its `reply_to` names, else the root.
+pub(super) fn answers(topic: &Topic) -> Vec<(i64, i64)> {
+    topic
+        .replies
+        .iter()
+        .filter(|post| post.kind == PostKind::Answer)
+        .map(|answer| {
+            let inner = topic
+                .replies
+                .iter()
+                .find(|post| Some(post.id) == answer.reply_to && post.kind == PostKind::Question);
+            (
+                inner.map_or(topic.root.id, |question| question.id),
+                answer.id,
+            )
+        })
+        .collect()
+}
+
+/// `{id, title}` of the topic of root `root`.
+pub(super) fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
+    let topic = store.topic(root)?;
+    Ok(json!({ "id": topic.root.id, "title": topic.shown_title() }))
+}
+
+/// A thread's `summary`: the stored row's `text`, `upto` and `at` (each
+/// null with none), `pending` while a job is queued or running, and the
+/// newest job's `error` when it failed.
+pub fn summary_json(view: &crate::store::SummaryView) -> Value {
+    json!({
+        "text": view.text,
+        "upto": view.upto,
+        "at": view.at.map(|at| at.0),
+        "pending": view.pending.is_some(),
+        "error": view.error,
+    })
+}
+
+/// `{pr, pr_url}` of the topic's ticket while its last record is a
+/// `ci_failed` park, else null. The console adds its line on merging past
+/// a failing check under a question to the owner in such a thread
+/// (console-api.md, the cards table): the words are the console's.
+pub(super) fn ci_failed(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
+    let Some(id) = topic.root.ticket else {
+        return Ok(Value::Null);
+    };
+    let rows = store.events(id)?;
+    let parked = crate::store::last_record(&rows)
+        .is_some_and(|row| row.name == "parked" && row.payload["reason"] == "ci_failed");
+    if !parked {
+        return Ok(Value::Null);
+    }
+    let events: Vec<Event> = rows
+        .iter()
+        .map(|row| {
+            Event::from_row(row).unwrap_or_else(|_| Event::Other {
+                name: row.name.clone(),
+                payload: row.payload.clone(),
+            })
+        })
+        .collect();
+    let pr = Facts::fold(&events).pr.map(|pr| pr.0);
+    let repo = store.ticket(id)?.repo;
+    Ok(json!({
+        "pr": pr,
+        "pr_url": pr.map(|n| format!("https://github.com/{repo}/pull/{n}")),
+    }))
+}
