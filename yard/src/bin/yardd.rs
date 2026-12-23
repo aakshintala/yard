@@ -1,6 +1,7 @@
 //! `yardd`: the yard service. See `yard::service`.
 //!
-//! Holds: The `yardd` binary's entry.
+//! Holds: The `yardd` binary's entry, and what the process sets before any
+//! thread starts.
 //!
 //! Edit it for: What `yardd` starts.
 
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
         let code = yard::ports::job_runner::supervise::main(&args[1..]);
         return ExitCode::from(u8::try_from(code).unwrap_or(1));
     }
+    yard::memory::give_back_freed();
     match yard::service::main() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

@@ -2,29 +2,29 @@ session "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Session 12" 68 14 306 21 bg=#e0e0e0 ink=#202020
 session-events "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-session-facts "" 16 48 358 44 bg=#e0e0e0 ink=#202020
-session-ticket "t-49" 16 52 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
-- "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 1 secret removed" 49 52 325 40 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:20" 16 104 66 20 bg=#e0e0e0 ink=#808080
-- "Told" 90 104 27 20 bg=#e0e0e0 ink=#202020
-- "# Build t-49\n\nMake the change the ticket asks for, with tests." 16 128 358 60 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 16 200 66 20 bg=#e0e0e0 ink=#808080
-- "Said" 90 200 27 20 bg=#e0e0e0 ink=#202020
-- "I will read the parser first, then add the narrow fix." 16 224 358 20 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 16 256 66 20 bg=#e0e0e0 ink=#808080
-- "Bash" 90 256 31 20 bg=#e0e0e0 ink=#202020
-- "failed" 129 256 34 20 bg=#e0e0e0 ink=#a04040
-- "{\"command\":\"cargo test parser\"}" 16 280 358 18 bg=#e0e0e0 ink=#202020
-- "running 3 tests\ntest parser::empty ... FAILED" 16 302 358 36 bg=#e0e0e0 ink=#606060
-- "412 bytes left out" 16 342 358 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:23" 16 366 66 20 bg=#e0e0e0 ink=#808080
-- "Context compacted" 90 366 122 20 bg=#e0e0e0 ink=#202020
-- "180000 tokens before, 42000 after" 16 390 358 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:25" 16 414 66 24 bg=#e0e0e0 ink=#808080
-- "Tokens: 1200 input · 800 output · 95000 cache read · 3000 cache write" 90 414 284 24 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:29" 16 450 66 20 bg=#e0e0e0 ink=#808080
-- "Ended" 90 450 39 20 bg=#e0e0e0 ink=#202020
-- "DONE" 137 450 37 20 bg=#e0e0e0 ink=#606060
+session-facts "" 16 48 358 64 bg=#e0e0e0 ink=#202020
+session-ticket "t-49" 16 52 27 60 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
+- "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events · 1 secret removed" 49 52 325 60 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:20" 16 124 66 20 bg=#e0e0e0 ink=#808080
+- "Told" 90 124 27 20 bg=#e0e0e0 ink=#202020
+- "# Build t-49\n\nMake the change the ticket asks for, with tests." 16 148 358 60 bg=#e0e0e0 ink=#202020
+- "10 Dec 15:20" 16 220 66 20 bg=#e0e0e0 ink=#808080
+- "Said" 90 220 27 20 bg=#e0e0e0 ink=#202020
+- "I will read the parser first, then add the narrow fix." 16 244 358 20 bg=#e0e0e0 ink=#202020
+- "10 Dec 15:20" 16 276 66 20 bg=#e0e0e0 ink=#808080
+- "Bash" 90 276 31 20 bg=#e0e0e0 ink=#202020
+- "failed" 129 276 34 20 bg=#e0e0e0 ink=#a04040
+- "{\"command\":\"cargo test parser\"}" 16 300 358 18 bg=#e0e0e0 ink=#202020
+- "running 3 tests\ntest parser::empty ... FAILED" 16 322 358 36 bg=#e0e0e0 ink=#606060
+- "412 bytes left out" 16 362 358 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:23" 16 386 66 20 bg=#e0e0e0 ink=#808080
+- "Context compacted" 90 386 122 20 bg=#e0e0e0 ink=#202020
+- "180000 tokens before, 42000 after" 16 410 358 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:25" 16 434 66 24 bg=#e0e0e0 ink=#808080
+- "Tokens: 1200 input · 800 output · 95000 cache read · 3000 cache write" 90 434 284 24 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:29" 16 470 66 20 bg=#e0e0e0 ink=#808080
+- "Ended" 90 470 39 20 bg=#e0e0e0 ink=#202020
+- "DONE" 137 470 37 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

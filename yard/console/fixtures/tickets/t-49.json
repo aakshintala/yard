@@ -11,12 +11,14 @@
   "fixes_main_by": null,
   "fixes_main_why": null,
   "group": "parked",
+  "has_done_when": false,
   "host": null,
   "id": "t-49",
   "intro": null,
   "issue": 5290,
   "issue_url": "https://github.com/example/fiber/issues/5290",
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "labels": [],
   "merge_hold": null,
   "milestone": null,
@@ -25,6 +27,7 @@
     "reason": "Waiting on answers to its questions",
     "seen": "no doc settles it",
     "step": "questions",
+    "unparks": null,
     "who": "surveyor"
   },
   "phases": [
@@ -110,6 +113,7 @@
   "shelves": [],
   "spend": {
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "cost_usd": 0.0,
     "estimated_usd": 0.0,
     "jobs": 0,

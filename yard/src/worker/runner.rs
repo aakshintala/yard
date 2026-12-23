@@ -303,6 +303,7 @@ impl Runner {
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
+            Message::HubAnswers { id, key, within_ms } => (id, self.hub_answers(&key, within_ms)),
             Message::Test { id, key, call } => (id, self.test(&key, call)),
             Message::Fetch {
                 id,

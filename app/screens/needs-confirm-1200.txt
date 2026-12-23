@@ -91,17 +91,19 @@ swipe-215-content "" 300 626 891 50 bg=#e0e0e0 ink=#202020
 - "t-38 parked twice on the same step: merge conflict after updating from main." 350 634 720 20 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 350 656 720 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1080 645 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 300 676 891 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 300 704 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 712 859 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 726 859 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 768 859 12 bg=#e0e0e0 ink=#606060
-- "General" 316 796 859 12 cut by the foot ink=#606369cc
-- "Moving the merge queue to the box." 316 810 859 20 empty
-- "Switchyard: The queue runs on the box from tonight." 316 832 859 12 empty
-- "Flywheel" 316 860 859 12 empty
-- "Should every answer ask for Touch ID?" 316 874 859 20 empty
-- "You: Only for the signed writes." 316 896 859 12 empty
-- "Direct" 316 924 859 12 empty
-- "Design" 316 938 859 20 empty
-- "Design: Filed t-1166: the Inbox row." 316 960 859 12 empty
+inbox-unread "Unread" 300 690 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 1078 684 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 1090 686 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 708 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 716 859 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 730 859 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 772 859 12 bg=#e0e0e0 ink=#606060
+- "General" 316 800 859 12 cut by the foot ink=#606369cc
+- "Moving the merge queue to the box." 316 814 859 20 empty
+- "Switchyard: The queue runs on the box from tonight." 316 836 859 12 empty
+- "Flywheel" 316 864 859 12 empty
+- "Should every answer ask for Touch ID?" 316 878 859 20 empty
+- "You: Only for the signed writes." 316 900 859 12 empty
+- "Direct" 316 928 859 12 empty
+- "Design" 316 942 859 20 empty
+- "Design: Filed t-1166: the Inbox row." 316 964 859 12 empty

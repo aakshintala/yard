@@ -44,20 +44,22 @@ swipe-215-content "" 0 705 390 70 bg=#e0e0e0 ink=#202020
 - "t-38 parked twice on the same step: merge conflict after updating from main." 50 713 253 40 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 50 755 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 313 734 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 775 390 28 under the bar
-unread-50 "" 0 803 390 84 under the bar label="Socket test fails on the box only"
-- "#console" 16 811 358 12 under the bar
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 825 358 40 under the bar
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 867 358 12 empty
-- "General" 16 895 358 12 empty
-- "Moving the merge queue to the box." 16 909 358 20 empty
-- "Switchyard: The queue runs on the box from tonight." 16 931 358 12 empty
-- "Flywheel" 16 959 358 12 empty
-- "Should every answer ask for Touch ID?" 16 973 358 20 empty
-- "You: Only for the signed writes." 16 995 358 12 empty
-- "Direct" 16 1023 358 12 empty
-- "Design" 16 1037 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 1059 358 12 empty
+inbox-unread "Unread" 0 791 70 12 under the bar
+inbox-mark-all-read "" 277 775 105 44 under the bar label="Mark all read"
+- "Mark all read" 289 787 81 20 under the bar
+unread-50 "" 0 819 390 84 under the bar label="Socket test fails on the box only"
+- "#console" 16 827 358 12 under the bar
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 841 358 40 under the bar
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 883 358 12 empty
+- "General" 16 911 358 12 empty
+- "Moving the merge queue to the box." 16 925 358 20 empty
+- "Switchyard: The queue runs on the box from tonight." 16 947 358 12 empty
+- "Flywheel" 16 975 358 12 empty
+- "Should every answer ask for Touch ID?" 16 989 358 20 empty
+- "You: Only for the signed writes." 16 1011 358 12 empty
+- "Direct" 16 1039 358 12 empty
+- "Design" 16 1053 358 20 empty
+- "Design: Filed t-1166: the Inbox row." 16 1075 358 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

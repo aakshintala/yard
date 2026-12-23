@@ -137,10 +137,18 @@ impl World {
     ) -> Outcome {
         let during = |inner: &FakeJobRunner| {
             let by = Some("admin".to_string());
-            stop_jobs(&self.store, ticket, &by, "testing", None, &|key| {
-                inner.stop(key)?;
-                Ok(JobStop::Stopped)
-            })
+            stop_jobs(
+                &self.store,
+                ticket,
+                &by,
+                "testing",
+                Default::default(),
+                None,
+                &|key| {
+                    inner.stop(key)?;
+                    Ok(JobStop::Stopped)
+                },
+            )
             .unwrap();
         };
         let jobs = Stopped {
@@ -465,9 +473,15 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     let ticket = world.ticket();
     let by = Some("admin".to_string());
 
-    let refused = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
-        Ok(JobStop::Stopped)
-    });
+    let refused = stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "testing",
+        Default::default(),
+        None,
+        &|_| Ok(JobStop::Stopped),
+    );
 
     let Err(error) = refused else {
         panic!("a stop with no job running succeeded");
@@ -489,17 +503,25 @@ fn a_job_that_fails_to_stop_records_nothing_and_the_others_are_stopped() {
     let by = Some("admin".to_string());
     let stopped = RefCell::new(Vec::new());
 
-    let result = stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
-        stopped.borrow_mut().push(key.to_string());
-        if key == first.key {
-            return Err(PortError::Failed {
-                port: "job runner",
-                message: "no".to_string(),
+    let result = stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "testing",
+        Default::default(),
+        None,
+        &|key| {
+            stopped.borrow_mut().push(key.to_string());
+            if key == first.key {
+                return Err(PortError::Failed {
+                    port: "job runner",
+                    message: "no".to_string(),
+                }
+                .into());
             }
-            .into());
-        }
-        Ok(JobStop::Stopped)
-    });
+            Ok(JobStop::Stopped)
+        },
+    );
 
     assert!(result.is_err());
     assert_eq!(*stopped.borrow(), vec![first.key, second.key]);
@@ -527,20 +549,28 @@ fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
     let by = Some("admin".to_string());
     let seen = RefCell::new(Vec::new());
 
-    stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
-        // The process ending here is the loop returning: what the record
-        // holds now is what a restart finds.
-        let recorded: Vec<_> = world
-            .events(ticket)
-            .into_iter()
-            .filter_map(|event| match event {
-                Event::JobStopped { job, .. } => Some(job),
-                _ => None,
-            })
-            .collect();
-        seen.borrow_mut().push((key.to_string(), recorded));
-        Ok(JobStop::Stopped)
-    })
+    stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "testing",
+        Default::default(),
+        None,
+        &|key| {
+            // The process ending here is the loop returning: what the record
+            // holds now is what a restart finds.
+            let recorded: Vec<_> = world
+                .events(ticket)
+                .into_iter()
+                .filter_map(|event| match event {
+                    Event::JobStopped { job, .. } => Some(job),
+                    _ => None,
+                })
+                .collect();
+            seen.borrow_mut().push((key.to_string(), recorded));
+            Ok(JobStop::Stopped)
+        },
+    )
     .unwrap();
 
     assert_eq!(
@@ -560,18 +590,26 @@ fn a_job_that_ended_by_itself_is_named_and_fails() {
     let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let by = Some("admin".to_string());
 
-    let error = stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
-        if key == first.key {
-            // The second job ends by itself while the first is stopped,
-            // before the loop reaches it.
-            world
-                .store
-                .finish_job(second.id, JobState::Succeeded, "", None)
-                .unwrap();
-            world.clock.advance(Duration::from_secs(1));
-        }
-        Ok(JobStop::Stopped)
-    })
+    let error = stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "testing",
+        Default::default(),
+        None,
+        &|key| {
+            if key == first.key {
+                // The second job ends by itself while the first is stopped,
+                // before the loop reaches it.
+                world
+                    .store
+                    .finish_job(second.id, JobState::Succeeded, "", None)
+                    .unwrap();
+                world.clock.advance(Duration::from_secs(1));
+            }
+            Ok(JobStop::Stopped)
+        },
+    )
     .unwrap_err()
     .to_string();
 
@@ -599,14 +637,22 @@ fn a_job_that_ends_because_of_its_stop_is_recorded_as_stopped() {
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let by = Some("admin".to_string());
 
-    let output = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
-        world.clock.advance(Duration::from_millis(5));
-        world
-            .store
-            .finish_job(job.id, JobState::Failed, "", None)
-            .unwrap();
-        Ok(JobStop::Stopped)
-    })
+    let output = stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "testing",
+        Default::default(),
+        None,
+        &|_| {
+            world.clock.advance(Duration::from_millis(5));
+            world
+                .store
+                .finish_job(job.id, JobState::Failed, "", None)
+                .unwrap();
+            Ok(JobStop::Stopped)
+        },
+    )
     .unwrap();
 
     assert!(
@@ -629,21 +675,29 @@ fn an_ended_job_is_named_even_when_another_stop_fails() {
     let second = world.store.new_job(run, ticket, JobKind::Review).unwrap();
     let by = Some("admin".to_string());
 
-    let error = stop_jobs(&world.store, ticket, &by, "testing", None, &|key| {
-        if key == first.key {
-            world
-                .store
-                .finish_job(second.id, JobState::Succeeded, "", None)
-                .unwrap();
-            world.clock.advance(Duration::from_secs(1));
-            return Err(PortError::Failed {
-                port: "job runner",
-                message: "no".to_string(),
+    let error = stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "testing",
+        Default::default(),
+        None,
+        &|key| {
+            if key == first.key {
+                world
+                    .store
+                    .finish_job(second.id, JobState::Succeeded, "", None)
+                    .unwrap();
+                world.clock.advance(Duration::from_secs(1));
+                return Err(PortError::Failed {
+                    port: "job runner",
+                    message: "no".to_string(),
+                }
+                .into());
             }
-            .into());
-        }
-        Ok(JobStop::Stopped)
-    })
+            Ok(JobStop::Stopped)
+        },
+    )
     .unwrap_err()
     .to_string();
 
@@ -693,6 +747,7 @@ fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
         ticket,
         &by,
         "wrong approach",
+        Default::default(),
         Some(state),
         &|_| Ok(JobStop::Stopped),
     )
@@ -750,15 +805,27 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
     world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let by = Some("flywheel".to_string());
 
-    let blank = stop_jobs(&world.store, ticket, &by, "  ", None, &|_| {
-        Ok(JobStop::Stopped)
-    });
+    let blank = stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "  ",
+        Default::default(),
+        None,
+        &|_| Ok(JobStop::Stopped),
+    );
     assert!(blank.is_err(), "a stop with no reason went through");
     assert!(world.events(ticket).is_empty());
 
-    stop_jobs(&world.store, ticket, &by, "done with it", None, &|_| {
-        Ok(JobStop::Stopped)
-    })
+    stop_jobs(
+        &world.store,
+        ticket,
+        &by,
+        "done with it",
+        Default::default(),
+        None,
+        &|_| Ok(JobStop::Stopped),
+    )
     .unwrap();
     let reports = world
         .store
@@ -815,6 +882,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
             ticket,
             &Some(by.to_string()),
             "wrong approach",
+            Default::default(),
             None,
             &|_| Ok(JobStop::Stopped),
         )
@@ -918,6 +986,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
         ticket,
         &Some("surveyor".to_string()),
         "wrong approach",
+        Default::default(),
         None,
         &|_| Ok(JobStop::Stopped),
     )

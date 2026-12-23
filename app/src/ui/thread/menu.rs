@@ -641,22 +641,33 @@ mod tests {
     fn the_threads_menu_holds_rename_move_summarise_and_unsubscribe_and_never_closes() {
         let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
+        // What reads "Close" on screen, under any key. From 900 points the bar has its own
+        // (bar.rs), so opening the menu must add none.
+        let closes = |rt: &Runtime<State>| {
+            let reads_close = |s: &Option<String>| s.as_deref() == Some("Close");
+            crate::ui_tests::on_screen(rt)
+                .into_iter()
+                .filter(|e| reads_close(&e.accessible_name) || reads_close(&e.text))
+                .count()
+        };
+        let before = closes(&rt);
+        assert!(before > 0, "the bar's Close is counted");
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for item in ["Rename", "Move", "Summarise", "Unsubscribe"] {
             assert!(shown.iter().any(|t| t == item), "no {item}: {shown:?}");
         }
-        // The finder's own Close is not the thread's: only the bar, the menu and the posts count.
         for gone in ["Mark done", "Reopen", "Mute", "Unmute", "Done"] {
             assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
         }
+        assert_eq!(closes(&rt), before, "the menu offers Close: {shown:?}");
         let named: Vec<String> = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-")))
             .filter_map(|e| e.accessible_name)
             .collect();
-        assert!(!named.iter().any(|n| n == "Close" || n == "Mark done"), "{named:?}");
+        assert!(!named.iter().any(|n| n == "Mark done"), "{named:?}");
     }
 
     #[test]
@@ -1121,7 +1132,7 @@ mod tests {
                     }
                 });
                 rt.frame(1.0 / 60.0);
-                assert!(has(&rt, "back"), "the bar is drawn");
+                assert!(has(&rt, "thread-bar"), "the bar is drawn");
                 assert!(!has(&rt, "thread-more"), "{device:?}, read failed: {failed}");
                 fake.release_reads();
             }

@@ -245,6 +245,18 @@ impl JobRunner for LiveJobRunner {
         })
     }
 
+    /// With the environment of the job's order, so it asks the hub of the
+    /// same `FIBER_HOME` the job did.
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let order = read(&self.dir(key).join(ORDER))?
+            .ok_or_else(|| failed(format!("no job under key {key}")))?;
+        let order: Order =
+            serde_json::from_str(&order).map_err(|e| failed(format!("order of {key}: {e}")))?;
+        Ok(harness::fiber::answers::answers(&order.env, within))
+    }
+
     fn compactions_confirmed(
         &self,
         job: &JobHandle,
@@ -282,7 +294,12 @@ impl JobRunner for LiveJobRunner {
             return Ok(result);
         }
         if kind == JobKind::Check {
-            let AfterRerun { failed, flaky, log } = self.after_rerun(key)?;
+            let AfterRerun {
+                mut failed,
+                flaky,
+                log,
+            } = self.after_rerun(key)?;
+            failed.extend(self.check_scans(key)?);
             let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.
             // A base run killed at its timeout fails the tests it names as
@@ -292,6 +309,8 @@ impl JobRunner for LiveJobRunner {
                     let base = base_key(key);
                     let (mut on_base, running) = self.check_named(&base)?;
                     on_base.extend(running);
+                    let base_log = read(&self.dir(&base).join("stdout"))?.unwrap_or_default();
+                    on_base.extend(failed_scans(&base_log));
                     (on_base, self.timed_out_check(&base)?)
                 }
                 None => (Vec::new(), false),
