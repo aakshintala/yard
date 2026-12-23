@@ -7,8 +7,8 @@
 
 use serde::Deserialize;
 
-use super::picture::WriteError;
-use super::{Fetch, NoAnswer, ReadError};
+use super::picture::{self, WriteError, Written};
+use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// At most this many files go on a post.
 pub const MOST: usize = 10;
@@ -132,12 +132,45 @@ pub fn upload(
     }))
 }
 
+/// `DELETE <origin>/api/files/<id>`: the owner removes the file from its post. The console
+/// answers `{"ok":true,"text":"<name> was removed"}`; the row stays, with `removed` set.
+pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, WriteError> {
+    picture::write(
+        fetch,
+        Method::Delete,
+        &format!("{origin}/api/files/{id}"),
+        &[],
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::Fake;
 
     const ORIGIN: &str = "https://yard.example.ts.net";
+
+    #[test]
+    fn a_removed_file_is_deleted_by_id_and_the_console_says_so() {
+        let fake = Fake::console();
+        fake.answer_writes(200, r#"{"ok":true,"text":"chart.png was removed"}"#);
+        let done = remove(&fake, ORIGIN, 7).unwrap();
+        assert_eq!(done.text, "chart.png was removed");
+        assert_eq!(
+            fake.written(),
+            [(Method::Delete, format!("{ORIGIN}/api/files/7"), Vec::new())]
+        );
+    }
+
+    #[test]
+    fn a_file_already_gone_is_refused_with_the_console_s_reason() {
+        let fake = Fake::console();
+        fake.answer_writes(404, r#"{"ok":false,"error":"not_found"}"#);
+        assert_eq!(
+            remove(&fake, ORIGIN, 7),
+            Err(WriteError::Refused("not_found".into()))
+        );
+    }
 
     #[test]
     fn a_name_outside_ascii_is_percent_encoded() {

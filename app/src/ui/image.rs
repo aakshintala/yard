@@ -14,6 +14,10 @@
 //! in, as every read is): it runs each read once, off the UI thread, and wakes the window when
 //! the pixels are ready. The cache holds an image only while a handle to it lives, so the app
 //! keeps the handles: the tiles under [`TILE_BYTES`], and the one full-size image.
+//!
+//! The owner removes a file from a sent post from the post's menu (`remove.rs`).
+
+pub mod remove;
 
 use crate::ui::Fit as _;
 use super::icons::{RETRY, glyph};

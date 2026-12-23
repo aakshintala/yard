@@ -22,7 +22,7 @@ use rune_kit::{
 use super::channel::Place;
 use super::destination_picker::{self, Choice, Picker, Sign};
 use super::thread::Read;
-use super::{Screen, State, attach, home};
+use super::{Screen, State, attach, home, image};
 use crate::client::picture::WriteError;
 use crate::client::reactions::{self, Reaction};
 use crate::client::topics;
@@ -76,6 +76,8 @@ pub struct Acts {
     more_at: [f32; 2],
     /// A thread's ⋯ menu and its dialogs.
     pub(super) thread: super::thread::menu::ThreadMenu,
+    /// The file the owner asked to remove, until its question is answered (`image/remove.rs`).
+    pub(crate) removing: Option<crate::ui::image::remove::Removing>,
     /// What was shared and copied, for tests: Rune keeps its own records to itself.
     #[cfg(test)]
     pub shared: Vec<String>,
@@ -97,6 +99,7 @@ impl Acts {
             forwarding: None,
             more_at: [0.0, 0.0],
             thread: Default::default(),
+            removing: None,
             #[cfg(test)]
             shared: Vec::new(),
             #[cfg(test)]
@@ -496,6 +499,8 @@ struct Said {
     cut: bool,
     /// Edit is offered: the owner's post, not one the app can tell is protected.
     editable: bool,
+    /// The post's files, which its menu may remove one of (`image/remove.rs`).
+    files: Vec<crate::client::files::File>,
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
@@ -515,6 +520,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             Screen::Channel(c) if at.direct && c.standing == Some(at.thread) => {
@@ -530,6 +536,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
+                    files: Vec::new(),
                 });
             }
             // A message of a standing topic that has a thread is drawn as an entry (D-998-1).
@@ -548,6 +555,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
+                    files: Vec::new(),
                 });
             }
             Screen::Channel(c) if at.entry => {
@@ -568,6 +576,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     // An entry's read has no more of its root than who wrote it and its text.
                     editable: r.from.as_deref().unwrap_or("owner") == "owner"
                         && !super::thread::edit::ratified(&r.root_text),
+                    files: r.root_files.clone(),
                 });
             }
             _ => {}
@@ -798,19 +807,43 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     }
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
+        let pressed = pressed_file(st, cx, open.id, open.point);
         match st.device.phone {
-            true => lifted(st, open.id, k, cx, layer),
-            false => menu(st, open.id, open.point, k, layer),
+            true => lifted(st, open.id, pressed, k, cx, layer),
+            false => menu(st, open.id, open.point, pressed, k, layer),
         }
     }
     if let Some(at) = st.acts.picking {
         picker(st, at, k, layer);
     }
+    image::remove::dialog(st, k, layer);
+}
+
+/// The file of the post under the menu's point, when the menu opened on a press on it: the menu
+/// of the More tool (at `more_at`) and the menu key name no file.
+fn pressed_file(
+    st: &State,
+    cx: &Cx<State>,
+    at: At,
+    point: [f32; 2],
+) -> Option<image::remove::Removing> {
+    if point == st.acts.more_at {
+        return None;
+    }
+    let s = said(st, at)?;
+    image::remove::pressed(cx, &s.origin, at.thread, &s.files, point)
 }
 
 /// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
 /// offers it), Copy text, Copy link, Put on shelf and Share….
-fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
+fn menu(
+    st: &State,
+    at: At,
+    [x, y]: [f32; 2],
+    pressed: Option<image::remove::Removing>,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let mut m = Menu::new("post-menu")
         .open(true)
         .at(x, y)
@@ -858,13 +891,15 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| put_on_shelf(st, at, tx)),
         );
     }
-    m.separator()
-        .item(
-            MenuItem::new("Share…")
-                .key("menu-share")
-                .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
-        )
-        .build_overlay(k, layer);
+    m = m.separator().item(
+        MenuItem::new("Share…")
+            .key("menu-share")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
+    );
+    if let Some(r) = pressed {
+        m = m.separator().item(image::remove::item(r));
+    }
+    m.build_overlay(k, layer);
 }
 
 /// Whether the post offers "Put on shelf": it has a web link, or it is an entry's root cut short
@@ -915,7 +950,14 @@ pub(super) fn sheet_row(
 /// stays lit while the window around it dims, the reaction pill sits just above it and Rune's
 /// menu just under it, with Reply, Forward, Copy text, Select text, Copy link and Share…. A tap
 /// outside closes both.
-fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+fn lifted(
+    st: &State,
+    at: At,
+    pressed: Option<image::remove::Removing>,
+    k: &Kit,
+    cx: &Cx<State>,
+    layer: &mut Vec<El>,
+) {
     let Some([x, y, w, h]) = cx.window_layout(&format!("{}-row", at.key())) else {
         return;
     };
@@ -938,7 +980,12 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     // to sit just above it so the menu never covers the pill. Its height is last frame's, or its
     // rows' on the frame it opens. The anchor is always a place the menu fits under, so Rune
     // never flips it onto the pill.
-    let (menu, rows) = menu_items(st, at, Menu::new("post-menu").standard().padding(MENU_PAD));
+    let (menu, rows) = menu_items(
+        st,
+        at,
+        pressed,
+        Menu::new("post-menu").standard().padding(MENU_PAD),
+    );
     let menu_h = cx
         .window_layout("post-menu-menu")
         .map_or(rows as f32 * PILL_H + 2.0 * MENU_PAD, |r| r[3]);
@@ -990,7 +1037,12 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
 
 /// The iPhone menu's items: Quote (with a selection in the post), Reply, Edit, Forward, Copy text,
 /// Select text (on a Direct message), Copy link, Put on shelf and Share…, and how many rows that is.
-fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
+fn menu_items(
+    st: &State,
+    at: At,
+    pressed: Option<image::remove::Removing>,
+    m: Menu,
+) -> (Menu, usize) {
     let mut rows = 0;
     let mut m = m;
     let mut add = |m: Menu, i: MenuItem| {
@@ -1067,6 +1119,9 @@ fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
             .key("menu-share")
             .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
     );
+    if let Some(r) = pressed {
+        m = add(m, image::remove::item(r));
+    }
     (m, rows)
 }
 
