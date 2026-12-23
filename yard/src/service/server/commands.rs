@@ -551,12 +551,13 @@ impl Server {
         let lane = super::super::slot::caller(&caller.actor.name(), scope, command)?;
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
-            SlotCommand::Take { job, wait_ms } => super::super::slot::take(
+            SlotCommand::Take { job, wait_ms, run } => super::super::slot::take_run(
                 &self.config.get(),
                 &store,
                 &self.shared,
                 lane,
                 job,
+                run.as_deref(),
                 super::super::slot::take_wait(*wait_ms),
                 gone,
             ),

@@ -198,6 +198,9 @@ pub struct Need {
     /// The ticket's effective priority as the build began to wait; `normal`
     /// for a build of no ticket.
     pub level: crate::types::Priority,
+    /// How long after a check's wait ran out its pass asks again, in
+    /// seconds: `[service] wait_secs`.
+    pub retry_secs: u64,
 }
 
 impl Need {
@@ -218,6 +221,7 @@ impl Need {
             test_disk_gb: settings.map_or(0, |repo| repo.test_free_gb),
             marked: false,
             level: crate::types::Priority::Normal,
+            retry_secs: config.service.wait_secs,
         }
     }
 
@@ -359,6 +363,10 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// The free slot is kept for a build ahead of this one that the host
+    /// fits: an equal one that has waited longer, or a check of a higher
+    /// rank between two of its asks (worker.md section 6, Slot order).
+    Queued { ticket: Option<TicketId> },
     /// A build of a ticket marked for this host, of this build's level or
     /// higher, waits for a slot it fits and takes it first (DECISION-1102-1).
     Marked { ticket: Option<TicketId> },
@@ -402,6 +410,7 @@ impl HeldBack {
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
             HeldBack::Marked { .. } => "marked",
+            HeldBack::Queued { .. } => "queued",
             HeldBack::Spacing { .. } => "spacing",
             HeldBack::Restoring => "restoring",
             HeldBack::TestsFull { .. } => "test_full",
@@ -441,6 +450,12 @@ impl std::fmt::Display for HeldBack {
             }
             HeldBack::MainFix { ticket: None } => {
                 write!(f, "a free slot goes first to the fix for red main")
+            }
+            HeldBack::Queued {
+                ticket: Some(ticket),
+            } => write!(f, "a free slot goes first to {ticket}, ahead in the queue"),
+            HeldBack::Queued { ticket: None } => {
+                write!(f, "a free slot goes first to a build ahead in the queue")
             }
             HeldBack::Marked {
                 ticket: Some(ticket),
