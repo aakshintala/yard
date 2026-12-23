@@ -914,6 +914,12 @@ pub enum CommitmentCommand {
         #[arg(long)]
         #[serde(default)]
         on_time: bool,
+        /// The ticket a timed reminder is about, whose state, step and last
+        /// event its run is given: at:, in: or every: only. Without it, the
+        /// adding run's ticket. Its close neither fires nor closes it.
+        #[arg(long, value_parser = parse_ticket)]
+        #[serde(default)]
+        ticket: Option<TicketId>,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

@@ -1,7 +1,8 @@
 //! A session's run page (console-api.md, Sessions, `GET /api/sessions/{run}/events`): its header,
 //! its totals (`totals`), the line of what ran it, and its events in order. Messages and opened
 //! instructions are drawn as a post's text is, by `links`; a command's input and output and the
-//! harness's own words are plain text. Instructions are folded to one line. It opens from a
+//! harness's own words are plain text. Instructions and commands (`command`) are each folded to one
+//! line, a button that opens them. It opens from a
 //! ticket's Runs tab, a failed step's Log, and a session hit in search, which opens it at the
 //! hit's event, scrolled to it, unfolded and marked. While the run has not ended each refresh asks
 //! for the events after the last it holds and appends them; what was opened stays open, and the
@@ -24,6 +25,7 @@ use super::search::Sessions;
 use crate::client::sessions::{self as client, Event, Failed, Hit, Log};
 use crate::client::{Fetch, ReadError};
 
+mod command;
 mod totals;
 
 pub struct Session {
@@ -36,11 +38,13 @@ pub struct Session {
     goto: Option<i64>,
     /// The event that hit is, marked.
     mark: Option<i64>,
-    /// The instructions that are open, by event.
+    /// The instructions and commands that are open, by event.
     opened: HashSet<i64>,
     /// The text of each message and instructions with its references linked, by event: made once
     /// as it lands, since a run can hold thousands.
     linked: HashMap<i64, String>,
+    /// The words each command's row draws at its width, by event: its name for VoiceOver.
+    drawn: HashMap<i64, command::Drawn>,
     /// The run had not ended when the page first read it, so its list follows its end.
     live: bool,
     /// A read after the page was drawn failed: said above the events, which stay.
@@ -65,6 +69,7 @@ pub fn open(st: &mut State, run: i64, at: Option<i64>) {
         mark: at,
         opened: at.into_iter().collect(),
         linked: HashMap::new(),
+        drawn: HashMap::new(),
         live: false,
         notice: None,
     };
@@ -131,8 +136,14 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
             s.notice = None;
         }
         (Ok(log), _) => {
-            if let Some(n) = s.goto.take().filter(|n| log.events.iter().any(|e| e.n == *n)) {
-                tx.scroll_into_view(format!("event-{n}"));
+            if let Some(e) = s.goto.take().and_then(|n| log.events.iter().find(|e| e.n == n)) {
+                tx.scroll_into_view(format!("event-{}", e.n));
+                // One taller than the page shows from its line, not from its end.
+                match e.kind.as_str() {
+                    "told" => tx.scroll_into_view(format!("told-{}", e.n)),
+                    "tool" => tx.scroll_into_view(format!("command-{}", e.n)),
+                    _ => {}
+                }
             }
             s.live = log.run.ended_at.is_none();
             s.linked = linked;
@@ -154,7 +165,7 @@ fn link(log: &Log, nav: Option<&Nav>) -> HashMap<i64, String> {
     written.map(|e| (e.n, links::link(&e.text, &known))).collect()
 }
 
-/// Opens or folds the instructions of event `n`, whose line stays where it is.
+/// Opens or folds the instructions or the command of event `n`, whose line stays where it is.
 fn toggle(at: u64, n: i64) -> impl Fn(&mut State, &mut Tx) + 'static {
     move |st: &mut State, tx: &mut Tx| {
         let Some(s) = find(st, at) else { return };
@@ -314,28 +325,33 @@ fn first_words(told: &str) -> &str {
     told.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("")
 }
 
+/// The line an event folds to, holding its time.
+fn line(key: String, e: &Event, k: &Kit) -> El {
+    let line = row().key(key).w_full().min_h(32.0).gap(8.0).center_y();
+    match e.at {
+        Some(at) => line.child(text(super::when(at)).font(k.ty.small).color(k.c.text_faint)),
+        None => line,
+    }
+}
+
+/// `line` as the button that opens and folds event `e`.
+fn folds(line: El, label: String, s: &Session, e: &Event, open: bool) -> El {
+    line.role("button").label(label).expanded(open).focusable(true).on_press(toggle(s.at, e.n))
+}
+
+fn arrow(open: bool, k: &Kit) -> El {
+    text(if open { "▾" } else { "▸" }).font(k.ty.ui).color(k.c.text_faint).a11y_hidden()
+}
+
 /// The line instructions fold to: "Instructions" and their first words, a button that opens them.
 fn fold(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
     const NAME: &str = "Instructions";
     let first = first_words(&e.text);
     let label = if first.is_empty() { NAME.to_owned() } else { format!("{NAME}: {first}") };
-    let mut line = row()
-        .key(format!("told-{}", e.n))
-        .w_full()
-        .min_h(32.0)
-        .gap(8.0)
-        .center_y()
-        .role("button")
-        .label(label)
-        .expanded(open)
-        .focusable(true)
-        .on_press(toggle(s.at, e.n));
-    if let Some(at) = e.at {
-        line = line.child(text(super::when(at)).font(k.ty.small).color(k.c.text_faint));
-    }
-    line.child(text(NAME).font(k.ty.ui_medium).color(k.c.text_base))
+    folds(line(format!("told-{}", e.n), e, k), label, s, e, open)
+        .child(text(NAME).font(k.ty.ui_medium).color(k.c.text_base))
         .child(text(first.to_owned()).font(k.ty.ui).color(k.c.text_muted).fit(k).grow(1.0).min_w(0.0))
-        .child(text(if open { "▾" } else { "▸" }).font(k.ty.ui).color(k.c.text_faint).a11y_hidden())
+        .child(arrow(open, k))
 }
 
 /// One event, with its time. `last` is the last message up to it.
@@ -359,25 +375,7 @@ fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
             }
         }
         "said" => out = out.child(head).child(drawn(shown, k)),
-        "tool" => {
-            let tool = meta.get("name").and_then(Value::as_str).unwrap_or("Tool");
-            head = head.child(name(tool.to_owned()));
-            if meta.get("failed").and_then(Value::as_bool) == Some(true) {
-                head = head.child(text("failed").font(k.ty.ui).color(k.c.danger.fg));
-            }
-            out = out.child(head);
-            if !e.text.is_empty() {
-                let input = text(e.text.clone()).font(k.ty.mono).color(k.c.text_base).wrap_anywhere();
-                out = out.child(input);
-            }
-            if let Some(result) = meta.get("result").and_then(Value::as_str).filter(|r| !r.is_empty()) {
-                let result = text(result.to_owned()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere();
-                out = out.child(result.pl(12.0));
-            }
-            if let Some(n) = number(meta, "left_out").filter(|n| *n > 0) {
-                out = out.child(quiet(format!("{n} bytes left out")));
-            }
-        }
+        "tool" => out = out.child(command::view(s, e, s.opened.contains(&e.n), k)),
         "compacted" => {
             let mut words = "Context compacted".to_owned();
             if let (Some(before), Some(after)) = (number(meta, "before"), number(meta, "after")) {

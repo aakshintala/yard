@@ -9,7 +9,7 @@ use crate::fixtures::Fake;
 use crate::ui::search::{QUIET, settled as search_settled};
 use crate::ui_tests::{KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, runtime, texts, until};
 
-fn home(fake: &Arc<Fake>, size: (f32, f32), token: bool) -> Runtime<State> {
+pub(super) fn home(fake: &Arc<Fake>, size: (f32, f32), token: bool) -> Runtime<State> {
     if token {
         fake.set_token(KEPT, Some("tok".into()));
     }
@@ -19,26 +19,26 @@ fn home(fake: &Arc<Fake>, size: (f32, f32), token: bool) -> Runtime<State> {
     rt
 }
 
-fn page(st: &State) -> Option<&Session> {
+pub(super) fn page(st: &State) -> Option<&Session> {
     match st.top() {
         Screen::Session(s) => Some(s),
         _ => None,
     }
 }
 
-fn settled(st: &State) -> bool {
+pub(super) fn settled(st: &State) -> bool {
     page(st).is_some_and(|s| !matches!(s.read, Read::Loading))
 }
 
 /// Home with run `run`'s page opened over it and read.
-fn opened(fake: &Arc<Fake>, size: (f32, f32), run: i64, token: bool) -> Runtime<State> {
+pub(super) fn opened(fake: &Arc<Fake>, size: (f32, f32), run: i64, token: bool) -> Runtime<State> {
     let mut rt = home(fake, size, token);
     rt.update(move |st, _| open(st, run, None));
     until(&mut rt, settled);
     rt
 }
 
-fn shows(rt: &Runtime<State>, words: &str) -> bool {
+pub(super) fn shows(rt: &Runtime<State>, words: &str) -> bool {
     texts(rt).iter().any(|t| t == words)
 }
 
@@ -54,14 +54,14 @@ fn asked(fake: &Fake, tail: &str) -> usize {
 }
 
 /// Reads the page again as the schedule does, and waits until `done` holds.
-fn ticked(rt: &mut Runtime<State>, done: impl Fn(&Session) -> bool) {
+pub(super) fn ticked(rt: &mut Runtime<State>, done: impl Fn(&Session) -> bool) {
     rt.update(|st, _| {
         tick(st);
     });
     until(rt, |st| page(st).is_some_and(&done));
 }
 
-fn last(s: &Session) -> i64 {
+pub(super) fn last(s: &Session) -> i64 {
     match &s.read {
         Read::Ready(log) => log.events.last().map_or(-1, |e| e.n),
         _ => -1,
@@ -250,7 +250,7 @@ fn long_run(run: i64, count: i64, ended: Option<i64>, from: i64) -> String {
     json!({"run": meta, "events": events}).to_string()
 }
 
-fn inside(rt: &Runtime<State>, key: &str) -> bool {
+pub(super) fn inside(rt: &Runtime<State>, key: &str) -> bool {
     let (view, e) = (crate::ui_tests::rect(rt, "session-events"), crate::ui_tests::rect(rt, key));
     e[1] >= view[1] - 1.0 && e[1] + e[3] <= view[1] + view[3] + 1.0
 }
@@ -413,13 +413,13 @@ fn written(ended: Option<i64>, repo: Option<&str>, events: &[(i64, &str, &str)])
     json!({"run": run, "events": events}).to_string()
 }
 
-const ENDED: Option<i64> = Some(1765390000000);
+pub(super) const ENDED: Option<i64> = Some(1765390000000);
 
-fn expanded(rt: &Runtime<State>, key: &str) -> Option<bool> {
+pub(super) fn expanded(rt: &Runtime<State>, key: &str) -> Option<bool> {
     rt.elements().into_iter().find(|e| e.path.ends_with(key)).and_then(|e| e.expanded)
 }
 
-fn frames(rt: &mut Runtime<State>) {
+pub(super) fn frames(rt: &mut Runtime<State>) {
     for _ in 0..3 {
         rt.frame(1.0 / 60.0);
     }

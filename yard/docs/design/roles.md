@@ -290,6 +290,7 @@ Table `commitments`:
 | `role` | Owning role |
 | `trigger` | The trigger as written, after `in:` is turned into `at:` |
 | `ticket` | Ticket the trigger names, or NULL |
+| `about_ticket` | For a timed one, the ticket its run's brief gives facts of; NULL when none, and on an event one (section 3, Reminder sweeps) |
 | `fire_at` | Ms, for `at:` triggers; NULL otherwise |
 | `text` | What to do, at most 400 bytes |
 | `state` | `open`, `fired`, `done`, `dropped`, `met` |
@@ -309,7 +310,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time]` | Adds an open commitment. Refused at `commitments_cap`. With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time] [--ticket <id>]` | Adds an open commitment. Refused at `commitments_cap`. `--ticket` names the ticket a timed reminder is about (section 3, Reminder sweeps). With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
@@ -595,10 +596,21 @@ at least one is always listed. Batches already queued still run before it. The a
 listing past the budget, was rejected because the budget bounds the brief. After
 a compaction the list is put back whole (section 10), since no other part has it.
 
-Not built, t-1477: a timed reminder keeps no ticket yet, and the shared brief
-lists each with no ticket facts. That ticket builds item 2 of D-1468-1: `add`
-stores the ticket the adding run was about, `--ticket <id>` names another, and
-the brief gives that ticket's state, step and last event.
+A timed reminder (`at:`, `in:`, `every:`) keeps the ticket it is about, so
+neither run has to look it up (D-1468-1, D-1477-1). `add` stores the ticket the
+adding run was about, open or closed, and `--ticket <id>` names another. A run
+of one reminder's own passes its reminder's ticket on; a sweep's run is about no
+one ticket, so what it adds has none unless named. `--ticket` takes a closed
+ticket, refuses an id that does not exist, and on an event trigger refuses the
+add, storing nothing: accepting and ignoring it would let a role think the ticket
+is attached. An event reminder keeps no such ticket either way.
+
+The shared run's brief, and an `--on-time` run's, give under each such reminder
+the ticket's state (`open`, `parked` or `closed`), its step (for a closed
+ticket, where it stood when it closed) and its last event. A reminder with no ticket, as every row from before,
+is listed without these. The ticket only supplies facts: its closing neither
+fires nor closes the reminder, which is why they are stored apart from the
+trigger's ticket.
 
 Commitments open before this followed the new rules without being added again.
 

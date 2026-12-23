@@ -1235,7 +1235,9 @@ fn subject_part(
                 ),
                 budget / 4,
             );
-            lead.push_str("\n\n");
+            lead.push('\n');
+            lead += &cut(&reminders::ticket_facts(store, &commitment)?, budget / 4);
+            lead.push('\n');
             if let Some(post) = commitment.fired_post {
                 // The due post opens with its headline and a blank line,
                 // then the commitment's text, shown above: what follows it
