@@ -128,9 +128,12 @@ fn same(socket: &Response, http: &Response) -> bool {
 }
 
 /// An answer as [`same`] compares it: its JSON, with each run of 13 digits
-/// or more as `#`.
+/// or more as `#`, and no figure of the process's own memory, which `status`
+/// reads anew at each ask.
 fn flat(response: &Response) -> String {
-    let text = serde_json::to_string(response).unwrap();
+    let mut json = serde_json::to_value(response).unwrap();
+    hide_memory(&mut json);
+    let text = json.to_string();
     let mut flat = String::new();
     let mut run = String::new();
     for c in text.chars().chain(std::iter::once(' ')) {
@@ -148,6 +151,19 @@ fn flat(response: &Response) -> String {
     }
     flat.pop();
     flat
+}
+
+fn hide_memory(json: &mut Value) {
+    match json {
+        Value::Object(fields) => {
+            if fields.contains_key("now_bytes") {
+                fields.clear();
+            }
+            fields.values_mut().for_each(hide_memory);
+        }
+        Value::Array(items) => items.iter_mut().for_each(hide_memory),
+        _ => {}
+    }
 }
 
 /// When the two answers to `at` are not [`same`], what a failure prints to
@@ -1150,7 +1166,7 @@ fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer()
         client.write_all(request.as_bytes()).unwrap();
         let mut client = (!leaves).then_some(client);
         let names = Names::new(world.addr, None, None);
-        console.connection(&stream, &names, &AtomicUsize::new(0));
+        console.connection(&stream, &names, &AtomicUsize::new(0), &mut Slot(None));
         drop(stream);
         if let Some(client) = &mut client {
             let mut answer = String::new();
