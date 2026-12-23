@@ -27,6 +27,8 @@ mod end;
 pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;
 pub use wake::{Activating, WAKE_ON_FORMS, WakeOn};
+#[cfg(test)]
+mod tests;
 
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -115,6 +117,9 @@ pub struct Activation {
     pub call1_input: Option<i64>,
     pub call1_cache_read: Option<i64>,
     pub call1_cache_write: Option<i64>,
+    /// The prompt cache lifetime it ran with, `5m` or `1h`, on Claude Code
+    /// (roles.md section 1); NULL on another harness.
+    pub prompt_cache: Option<String>,
     pub tokens_out: Option<i64>,
     pub wall_ms: Option<i64>,
     pub cost_usd: Option<f64>,
@@ -174,7 +179,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write";
+     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write, prompt_cache";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -234,6 +239,7 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         call1_input: row.get(48)?,
         call1_cache_read: row.get(49)?,
         call1_cache_write: row.get(50)?,
+        prompt_cache: row.get(51)?,
         tokens_out: row.get(32)?,
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
@@ -288,6 +294,8 @@ pub struct Started {
     /// The session's earlier activation this one follows, resumed or not
     /// (section 3, "Resume").
     pub resumes: Option<i64>,
+    /// The prompt cache lifetime the activation runs with (`Activation`).
+    pub prompt_cache: Option<String>,
 }
 
 /// Whether a queued activation may start now.
@@ -468,7 +476,9 @@ impl Store {
     /// has one running or ahead of it in the queue; at most `max_parallel`
     /// running per role; none of a role past `max_tokens_per_day` this UTC
     /// day unless it is uncapped. The first held start of a role in a day
-    /// alerts `owner`, once (D-169-1, 2).
+    /// alerts `owner`, once (D-169-1, 2). An ordinary run on a stand-up's
+    /// topic, one the owner's post started, never holds a stand-up turn: the
+    /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
         if self.activations_held()? {
             return Ok(Vec::new());
@@ -476,7 +486,7 @@ impl Store {
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
-             ORDER BY state = 'queued', queued_at, id"
+             ORDER BY state = 'queued', standup IS NULL OR subject_kind != 'topic', queued_at, id"
         ))?;
         let rows = statement
             .query_map([], row_activation)?
@@ -487,6 +497,8 @@ impl Store {
         // Activations of one session share a conversation: one at a time.
         let mut busy_sessions = BTreeSet::new();
         let mut running = std::collections::BTreeMap::<String, u32>::new();
+        // Of those, the ordinary runs on a stand-up's topic.
+        let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
             if row.state == ActivationState::Queued
@@ -504,7 +516,10 @@ impl Store {
                 }
                 continue;
             }
-            let subject = (row.role.clone(), row.subject.clone());
+            let on = row.subject()?;
+            let ordinary = row.standup.is_none() && self.standup_root_of(on)?.is_some();
+            let turn = row.standup.is_some() && on.kind == SubjectKind::Topic;
+            let subject = (row.role.clone(), row.subject.clone(), ordinary);
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
             let session = row.session_id;
             let free = |busy_subjects: &BTreeSet<_>,
@@ -519,7 +534,13 @@ impl Store {
             let verdict = match row.state {
                 ActivationState::Running => Verdict::Start,
                 _ if !free(&busy_subjects, &busy_tickets, &busy_sessions) => Verdict::Held,
-                _ => self.may_start(&row, &running)?,
+                _ => {
+                    let mut count = running.get(&row.role).copied().unwrap_or(0);
+                    if turn {
+                        count -= beside.get(&row.role).copied().unwrap_or(0);
+                    }
+                    self.may_start(&row, count)?
+                }
             };
             let starts = verdict == Verdict::Start;
             busy_subjects.insert(subject);
@@ -531,6 +552,9 @@ impl Store {
             }
             if starts {
                 *running.entry(row.role.clone()).or_default() += 1;
+                if ordinary {
+                    *beside.entry(row.role.clone()).or_default() += 1;
+                }
                 if row.state == ActivationState::Queued {
                     startable.push(row);
                 }
@@ -540,17 +564,14 @@ impl Store {
         Ok(startable)
     }
 
-    /// Whether `row` is within its role's `max_parallel` and token cap;
+    /// Whether `row` is within its role's `max_parallel`, with `running` of
+    /// its runs counted against it, and token cap;
     /// alerts `owner` on the day's first start the cap holds.
-    fn may_start(
-        &self,
-        row: &Activation,
-        running: &std::collections::BTreeMap<String, u32>,
-    ) -> Result<Verdict, StoreError> {
+    fn may_start(&self, row: &Activation, running: u32) -> Result<Verdict, StoreError> {
         let Some(activating) = self.activating(&row.role) else {
             return Ok(Verdict::Held);
         };
-        if running.get(&row.role).copied().unwrap_or(0) >= activating.max_parallel {
+        if running >= activating.max_parallel {
             return Ok(Verdict::Held);
         }
         let Some(cap) = activating.max_tokens_per_day else {
@@ -656,7 +677,7 @@ impl Store {
         let changed = self.conn.execute(
             "UPDATE activations SET state = 'running', started_at = ?2, seen_at = COALESCE(seen_at, ?2), key = ?3,
                  model = ?4, family = ?5, brief_bytes = ?6, stable_bytes = ?7, stable_hash = ?8,
-                 lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11
+                 lessons_applied = ?9, lessons_left_out = ?10, resumes = ?11, prompt_cache = ?12
              WHERE id = ?1 AND state = 'queued'",
             params![
                 id,
@@ -670,6 +691,7 @@ impl Store {
                 serde_json::to_string(&started.lessons_applied)?,
                 serde_json::to_string(&started.lessons_left_out)?,
                 started.resumes,
+                started.prompt_cache,
             ],
         )?;
         if changed == 0 {

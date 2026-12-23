@@ -16,10 +16,12 @@
 //! keeps the handles: the tiles under [`TILE_BYTES`], and the one full-size image.
 
 use crate::ui::Fit as _;
-use super::icons::{RETRY, glyph};
+use super::icons::{RETRY, SHARE, glyph};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+pub mod share;
 
 use rune::{
     AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, Live, Phase, Spring,
@@ -100,9 +102,12 @@ thread_local! {
     /// thread's only, as are the handles below.
     static CACHE: RefCell<Option<ImageCache>> = const { RefCell::new(None) };
     static TILES: RefCell<Tiles> = RefCell::new(Tiles::default());
-    /// The one image the full-size screen shows.
-    static FULL: RefCell<Option<(Key, Picture)>> = const { RefCell::new(None) };
+    /// The one image the full-size screen shows, and the original bytes it was decoded from.
+    static FULL: RefCell<Option<(Key, Picture, Bytes)>> = const { RefCell::new(None) };
 }
+
+/// The original bytes of an image, as its read put them: filled by the fetch, read by Share.
+type Bytes = Arc<Mutex<Option<Arc<[u8]>>>>;
 
 /// Forgets every image, as a new state starts, and makes the cache that reads them, which wakes
 /// the window through `handle` as each lands. With no handle nothing is read.
@@ -142,9 +147,12 @@ fn image_id(at: &Key) -> ImageId {
 
 /// Reads image `at` through the cache, decoded at most `side` on its longer side; `None` with no
 /// cache. A read that failed before is let go of first, so this one reads again.
-fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>) -> Option<Picture> {
+/// `bytes` is filled with the original bytes when the read lands; a cache hit reads nothing, so
+/// it stays as it was.
+fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>, bytes: &Bytes) -> Option<Picture> {
     let (origin, id) = at.clone();
     let get = Arc::clone(&st.fetch);
+    let bytes = Arc::clone(bytes);
     CACHE.with(|c| {
         let c = c.borrow();
         let cache = c.as_ref()?;
@@ -153,7 +161,13 @@ fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>) -> Option<Pi
         }
         Some(cache.fetch_keyed_scaled(image_id(at), side as f32, 1.0, move |_| {
             files::get(&*get, &origin, id)
-                .map(Arc::from)
+                .map(|b| {
+                    let b: Arc<[u8]> = Arc::from(b);
+                    if let Ok(mut slot) = bytes.lock() {
+                        *slot = Some(Arc::clone(&b));
+                    }
+                    b
+                })
                 .map_err(|e| ImageError(format!("{e:?}")))
         }))
     })
@@ -223,7 +237,7 @@ pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
 pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     FULL.with(|f| {
         let f = f.borrow();
-        let (k, image) = f.as_ref()?;
+        let (k, image, _) = f.as_ref()?;
         (k.0 == origin && k.1 == id).then(|| image.size()).flatten().map(|[w, h]| (w, h))
     })
 }
@@ -269,7 +283,7 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
         Some(Some(old)) => Some(old),
         None => None,
     };
-    if let Some(image) = fetch(st, &at, TILE_SIDE, failed.as_ref()) {
+    if let Some(image) = fetch(st, &at, TILE_SIDE, failed.as_ref(), &Bytes::default()) {
         keep(at, image);
     }
 }
@@ -278,17 +292,36 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
 /// failure is shown there, with Retry, which asks again.
 pub fn want_full(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
-    // The one shown is held until the new one is asked for, so the same image is not read twice.
-    let old = FULL.with(|f| f.borrow_mut().take());
-    let failed = old.as_ref().filter(|(k, i)| *k == at && i.error().is_some());
-    let image = fetch(st, &at, FULL_SIDE, failed.map(|(_, i)| i));
-    FULL.with(|f| *f.borrow_mut() = image.map(|i| (at, i)));
+    // The one shown is held until the new one is asked for, so the same image is not read twice:
+    // one read or being read for this image is kept as it is.
+    let failed = match FULL.with(|f| f.borrow_mut().take()) {
+        Some((k, i, b)) if k == at && i.error().is_none() => {
+            FULL.with(|f| *f.borrow_mut() = Some((k, i, b)));
+            return;
+        }
+        Some((k, i, _)) if k == at => Some(i),
+        _ => None,
+    };
+    let bytes = Bytes::default();
+    let image = fetch(st, &at, FULL_SIDE, failed.as_ref(), &bytes);
+    FULL.with(|f| *f.borrow_mut() = image.map(|i| (at, i, bytes)));
 }
 
 fn full(origin: &str, id: u64) -> (Option<rune::Pixels>, bool) {
     FULL.with(|f| match &*f.borrow() {
-        Some((k, image)) if k.0 == origin && k.1 == id => (ready(image), image.error().is_some()),
+        Some((k, image, _)) if k.0 == origin && k.1 == id => (ready(image), image.error().is_some()),
         _ => (None, false),
+    })
+}
+
+/// The original bytes of image `id` of `origin` at full size, once it is decoded; `None` while it
+/// is read, when it failed, or when it is not the one shown.
+pub(super) fn full_bytes(origin: &str, id: u64) -> Option<Arc<[u8]>> {
+    FULL.with(|f| match &*f.borrow() {
+        Some((k, image, bytes)) if k.0 == origin && k.1 == id && image.size().is_some() => {
+            bytes.lock().ok()?.clone()
+        }
+        _ => None,
     })
 }
 
@@ -514,6 +547,7 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         .pr(16.0)
         .gap(8.0)
         .center_y();
+    let (pixels, failed) = full(&i.origin, i.id);
     if back {
         bar = bar.child(
             super::icons::back(k),
@@ -528,6 +562,18 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .fit(k)
             .key("image-name"),
     );
+    // Share is absent when the read failed; while it reads it is drawn and disabled. Its
+    // original bytes are the read's own, so nothing is read again to share them.
+    if !failed {
+        let (origin, id, name) = (i.origin.clone(), i.id, i.name.clone());
+        bar = bar.child(
+            glyph(&SHARE, "Share")
+                .disabled(pixels.is_none())
+                .on_press(move |st: &mut State, tx: &mut Tx| share::press(st, &origin, id, &name, tx))
+                .build(k)
+                .key("image-share"),
+        );
+    }
     // The stage is what the stack leaves under the bar: under 900 points the bottom bar keeps its
     // room clear (`bar::CLEAR`) on this screen too, so the picture fits that height at every text
     // size. From 900 points the image has no bar (layout.rs, `narrow`), so it takes that height.
@@ -536,7 +582,6 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         device.pane[0],
         (device.pane[1] - bar_h - device.band - clear).max(0.0),
     ];
-    let (pixels, failed) = full(&i.origin, i.id);
     let body = match pixels {
         Some(p) => {
             // The pixels take the image's presses themselves, ahead of the stage's own drag

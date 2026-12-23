@@ -1220,6 +1220,8 @@ impl Git for FakeGit {
         let located = self.locate.borrow_mut().take().unwrap_or(Located::Here);
         if let Located::Rerooted { commit, .. } = &located {
             *self.head.borrow_mut() = Some(commit.clone());
+            // The new worktree is clean: a merge in progress stayed behind.
+            *self.merging.borrow_mut() = None;
         }
         Ok(located)
     }

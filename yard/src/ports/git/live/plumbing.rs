@@ -1148,7 +1148,9 @@ impl LiveGit {
     /// without touching its index (the merge's resolution). A path the merge
     /// has not touched takes the saved file; a path it has touched keeps the
     /// merge's, and the saved file comes beside it as `<path>.yard-saved`
-    /// (`.yard-saved-deleted` for a deletion).
+    /// (`.yard-saved-deleted` for a deletion), unless the merge left the path
+    /// just as the save has it: a save of this merge, stopped before its
+    /// commit, holds all main changed.
     pub(super) fn lay_beside_merge(&self, dir: &Path, tree: &str) -> Result<(), PortError> {
         let listed = self.git(
             dir,
@@ -1191,6 +1193,7 @@ impl LiveGit {
                     let source = format!("--source={tree}");
                     self.git(dir, &["restore", &source, "--worktree", "--", path])?;
                 }
+                (true, true) if fs::symlink_metadata(dir.join(path)).is_err() => {}
                 (true, true) => {
                     let note = self.deleted_note(dir)?;
                     let name =
@@ -1199,6 +1202,10 @@ impl LiveGit {
                 }
                 (false, true) => {
                     let blob = self.git(dir, &["rev-parse", &format!("{tree}:{path}")])?;
+                    let is_file = fs::symlink_metadata(dir.join(path)).is_ok_and(|at| at.is_file());
+                    if is_file && self.git(dir, &["hash-object", "--", path])? == blob {
+                        continue;
+                    }
                     let name =
                         self.beside_name(dir, &["HEAD", tree], &beside, path, ".yard-saved")?;
                     beside.push((name, blob));

@@ -794,6 +794,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
             "ratified_by": "flywheel",
             "at": 1_796_216_280_000_i64,
             "replaced_by": null,
+            "asked": null,
         }])
     );
     assert_eq!(one["problem"], "The notice stays up.");

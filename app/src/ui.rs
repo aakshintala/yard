@@ -401,6 +401,7 @@ impl State {
             Credentials::system()
         };
         image::forget(handle.as_ref());
+        image::share::sweep_at_start();
         attach::thumb::start(attach::dir(prefs.path()));
         State {
             passkey: platform::passkey(handle.as_ref()),

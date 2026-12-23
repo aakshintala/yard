@@ -14,7 +14,9 @@
     "ended_at": null,
     "removed": 0,
     "events": 3,
-    "pruned_at": null
+    "pruned_at": null,
+    "host": "box",
+    "cost_usd": null
   },
   "events": [
     {
