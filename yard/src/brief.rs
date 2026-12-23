@@ -463,6 +463,7 @@ pub fn build(
         triage,
         None,
         Owners::fresh(store, name, subject)?,
+        store.write_seq()?,
     )
 }
 
@@ -471,6 +472,9 @@ pub fn build(
 /// activation's final text out, so it is not sent twice. `None` leaves
 /// nothing out. `owners` says which owner posts are given as messages of
 /// their own; the default gives none, each whole in the subject part.
+/// `read_at` is the write sequence number the prompt will record as its
+/// session's `shown_seq`, taken before anything was read: no "For your
+/// information" post after it is listed, since the next prompt lists it.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build_carrying(
     store: &Store,
@@ -483,6 +487,7 @@ pub fn build_carrying(
     triage: &Triage,
     carried: Option<i64>,
     owners: Owners,
+    read_at: i64,
 ) -> Result<Brief, BriefError> {
     if subject.kind.own_brief() {
         return Err(BriefError::Improve);
@@ -550,7 +555,7 @@ pub fn build_carrying(
     // headlines' (D-1464-1), and are not listed beside themselves.
     let mut rendered = posts.clone();
     rendered.extend(owners.texts().iter().flat_map(|text| shown_posts(text)));
-    let unstarted = unstarted::part(store, name, role, &rendered)?;
+    let unstarted = unstarted::part(store, name, role, subject, &rendered, read_at)?;
     let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
     parts.extend(unstarted);
     parts.push(hold(headlines(

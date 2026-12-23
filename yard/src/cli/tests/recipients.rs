@@ -441,6 +441,38 @@ fn fyi_subscribes_without_tagging_and_read_prints_it() {
 }
 
 #[test]
+fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
+    let mut world = World::new("fyi-budget");
+    world.activate_flywheel();
+    let roles = world.config.roles.as_mut().unwrap();
+    roles.get_mut("flywheel").unwrap().max_tokens_per_day = None;
+    let routing = world.config.park_routing();
+    assert!(routing.activating.contains_key("flywheel"));
+    assert_eq!(routing.unbudgeted, ["flywheel"]);
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let root = |names: &[&str]| {
+        let base: &[&str] = &["--from", "surveyor", "--kind", "post", "--text", "hi"];
+        post(&world, &[base, names].concat())
+    };
+    let refused = root(&["--to", "flywheel"]).unwrap_err().to_string();
+    assert!(refused.contains("max_tokens_per_day"), "{refused}");
+    let informed = root(&["--to", "switchyard", "--fyi", "flywheel"])
+        .unwrap()
+        .text;
+    assert!(subscribers(&world, &informed).contains(&"flywheel".to_string()));
+    let delivered = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(delivered.starts_with(&informed), "{delivered}");
+    let queued = || world.store.activations(Some("flywheel"), None).unwrap();
+    assert!(queued().is_empty(), "{:?}", queued());
+    // The owner's post does start it: the role can be started.
+    let base = ["--from", "owner", "--to", "flywheel", "--kind", "post"];
+    post(&world, &[&base[..], &["--text", "go"]].concat()).unwrap();
+    assert_eq!(queued().len(), 1, "{:?}", queued());
+}
+
+#[test]
 fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
     let world = World::new("fyi-refused");
     let refused = |args: &[&str]| {

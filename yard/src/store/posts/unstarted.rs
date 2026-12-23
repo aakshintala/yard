@@ -64,22 +64,26 @@ impl Store {
 
     /// The posts that did not start `role` and that no run of it has been
     /// shown, newest first: written after every prompt its sessions were
-    /// given, and given to none while it ran. A status note's and a
+    /// given, and given to none while it ran. `read_at` is the `shown_seq`
+    /// the prompt that lists them will record: a post written after it, while
+    /// that prompt is built, is left to the next one. A status note's and a
     /// self-improvement run's sessions carry no such list, so their cursors
     /// say nothing about it (D-1464-1).
-    pub fn unshown_fyi(&self, role: &str) -> Result<Vec<Post>, StoreError> {
+    pub fn unshown_fyi(&self, role: &str, read_at: i64) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT u.post FROM fyi_unstarted u
-             WHERE u.role = ?1
-               AND (SELECT MIN(w.seq) FROM writes w WHERE w.kind = 'post' AND w.ref = u.post)
-                   > (SELECT COALESCE(MAX(s.shown_seq), 0) FROM sessions s
-                      WHERE s.role = ?1 AND s.kind <> 'improve'
-                        AND NOT EXISTS (SELECT 1 FROM activations a
-                                        WHERE a.session_id = s.id
-                                          AND a.subject_kind = 'status'))
-             ORDER BY u.post DESC",
+            "SELECT post FROM (
+                 SELECT u.post, (SELECT MIN(w.seq) FROM writes w
+                                 WHERE w.kind = 'post' AND w.ref = u.post) AS seq
+                 FROM fyi_unstarted u WHERE u.role = ?1)
+             WHERE seq <= ?2
+               AND seq > (SELECT COALESCE(MAX(s.shown_seq), 0) FROM sessions s
+                          WHERE s.role = ?1 AND s.kind <> 'improve'
+                            AND NOT EXISTS (SELECT 1 FROM activations a
+                                            WHERE a.session_id = s.id
+                                              AND a.subject_kind = 'status'))
+             ORDER BY post DESC",
         )?;
-        let ids = statement.query_map([role], |row| row.get::<_, i64>(0))?;
+        let ids = statement.query_map(params![role, read_at], |row| row.get::<_, i64>(0))?;
         let mut posts = Vec::new();
         for id in ids {
             let id = id?;

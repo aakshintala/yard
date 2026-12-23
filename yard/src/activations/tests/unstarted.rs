@@ -7,9 +7,14 @@ use crate::brief::UNSTARTED_PART;
 /// Surveyor's post with `--fyi` naming the role: a root to the owner, or a
 /// reply to `reply_to`.
 fn fyi(h: &Harness, reply_to: Option<i64>, body: &str) -> i64 {
+    fyi_to(h, reply_to.is_none().then_some("owner"), reply_to, body)
+}
+
+/// [`fyi`] with its `--to`.
+fn fyi_to(h: &Harness, to: Option<&str>, reply_to: Option<i64>, body: &str) -> i64 {
     let new = NewPost {
         sender: "surveyor".to_string(),
-        addressee: reply_to.is_none().then(|| "owner".to_string()),
+        addressee: to.map(str::to_string),
         kind: PostKind::Post,
         ticket: None,
         reply_to,
@@ -150,4 +155,171 @@ fn a_run_on_the_thread_itself_shows_the_post_and_counts_it() {
     h.tick();
     let after = next_brief(&h, "one");
     assert_eq!(section(&after, UNSTARTED_PART), "", "{after}");
+}
+
+/// A role with no daily budget cannot be started, so `--fyi` is how a role
+/// is written to there: it is taken, and starts nothing (D-1462-1).
+#[test]
+fn a_role_with_no_budget_takes_an_fyi_post_and_no_run_is_queued() {
+    let h = build("");
+    assert_eq!(h.config.role(ROLE).max_tokens_per_day, None);
+    let root = fyi(&h, None, "For the record");
+    fyi(&h, Some(root), "And this");
+    assert!(h.store.topic(root).unwrap().is_subscribed(ROLE));
+    assert!(h.rows().is_empty());
+    assert!(h.tick().is_empty());
+}
+
+/// The role asked for these wakes itself, so the sender's mark does not stop
+/// them; the run's subject shows the post, which then counts as shown
+/// (D-1464-1).
+#[test]
+fn the_roles_own_wake_and_commitment_still_fire_on_an_fyi_post() {
+    for wake in [true, false] {
+        let h = harness(if wake {
+            "wake_on = [\"post:post\"]"
+        } else {
+            ""
+        });
+        if !wake {
+            h.store
+                .add_commitment(ROLE, "post:post", "read posts", 30)
+                .unwrap();
+        }
+        // A `post:` trigger takes posts to the role or to `all`.
+        let post = fyi_to(&h, Some("all"), None, "You asked for these");
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        assert!(h.row(id).subject.starts_with("due:"), "{wake}");
+        let brief = h.jobs.started().last().unwrap().brief.clone();
+        let subject = section(&brief, "Subject");
+        // A commitment's subject names what matched it by id.
+        let shown = match wake {
+            true => format!("What woke you, P-{post}:\nYou asked for these"),
+            false => format!("trigger: post:post\npost: {post}"),
+        };
+        assert!(subject.contains(&shown), "{wake}: {brief}");
+        assert_eq!(section(&brief, UNSTARTED_PART), "", "{wake}: {brief}");
+        h.jobs.hold(false);
+        while !h.tick().is_empty() {}
+        let after = next_brief(&h, "one");
+        assert_eq!(section(&after, UNSTARTED_PART), "", "{wake}: {after}");
+    }
+}
+
+/// Posts written after a prompt took its `shown_seq`, while it is built, are
+/// left to the next prompt, the ones past the cap too: listed in both, they
+/// would be told twice.
+#[test]
+fn a_post_written_while_a_prompt_is_built_is_listed_only_by_the_next() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let run = h.settled_park(t1);
+    let early = fyi(&h, None, "before the prompt");
+    let read_at = h.store.write_seq().unwrap();
+    let body = "x".repeat(140);
+    let raced: Vec<i64> = (0..30).map(|_| fyi(&h, None, &body)).collect();
+
+    let only_early = format!("- P-{early} in thread P-{early} from surveyor: before the prompt\n");
+    let brief = h.fresh_at(run, read_at);
+    let text = brief.text();
+    assert_eq!(
+        section(&text, UNSTARTED_PART).trim_end(),
+        only_early.trim_end()
+    );
+    let row = h.row(run);
+    let held = h.store.role_session(row.session_id.unwrap()).unwrap();
+    let last = crate::brief::Resuming {
+        id: run,
+        end_reason: "settled".to_string(),
+        ended_at: row.ended_at.unwrap(),
+        session: held.id,
+        shown_seq: held.shown_seq.unwrap(),
+        read_at,
+        shown_event: held.shown_event,
+        fixed_hash: held.fixed_hash,
+    };
+    let subject = Subject::parse(&row.subject).unwrap();
+    let role = h.config.role(ROLE);
+    let prompt =
+        crate::brief::resume_prompt(&h.store, ROLE, &role, &brief, subject, &last).unwrap();
+    assert_eq!(
+        section(&prompt, UNSTARTED_PART).trim_end(),
+        only_early.trim_end()
+    );
+
+    // The prompt recorded `read_at`: the next lists the rest, once.
+    h.store
+        .record_prompt(held.id, read_at, held.shown_event, "", "job")
+        .unwrap();
+    let next = next_brief(&h, "two");
+    let listed = section(&next, UNSTARTED_PART);
+    let newest = raced.last().unwrap();
+    assert!(listed.starts_with(&format!("- P-{newest} in ")), "{listed}");
+    assert!(listed.contains(" more; `yard read --for"), "{listed}");
+    assert!(!listed.contains("before the prompt"), "{listed}");
+    let after = next_brief(&h, "three");
+    assert_eq!(section(&after, UNSTARTED_PART), "", "{after}");
+}
+
+/// A firing's restart shares no session with it and is sent one line when
+/// nothing informs the role; with an unshown post the usual prompt follows.
+#[test]
+fn the_restart_of_a_run_with_its_own_session_lists_an_unstarted_post_once() {
+    for end in [EndReason::Timeout, EndReason::Unsettled] {
+        let h = harness("activation_max_minutes = 10");
+        h.jobs.resumable();
+        h.jobs.hold(true);
+        h.store
+            .add_commitment(ROLE, "in:5m", "water the plants", 30)
+            .unwrap();
+        h.clock.advance(Duration::from_secs(6 * 60));
+        h.store.fire_due().unwrap();
+        let [first] = h.tick().try_into().unwrap();
+        let post = fyi(&h, None, "Read this later");
+        match end {
+            EndReason::Timeout => h.clock.advance(Duration::from_secs(10 * 60)),
+            _ => h.jobs.hold(false),
+        }
+        let [next] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(end));
+        assert!(h.row(next).resumed, "{end:?}");
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let line = match end {
+            EndReason::Timeout => "Your last session stopped (",
+            _ => "C-",
+        };
+        assert!(prompt.starts_with(line), "{prompt}");
+        let listed = section(&prompt, UNSTARTED_PART);
+        assert!(
+            listed.starts_with(&format!("- P-{post} in thread")),
+            "{end:?}: {prompt}"
+        );
+        h.jobs.hold(false);
+        while !h.tick().is_empty() {}
+        let after = next_brief(&h, "one");
+        assert_eq!(section(&after, UNSTARTED_PART), "", "{end:?}: {after}");
+    }
+}
+
+/// A self-improvement run's restart stays one line and leaves the post to
+/// the role's next other run (D-1464-1).
+#[test]
+fn the_restart_of_an_improve_run_leaves_an_unstarted_post_unshown() {
+    let h = harness("activation_max_minutes = 10");
+    h.jobs.resumable();
+    h.jobs.hold(true);
+    let improve = Subject::parse("improve").unwrap();
+    h.store.start_activation(ROLE, improve, "owner").unwrap();
+    h.tick();
+    let post = fyi(&h, None, "Read this later");
+    h.clock.advance(Duration::from_secs(10 * 60));
+    h.tick();
+    let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert!(!prompt.contains("## "), "{prompt}");
+    h.jobs.hold(false);
+    while !h.tick().is_empty() {}
+    let next = next_brief(&h, "one");
+    let listed = section(&next, UNSTARTED_PART);
+    assert!(listed.starts_with(&format!("- P-{post} in ")), "{next}");
 }

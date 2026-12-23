@@ -299,7 +299,9 @@ fn read_cut(
 }
 
 /// The brief `name` gets for `subject` from the store as it is now, with
-/// `owners` given as messages of their own.
+/// `owners` given as messages of their own and `read_at` the `shown_seq` its
+/// prompt will record.
+#[allow(clippy::too_many_arguments)] // `build_carrying`'s, less the texts read here
 pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
@@ -308,6 +310,7 @@ pub(crate) fn brief_of(
     subject: Subject,
     carried: Option<i64>,
     owners: Owners,
+    read_at: i64,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -336,7 +339,7 @@ pub(crate) fn brief_of(
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build_carrying(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
-                owners,
+                owners, read_at,
             )
             .map_err(|error| error.to_string())
         }
@@ -345,6 +348,7 @@ pub(crate) fn brief_of(
 
 /// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
 /// stand-up's text and ask (section 4), at a start and after a compaction.
+#[allow(clippy::too_many_arguments)] // `brief_of`'s, with the row
 fn activation_brief(
     store: &Store,
     config: &Config,
@@ -353,6 +357,7 @@ fn activation_brief(
     subject: Subject,
     carried: Option<i64>,
     owners: Owners,
+    read_at: i64,
 ) -> Result<crate::brief::Brief, String> {
     let mut brief = brief_of(
         store,
@@ -362,6 +367,7 @@ fn activation_brief(
         subject,
         carried,
         owners,
+        read_at,
     )?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
@@ -398,7 +404,16 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
     // One text and no messages after it: the owner's posts are whole in it.
     let owners = Owners::default();
-    let brief = activation_brief(store, config, &row, charter_path, subject, None, owners)?;
+    let brief = activation_brief(
+        store,
+        config,
+        &row,
+        charter_path,
+        subject,
+        None,
+        owners,
+        shown_seq,
+    )?;
     let text = crate::brief::restore(store, &role, &brief, subject)
         .map_err(|error| error.to_string())?
         + &store
@@ -767,7 +782,16 @@ fn start(
     };
     // The fixed part between its two lines, as after every compaction.
     let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
-    let brief = activation_brief(store, config, row, charter_path, subject, carried, owners)?;
+    let brief = activation_brief(
+        store,
+        config,
+        row,
+        charter_path,
+        subject,
+        carried,
+        owners,
+        shown_seq,
+    )?;
     if subject.kind == SubjectKind::Alerts
         && store
             .skip_empty_alert_activation(row.id)
@@ -879,6 +903,27 @@ fn start(
     let adopted = adopt
         .as_ref()
         .map(|(run, _)| run.stable_hash.clone().unwrap_or_default());
+    // What a resume prompt goes on from: `before` in session `held`.
+    let resuming = |before: &Activation, held: &crate::store::RoleSession| {
+        // A session from before the cursor was kept has read the store up to
+        // its last start.
+        let cursor = match held.shown_seq {
+            Some(seq) => seq,
+            None => store
+                .write_seq_at(before.started_at.unwrap_or(before.queued_at))
+                .map_err(|error| error.to_string())?,
+        };
+        Ok::<_, String>(crate::brief::Resuming {
+            id: before.id,
+            end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
+            ended_at: before.ended_at.unwrap_or(before.queued_at),
+            session: held.id,
+            shown_seq: cursor,
+            read_at: shown_seq,
+            shown_event: held.shown_event,
+            fixed_hash: held.fixed_hash.clone().or(before.stable_hash.clone()),
+        })
+    };
     let attempt = match resume {
         Some((before, session, from)) => {
             // Set when the session gets only the one line: it saw nothing new.
@@ -889,19 +934,43 @@ fn start(
                         Some(reason) => crate::brief::stopped_prompt(subject, row.ticket, reason),
                         None => crate::brief::unsettled_prompt(subject, row.ticket),
                     };
+                    if let Some(earlier) = before.session_id {
+                        store
+                            .record_sent_posts(earlier, before.id)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    // Posts for the role's information that no run was shown
+                    // are in its next run, this one: the usual resume prompt
+                    // then follows the line, and the cursor moves.
+                    let informs = !subject.kind.own_brief()
+                        && !store
+                            .unshown_fyi(&row.role, shown_seq)
+                            .map_err(|error| error.to_string())?
+                            .is_empty();
                     // The earlier run's own session, which this restart may
-                    // not share, says what its conversation did not take.
-                    let owners = match before.session_id {
-                        Some(earlier) => {
-                            store
-                                .record_sent_posts(earlier, before.id)
+                    // not share, says what its conversation holds and what
+                    // it did not take.
+                    match before.session_id {
+                        Some(earlier) if informs => {
+                            let held = store
+                                .role_session(earlier)
                                 .map_err(|error| error.to_string())?;
-                            Owners::unread(store, &row.role, earlier)
-                                .map_err(|error| error.to_string())?
+                            let last = resuming(before, &held)?;
+                            let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
+                                store, &row.role, &role, &brief, subject, &last,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            one_line = None;
+                            let prompt = format!("{line}\n\n{prompt}");
+                            (owners.close(prompt), listed, owners)
                         }
-                        None => Owners::default(),
-                    };
-                    (owners.close(line), held_event, owners)
+                        Some(earlier) => {
+                            let owners = Owners::unread(store, &row.role, earlier)
+                                .map_err(|error| error.to_string())?;
+                            (owners.close(line), held_event, owners)
+                        }
+                        None => (line, held_event, Owners::default()),
+                    }
                 }
                 Some(session) => {
                     // What the last run was sent while it ran is in its
@@ -909,23 +978,7 @@ fn start(
                     store
                         .record_sent_posts(session.id, before.id)
                         .map_err(|error| error.to_string())?;
-                    // A session from before the cursor was kept has read
-                    // the store up to its last start.
-                    let shown_seq = match session.shown_seq {
-                        Some(seq) => seq,
-                        None => store
-                            .write_seq_at(before.started_at.unwrap_or(before.queued_at))
-                            .map_err(|error| error.to_string())?,
-                    };
-                    let last = crate::brief::Resuming {
-                        id: before.id,
-                        end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
-                        ended_at: before.ended_at.unwrap_or(before.queued_at),
-                        session: session.id,
-                        shown_seq,
-                        shown_event: session.shown_event,
-                        fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
-                    };
+                    let last = resuming(before, session)?;
                     // The restart of a stopped run is sent one line when it
                     // missed nothing: no event on the subject while it ran
                     // or queued, no write to the store after its cursor (a

@@ -14,17 +14,26 @@ const LINE_TEXT_MAX: usize = 150;
 
 /// One line a post, newest first, whole lines within the list's room, then
 /// the count of the rest and the command that reads them; `None` when there
-/// is nothing to list. `rendered` are the posts the prompt already shows.
+/// is nothing to list. `rendered` are the posts the prompt already shows and
+/// `read_at` the `shown_seq` it will record. A `due` subject shows the post
+/// that matched without a post's head, so that one is read from `subject`.
 pub(super) fn part(
     store: &Store,
     name: &str,
     role: &Role,
+    subject: Subject,
     rendered: &[i64],
+    read_at: i64,
 ) -> Result<Option<Part>, BriefError> {
+    let matched = match subject.kind {
+        SubjectKind::Due => owner::thread_posts(store, subject)?,
+        _ => Vec::new(),
+    };
     let posts: Vec<Post> = store
-        .unshown_fyi(name)?
+        .unshown_fyi(name, read_at)?
         .into_iter()
         .filter(|post| !rendered.contains(&post.id))
+        .filter(|post| !matched.iter().any(|shown| shown.id == post.id))
         .collect();
     if posts.is_empty() {
         return Ok(None);
