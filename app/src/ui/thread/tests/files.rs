@@ -97,6 +97,31 @@ fn an_answer_carries_the_files_attached_in_the_reply_box() {
 }
 
 #[test]
+fn a_close_with_note_carries_the_files_attached_in_the_reply_box() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    paste_image(&mut rt);
+    crate::ui_tests::tap(&mut rt, "add-note-18");
+    rt.frame(1.0 / 60.0);
+    for c in "See the picture".chars() {
+        press(&mut rt, Key::Text(c.to_string()));
+    }
+    crate::ui_tests::tap(&mut rt, "close-note-18");
+    until(&mut rt, sent_back);
+    let closes: Vec<serde_json::Value> = fake
+        .written()
+        .into_iter()
+        .filter(|(_, url, _)| url.ends_with("/api/questions/18/close"))
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect();
+    assert_eq!(
+        closes,
+        [serde_json::json!({"text": "See the picture", "files": [101]})]
+    );
+    assert!(!has(&rt, "chip-0"), "the files left with the note");
+}
+
+#[test]
 fn a_failed_upload_keeps_the_post_unsent_and_its_chip_offers_retry() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
