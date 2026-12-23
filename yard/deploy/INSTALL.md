@@ -771,7 +771,7 @@ Another repo's tools have their own.
 
 | # | Step | Who | Command |
 | --- | --- | --- | --- |
-| 0 | The go: the trial's bars and the preconditions of `move.md` section 7 hold, and the owner chooses the evening | Owner | None |
+| 0 | The go: the preconditions of `move.md` section 7 hold, and the owner chooses the evening | Owner | None |
 | 1 | Check the preconditions | Coordinator | `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` exits 0, and `yard status` |
 | 2 | Turn the old tools off for the repo. For the first repo's tools this is the `yard-off` label | Tooling role | The documents listed above for step 2 |
 | 3 | Drain: park every running lane with its reason, pushing its branch, or let it merge | Scheduler role | The documents listed above for step 3 |
