@@ -722,6 +722,13 @@ impl Conductor<'_> {
         // text: a form the job sent is its output (`docs/design/pipeline.md`,
         // section 2). The reading the host that ran a verify took is kept.
         if is_reviewer(kind) {
+            // A job that lost the hub left a session that may still give a
+            // verdict. None is taken from here on, on the record before the
+            // handoff is read, so a pass that takes the job up after a
+            // restart reads what this one does (parks.md, section 1).
+            if state == JobState::Failed && lost_hub::lost_hub(&result) {
+                self.store.close_verdict(job)?;
+            }
             let Some(handoff) = self.store.handoff(job)? else {
                 return Ok((state, result, None));
             };
