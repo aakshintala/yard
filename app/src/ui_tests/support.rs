@@ -363,6 +363,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "needs",
         "main",
         "rail",
+        "ticket-handle",
         "side-settings",
         "settings",
         "settings-picture",

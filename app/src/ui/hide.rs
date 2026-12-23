@@ -52,8 +52,7 @@ pub(super) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
     let hidden = work(c).map(|(slug, hidden)| (slug.to_owned(), hidden));
     // Under 900 points More holds Shelf; from 900 only Hide, on a work that shows.
     if !in_card || matches!(hidden, Some((_, false))) {
-        let more = Button::new("More")
-            .variant(ButtonVariant::Ghost)
+        let more = icons::glyph(&icons::MORE, "More")
             .disabled(c.hiding)
             .on_press(|st: &mut State| st.channel_more = !st.channel_more)
             .build(k)
