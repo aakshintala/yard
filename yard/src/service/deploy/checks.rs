@@ -2,14 +2,13 @@
 //! section 9a), and the record both begin with.
 //!
 //! Holds: a deploy that already runs, the hosts left out and those not
-//! connected, when the review worker is one of those hosts, more than one
-//! served repo, and changed units.
+//! connected, when the review worker is one of those hosts, which served repo is
+//! yard's, and changed units.
 //!
 //! Edit it for: A refusal that holds for a deploy and for a rollback.
 
 use crate::cli::CliError;
 use crate::config::Config;
-use crate::service::deploy_pick::repo_of;
 use crate::service::{Lanes, Shared};
 use crate::store::{Deploy, REVIEW_WORKER, Store, StoreError};
 
@@ -77,12 +76,12 @@ impl Checks<'_> {
         self.hosts()
     }
 
-    /// The one repo served, which is then yard's.
+    /// Yard's own repo ([`Config::own_repo`]).
     pub(super) fn repo(&self) -> Result<String, CliError> {
-        repo_of(self.config, None).map_err(|_| {
+        self.config.own_repo().map(str::to_string).ok_or_else(|| {
             self.refused(
-                "yardd serves more than one repo, and a deploy cannot tell which is yard's: use \
-                 the hand steps of deploy/INSTALL.md, Upgrade",
+                "yardd serves more than one repo, and none is named as yard's: set [service] \
+                 own_repo in yard.toml to yard's own, then run `yard config reload`",
             )
         })
     }
@@ -147,9 +146,11 @@ impl Checks<'_> {
 
     /// Refuse a commit that changes what a deploy does not install. Every
     /// connected worker is of yardd's build, so one comparison is every host's.
+    /// It is made in yard's own repo; with none known, only the hand step
+    /// passes.
     pub(super) fn units(
         &self,
-        repo: &str,
+        repo: Option<&str>,
         running: Option<&str>,
         sha: &str,
     ) -> Result<(), CliError> {
@@ -161,6 +162,12 @@ impl Checks<'_> {
         let Some(running) = running else {
             return Err(self.refused(format!(
                 "yardd's build names no commit, so its units cannot be compared: {then}"
+            )));
+        };
+        let Some(repo) = repo else {
+            return Err(self.refused(format!(
+                "yardd serves more than one repo and [service] own_repo in yard.toml names \
+                 none, so its units cannot be compared: {then}"
             )));
         };
         let differ = self.lanes.paths_between(repo, running, sha, &BY_HAND)?;

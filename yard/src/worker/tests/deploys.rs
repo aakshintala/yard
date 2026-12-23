@@ -323,6 +323,26 @@ impl World {
 }
 
 #[test]
+fn every_host_fetches_from_yards_own_repo_with_another_served() {
+    let mut world = world("deploy-two-repos", None);
+    let mut second = world.config.repos.values().next().unwrap().clone();
+    second.base_branch = "main".to_string();
+    let own = world.config.repos.keys().next().unwrap().clone();
+    world
+        .config
+        .repos
+        .insert("example/gears".to_string(), second);
+    world.config.service.own_repo = Some(own.clone());
+    world.restart();
+    let lanes = world.lanes();
+    world.begin(&[]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    assert_eq!(world.yardd.shared.helpers.asked_for(), Some(own));
+    drop(lanes);
+}
+
+#[test]
 fn a_deploy_changes_every_host_with_a_yardd_restart_in_each_step() {
     let mut world = world("deploy-whole", None);
     let lanes = world.lanes();
