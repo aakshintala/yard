@@ -91,7 +91,7 @@ impl Conductor<'_> {
                 (brief, findings)
             }
             _ => (
-                with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?),
+                with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?, false),
                 Vec::new(),
             ),
         };

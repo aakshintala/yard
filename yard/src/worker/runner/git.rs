@@ -121,6 +121,13 @@ impl Runner {
                 GitCall::Commit { worktree, message } => {
                     json(serde_json::to_value(git.commit(&worktree, &message)?))
                 }
+                GitCall::CommitPatch {
+                    worktree,
+                    patch,
+                    message,
+                } => json(serde_json::to_value(
+                    git.commit_patch(&worktree, &patch, &message)?,
+                )),
                 GitCall::CurrentHead { worktree } => {
                     json(serde_json::to_value(git.current_head(&worktree)?))
                 }

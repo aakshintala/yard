@@ -11,7 +11,8 @@ use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
+    MovedLines, OnMain, PatchCommit, Renumbered, Resolution, Start, WorkflowFiles, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -216,6 +217,20 @@ impl Git for RemoteGit {
     fn commit(&self, worktree: &Worktree, message: &str) -> Result<CommitSha, PortError> {
         let message = message.to_string();
         self.in_worktree(worktree, |worktree| GitCall::Commit { worktree, message })
+    }
+
+    fn commit_patch(
+        &self,
+        worktree: &Worktree,
+        patch: &str,
+        message: &str,
+    ) -> Result<PatchCommit, PortError> {
+        let (patch, message) = (patch.to_string(), message.to_string());
+        self.in_worktree(worktree, |worktree| GitCall::CommitPatch {
+            worktree,
+            patch,
+            message,
+        })
     }
 
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
