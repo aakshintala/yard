@@ -10,8 +10,10 @@ use super::*;
 use crate::config::Live;
 use crate::ports::clock::{Clock, fake::FakeClock};
 use crate::service::deploy::{Engine, Watch, apply_all};
-use crate::store::{Caps, Deploy, DeployEnding, DeployStep};
+use crate::store::{Caps, Deploy, DeployEnding, DeployStep, REVIEW_WORKER};
 use crate::update_helper::testing::{Host, RUNNER_FAILED, Services};
+
+mod review_worker;
 
 /// What `yard caps` set on every host before the deploy.
 const CAPS: Caps = Caps {
@@ -25,8 +27,11 @@ const JOBS: u32 = 3;
 struct Builds {
     yardd: String,
     lanes: BTreeMap<String, (Arc<Worker>, String)>,
-    /// The build every host starts on, and the host whose worker is no good
-    /// on any other, if one is.
+    /// The review worker, if one runs, and the host it runs on, whose build
+    /// it has.
+    review: Option<(Arc<Worker>, &'static str)>,
+    /// The build every host starts on, and the worker that is no good on any
+    /// other, if one is.
     from: &'static str,
     broken: Option<&'static str>,
 }
@@ -34,13 +39,25 @@ struct Builds {
 impl Builds {
     fn set_versions(&self) {
         for (host, (worker, commit)) in &self.lanes {
-            let good =
-                *commit == self.yardd && !(*commit != self.from && self.broken == Some(host));
-            *worker.version.lock().unwrap() = match good {
-                true => protocol::VERSION.to_string(),
-                false => format!("0.0.0+{commit}"),
-            };
+            self.set_version(host, worker, commit);
         }
+        if let Some((worker, on)) = &self.review {
+            let commit = match *on == OWN_HOST {
+                true => Some(&self.yardd),
+                false => self.lanes.get(*on).map(|(_, commit)| commit),
+            };
+            if let Some(commit) = commit {
+                self.set_version(REVIEW_WORKER, worker, commit);
+            }
+        }
+    }
+
+    fn set_version(&self, name: &str, worker: &Worker, commit: &str) {
+        let good = commit == self.yardd && !(commit != self.from && self.broken == Some(name));
+        *worker.version.lock().unwrap() = match good {
+            true => protocol::VERSION.to_string(),
+            false => format!("0.0.0+{commit}"),
+        };
     }
 }
 
@@ -60,7 +77,7 @@ struct World {
 }
 
 fn close_links(shared: &Shared) {
-    for host in HOSTS {
+    for host in HOSTS.into_iter().chain([REVIEW_WORKER]) {
         if let Some(connection) = shared.workers.get(host) {
             connection.close();
         }
@@ -86,6 +103,7 @@ fn world_on(name: &str, own: Host, from: &'static str, broken: Option<&'static s
     let builds = Arc::new(Mutex::new(Builds {
         yardd: from.to_string(),
         lanes: BTreeMap::new(),
+        review: None,
         from,
         broken,
     }));

@@ -694,6 +694,15 @@ sudo -u yard-review-run cat /etc/yard/review.token    # Permission denied
 sudo -u yard-lane ls /var/lib/yard-review-run/worktrees  # Permission denied
 ```
 
+Where this host has the update helper ("The update helper", below), run its installer again after adding the review services, from the `yard/` directory of a checkout, with the kind of this host:
+
+```sh
+sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
+sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host
+```
+
+It adds both services to the helper's `services` and puts the gate on them, so a deploy moves the review worker to the new build. Until then no deploy restarts them, so one that waits for `worker:review` is undone on every host.
+
 ## 13. Moving a repo's tickets onto yard
 
 A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
@@ -875,11 +884,11 @@ yard deploy status    # the step, what it waits on, each host's build
 yard deploy rollback  # back to the build before, on every host or none
 ```
 
-yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build.
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
 
 `rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
 
-Use the hand steps in the rest of this section only when the command cannot run: yardd is down, a host has no update helper, the running build is from before the command, yardd serves more than one repo, or there is a review worker, which deploys do not cover yet.
+Use the hand steps in the rest of this section only when the command cannot run: yardd is down, a host has no update helper, the running build is from before the command, or yardd serves more than one repo.
 
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
@@ -939,11 +948,11 @@ sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux 
 
 On a Mac set up before the helper existed, first install this checkout's runner and worker plists and `bootout` and `bootstrap` both (section 11, step 9): the script refuses plists that do not ask the helper's gate.
 
-It ends with `The helper would accept this host.`, or names what to mend and exits 1. Mend it and run the same command again. A later run also updates the helper and its units from a newer checkout. It never replaces an existing config: it says it kept it and prints what differs. From their next start, yardd, the worker and the runner stay down while an install is neither finished nor undone; their log then names the command that retries it.
+It ends with `The helper would accept this host.`, or names what to mend and exits 1. Mend it and run the same command again. A later run also updates the helper and its units from a newer checkout. It never replaces an existing config: it adds to its `services` only the review services installed here and missing there, says it kept the rest and prints what differs. From their next start, yardd, the worker and the runner stay down while an install is neither finished nor undone; their log then names the command that retries it.
 
 The script writes the config, `/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). Edit it only where a host differs from these. `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
 
-yardd's host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed:
+yardd's host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed, and adds `yard-review-runner.service` and `yard-review-worker.service` after them where theirs are (section 12):
 
 ```json
 {

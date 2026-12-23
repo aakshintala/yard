@@ -17,7 +17,7 @@ pub(super) const OWN_HOST: &str = "yardd-host";
 pub(super) struct Yardd {
     pub(super) shared: Arc<Shared>,
     pub(super) store: Store,
-    addr: String,
+    pub(super) addr: String,
     pub(super) own: FakeHelper,
     pub(super) text: String,
     pub(super) dir: TempDir,
