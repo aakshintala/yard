@@ -712,7 +712,12 @@ impl Conductor<'_> {
                 JobOutput::Reading { reading } => Some(reading.clone()),
                 _ => None,
             };
-            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            // What the job was started with: a pass that takes it up after a
+            // settle builds a spec without the settled ones.
+            let sent = match self.store.job_sent(job)? {
+                Some(sent) => sent,
+                None => spec.findings.iter().map(|finding| finding.id).collect(),
+            };
             let output = match kind {
                 JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
                 _ => reviewer_forms::review_output(&handoff.form),
@@ -752,8 +757,7 @@ impl Conductor<'_> {
                     failed,
                 },
                 Ok(output) => output,
-                // Checked when the job ended: a form that no longer reads,
-                // such as one sent findings closed since, is no output.
+                // Checked when the job ended, against the same findings.
                 Err(_) => JobOutput::None,
             };
             return Ok((state, result, None));
@@ -1118,6 +1122,10 @@ impl Conductor<'_> {
         // verify that resumes its reviewer starts fresh in the same case,
         // and records nothing of the lane's session.
         let lane = spec.kind != JobKind::Verify;
+        if spec.kind == JobKind::Verify {
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            self.store.set_job_sent(job.id, &sent)?;
+        }
         if let Some(from) = &spec.lane.resume {
             let news = spec.lane.news.clone().unwrap_or_default();
             match self
