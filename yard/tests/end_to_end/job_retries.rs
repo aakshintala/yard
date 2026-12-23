@@ -1416,13 +1416,27 @@ impl JobRunner for LoseClaimOnResult<'_> {
 const FULL: &str = "Autocompact is thrashing: the context refilled to the limit within 3 turns \
                     of the previous compact, 3 times in a row.";
 
-/// The heading of the reading limits a retried job's brief carries (t-1525).
-const LIMITS: &str = "## Read in smaller parts";
+/// The reading limits a retried job carries (t-1525): the heading, the line
+/// cap, one file per call, the output cap, and writing before reading on.
+const LIMITS: [&str; 5] = [
+    "## Read in smaller parts",
+    "Read at most 200 lines per call.",
+    "One file per call",
+    "Cap what every search, command and test prints at 6000 bytes",
+    "Write each part's code and tests to files before you read for the next part.",
+];
 
-/// Which of the `kind` jobs so far carried the reading limits.
+/// Which of the `kind` jobs so far carried the reading limits: every one of
+/// them, in its brief and in what a compaction puts back, or none in either.
 fn limited(world: &World, kind: JobKind) -> Vec<bool> {
-    let jobs = jobs_of(world, kind);
-    jobs.iter().map(|job| job.brief.contains(LIMITS)).collect()
+    let carried = |job: &JobSpec| {
+        let restore = job.lane.restore.as_deref().unwrap_or_default();
+        let held = LIMITS.map(|limit| [job.brief.contains(limit), restore.contains(limit)]);
+        let all = held == [[true; 2]; 5];
+        assert!(all || held == [[false; 2]; 5], "{held:?}");
+        all
+    };
+    jobs_of(world, kind).iter().map(carried).collect()
 }
 
 /// The retry rules on `ticket` so far.
@@ -1452,7 +1466,7 @@ fn a_build_that_fills_its_context_twice_parks_and_an_unpark_grants_one_more_retr
     };
     assert!(std::fs::read_to_string(log).unwrap().contains(FULL));
     assert_eq!(limited(&world, JobKind::Build), [false, true]);
-    // The retry is a new session, and keeps its limits over a compaction.
+    // The retry is a new session.
     let retry = jobs_of(&world, JobKind::Build).remove(1);
     assert_eq!(retry.lane.resume, None);
     assert_eq!(rules(&world, ticket), ["context_full"]);
@@ -1463,6 +1477,48 @@ fn a_build_that_fills_its_context_twice_parks_and_an_unpark_grants_one_more_retr
 
     assert_eq!(limited(&world, JobKind::Build), [false, true, false, true]);
     assert_eq!(rules(&world, ticket), ["context_full", "context_full"]);
+}
+
+/// A `fresh` node's retry keeps the limits over a compaction too, and its
+/// session still ends with it: it is not recorded as the lane's.
+#[test]
+fn the_retry_of_a_fresh_node_s_full_context_keeps_the_limits_over_a_compaction() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    fail_with(&world, JobKind::Build, FULL);
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\n",
+            "brief = \"build\"\nsession = \"fresh\"\n",
+        );
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+
+    assert_eq!(limited(&world, JobKind::Build), [false, true]);
+    assert_eq!(rules(&world, ticket), ["context_full"]);
+    let events = world.store.events(ticket).unwrap();
+    let picked: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "job.model_picked")
+        .map(|event| (&event.payload["session"], &event.payload["why"]))
+        .take(2)
+        .collect();
+    assert_eq!(picked[0].0, "fresh");
+    assert_eq!(picked[1], (&"fresh".into(), &"context".into()));
+    // The lane's session is still the questions job's, the first of all.
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(world.job_kinds()[0], JobKind::Questions);
+    assert_eq!(lane.job.as_deref(), Some("job-1"));
 }
 
 #[test]

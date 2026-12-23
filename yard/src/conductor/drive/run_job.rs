@@ -1163,7 +1163,7 @@ impl Conductor<'_> {
         }
         let handle = self.start_fresh(step, spec, job)?;
         // The first job of a lane's session, or one that replaces it.
-        if spec.lane.restore.is_some() {
+        if spec.lane.restore.is_some() && !spec.lane.fresh {
             self.lane_prompted(spec, &job.key, &handle, true)?;
         }
         Ok((handle, true))

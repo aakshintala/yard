@@ -1201,7 +1201,7 @@ pub enum Event {
         session: Option<String>,
         /// Why a `continue` node started a new session: `first`, `model`,
         /// `harness`, `worktree`, `refused`, `reset` or `context` (the retry
-        /// of a job whose context filled up).
+        /// of a job whose context filled up; a `fresh` node's retry too).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
         /// The role whose `yard unpark --model` pinned the step to this

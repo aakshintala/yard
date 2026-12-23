@@ -390,9 +390,10 @@ A job whose reads fill its context faster than compaction can empty it dies with
 
 It covers every job that writes code: build, fix and merge repair. Such a job is tried once more, without a role, logged as `job.retried` with rule `context_full`:
 
-- The retry starts a new session (`why` `context`), since the old one is what filled up.
+- The retry starts a new session (`why` `context`), since the old one is what filled up. On a `fresh` node it is `fresh` with the same `why`, and never becomes the lane's session.
 - The worktree stays as the dead job left it; nothing uncommitted is thrown away.
-- Its brief ends with fixed reading limits, put back after a compaction too: at most 200 lines per call; one file per call, never several large reads at once; the output of every search, command and test capped with `head -c 6000`; each part's code and tests written before reading for the next; and `git status` and the diff read first.
+- Its brief ends with fixed reading limits, put back after a compaction too, on a `continue` and a `fresh` node alike: at most 200 lines per call; one file per call, never several large reads at once; at most 6,000 bytes printed by every search, command and test; each part's code and tests written before reading for the next; and `git status` and the diff read first.
+- The output is capped by writing it to a file, keeping the command's exit status and printing the file's end. Rejected: a pipe into `head -c 6000`, which reports `head`'s success for a failed test and can stop the command once the cap is reached.
 
 It is one retry per step, not per commit: a job of the kind that does its work, or an unpark, starts the count again. It spends no other automatic retry, and no other retry runs on top of it, whatever way it fails. If it fails, the ticket parks as that job would (`job_failed`, or `merge_conflict` for a merge repair), and `seen` says that the context filled up, whether it filled it again or failed another way.
 

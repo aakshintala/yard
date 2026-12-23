@@ -18,7 +18,10 @@ The last job on this step filled its context with what it read, and died. This i
 retry. Keep to these limits for the whole job:\n\n\
 - Read at most 200 lines per call.\n\
 - One file per call, and never several large reads at once.\n\
-- Cap the output of every search, command and test: pipe it through `| head -c 6000`.\n\
+- Cap what every search, command and test prints at 6000 bytes, but let it finish and keep \
+its exit status: `out=$(mktemp); <command> > \"$out\" 2>&1; code=$?; tail -c 6000 \"$out\"; \
+echo \"exit $code, all output in $out\"; (exit $code)`. Never pipe it into `head`, which hides a \
+failure and can stop the command early.\n\
 - Write each part's code and tests to files before you read for the next part.\n\n\
 The worktree is as that job left it. Look at `git status` and the diff first \
 (`git diff HEAD --stat`, then one file at a time), and carry on from what is there. Throw \
@@ -166,6 +169,31 @@ mod tests {
         // A model's answer that quotes it is not the harness's error.
         let quoted = result(&dir, RECORDED, "");
         assert!(!context_filled(JobKind::Build, &quoted));
+    }
+
+    /// The capping command the limits give, run on a command that prints
+    /// far over the cap and then fails: it runs to its end, its failure is
+    /// the call's, and what is printed is bounded.
+    #[test]
+    fn the_output_cap_lets_a_command_finish_and_keeps_its_exit_status() {
+        let dir = crate::worker::tests::temp_dir("t1525-cap");
+        let from = READING_LIMITS.find("`out=").unwrap() + 1;
+        let given = &READING_LIMITS[from..];
+        let given = &given[..given.find('`').unwrap()];
+        assert!(given.contains("<command>"), "{given}");
+        let noisy = "sh -c 'head -c 300000 /dev/zero | tr \"\\0\" x; touch finished; \
+                     echo LAST; exit 7'";
+        let ran = std::process::Command::new("sh")
+            .args(["-c", &given.replace("<command>", noisy)])
+            .current_dir(&dir)
+            .env("TMPDIR", &*dir)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8(ran.stdout).unwrap();
+        assert_eq!(ran.status.code(), Some(7), "{printed}");
+        assert!(dir.join("finished").exists());
+        assert!(printed.contains("LAST\nexit 7, "), "{printed}");
+        assert!(printed.len() < 7000, "{}", printed.len());
     }
 
     #[test]
