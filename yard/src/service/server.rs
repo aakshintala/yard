@@ -27,7 +27,7 @@ use super::{Lanes, Shared};
 use crate::cli::{
     BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
     JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
-    TicketCommand, ToolsCommand, adopted, named, set_by, stop_jobs, variant_args::*,
+    TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -857,7 +857,13 @@ impl Server {
                 command: JobCommand::Kill { job },
             } => self.job_kill(*job, caller),
             Command::Job {
-                command: JobCommand::Stop { ticket, by, why },
+                command:
+                    JobCommand::Stop {
+                        ticket,
+                        by,
+                        why,
+                        until,
+                    },
             } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 // What the worktree held, read before anything is stopped. A
@@ -878,7 +884,12 @@ impl Server {
                     }
                 };
                 let now = self.clock.now().0;
-                stop_jobs(&store, *ticket, by, why, state, &|key| {
+                let hosts: Vec<String> = self.config.get().hosts.keys().cloned().collect();
+                let until = UntilArg {
+                    trigger: until.as_deref(),
+                    hosts: &hosts,
+                };
+                stop_jobs(&store, *ticket, by, why, until, state, &|key| {
                     super::hosts::stop_or_lease(
                         self.lanes.stop_job(*ticket, key),
                         &self.config.get(),
@@ -1188,6 +1199,8 @@ mod kept_tests;
 mod output_tests;
 #[cfg(test)]
 mod own_stop_tests;
+#[cfg(test)]
+mod park_until_tests;
 #[cfg(test)]
 mod post_edit_tests;
 #[cfg(test)]

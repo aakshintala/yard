@@ -532,6 +532,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "inbox-title",
         "inbox-counts",
         "inbox-unread",
+        "inbox-mark-all-read",
         "all-read",
         "unread-50",
         "owed-about-1",

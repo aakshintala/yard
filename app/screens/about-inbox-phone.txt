@@ -33,21 +33,23 @@ swipe-215-content "" 0 496 390 84 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 50 546 253 12 bg=#e0e0e0 ink=#606060
 owed-about-215 "About t-38: Split the panes" 50 560 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 313 532 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 580 390 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 0 608 390 98 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 616 358 12 bg=#e0e0e0 ink=#808080
-unread-about-50 "About t-844: Panes keep their names when the window is split, moved or restored" 16 630 358 12 bg=#e0e0e0 ink=#606060
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 644 358 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 686 358 12 bg=#e0e0e0 ink=#606060
-- "General" 16 714 358 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 16 728 358 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 16 750 358 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 16 778 358 12 under the bar
-- "Should every answer ask for Touch ID?" 16 792 358 20 under the bar
-- "You: Only for the signed writes." 16 814 358 12 under the bar
-- "Direct" 16 842 358 12 under the bar
-- "Design" 16 856 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 878 358 12 empty
+inbox-unread "Unread" 0 596 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 277 580 105 44 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 289 592 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 0 624 390 98 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 632 358 12 bg=#e0e0e0 ink=#808080
+unread-about-50 "About t-844: Panes keep their names when the window is split, moved or restored" 16 646 358 12 bg=#e0e0e0 ink=#606060
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 660 358 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 702 358 12 bg=#e0e0e0 ink=#606060
+- "General" 16 730 358 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 16 744 358 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 16 766 358 12 under the bar
+- "Flywheel" 16 794 358 12 under the bar
+- "Should every answer ask for Touch ID?" 16 808 358 20 under the bar
+- "You: Only for the signed writes." 16 830 358 12 under the bar
+- "Direct" 16 858 358 12 empty
+- "Design" 16 872 358 20 empty
+- "Design: Filed t-1166: the Inbox row." 16 894 358 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

@@ -765,9 +765,8 @@ impl Thread {
         if !self.subscribed(OWNER) {
             return Vec::new();
         }
-        let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
+        let read = self.read.map_or(0, |(post, _)| post);
         // Nothing before a settling counts: only what came after it.
-        let settled_at = self.topic.settled_by.as_ref().map_or(0, |event| event.at.0);
         let after = self.unread_after();
         let mut roots = std::collections::BTreeSet::new();
         for post in std::iter::once(&self.topic.root).chain(&self.topic.replies) {
@@ -780,16 +779,22 @@ impl Thread {
                 roots.insert(thread.copied().unwrap_or(self.topic.root.id));
             }
         }
-        let new_reaction = self
-            .reacted
-            .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at);
-        if new_reaction {
+        if self.reaction_unread() {
             roots.insert(self.topic.root.id);
         }
         roots.into_iter().collect()
     }
 
     /// The owner's seen mark where post `id` is, `read` the thread's own.
+    /// Whether a reaction to the owner's post, after the owner's last look and any settling,
+    /// makes it unread (D-448-1). Whether the owner is subscribed is the caller's to check.
+    fn reaction_unread(&self) -> bool {
+        let looked = self.read.map(|(_, at)| at);
+        let settled_at = self.topic.settled_by.as_ref().map_or(0, |event| event.at.0);
+        self.reacted
+            .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at)
+    }
+
     /// The newest post the owner has not seen, by [`Thread::unread_roots`]'s rule for a post: not
     /// the owner's, after its thread's mark and after any settling. None when only a reaction
     /// made it unread, or it is read.

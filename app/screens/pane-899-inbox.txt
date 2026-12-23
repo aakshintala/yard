@@ -33,20 +33,22 @@ swipe-215-content "" 0 424 899 64 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 50 454 728 12 bg=#e0e0e0 ink=#606060
 owed-about-215 "About t-38: Split the panes" 50 468 728 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 788 450 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 488 899 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 0 516 899 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 524 867 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 538 867 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 580 867 12 bg=#e0e0e0 ink=#606060
-- "General" 16 608 867 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 16 622 867 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 16 644 867 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 16 672 867 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 16 686 867 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 16 708 867 12 bg=#e0e0e0 ink=#606060
-- "Direct" 16 736 867 12 under the bar
-- "Design" 16 750 867 20 under the bar
-- "Design: Filed t-1166: the Inbox row." 16 772 867 12 under the bar
+inbox-unread "Unread" 0 502 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 786 496 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 798 498 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 0 520 899 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 528 867 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 542 867 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 584 867 12 bg=#e0e0e0 ink=#606060
+- "General" 16 612 867 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 16 626 867 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 16 648 867 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 16 676 867 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 16 690 867 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 16 712 867 12 bg=#e0e0e0 ink=#606060
+- "Direct" 16 740 867 12 under the bar
+- "Design" 16 754 867 20 under the bar
+- "Design: Filed t-1166: the Inbox row." 16 776 867 12 under the bar
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#606060

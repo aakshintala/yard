@@ -88,20 +88,22 @@ select-217 "" 300 565 891 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
 - "Flywheel in Direct" 382 595 722 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 382 609 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1114 591 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 300 629 891 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 300 657 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 665 859 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 679 859 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 721 859 12 bg=#e0e0e0 ink=#606060
-- "General" 316 749 859 12 bg=#e0e0e0 ink=#404040
-- "Moving the merge queue to the box." 316 763 859 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 316 785 859 12 bg=#e0e0e0 ink=#e0e0e0
-- "Flywheel" 316 813 859 12 empty
-- "Should every answer ask for Touch ID?" 316 827 859 20 empty
-- "You: Only for the signed writes." 316 849 859 12 empty
-- "Direct" 316 877 859 12 empty
-- "Design" 316 891 859 20 empty
-- "Design: Filed t-1166: the Inbox row." 316 913 859 12 empty
+inbox-unread "Unread" 300 643 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 1078 637 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 1090 639 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 661 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 669 859 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 683 859 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 725 859 12 bg=#e0e0e0 ink=#606060
+- "General" 316 753 859 12 bg=#e0e0e0 ink=#404040
+- "Moving the merge queue to the box." 316 767 859 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 316 789 859 12 bg=#e0e0e0 ink=#e0e0e0
+- "Flywheel" 316 817 859 12 empty
+- "Should every answer ask for Touch ID?" 316 831 859 20 empty
+- "You: Only for the signed writes." 316 853 859 12 empty
+- "Direct" 316 881 859 12 empty
+- "Design" 316 895 859 20 empty
+- "Design: Filed t-1166: the Inbox row." 316 917 859 12 empty
 select-bar "" 300 751 892 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 762 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1092 760 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"

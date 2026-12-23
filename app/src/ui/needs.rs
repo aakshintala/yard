@@ -14,6 +14,8 @@
 //! keyboard focus is in it, as Notification Center does; a click sends the same write (t-1159).
 //! Select draws none: a click on a row there chooses it.
 
+mod read_all;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -94,6 +96,10 @@ pub struct Writes {
     /// their place in the list: a read that lands in between no longer holds them, and they stay
     /// until none of those is true.
     held: Vec<(usize, Owed)>,
+    /// Mark all read's write is out.
+    reading_all: bool,
+    /// Its refusal, under the Unread heading until the next press.
+    read_all_line: Option<String>,
 }
 
 /// Needs you's Dismiss on one screen: the row swiped open, Select's chosen rows and bar, and the
@@ -801,8 +807,12 @@ fn list(
         rows = rows.child(quiet("Nothing needs you", k));
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, mac, k)));
-    rows = rows.child(heading("Unread", "inbox-unread", k));
-    let Some(unread) = unread.map(|u| others(&kept(owed, d), u)) else {
+    // Over every row the read held, whichever of them are drawn here.
+    let through = unread.and_then(read_all::through);
+    let unread = unread.map(|u| others(&kept(owed, d), u));
+    let through = through.filter(|_| unread.as_ref().is_some_and(|u| !u.is_empty()));
+    rows = rows.child(read_all::unread_heading(through, d, mac, k));
+    let Some(unread) = unread else {
         // No read of it has landed: not "All read.", which would claim what is not known.
         return finish(
             rows.child(if unread_pending {

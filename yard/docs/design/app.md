@@ -430,6 +430,12 @@ The standing topic opened or acted on from anywhere else is the Direct conversat
 - Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen. Back returns to the sheet on its Threads tab. From 900 points that page is already beside the sheet, so the press changes nothing.
 - Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. It holds Details when there is any; with nothing left the ⋯ button is not drawn. No thread has the button until it is read, since only the read says whether it is a standing topic. A long press or right click on its Inbox or Home row opens no menu.
 
+The Unread heading has "Mark all read" at its right, the words a channel uses, at least 44 points tall on the iPhone; an empty Unread list has none (t-1521).
+
+- One press sends one write, `POST /api/seen?in=inbox` with the newest `last_id` the read held, and asks nothing first (console-api.md, Writes).
+- The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
+- A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
+
 ## The ticket a thread is about
 
 A thread whose root names a ticket says which, as "About t-1484: <title>". The title is the ticket's current one, `ticket_title` beside `ticket` in the reads (console-api.md); the app reads nothing more for it. With no ticket the line is not drawn. With a ticket whose title the console cannot read, the open thread reads "About t-1484.", not a link, and entries show no line.
