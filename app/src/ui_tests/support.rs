@@ -461,6 +461,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "channel",
         "channel-list",
         "channel-counts",
+        "channel-about",
+        "sheet-close",
         "compose",
         "compose-text",
         "compose-send",

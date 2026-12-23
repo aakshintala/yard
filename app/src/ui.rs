@@ -614,6 +614,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
+    changed |= sheet::sync(st);
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
@@ -882,7 +883,7 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             search::open(st);
             true
         }
-        Key::Escape => thread::rail::escape(st) || search::escape(st),
+        Key::Escape => thread::rail::escape(st) || sheet::escape(st) || search::escape(st),
         Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
             search::key(st, &ev.key, tx)
         }

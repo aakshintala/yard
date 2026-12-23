@@ -1,7 +1,8 @@
-//! A role's sheet, opened from Settings' Roles (console-api.md, "A role's sheet"): a head with
-//! its picture, name and state in words; what it is doing now and waits on; and four tabs,
-//! Today, Threads, To do and Lessons. Read-only: the owner changes a lesson or a commitment by
-//! a note to the role, which "Message <role>" at the foot opens.
+//! A role's sheet, opened and shut by the name atop its Direct page (console-api.md, "A role's
+//! sheet"): a head with its picture, name and state in words; what it is doing now and waits on;
+//! and four tabs, Today, Threads, To do and Lessons. On a wide window it opens in the rail under
+//! an "About" bar. Read-only: the owner changes a lesson or a commitment by a note to the role,
+//! written in the conversation.
 
 use std::collections::HashSet;
 
@@ -9,9 +10,10 @@ use crate::ui::Fit as _;
 use rune::{El, ScrollSpec, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::channel::{self, Place};
+use super::channel::Place;
+use super::icons::{self, CLOSE};
 use super::settings::{heading, note};
-use super::{Device, Screen, State, home, mark, text_size};
+use super::{Device, Screen, State, card, home, mark, text_size};
 use crate::client::nav::Mark;
 use crate::client::roles::{self, Role};
 use crate::client::topics::Page;
@@ -92,13 +94,65 @@ fn sheets<'a>(st: &'a mut State, role: &'a str) -> impl Iterator<Item = &'a mut 
     })
 }
 
+/// The name atop `role`'s Direct page: opens its sheet, or shuts it when it is on top. With a
+/// thread opened over it, the sheet comes back, as the shelf does.
+pub(super) fn toggle(st: &mut State, role: &str) {
+    let ours = |s: &Screen| matches!(s, Screen::Sheet(s) if s.role == role);
+    let open: Vec<&Screen> = st.open().collect();
+    if open.iter().rev().take(2).any(|s| ours(s)) {
+        return super::back(st);
+    }
+    self::open(st, role);
+}
+
+/// Escape shuts a sheet on top. Returns whether it did.
+pub(super) fn escape(st: &mut State) -> bool {
+    let on = matches!(st.top(), Screen::Sheet(_));
+    if on {
+        super::back(st);
+    }
+    on
+}
+
+/// Marks each open Direct page whose sheet is on top, so its name shows pressed.
+pub(super) fn sync(st: &mut State) -> bool {
+    let top = match st.top() {
+        Screen::Sheet(s) => Some(s.role.clone()),
+        _ => None,
+    };
+    let mut changed = false;
+    for (_, s) in &mut st.screens {
+        if let Screen::Channel(c) = s {
+            let on = matches!((&top, &c.place), (Some(t), Place::Role(r)) if t == r);
+            changed |= c.about_open != on;
+            c.about_open = on;
+        }
+    }
+    changed
+}
+
+/// A sheet the Direct page kept is on the stack again: a read that ended while it was kept
+/// found no screen, so it is asked for again.
+pub(super) fn revive(st: &mut State, role: &str) {
+    let Some(s) = sheets(st, role).last() else {
+        return;
+    };
+    if s.older == Older::Reading {
+        s.older = Older::Idle;
+    }
+    if matches!(s.read, Read::Loading) {
+        let origin = s.origin.clone();
+        read(st, origin, role.to_owned());
+    }
+}
+
 /// Opens `role`'s sheet and reads it and its threads with the owner.
 pub fn open(st: &mut State, role: &str) {
     let Some(origin) = st.kept() else { return };
     let (mark, picture) = home::nav(st).map_or((None, None), |n| {
         (n.mark(role).cloned(), n.picture(role).map(str::to_owned))
     });
-    super::push(
+    super::open_thread(
         st,
         Screen::Sheet(Sheet {
             role: role.to_owned(),
@@ -111,7 +165,11 @@ pub fn open(st: &mut State, role: &str) {
             older: Older::Idle,
         }),
     );
-    let name = role.to_owned();
+    read(st, origin, role.to_owned());
+}
+
+/// Reads `name`'s sheet and its threads with the owner, for each sheet of it on the stack.
+fn read(st: &mut State, origin: String, name: String) {
     super::run(
         st,
         move |f| {
@@ -519,6 +577,18 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
     out.children(entries.into_iter().map(|e| entry(s, e, k)))
 }
 
+/// The bar of the sheet in the rail: "About" and the close button.
+fn about(device: &Device, k: &Kit) -> El {
+    card::bar(device)
+        .child(card::title("About", device, k).grow(1.0).min_w(0.0).fit(k))
+        .child(
+            icons::glyph(&CLOSE, "Close")
+                .on_press(super::back)
+                .build(k)
+                .key("sheet-close"),
+        )
+}
+
 /// The head: Back, the picture, then the name with the state under it.
 fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
     let mut bar = row()
@@ -529,7 +599,7 @@ fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
         .gap(10.0)
         .center_y();
     if back {
-        bar = bar.child(super::icons::back(k));
+        bar = bar.child(icons::back(k));
     }
     let mut who = col().grow(1.0).min_w(0.0).gap(2.0).child(
         text(home::name(&s.role))
@@ -567,29 +637,21 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
         Read::Failed => note("Could not read it", k),
         Read::Ready(role, threads) => body(s, role, threads.as_ref(), now, k),
     };
-    let role = s.role.clone();
-    let foot = row().w_full().px(16.0).py(8.0).child(
-        Button::new(format!("Message {}", home::name(&s.role)))
-            .variant(ButtonVariant::Outline)
-            .on_press(move |st: &mut State| channel::open(st, Place::Role(role.clone())))
-            .build(k)
-            .key("sheet-message"),
-    );
-    col()
-        .key("sheet")
+    let list = col()
+        .key("sheet-list")
         .w_full()
-        .h_full()
-        .child(head(s, back, now, k))
-        .child(
-            col()
-                .key("sheet-list")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(content),
-        )
-        .child(foot)
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(content);
+    let out = col().key("sheet").w_full().h_full();
+    if !card::on(device) {
+        return out.child(head(s, back, now, k)).child(list);
+    }
+    out.child(about(device, k))
+        .child(card::rule(device, k))
+        .child(head(s, false, now, k))
+        .child(card::follow(list, device))
 }
 
 /// What the tests wait on: the sheet on top has its read.

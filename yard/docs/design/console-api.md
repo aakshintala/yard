@@ -1491,7 +1491,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 
@@ -1507,7 +1507,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | Home's channels | "+" beside the heading, always drawn, opens the new-channel sheet. Channels that need the owner or hold an unread post come first, then the rest by latest activity. Six are shown, then "More channels", which opens the rest and reads "Fewer channels" |
 | A new thread | On home, a round 52px button, "+", named "New thread", floating above the bar at the right. In a channel and on a role's page the box starts one. No other screen offers it |
 | Settings | A gear at the top right of home, named "Settings" |
-| A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> threads, <m> need you" (with m at 0, "<n> threads"; with one, "1 needs you"), and a round ⋯. A role's page is the same, with the role's name and no "#". Back goes to home |
+| A channel's top | A round Back button, a pill holding "# <name>" over one line of "<n> threads, <m> need you" (with m at 0, "<n> threads"; with one, "1 needs you"), and a round ⋯. A role's page is the same, with the role's name and no "#", and its pill is one button, named "About <Role>" and its counts, that opens the role's sheet ([A role's sheet](#a-roles-sheet)). Back goes to home |
 | A thread's top | A round Back button, "Thread" with its place in a pill, and a round ⋯. Back goes to the channel, the role's page or Inbox the thread was opened from, or else to the thread's own channel |
 | Back | The Back button goes to the place this table names, by setting the hash as any other move does. It does not step back through the browser's history. The browser's own back, and the system's back swipe, still step through the hash. The page adds no swipe of its own beyond the post swipe in "A post's actions" |
 | The box | In a channel and a thread the box is a one-line pill, 44px tall, floating above the bottom bar. On focus it opens to two lines and grows with its text to eight, and Send shows while it is open or holds text |
@@ -2056,7 +2056,7 @@ Each row opens a screen of its own.
 |---|---|
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow in the app: it opens the "Enrol with a code" sheet (`app.md`, Sign-in), and the list is read again once the passkey is added. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
 | What you see | In the app, "Theme": "System", "Light" or "Dark", chosen on the row (app.md, Theme). "Text size": its percentage, opening the steps (app.md, Text size). "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
-| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
+| How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. |
 | The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go. The nightly line reads "Nightly push <time>" when the latest push worked, "Nightly push failed, last worked <time>" when it failed (`<time>` is `nightly_at`), "Nightly push failed, none has worked" when it failed and `nightly_at` is null, and "No nightly push yet" when `nightly_ok` is null; a failed push is drawn as bad. The Backups row on the list reads "Last <time>" of the newest copy ("None yet" with none), and "Last <time> · nightly push failed", drawn as bad, while the latest push failed. A stale or missing copy is not marked here: home raises it as trouble |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |
 | Foot | The version of `yardd` and the console's address |
@@ -2076,7 +2076,15 @@ Each row opens a screen of its own.
 
 ### A role's sheet
 
-Opened from a role under "Roles". It shows what `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). A head, Now, "Waiting on" and four tabs, in this order (D-584-1, t-1425):
+Opened from the name atop the role's Direct page (D-1426-1), and from nowhere else. It shows what `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). A head, Now, "Waiting on" and four tabs, in this order (D-584-1, t-1425):
+
+| Opening and closing | Rule |
+|---|---|
+| The button | The pill at the top of the Direct page, holding the role's name and its thread count, is one button. It carries no picture: the sheet shows that |
+| From 900px | The sheet opens in the right pane, where a thread goes, under an "About" bar with a close button. The conversation stays in view and usable, and the name shows pressed. Unlike a thread, the sheet never covers the conversation here: where a thread would not fit beside it ([A narrow window](#the-macs-shell)), the conversation keeps 320px, the sheet takes what is left, less than a thread's 460px, and the boundary between them does not drag. The name again, Escape or the close button shuts it |
+| A thread | A thread whose home is this Direct page goes over the sheet, and closing it brings the sheet back. A thread that lives in a channel opens in that channel |
+| Leaving the page | The page keeps its open sheet for the session, on the same tab, as a place keeps its thread (app.md, On the Mac) |
+| Under 900px | The sheet is a screen of its own, with Back to the conversation where it was left. A thread opened from it is pushed over it, and going back shows the sheet |
 
 | Part | What it shows |
 |---|---|
@@ -2100,7 +2108,6 @@ Opened from a role under "Roles". It shows what `GET /api/roles/{name}` returns,
 | A time | "since" under Now and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). A time of today's post is the time of day; a thread's is as "Times" says |
 | The tabs | On one line at any width, count and text size, scrolling sideways when they do not fit |
 | A read that fails | The sheet: "Could not read it". The threads alone: Threads has no count and reads "Could not read it", and the rest shows. An older page: "Could not read older threads", and "Show older" stays |
-| The foot | "Message <role>" opens the role's Direct conversation |
 
 ## Reports
 
