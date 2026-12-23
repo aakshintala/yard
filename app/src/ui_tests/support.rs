@@ -313,6 +313,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const SHADOW: f32 = 16.0;
     const KEYS: &[&str] = &[
         "text-file",
+        "sheet-id",
         "file-bar",
         "file-name",
         "file-browser",

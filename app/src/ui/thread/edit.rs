@@ -8,9 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Read, Thread, find, focus_reply, refresh};
 use crate::client::edits::{self, Saved};
+use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
-use crate::ui::{State, attach, mac_box, rich, signin};
+use crate::ui::{State, attach, links, mac_box, rich, signin};
 
 /// What the app says when another post's edit, or a reply, would take the box from an edit.
 const BUSY: &str = "Finish or cancel your edit first";
@@ -269,7 +270,11 @@ fn apply(st: &mut State, origin: &str, id: u64, kept: Kept) {
 /// The server holds `sent` at `revision`. The edit is over, unless more was typed since, which
 /// stays as an edit of the new revision.
 fn done(st: &mut State, origin: &str, id: u64, mut kept: Kept, sent: String, revision: u64) {
-    if kept.text.trim() == sent {
+    // An iPhone box holds a display name as typed, and the post has the id for it (D-1448-1).
+    let typed = kept.text.trim();
+    let nav = crate::ui::home::nav_now(st);
+    let names = nav.map(Nav::display_names).unwrap_or_default();
+    if typed == sent || links::mentions_to_ids(typed, &super::roles(nav), &names) == sent {
         leave(st, origin, id);
     } else {
         kept.at = revision;
@@ -287,7 +292,7 @@ pub(super) fn save(st: &mut State, id: u64, again: bool) {
     if !ready(t) {
         return;
     }
-    let words = rich::to_markdown(&t.draft).trim().to_owned();
+    let words = super::sendable(t.nav.as_ref(), &t.draft).trim().to_owned();
     let origin = t.origin.clone();
     let Some(e) = &mut t.editing else { return };
     e.saving = true;

@@ -16,7 +16,7 @@ use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
 use serde_json::Value;
 
-use super::{Device, Screen, State, WIDE, channel, home, thread};
+use super::{Device, Screen, State, WIDE, channel, display_names, home, links, thread};
 use crate::client::ReadError;
 use crate::client::nav::Nav;
 use crate::client::search::{self, Failed, Found, LONGEST, Page, Query};
@@ -654,7 +654,12 @@ fn small(words: String, k: &Kit) -> El {
 fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El {
     let (key, label, top, under, line): (String, String, El, String, Option<String>) = match f {
         Found::Topic(t) => {
-            let mut place = t.place.name.clone();
+            // A role's standing topic is titled with its id (console-api.md, Search).
+            let title = match t.place.name == "Direct" {
+                true => display_names::shown(&t.title).unwrap_or_else(|| t.title.clone()),
+                false => t.title.clone(),
+            };
+            let mut place = display_names::place(&t.place.name);
             if t.state == "closed" {
                 place += " · Done";
             }
@@ -664,11 +669,12 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
             if t.matches > 1 {
                 place += &format!(" · {} matches", t.matches);
             }
-            let line = format!("{}: {}", home::name(&t.line.sender), t.line.text);
+            let said = links::mentions_to_names(&t.line.text, &display_names::all());
+            let line = format!("{}: {said}", home::name(&t.line.sender));
             (
                 row_key(f),
-                t.title.clone(),
-                bold(t.title.clone(), words, k),
+                title.clone(),
+                bold(title.clone(), words, k),
                 place,
                 Some(cut(&line, words)),
             )
@@ -2150,5 +2156,59 @@ mod tests {
     fn the_field_hook_is_none_with_no_search_open() {
         let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
         assert!(edit(&mut rt.state).is_none());
+    }
+
+    #[test]
+    fn a_direct_result_reads_with_the_display_name() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["coordinator"]["name"] = json!("Lantern");
+        nav["roles"]["switchyard"]["name"] = json!("Shunter");
+        fake.serve("/api/nav", nav.to_string());
+        let mut found: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+        let t = &mut found["results"][0];
+        t["title"] = json!("coordinator");
+        t["place"] = json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false});
+        t["line"]["sender"] = json!("switchyard");
+        t["line"]["text"] = json!("merge is running");
+        fake.serve("/api/search?q=merge", found.to_string());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "merge");
+        let seen = texts(&rt);
+        assert!(seen.iter().any(|t| t.contains("Lantern")), "{seen:?}");
+        assert!(seen.iter().any(|t| t.contains("Shunter: ")), "{seen:?}");
+        assert!(!seen.iter().any(|t| t == "coordinator"), "{seen:?}");
+    }
+
+    /// A result's line is a post's own text: its mentions read by name, and a post that says
+    /// only the title keeps its words.
+    #[test]
+    fn a_results_line_is_the_posts_text_with_its_mentions_by_name() {
+        for (said, shown) in [
+            (
+                "ask @switchyard, not `@switchyard`",
+                "Shunter: ask @Shunter, not `@switchyard`",
+            ),
+            ("coordinator", "Shunter: coordinator"),
+        ] {
+            let fake = Arc::new(Fake::console());
+            let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+            nav["roles"]["coordinator"]["name"] = json!("Lantern");
+            nav["roles"]["switchyard"]["name"] = json!("Shunter");
+            fake.serve("/api/nav", nav.to_string());
+            let mut found: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+            let t = &mut found["results"][0];
+            t["title"] = json!("coordinator");
+            t["place"] = json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false});
+            t["line"]["sender"] = json!("switchyard");
+            t["line"]["text"] = json!(said);
+            fake.serve("/api/search?q=merge", found.to_string());
+            let mut rt = home(&fake, PHONE);
+            open(&mut rt, "bar-search");
+            search(&mut rt, "merge");
+            let seen = texts(&rt);
+            assert!(seen.iter().any(|t| t == shown), "{said}: {seen:?}");
+        }
     }
 }
