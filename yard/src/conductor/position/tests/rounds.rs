@@ -1170,6 +1170,7 @@ fn a_fix_step_with_one_open_finding_and_a_green_head_still_runs() {
         ruling: None,
     });
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "fix".to_string(),
         by: "coordinator".to_string(),
         decision: "D-1-1".to_string(),
@@ -1220,6 +1221,7 @@ fn a_claims_fix_after_a_place_at_fix_goes_to_verify_not_another_fix() {
     events.pop();
     events.push(review(ReviewKind::Behaviour, &[1, 2]));
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "fix".to_string(),
         by: "coordinator".to_string(),
         decision: "D-1-1".to_string(),
@@ -1269,6 +1271,7 @@ fn two_same_claims_fixes_after_a_place_at_fix_go_to_verify_not_a_third_fix() {
     events.pop();
     events.push(review(ReviewKind::Behaviour, &[1, 2]));
     events.push(Event::TicketPlaced {
+        after_job: None,
         node: "fix".to_string(),
         by: "coordinator".to_string(),
         decision: "D-1-1".to_string(),
