@@ -245,7 +245,7 @@ impl Repeating {
 }
 
 /// `post:due` names a post no commitment matches.
-fn due_refused() -> StoreError {
+pub(super) fn due_refused() -> StoreError {
     StoreError::Repeat(
         "post:due is refused: a due post matches no commitment, so a fire cannot fire another"
             .to_string(),
@@ -255,7 +255,7 @@ fn due_refused() -> StoreError {
 /// `in:<n>m`, `in:<n>h` or `in:<n>d` as `at:` from `now`, rounded up to the
 /// minute so the stored trigger and `fire_at` agree. Any other trigger is
 /// returned as written.
-fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
+pub(super) fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
     let Some(span) = written.strip_prefix("in:") else {
         return Ok(written.to_string());
     };

@@ -1470,13 +1470,13 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     if let Some(c) = super::owner_cards::controls(t, p, k) {
         said = said.child(c);
     }
-    if let Some(files) = image::on_post(&t.origin, &p.files, k) {
+    let at = at(t, p);
+    if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
         said = said.child(files);
     }
     if tick::carries(p) && !ticked {
         said = said.child(tick::own_line(t, p, k));
     }
-    let at = at(t, p);
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
     }

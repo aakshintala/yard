@@ -74,6 +74,10 @@ pub(super) struct Taken {
     /// wait recorded for a build is all of it (repos.md section 6). In memory
     /// only.
     places: HashMap<String, order::Place>,
+    /// The keys `yard job stop` took out of the queue: none waits or is given
+    /// a slot again. A key names one job, so none is used twice. In memory
+    /// only; after a restart the gate reads the stop from the record.
+    withdrawn: HashSet<String>,
     /// How many takes have arrived, to number each new place.
     arrivals: u64,
     /// How many reads of who is a fix have begun, and the newest of them
@@ -109,6 +113,8 @@ pub(super) struct Taken {
     /// [`START_SPACING`] after it. A check starts as it takes its slot; a
     /// `yard slot run` when its guard claims the slot.
     last_start: Option<i128>,
+    /// A shorter [`START_SPACING`], for the restart suite ([`test_spacing`]).
+    spacing: Option<Duration>,
     /// The clock the start spacing is read on; the system's when none is
     /// set. A test sets a fake one.
     clock: Option<Arc<dyn Clock>>,
@@ -120,6 +126,17 @@ pub(super) struct Taken {
     /// The build slot each ticket's last build took, which its next prefers
     /// (ci-throughput.md section 5). In memory only.
     last_slot: HashMap<TicketId, u32>,
+}
+
+/// The restart suite's spacing (t-1530): `YARD_TEST_START_SPACING_MS`, so
+/// its real yardd does not wait out [`START_SPACING`] in real time. Debug
+/// builds only.
+fn test_spacing() -> Option<Duration> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let ms = std::env::var_os("YARD_TEST_START_SPACING_MS")?;
+    Some(Duration::from_millis(ms.to_str()?.parse().ok()?))
 }
 
 /// How often a waiting build asks again who is a red main's fix, when no
@@ -154,11 +171,12 @@ impl Taken {
         if !gauges.spaces_starts() {
             return None;
         }
+        let spacing = self.spacing.unwrap_or(START_SPACING);
         if !self.unclaimed.is_empty() {
-            return Some(START_SPACING);
+            return Some(spacing);
         }
         let since = self.monotonic().as_nanos() as i128 - self.last_start?;
-        let left = START_SPACING.as_nanos() as i128 - since;
+        let left = spacing.as_nanos() as i128 - since;
         u64::try_from(left)
             .ok()
             .filter(|left| *left > 0)
@@ -349,7 +367,10 @@ impl BuildSlots {
     pub fn new(cap: u32) -> BuildSlots {
         BuildSlots {
             cap: AtomicU32::new(cap),
-            taken: Mutex::new(Taken::default()),
+            taken: Mutex::new(Taken {
+                spacing: test_spacing(),
+                ..Taken::default()
+            }),
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
         }
@@ -935,6 +956,9 @@ impl BuildSlots {
         let mut asked = Instant::now();
         let mut synced = false;
         let mut taken = self.lock();
+        if taken.withdrawn.contains(key) {
+            return Err(HeldBack::Stopped);
+        }
         if let Some(number) = taken.numbers.get(key).copied() {
             // A run asking again never heard of its grant: its time to claim
             // the slot starts over.
@@ -1047,6 +1071,10 @@ impl BuildSlots {
                 need.fix = waits.fix;
                 need.marked = waits.marked;
                 need.level = waits.level;
+            }
+            // Stopped while it waited: it leaves the queue with no slot.
+            if taken.withdrawn.contains(key) {
+                break Err(HeldBack::Stopped);
             }
             let now = taken.monotonic();
             let why = match taken.held_in_turn(self.cap(), key, &need, now) {

@@ -126,7 +126,7 @@ fn a_running_run_reads_the_events_after_its_last_and_appends_them() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 14, true);
     assert_eq!(numbers(&mut rt), [0, 1, 2]);
-    assert!(texts(&rt).iter().any(|t| t.ends_with("· running")), "{:?}", texts(&rt));
+    assert!(texts(&rt).iter().any(|t| t.ends_with("· running · 3 events")), "{:?}", texts(&rt));
 
     let run = serde_json::from_str::<Value>(crate::fixtures::sessions::RUNS[2].1).unwrap()["run"].clone();
     let more = |ended: Option<i64>| {
@@ -151,7 +151,7 @@ fn a_running_run_reads_the_events_after_its_last_and_appends_them() {
     ticked(&mut rt, |s| s.notice.is_none());
     assert!(!has(&rt, "session-notice"));
     assert_eq!(numbers(&mut rt), [0, 1, 2, 3], "an event already held is not added twice");
-    assert!(!texts(&rt).iter().any(|t| t.ends_with("· running")), "{:?}", texts(&rt));
+    assert!(!texts(&rt).iter().any(|t| t.ends_with("· running · 3 events")), "{:?}", texts(&rt));
 
     // Ended: nothing more is asked.
     let before = fake.asked().len();

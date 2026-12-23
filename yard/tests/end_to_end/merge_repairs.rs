@@ -1488,9 +1488,15 @@ fn stop_merge_repair(world: &World) -> TicketId {
     let wait = || {
         if repairing.replace(false) {
             let by = Some("admin".to_string());
-            yard::cli::stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
-                Ok(yard::cli::JobStop::Stopped)
-            })
+            yard::cli::stop_jobs(
+                &world.store,
+                ticket,
+                &by,
+                "testing",
+                Default::default(),
+                None,
+                &|_| Ok(yard::cli::JobStop::Stopped),
+            )
             .unwrap();
         }
         Ok(())

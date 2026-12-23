@@ -309,8 +309,8 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     assert_eq!(
         status.value["parks"],
         json!([
-            {"ticket": asks.to_string(), "reason": "questions", "taker": "flywheel", "since": since(asks)},
-            {"ticket": red.to_string(), "reason": "ci_failed", "taker": "flywheel", "since": since(red)},
+            {"ticket": asks.to_string(), "reason": "questions", "taker": "flywheel", "since": since(asks), "unparks": null},
+            {"ticket": red.to_string(), "reason": "ci_failed", "taker": "flywheel", "since": since(red), "unparks": null},
         ])
     );
     assert!(

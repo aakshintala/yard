@@ -13,6 +13,7 @@ fn a_fix_placed_with_no_open_findings_does_not_park_and_runs_the_fix() {
         node: "fix".to_string(),
         by: "coordinator".to_string(),
         decision: "D-719-2".to_string(),
+        after_job: None,
     });
     let facts = Facts::fold(&events);
     assert!(facts.open_findings.is_empty());
