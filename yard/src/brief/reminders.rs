@@ -45,22 +45,21 @@ pub(super) fn entries(store: &Store, batch: i64) -> Result<Vec<String>, BriefErr
 }
 
 /// The line of the ticket a timed reminder is about: its state, step and last
-/// event. Empty for a reminder about none.
+/// event. A closed ticket's step is where it stood when it closed. Empty for a
+/// reminder about none.
 pub(super) fn ticket_facts(store: &Store, one: &Commitment) -> Result<String, BriefError> {
     let Some(id) = one.about_ticket else {
         return Ok(String::new());
     };
     let events = store.events(id)?;
     let state = match store.ticket(id)?.state {
-        TicketState::Closed => "closed".to_string(),
-        TicketState::Open => {
-            let state = match crate::dispatcher::stopped(&events) {
-                Some(_) => "parked",
-                None => "open",
-            };
-            format!("{state}, {}", store.step_words(id)?)
-        }
+        TicketState::Closed => "closed",
+        TicketState::Open => match crate::dispatcher::stopped(&events) {
+            Some(_) => "parked",
+            None => "open",
+        },
     };
+    let step = store.step_words(id)?;
     let last = match events.last() {
         Some(event) => format!(
             "last event E-{} {} {}: {}",
@@ -71,7 +70,7 @@ pub(super) fn ticket_facts(store: &Store, one: &Commitment) -> Result<String, Br
         ),
         None => "no events".to_string(),
     };
-    Ok(format!("Ticket {id}: {state}; {}\n", plain(&last)))
+    Ok(format!("Ticket {id}: {state}, {step}; {}\n", plain(&last)))
 }
 
 pub(super) const ASK: &str = "Do what each listed reminder asks, then close it: `yard commitment done C-<n>`, or `yard commitment drop C-<n> --why <reason>` when it no longer applies. A repeating one stays open and `yard commitment done` is refused: drop it only to end it. Stop after the listed ones. One left open comes back with a later sweep, at most once after a clean run.";

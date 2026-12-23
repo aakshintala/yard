@@ -424,7 +424,7 @@ fn the_shared_brief_gives_the_stored_and_the_named_tickets_facts() {
     assert_eq!(facts(&brief, &neither), "");
     let line = facts(&brief, &closed);
     assert!(
-        line.starts_with(&format!("Ticket {gone}: closed; ")),
+        line.starts_with(&format!("Ticket {gone}: closed, step ")),
         "{line}"
     );
 }
@@ -459,6 +459,33 @@ fn an_on_time_run_is_given_its_tickets_facts_and_passes_the_ticket_on() {
     // An event reminder keeps nothing of the run.
     let event = add(&h, &format!("ticket:{named}:closed"), "event words");
     assert_eq!(event.about_ticket, None);
+}
+
+/// D-1477-1: a closed ticket's step shows in an `--on-time` run too.
+#[test]
+fn an_on_time_run_is_given_a_closed_tickets_step() {
+    let h = harness("");
+    let gone = ticket(&h.store, "one", &[]).id;
+    h.store
+        .append_event(gone, "merge.done", &json!({"pr": 1, "commit": "c"}))
+        .unwrap();
+    h.store.close_ticket(gone).unwrap();
+    let urgent = h
+        .store
+        .add_commitment_about(gone, "in:2m", || {
+            h.store
+                .add_commitment_on_time(ROLE, "in:2m", "the deadline", 30, false)
+        })
+        .unwrap();
+    let [_] = later(&h, 4).try_into().unwrap();
+    let brief = brief(&h);
+    let line = facts(&brief, &urgent);
+    assert!(
+        line.starts_with(&format!(
+            "Ticket {gone}: closed, step after_merge; last event E-"
+        )),
+        "{brief}"
+    );
 }
 
 #[test]

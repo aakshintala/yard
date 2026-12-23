@@ -606,8 +606,8 @@ add, storing nothing: accepting and ignoring it would let a role think the ticke
 is attached. An event reminder keeps no such ticket either way.
 
 The shared run's brief, and an `--on-time` run's, give under each such reminder
-the ticket's state (`open`, `parked` or `closed`), its step when it is not
-closed, and its last event. A reminder with no ticket, as every row from before,
+the ticket's state (`open`, `parked` or `closed`), its step (for a closed
+ticket, where it stood when it closed) and its last event. A reminder with no ticket, as every row from before,
 is listed without these. The ticket only supplies facts: its closing neither
 fires nor closes the reminder, which is why they are stored apart from the
 trigger's ticket.
