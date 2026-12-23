@@ -962,6 +962,7 @@ impl Pusher {
         };
         let to = apns::To {
             device: &device.endpoint,
+            id: device.id,
             environment: device.environment.as_deref().unwrap_or(""),
             key: device.device_key.as_deref(),
             origin: console.origin.as_deref(),
