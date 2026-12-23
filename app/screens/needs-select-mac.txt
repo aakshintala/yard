@@ -55,23 +55,23 @@ needs-done "" 1119 50 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 needs-recorded "" 300 117 891 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 125 859 20 bg=#e0e0e0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 382 161 719 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 382 183 719 12 bg=#e0e0e0 ink=#606060
+- "Switchyard in Direct" 382 183 719 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 1111 172 64 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 382 211 722 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 382 233 722 12 bg=#e0e0e0 ink=#606060
+- "Surveyor in Direct" 382 233 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 1114 222 61 12 bg=#e0e0e0 ink=#808080
 select-215 "" 300 253 891 50 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
 - "✓" 322 272 10 12 bg=#2080e0 ink=#e0e0e0
 - "t-38 parked twice on the same step: merge conflict after updating from main." 382 261 722 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 283 722 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 382 283 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1114 272 61 12 bg=#e0e0e0 ink=#808080
 - "t-61 has waited 3 hours for a lane" 382 311 722 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 333 722 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 382 333 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1114 322 61 12 bg=#e0e0e0 ink=#808080
 select-217 "" 300 353 891 50 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
 - "✓" 322 372 10 12 bg=#2080e0 ink=#e0e0e0
 - "Fiber's main is red" 382 361 722 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 383 722 12 bg=#e0e0e0 ink=#606060
+- "Flywheel in Direct" 382 383 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1114 372 61 12 bg=#e0e0e0 ink=#808080
 inbox-unread "Unread" 300 403 891 28 bg=#e0e0e0 ink=#808080
 unread-50 "" 300 431 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
