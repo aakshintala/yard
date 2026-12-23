@@ -44,29 +44,39 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 - "Reports" 16 727 268 20 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
-main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
-back "" 316 42 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Flywheel" 416 47 660 21 bg=#e0e0e0 ink=#202020
-- "Working for 1 h" 416 70 660 12 bg=#e0e0e0 ink=#606060 label="Working for 1 hour"
-- "Now" 300 92 792 32 bg=#e0e0e0 ink=#808080
-- "t-38 Split the panes" 316 130 760 20 bg=#e0e0e0 ink=#202020
-- "1 queued" 300 156 792 20 bg=#e0e0e0 ink=#606060
-- "Waiting on" 300 176 792 32 bg=#e0e0e0 ink=#808080
-- "CI on t-41" 316 214 760 20 bg=#e0e0e0 ink=#202020
-- "t-38's lane agent to clear the conflict" 316 246 760 20 bg=#e0e0e0 ink=#202020
-- "t-58's plan" 316 278 760 20 bg=#e0e0e0 ink=#202020
-- "Today" 322 326 32 12 bg=#e0e0e0 ink=#202020
-- "4" 360 326 7 12 bg=#e0e0e0 ink=#606060
-- "Threads" 391 326 43 12 bg=#e0e0e0 ink=#202020
-- "3" 440 326 7 12 bg=#e0e0e0 ink=#606060
-- "To do" 471 326 29 12 bg=#e0e0e0 ink=#202020
-- "5" 506 326 7 12 bg=#e0e0e0 ink=#606060
-- "Lessons" 537 326 43 12 bg=#e0e0e0 ink=#202020
-- "3" 586 326 7 12 bg=#e0e0e0 ink=#606060
-- "t-38 parked twice on the same step: merge conflict after updating from main." 316 360 689 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 13:55" 1015 364 61 12 bg=#e0e0e0 ink=#606060
-- "Can t-55 go before t-56? It is the smaller change." 316 396 693 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 11:13" 1019 400 57 12 bg=#e0e0e0 ink=#606060
-- "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher." 316 432 686 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:26" 1012 436 64 12 bg=#e0e0e0 ink=#606060
-- "Message Flywheel" 328 682 116 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 328 692 bg=#e0e0e0 ink=#202020
+channel "" 301 36 318 676 bg=#e0e0e0 ink=#202020
+channel-about "" 317 40 146 44 bg=#e0e0e0 ink=#202020 label="About Flywheel, 0 threads"
+- "Flywheel" 325 52 73 21 bg=#e0e0e0 ink=#202020
+channel-counts "0 threads" 406 56 49 12 bg=#e0e0e0 ink=#808080
+channel-list "" 301 89 318 426 bg=#e0e0e0 ink=#606060
+- "No threads yet" 301 487 318 20 bg=#e0e0e0 ink=#606060
+compose "" 313 519 294 182 bg=#e0e0e0 ink=#202020
+compose-text "" 315 609 290 34 bg=#e0e0e0 ink=#808080
+compose-send "" 549 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+rail "" 628 28 472 692 bg=#e0e0e0 ink=#202020
+- "About" 644 52 380 21 bg=#e0e0e0 ink=#202020
+sheet-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
+- "Flywheel" 690 100 386 21 bg=#e0e0e0 ink=#202020
+- "Working for 1 h" 690 123 386 12 bg=#e0e0e0 ink=#606060 label="Working for 1 hour"
+- "Now" 628 145 464 32 bg=#e0e0e0 ink=#808080
+- "t-38 Split the panes" 644 183 432 20 bg=#e0e0e0 ink=#202020
+- "1 queued" 628 209 464 20 bg=#e0e0e0 ink=#606060
+- "Waiting on" 628 229 464 32 bg=#e0e0e0 ink=#808080
+- "CI on t-41" 644 267 432 20 bg=#e0e0e0 ink=#202020
+- "t-38's lane agent to clear the conflict" 644 299 432 20 bg=#e0e0e0 ink=#202020
+- "t-58's plan" 644 331 432 20 bg=#e0e0e0 ink=#202020
+- "Today" 650 379 32 12 bg=#e0e0e0 ink=#202020
+- "4" 688 379 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 719 379 43 12 bg=#e0e0e0 ink=#202020
+- "3" 768 379 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 799 379 29 12 bg=#e0e0e0 ink=#202020
+- "5" 834 379 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 865 379 43 12 bg=#e0e0e0 ink=#202020
+- "3" 914 379 7 12 bg=#e0e0e0 ink=#606060
+- "t-38 parked twice on the same step: merge conflict after updating from main." 644 413 361 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 13:55" 1015 417 61 12 bg=#e0e0e0 ink=#606060
+- "Can t-55 go before t-56? It is the smaller change." 644 449 365 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 11:13" 1019 453 57 12 bg=#e0e0e0 ink=#606060
+- "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher." 644 485 358 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26" 1012 489 64 12 bg=#e0e0e0 ink=#606060

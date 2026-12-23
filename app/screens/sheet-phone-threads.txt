@@ -22,7 +22,6 @@ back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "2 Dec 11:13" 317 364 57 12 bg=#e0e0e0 ink=#606060
 - "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher." 16 396 284 20 bg=#e0e0e0 ink=#202020
 - "2 Dec 08:26" 310 400 64 12 bg=#e0e0e0 ink=#606060
-- "Message Flywheel" 28 748 116 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

@@ -26,16 +26,15 @@ settings-picture "" 0 400 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "16 settings" 290 526 56 12 bg=#c0c0c0 ink=#404040
 - "Files" 16 562 201 20 bg=#c0c0c0 ink=#202020
 - "240 MB of 4.7 GB used" 225 566 121 12 bg=#c0c0c0 ink=#404040
-- "Roles" 16 602 330 20 bg=#c0c0c0 ink=#202020
-- "The record" 0 632 390 32 bg=#c0c0c0 ink=#606060
-- "Answers recorded for you" 16 674 315 20 bg=#c0c0c0 ink=#202020
-- "4" 339 678 7 12 bg=#c0c0c0 ink=#404040
-- "Backups" 16 714 235 20 bg=#c0c0c0 ink=#202020
-- "Last 2 Dec 14:00" 259 718 87 12 bg=#c0c0c0 ink=#404040
-- "Stopping things" 0 744 390 32 bg=#c0c0c0 ink=#202020
-- "Restart a role" 16 786 330 20 under the bar
-- "Stop a lane" 16 826 330 20 under the bar
-- "Restart the workers" 16 866 330 20 empty
+- "The record" 0 592 390 32 bg=#c0c0c0 ink=#606060
+- "Answers recorded for you" 16 634 315 20 bg=#c0c0c0 ink=#202020
+- "4" 339 638 7 12 bg=#c0c0c0 ink=#404040
+- "Backups" 16 674 235 20 bg=#c0c0c0 ink=#202020
+- "Last 2 Dec 14:00" 259 678 87 12 bg=#c0c0c0 ink=#404040
+- "Stopping things" 0 704 390 32 bg=#c0c0c0 ink=#202020
+- "Restart a role" 16 746 330 20 bg=#c0c0c0 ink=#202020
+- "Stop a lane" 16 786 330 20 under the bar
+- "Restart the workers" 16 826 330 20 under the bar
 settings-foot "" 0 706 390 72 bg=#c0c0c0 ink=#202020
 settings-version "" 16 714 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 28 716 61 20 bg=#c0c0c0 ink=#202020

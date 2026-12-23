@@ -4,6 +4,7 @@
 //! the top, with a line for each day; it opens at the newest. The header's quiet line counts the
 //! threads and those that need the owner. The box at the foot starts a thread there.
 
+use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -130,6 +131,8 @@ pub struct Channel {
     pub(super) hiding: bool,
     /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
     pub(super) shelf_open: bool,
+    /// Its role's sheet is on top: the name in the head shows pressed (`sheet::sync`).
+    pub(super) about_open: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -206,6 +209,7 @@ impl Channel {
             line: None,
             hiding: false,
             shelf_open: false,
+            about_open: false,
             unsure: None,
             round: 0,
             fresh: None,
@@ -710,6 +714,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     .font(k.ty.ui)
                     .color(k.c.text_muted)
                     .px(16.0)
+                    .fit(k)
                     .key("channel-empty"),
             )
         }
