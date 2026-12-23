@@ -100,6 +100,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Place(_)
             | TicketCommand::Close(_)
             | TicketCommand::Return(_)
+            | TicketCommand::Reopen(_)
             | TicketCommand::Tier(_)
             | TicketCommand::Priority(_)
             | TicketCommand::FixesMain(_)
@@ -370,6 +371,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command:
                 TicketCommand::Close(TicketCloseArgs { by, .. })
                 | TicketCommand::Return(TicketReturnArgs { by, .. })
+                | TicketCommand::Reopen(TicketReopenArgs { by, .. })
                 | TicketCommand::Tier(TicketTierArgs { by, .. })
                 | TicketCommand::Edit(crate::cli::EditArgs { by, .. })
                 | TicketCommand::Capture(TicketCaptureArgs { by, .. })
@@ -464,6 +466,7 @@ pub(super) fn wakes_dispatcher(command: &Command) -> bool {
             | Command::Ticket {
                 command: TicketCommand::New(_)
                     | TicketCommand::Close(_)
+                    | TicketCommand::Reopen(_)
                     | TicketCommand::Block(_)
                     | TicketCommand::Unblock(_)
             }

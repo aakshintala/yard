@@ -435,7 +435,7 @@ impl Decider<'_> {
 /// `head`, the log of every test job that failed, for a stale quarantine
 /// entry (t-1252). A log GitHub cannot give leaves the job's failure as it
 /// reads without one: still a failure.
-fn read_runs(
+pub(super) fn read_runs(
     github: &dyn GitHub,
     repo: &str,
     runs: &[CommitRun],

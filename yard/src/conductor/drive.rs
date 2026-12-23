@@ -85,6 +85,7 @@ pub(crate) use overlap::overlap_open;
 mod amend;
 mod check_repeat;
 mod checks;
+mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;

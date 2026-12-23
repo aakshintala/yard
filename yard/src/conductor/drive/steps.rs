@@ -504,6 +504,7 @@ impl Conductor<'_> {
                 &lacks,
                 need(&facts.pushed, "a pushed commit")?,
                 &lacks,
+                &[],
             )?;
         }
         if lacks.is_empty()
@@ -642,8 +643,10 @@ impl Conductor<'_> {
         // included: that ticket opens again, not a new one.
         let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
         let lacks = self.lacks_fix(ticket, &commit, &failed)?;
+        // A branch's own repeated failure is only noted there (D-1520-1).
+        let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
         self.store
-            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks)?;
+            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks, &excepted)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {

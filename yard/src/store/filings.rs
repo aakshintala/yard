@@ -1093,7 +1093,10 @@ mod tests {
             (&json!("duplicate"), &Value::Null)
         );
         assert!(
-            note.ends_with("\nClosed as duplicate. It starts again at diagnose."),
+            note.ends_with(
+                "\nClosed. It starts again at diagnose.\n\n\
+                 Note from the earlier close:\nduplicate"
+            ),
             "{note}"
         );
 
@@ -1165,6 +1168,77 @@ mod tests {
         let opened = store.reopen_failed_flakes(two, &["a".to_string()]).unwrap();
         assert_eq!(opened, [there]);
         assert_eq!(store.ticket(there).unwrap().state, TicketState::Open);
+    }
+
+    /// The posts that ask a role whether to reopen `ticket`.
+    fn asks(store: &Store, ticket: TicketId) -> Vec<String> {
+        store
+            .posts_after(0)
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.ticket == Some(ticket) && post.body.contains("reopen it if"))
+            .map(|post| post.body)
+            .collect()
+    }
+
+    /// Notes `a` as failed on `on`, excepted from reopening.
+    fn except(store: &Store, on: TicketId) {
+        let failed = ["a".to_string()];
+        let commit = crate::types::CommitSha("c9".to_string());
+        let opened = store
+            .reopen_failed_flakes_with_lacks(on, &failed, &commit, &[], &failed)
+            .unwrap();
+        assert!(opened.is_empty());
+    }
+
+    /// A branch's own repeated failure is noted once for each ticket; the
+    /// second ticket asks the role once, and a close starts the count again
+    /// (D-1520-1).
+    #[test]
+    fn excepted_failures_ask_the_role_once_for_each_close() {
+        let (store, _) = store();
+        let (old, _) = filed_flake(&store);
+        let [first, second, third] = ["two", "three", "four"].map(|t| ticket(&store, t, &[]).id);
+        store.close_ticket(old).unwrap();
+        let noted = || {
+            let events = store.events(old).unwrap();
+            events
+                .iter()
+                .filter(|e| e.payload["excepted"] == true)
+                .count()
+        };
+
+        except(&store, first);
+        except(&store, first);
+        assert_eq!((noted(), asks(&store, old).len()), (1, 0));
+        except(&store, second);
+        except(&store, third);
+        assert_eq!(noted(), 3);
+        assert_eq!(
+            asks(&store, old),
+            [format!(
+                "a failed on {first} and {second} since {old} closed; reopen it if neither \
+                 change explains it\n\nyard ticket reopen {old} --by flywheel"
+            )]
+        );
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+
+        store.reopen_by_hand(old, "flywheel").unwrap();
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        let (payload, _) = reopened(&store, old);
+        assert_eq!(payload["by"], json!("flywheel"));
+        assert_eq!(payload["on"], json!(third));
+        assert!(store.reopen_by_hand(old, "flywheel").is_err(), "it is open");
+
+        store.close_ticket(old).unwrap();
+        assert!(
+            store.reopen_by_hand(old, "flywheel").is_err(),
+            "nothing noted since this close"
+        );
+        except(&store, first);
+        assert_eq!(asks(&store, old).len(), 1);
+        except(&store, second);
+        assert_eq!(asks(&store, old).len(), 2);
     }
 
     /// The repo of `ticket`.
