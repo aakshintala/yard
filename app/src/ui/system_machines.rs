@@ -74,11 +74,24 @@ fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
     }
 }
 
-/// Disk or Memory's mark and "<n> GB free", bad past the host's floor and watch within twice
-/// it; none when not known.
+/// Disk or Memory's mark and "<n> GB free"; none when not known.
 fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
+    let l = level(h, disk)?;
+    Some((l.mark, format!("{} GB free", l.free_gb.round() as i64)))
+}
+
+/// What a machine's Disk or Memory reading comes to against its floor.
+pub(super) struct Level {
+    pub mark: Mark,
+    pub free_gb: f64,
+    pub floor_gb: f64,
+}
+
+/// Disk or Memory against the host's floor, bad past it and watch within twice it; none when not
+/// known. The block and Overview's Machines line both read it.
+pub(super) fn level(h: &Host, disk: bool) -> Option<Level> {
     let g = h.gauges.as_ref()?;
-    let (free_gb, floor) = if disk {
+    let (free_gb, floor_gb) = if disk {
         let d = g.disks.iter().find(|d| d.lanes).or(g.disks.first())?;
         (d.free_gb as f64, d.min_free_gb as f64)
     } else {
@@ -93,12 +106,16 @@ fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
         .past
         .iter()
         .any(|p| p == if disk { "disk" } else { "memory" });
-    let m = match () {
-        _ if past || free_gb < floor => Mark::Bad,
-        _ if free_gb < 2.0 * floor => Mark::Watch,
+    let mark = match () {
+        _ if past || free_gb < floor_gb => Mark::Bad,
+        _ if free_gb < 2.0 * floor_gb => Mark::Watch,
         _ => Mark::Good,
     };
-    Some((m, format!("{} GB free", free_gb.round() as i64)))
+    Some(Level {
+        mark,
+        free_gb,
+        floor_gb,
+    })
 }
 
 /// The worker's version and threads, when known.

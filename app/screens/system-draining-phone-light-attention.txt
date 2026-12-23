@@ -26,7 +26,7 @@ system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
 - "4" 279 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 437 bg=#e0e0e0 ink=#202020 label="Overview"
+system-panel "" 0 177 390 634 under the bar label="Overview"
 - "!" 33 206 3 12 bg=#a04040 ink=#e0e0e0
 - "mac is past its disk guard" 52 205 310 20 bg=#e0e0e0 ink=#202020
 - "No new lane starts there until it is back under." 52 227 310 12 bg=#e0e0e0 ink=#606060
@@ -41,9 +41,22 @@ system-panel "" 0 177 390 437 bg=#e0e0e0 ink=#202020 label="Overview"
 - "A topic waits for Surveyor to triage it" 52 455 310 20 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:06." 52 477 310 12 bg=#e0e0e0 ink=#606060
 - "Deploying: waiting for 6 jobs to finish" 52 505 310 20 bg=#e0e0e0 ink=#202020
-system-version "" 16 549 358 41 bg=#e0e0e0 ink=#202020
-- "Version" 16 549 51 21 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 578 358 12 bg=#e0e0e0 ink=#808080
+system-glance "" 16 549 358 181 bg=#e0e0e0 ink=#202020
+- "At a glance" 16 549 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 16 578 358 50 bg=#e0e0e0 ink=#202020 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 28 586 334 20 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 28 608 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 16 628 358 52 bg=#e0e0e0 ink=#202020 label="Machines, 4 of 0 lanes in use, mac: 12 GB disk free"
+- "Machines" 28 636 334 20 bg=#e0e0e0 ink=#202020
+- "4 of 0 lanes in use" 28 659 96 12 bg=#e0e0e0 ink=#606060
+- "!" 139 659 3 12 bg=#a04040 ink=#e0e0e0
+- "mac: 12 GB disk free" 153 659 106 12 bg=#e0e0e0 ink=#202020
+glance-fuel "" 16 680 358 50 bg=#e0e0e0 ink=#202020 label="Fuel, no estimate for 1 of 4"
+- "Fuel" 28 688 334 20 bg=#e0e0e0 ink=#202020
+- "no estimate for 1 of 4" 28 710 110 12 bg=#e0e0e0 ink=#606060
+system-version "" 16 746 358 41 under the bar
+- "Version" 16 746 51 21 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 775 358 12 under the bar
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
