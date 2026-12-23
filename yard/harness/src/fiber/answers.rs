@@ -39,11 +39,12 @@ mod tests {
     use std::os::unix::net::UnixListener;
 
     use super::*;
+    use crate::muse::hermetic;
 
     #[test]
     fn a_hub_answers_only_once_it_listens_and_says_hello() {
         // Short: a socket path has a length limit.
-        let home = std::env::temp_dir().join(format!("yh-{}", std::process::id()));
+        let home = hermetic::temp_path("hub");
         std::fs::create_dir_all(&home).unwrap();
         let env = vec![(
             "FIBER_HOME".to_string(),
