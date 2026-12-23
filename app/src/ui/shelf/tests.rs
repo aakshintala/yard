@@ -184,6 +184,8 @@ fn a_long_channel_name_wraps_to_two_lines_and_every_control_stays_whole() {
         let at = format!("at text size {scale}");
         let [_, _, _, h] = crate::ui_tests::rect(&rt, "channel-name");
         assert!(h <= 2.0 * scale * one_line + 2.0, "the name is at most two lines {at}: {h} tall");
+        let name = crate::ui_tests::element(&rt, "channel-name").expect("the name is on screen");
+        assert!(name.text_cut, "the name is cut short with … {at}");
         assert!(
             rt.elements().iter().any(|e| e.label.as_deref() == Some(&format!("# {LONG}"))
                 || e.text.as_deref() == Some(&format!("# {LONG}"))),
@@ -229,6 +231,53 @@ fn a_long_channel_name_at_the_macs_narrow_window_wraps_to_two_lines() {
         let [_, y, _, h] = crate::ui_tests::rect(&rt, "unread-pill");
         assert!(y + h <= 720.0, "the pill is on screen at {scale}: bottom {}", y + h);
     }
+    // The cut name shows whole in a tooltip (D-1506-1), and it shows only while the name is cut.
+    assert_eq!(tooltip_on(&mut rt, "channel-name").as_deref(), Some(LONG), "the whole name is the tooltip");
+}
+
+#[test]
+fn a_channel_name_that_fits_has_no_tooltip_at_the_macs_narrow_window() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = identities(&fake, (800.0, 720.0));
+    rename(&mut rt, "identities");
+    frames(&mut rt, 2);
+    assert_eq!(tooltip_on(&mut rt, "channel-name"), None, "a name that fits has no tooltip");
+}
+
+/// The tooltip Rune shows once the pointer rests on the element keyed `key`.
+fn tooltip_on(rt: &mut Runtime<State>, key: &str) -> Option<String> {
+    let [x, y, w, h] = crate::ui_tests::rect(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    frames(rt, 1);
+    rt.frame(rt.help_delay);
+    rt.frame(0.5);
+    rt.help_tooltip().map(|(text, _)| text.to_owned())
+}
+
+#[test]
+fn a_channel_name_with_no_spaces_breaks_inside_the_word_and_stays_on_screen() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = identities(&fake, PHONE);
+    rename(&mut rt, "identities");
+    frames(&mut rt, 2);
+    let one_line = crate::ui_tests::rect(&rt, "channel-name")[3];
+    // One word, longer than a line at 390 points: it must break inside itself to two lines.
+    let word = "identitiesandtheplanningofeveryrolloutacrosseveryteamincompany";
+    rename(&mut rt, word);
+    frames(&mut rt, 2);
+    let [x, _, w, h] = crate::ui_tests::rect(&rt, "channel-name");
+    assert!(h > 1.5 * one_line, "the word breaks to a second line, not one line past the edge: {h}");
+    assert!(h <= 2.0 * one_line + 2.0, "the name is two lines at most: {h} tall");
+    assert!(x >= 0.0 && x + w <= PHONE.0, "the name stays on the screen: x {x}, w {w}");
+    let name = crate::ui_tests::element(&rt, "channel-name").expect("the name is on screen");
+    assert!(name.text_cut, "the name is cut short with … after two lines");
+    let full = format!("# {word}");
+    assert!(
+        rt.elements().iter().any(|e| {
+            e.label.as_deref() == Some(full.as_str()) || e.text.as_deref() == Some(full.as_str())
+        }),
+        "the whole name is in the tree"
+    );
 }
 
 #[test]
