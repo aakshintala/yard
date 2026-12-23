@@ -55,6 +55,30 @@ fn keep_list(post: &Post) -> Option<QuestionBody> {
         .filter(|question| question.keep_list)
 }
 
+/// Whether `post` is written by a role: neither the owner nor `yardd`.
+fn by_a_role(post: &Post) -> bool {
+    post.sender != OWNER && post.sender != super::commitments::YARDD
+}
+
+/// The newest post of `topic` a role wrote. A yes or no that names no post
+/// answers the open keep-list question only when that post is the question.
+fn newest_role_post(topic: &Topic) -> Option<i64> {
+    std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .filter(|post| by_a_role(post))
+        .map(|post| post.id)
+        .max()
+}
+
+/// The open keep-list questions of `topic`, those `named` picks when given.
+fn open_keep_lists(topic: &Topic, named: Option<i64>) -> Vec<(Post, QuestionBody)> {
+    std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .filter(|post| named.is_none_or(|id| id == post.id) && !topic.is_answered(post))
+        .filter_map(|post| Some((post.clone(), keep_list(post)?)))
+        .collect()
+}
+
 /// Whether `post` is a question to the owner with a card.
 fn carded(post: &Post) -> bool {
     post.kind == PostKind::Question && post.addressee == OWNER && post.card.is_some()
@@ -82,7 +106,8 @@ fn recorded(reply: &Post, topic: &Topic) -> bool {
 impl Store {
     /// The question the owner's reply `text` in the thread of post `thread`
     /// answers: the open keep-list question `named` is, or the only one the
-    /// thread holds when the reply names no post. None for any other text,
+    /// thread holds when the reply names no post and no role has posted in
+    /// the thread since it. None for any other text,
     /// for a choice the question does not offer, and for a question with a
     /// card, which only a button answers.
     pub fn typed_answer(
@@ -99,17 +124,18 @@ impl Store {
             Ok(_) | Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
-        let mut open = std::iter::once(&topic.root)
-            .chain(&topic.replies)
-            .filter(|post| named.is_none_or(|id| id == post.id) && !topic.is_answered(post))
-            .filter_map(|post| Some((post, keep_list(post)?)));
-        let (Some((question, asked)), None) = (open.next(), open.next()) else {
+        let open = open_keep_lists(&topic, named);
+        let [(question, asked)] = open.as_slice() else {
             return Ok(None);
         };
         if question.card.is_some() {
             return Ok(None);
         }
-        Ok(fitting(&asked, word).map(|body| TypedAnswer {
+        // A role that has posted since the question makes the owner's yes a plain reply.
+        if named.is_none() && newest_role_post(&topic) != Some(question.id) {
+            return Ok(None);
+        }
+        Ok(fitting(asked, word).map(|body| TypedAnswer {
             question: question.clone(),
             body,
         }))
@@ -131,7 +157,9 @@ impl Store {
     /// answer still to be confirmed. Of a card question without `keep_list`
     /// it is told only for a yes or no: other words there are the role's to
     /// act on. A yes or no that names no post is stored as a reply to the
-    /// root, so it is also told of a card question further down the thread.
+    /// root, so it is also told of a card question further down the thread,
+    /// and of the thread's keep-list question that a role's later post kept
+    /// the reply from answering, whatever was posted after the reply.
     pub fn card_still_open(&self, reply: &Post) -> Result<Option<String>, StoreError> {
         // A reply whose answer follows is no reply to a card.
         if reply.sender != OWNER
@@ -153,6 +181,22 @@ impl Store {
         if let Some(id) = self.card_below(reply, &to)? {
             return Ok(Some(still_open(id)));
         }
+        if plain && to.topic.is_none() {
+            let topic = self.topic(id)?;
+            // Later posts change neither what the reply answered nor this note.
+            let then = topic.before(reply.id);
+            let open = open_keep_lists(&then, None);
+            if let [(question, _)] = open.as_slice() {
+                let passed_over = then.open
+                    && !carded(question)
+                    && newest_role_post(&then) != Some(question.id)
+                    && self.quote_of(reply.id)? != Some(question.id);
+                if passed_over {
+                    let still = topic.open && !topic.is_answered(question);
+                    return Ok(Some(waiting_for_a_quote(question.id, still)));
+                }
+            }
+        }
         // The card of a recorded answer ends its detail with the decision.
         let (true, Some(detail)) = (to.sender == super::commitments::YARDD, &to.detail) else {
             return Ok(None);
@@ -168,6 +212,12 @@ impl Store {
                      the button on its card confirms it.)"
                 )
             }))
+    }
+
+    /// The post that post `id` quotes, if any.
+    fn quote_of(&self, id: i64) -> Result<Option<i64>, StoreError> {
+        let sql = "SELECT quote FROM posts WHERE id = ?1";
+        Ok(self.conn.query_row(sql, [id], |row| row.get(0))?)
     }
 
     /// The newest open question with a card that was in the thread of `root`
@@ -188,6 +238,20 @@ impl Store {
             .find(|post| post.id < reply.id && carded(post) && !topic.is_answered(post));
         Ok(asked.map(|post| post.id))
     }
+}
+
+/// The note for the keep-list question `id` that a role had posted since when
+/// the owner replied: a yes must quote it or follow it directly to answer it.
+/// `still` is whether it is open now.
+fn waiting_for_a_quote(id: i64, still: bool) -> String {
+    let state = match still {
+        true => "is still open",
+        false => "was still open after it, and has been settled since",
+    };
+    format!(
+        "(yard: this reply approves nothing. Question P-{id} {state}: a yes must quote it or \
+         follow it directly to answer it.)"
+    )
 }
 
 /// The note for the open card question `id`.
