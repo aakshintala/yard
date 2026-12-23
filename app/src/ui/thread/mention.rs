@@ -1,13 +1,14 @@
 //! The role list of a reply on the Mac (app.md, The box on the Mac): `@`, typed or pressed in
-//! the controls row, opens the roles the nav names above the box, narrowed as letters are typed.
-//! Up and Down move the mark, Return or Tab picks it, Escape closes. A pick is a pill, and the
-//! pills in the box are the tags the reply is sent with.
+//! the controls row, opens the roles the nav names above the box, narrowed as letters of an id
+//! or a display name are typed. Up and Down move the mark, Return or Tab picks it, Escape closes.
+//! A pick is a pill, and the pills in the box are the tags the reply is sent with.
 
-use rune::{Key, KeyEvent, TextEdit, el, row, text};
+use rune::{Key, KeyEvent, el, row, text};
 use rune_kit::Kit;
 
 use super::{Thread, find, keep_draft};
 use crate::ui::compose::Names;
+use crate::ui::display_names::{self, Display};
 use crate::ui::{State, home, rich};
 
 /// An open list: where the `@` that opened it stands, and the row marked.
@@ -17,26 +18,35 @@ pub struct Mention {
     marked: usize,
 }
 
-/// What is typed after the list's `@`, up to the caret; `None` once the caret has left the name.
-fn query<'a>(edit: &'a TextEdit, m: &Mention) -> Option<&'a str> {
-    let t = &edit.text;
-    if !t.get(m.at..)?.starts_with('@') {
-        return None;
-    }
-    let q = t.get(m.at + 1..edit.focus)?;
-    (!q.contains(char::is_whitespace)).then_some(q)
-}
-
-/// The roles that start with `q`, whatever its case.
-fn choices(t: &Thread, q: &str) -> Vec<String> {
-    let q = q.to_lowercase();
-    // With no nav read yet, the console's own list of roles stands in (t-1155).
+/// The roles a reply can name: the nav's, else, with no nav read yet, the console's own list
+/// (t-1155).
+fn roles(t: &Thread) -> Vec<String> {
     t.nav
         .as_ref()
         .map(|n| Names::of(n).roles)
         .unwrap_or_else(|| t.roster.clone())
+}
+
+fn names(t: &Thread) -> Display {
+    t.nav.as_ref().map(|n| n.display_names()).unwrap_or_default()
+}
+
+/// What is typed after the list's `@`, up to the caret; `None` once the caret has left the name.
+fn query<'a>(t: &'a Thread, m: &Mention) -> Option<&'a str> {
+    let edit = &t.draft;
+    if !edit.text.get(m.at..)?.starts_with('@') {
+        return None;
+    }
+    let q = edit.text.get(m.at + 1..edit.focus)?;
+    display_names::open(q, &roles(t), &names(t)).then_some(q)
+}
+
+/// The roles whose id or display name starts with `q`, whatever its case.
+fn choices(t: &Thread, q: &str) -> Vec<String> {
+    let names = names(t);
+    roles(t)
         .into_iter()
-        .filter(|r| r.to_lowercase().starts_with(&q))
+        .filter(|r| display_names::listed(r, &names, q))
         .collect()
 }
 
@@ -61,20 +71,42 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
             .chars()
             .next_back()
             .is_some_and(rich::joins_name);
+    // A paste into the name is not a name typed: the list closes, and no pill follows.
+    let pasted = edit.text.chars().count().abs_diff(before.chars().count()) > 1;
+    let at = edit.focus;
     t.mention = match (t.mention, typed) {
-        (None, true) => Some(Mention {
-            at: edit.focus - 1,
-            marked: 0,
-        }),
-        // A paste into the name is not a name typed: the list closes, and no pill follows.
-        (Some(m), _)
-            if query(edit, &m).is_some()
-                && edit.text.chars().count().abs_diff(before.chars().count()) <= 1 =>
-        {
-            Some(m)
+        (None, true) => Some(Mention { at: at - 1, marked: 0 }),
+        (Some(m), _) if !pasted && query(t, &m).is_some() => Some(m),
+        // The caret has left the name: a role whose name is whole there is picked.
+        (Some(m), _) if !pasted => {
+            settle(t, m.at);
+            None
         }
         _ => None,
     };
+}
+
+fn settle(t: &mut Thread, at: usize) {
+    let (roles, names) = (roles(t), names(t));
+    rich::settle(&mut t.draft, at, &roles, &names);
+}
+
+/// Picks the role named whole at the open list's `@`, and closes the list: the draft is being
+/// sent.
+pub(super) fn finish(t: &mut Thread) {
+    if let Some(m) = t.mention.take() {
+        settle(t, m.at);
+    }
+}
+
+/// Closes the list once the `@` it opened at is a pill.
+pub(super) fn picked(t: &mut Thread) {
+    let done = t
+        .mention
+        .is_some_and(|m| t.draft.pills().any(|(r, _)| r.start == m.at));
+    if done {
+        t.mention = None;
+    }
 }
 
 /// Keeps the draft after text was put in as it stands (a paste): the list closes, and nothing in
@@ -127,7 +159,7 @@ fn pick(st: &mut State, id: u64, role: &str) {
     let Some(m) = t.mention.take() else {
         return;
     };
-    let token = format!("@{role}");
+    let token = display_names::mention(role, &names(t));
     // The name the caret is in is replaced whole, not only up to the caret.
     let tail = t.draft.text[t.draft.focus.max(m.at + 1)..]
         .chars()
@@ -136,7 +168,8 @@ fn pick(st: &mut State, id: u64, role: &str) {
         .sum::<usize>();
     let end = t.draft.focus.max(m.at + 1) + tail;
     if !t.draft.is_rich() {
-        // The iPhone's box holds plain text: the role goes in as `@role `.
+        // The iPhone's box holds plain text: the role goes in as `@<name> `, and the send
+        // writes its id (D-1448-1).
         t.draft.set_selection(m.at, end);
         t.draft.insert(&format!("{token} "));
         keep_draft(st, id);
@@ -164,7 +197,7 @@ pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
     if mods.cmd || mods.alt || mods.ctrl || (mods.shift && ev.key != Key::Tab) {
         return false;
     }
-    let rows = query(&t.draft, &m)
+    let rows = query(t, &m)
         .map(|q| choices(t, q))
         .unwrap_or_default();
     let n = rows.len();
@@ -188,7 +221,7 @@ pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
 /// The list above the box: one row per role, the marked one shaded.
 pub(super) fn panel(t: &Thread, k: &Kit) -> Option<rune::El> {
     let m = t.mention?;
-    let q = query(&t.draft, &m)?;
+    let q = query(t, &m)?;
     let rows = choices(t, q);
     let id = t.id;
     let mut out = rune::col()

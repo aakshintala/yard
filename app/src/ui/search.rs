@@ -16,7 +16,7 @@ use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
 use serde_json::Value;
 
-use super::{Device, Screen, State, WIDE, channel, home, thread};
+use super::{Device, Screen, State, WIDE, channel, display_names, home, thread};
 use crate::client::ReadError;
 use crate::client::nav::Nav;
 use crate::client::search::{self, Failed, Found, LONGEST, Page, Query};
@@ -654,7 +654,12 @@ fn small(words: String, k: &Kit) -> El {
 fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El {
     let (key, label, top, under, line): (String, String, El, String, Option<String>) = match f {
         Found::Topic(t) => {
-            let mut place = t.place.name.clone();
+            // A role's standing topic is titled with its id (console-api.md, Search).
+            let title = match t.place.name == "Direct" {
+                true => display_names::shown(&t.title).unwrap_or_else(|| t.title.clone()),
+                false => t.title.clone(),
+            };
+            let mut place = display_names::place(&t.place.name);
             if t.state == "closed" {
                 place += " · Done";
             }
@@ -664,11 +669,15 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
             if t.matches > 1 {
                 place += &format!(" · {} matches", t.matches);
             }
-            let line = format!("{}: {}", home::name(&t.line.sender), t.line.text);
+            let said = match t.line.text == t.title {
+                true => &title,
+                false => &t.line.text,
+            };
+            let line = format!("{}: {said}", home::name(&t.line.sender));
             (
                 row_key(f),
-                t.title.clone(),
-                bold(t.title.clone(), words, k),
+                title.clone(),
+                bold(title.clone(), words, k),
                 place,
                 Some(cut(&line, words)),
             )

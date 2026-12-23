@@ -41,6 +41,14 @@ impl Nav {
         })
     }
 
+    /// Each role with a display name: its id and the name.
+    pub fn display_names(&self) -> std::collections::BTreeMap<String, String> {
+        self.roles
+            .iter()
+            .filter_map(|(id, r)| Some((id.clone(), r.name.clone()?)))
+            .collect()
+    }
+
     /// The content hash of the picture of `name`, a role or `owner`, when it has one.
     pub fn picture(&self, name: &str) -> Option<&str> {
         match name {
@@ -136,6 +144,9 @@ pub struct Mark {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Role {
+    /// The display name, when the role has set one (console-api.md, Display names).
+    #[serde(default)]
+    pub name: Option<String>,
     pub mark: Mark,
     /// The content hash of the role's picture (Amendment 2026-12-05 (6)).
     #[serde(default)]

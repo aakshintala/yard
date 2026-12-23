@@ -872,9 +872,15 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     if answer && t.editing.is_some() {
         return;
     }
+    if !answer && t.editing.is_none() {
+        mention::finish(t);
+        t.before = t.draft.text.clone();
+    }
     let draft = rich::to_markdown(edit::reply_draft(t));
+    let nav = t.nav.clone();
+    let sendable = sendable(nav.as_ref(), edit::reply_draft(t));
     let tags = rich::tags(edit::reply_draft(t));
-    let words = draft.trim().to_owned();
+    let words = sendable.trim().to_owned();
     let pick = if answer { t.cards.pick.clone() } else { None };
     if answer && pick.is_none() {
         return;
@@ -1122,6 +1128,12 @@ pub(super) fn roles(nav: Option<&Nav>) -> Vec<String> {
     nav.map(|n| n.roles.keys().cloned().collect()).unwrap_or_default()
 }
 
+/// What `edit` sends ([`rich::sendable`]), with the roles and names of `nav`.
+pub(super) fn sendable(nav: Option<&Nav>, edit: &TextEdit) -> String {
+    let names = nav.map(Nav::display_names).unwrap_or_default();
+    rich::sendable(edit, &roles(nav), &names)
+}
+
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
 pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
     let State {
@@ -1158,7 +1170,11 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     mention::follow(t, &t.before.clone());
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
-        rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
+        let names = t.nav.as_ref().map(|n| n.display_names()).unwrap_or_default();
+        if rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), &names, at) {
+            // The name the list was open on is picked: the list is done with.
+            mention::picked(t);
+        }
     }
     t.before = t.draft.text.clone();
     if t.editing.is_some() {

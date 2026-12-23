@@ -11,8 +11,9 @@ use rune::Tx;
 use rune_kit::Markdown;
 use rune_kit::markdown::MissingImage;
 
-use super::State;
 use super::channel::{self, Place};
+use super::display_names::{self, Display};
+use super::{State, rich};
 use crate::client::nav::Nav;
 use crate::client::ticket::is_id;
 use crate::client::topics;
@@ -30,6 +31,8 @@ const ROLE: &str = "yard-role:";
 pub struct Known {
     channels: HashSet<String>,
     roles: HashSet<String>,
+    /// The roles with a display name, which a mention is drawn with.
+    names: Display,
     repo: Option<String>,
 }
 
@@ -50,6 +53,7 @@ impl Known {
             known.channels.insert("general".to_owned());
             known.roles = nav.direct.iter().map(|d| d.role.clone()).collect();
             known.roles.extend(nav.roles.keys().cloned());
+            known.names = nav.display_names();
         }
         known
     }
@@ -146,6 +150,44 @@ fn place(st: &mut State, slug: &str) -> Place {
 /// goes. Code spans and links are read across the lines of a paragraph, as Markdown reads them.
 pub fn link(body: &str, known: &Known) -> String {
     let refs = labels(body);
+    in_prose(body, |p| {
+        inline(p, &refs, |p, i| {
+            let (n, url) = reference(p, i, known)?;
+            let written = &p[i..i + n];
+            let shown = match url {
+                Some(url) => {
+                    let name = url.strip_prefix(ROLE).and_then(|r| known.names.get(r));
+                    match name {
+                        Some(name) => format!("[@{name}]({url})"),
+                        None => format!("[{written}]({url})"),
+                    }
+                }
+                None => written.to_owned(),
+            };
+            Some((n, shown))
+        })
+    })
+}
+
+/// `text` with each `@` and display name written as the role's `@<id>`, where `@<id>` counts:
+/// not in code or a link, and not after a letter. An iPhone box keeps names as they were typed,
+/// and its send goes through this.
+pub(super) fn mentions_to_ids(text: &str, ids: &[String], names: &Display) -> String {
+    let refs = labels(text);
+    in_prose(text, |p| {
+        inline(p, &refs, |p, i| {
+            let rest = p[i..].strip_prefix('@')?;
+            if p[..i].chars().next_back().is_some_and(rich::joins_name) {
+                return None;
+            }
+            let m = display_names::longest(rest, ids, names, true).filter(|m| m.named)?;
+            Some((1 + m.len, format!("@{}", m.id)))
+        })
+    })
+}
+
+/// `body` with each paragraph of prose put through `say`, and code blocks as they are.
+fn in_prose(body: &str, say: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(body.len());
     // The fence a code block opened with, while inside one.
     let mut fence: Option<Fence> = None;
@@ -160,7 +202,7 @@ pub fn link(body: &str, known: &Known) -> String {
         let (indented, mark) = (lead.indented, fence_mark(lead.text));
         match () {
             () if !indented && mark.is_some() => {
-                out.push_str(&inline(&std::mem::take(&mut para), &refs, known));
+                out.push_str(&say(&std::mem::take(&mut para)));
                 out.push_str(line);
                 fence = mark.map(|mark| Fence {
                     mark,
@@ -171,13 +213,13 @@ pub fn link(body: &str, known: &Known) -> String {
             // Indented code cannot interrupt a paragraph.
             () if indented && para.is_empty() => out.push_str(line),
             () if line.trim().is_empty() => {
-                out.push_str(&inline(&std::mem::take(&mut para), &refs, known));
+                out.push_str(&say(&std::mem::take(&mut para)));
                 out.push_str(line);
             }
             () => para.push_str(line),
         }
     }
-    out.push_str(&inline(&para, &refs, known));
+    out.push_str(&say(&para));
     out
 }
 
@@ -419,8 +461,12 @@ fn word_start(p: &str, i: usize) -> bool {
 }
 
 /// A paragraph of prose: code spans, links and `<autolinks>` and bare URLs pass through as they
-/// are; each reference elsewhere becomes a link.
-fn inline(p: &str, refs: &HashSet<String>, known: &Known) -> String {
+/// are; what `found` reads elsewhere, its length and what to write for it, is written so.
+fn inline(
+    p: &str,
+    refs: &HashSet<String>,
+    found: impl Fn(&str, usize) -> Option<(usize, String)>,
+) -> String {
     let b = p.as_bytes();
     let mut out = String::with_capacity(p.len());
     let mut i = 0;
@@ -448,11 +494,8 @@ fn inline(p: &str, refs: &HashSet<String>, known: &Known) -> String {
         if let Some(to) = to {
             out.push_str(&p[i..to]);
             i = to;
-        } else if let Some((n, url)) = reference(p, i, known) {
-            match url {
-                Some(url) => out.push_str(&format!("[{}]({url})", &p[i..i + n])),
-                None => out.push_str(&p[i..i + n]),
-            }
+        } else if let Some((n, shown)) = found(p, i) {
+            out.push_str(&shown);
             i += n;
         } else {
             let ch = p[i..].chars().next().expect("i is on a char boundary");
@@ -641,12 +684,38 @@ mod tests {
         Known {
             channels: ["eval", "old-notes", "general"].map(String::from).into(),
             roles: ["design"].map(String::from).into(),
+            names: Display::new(),
             repo: repo.map(str::to_owned),
         }
     }
 
     fn l(body: &str) -> String {
         link(body, &known(None))
+    }
+
+    #[test]
+    fn a_mention_of_a_named_role_draws_the_name() {
+        let mut k = known(None);
+        k.names.insert("design".into(), "Ada Byron".into());
+        assert_eq!(
+            link("ask @design, not `@design`", &k),
+            "ask [@Ada Byron](yard-role:design), not `@design`"
+        );
+    }
+
+    #[test]
+    fn a_typed_name_is_sent_as_the_id_where_an_id_would_count() {
+        let ids = ["design", "chief"].map(String::from);
+        let names: Display = [("chief".to_owned(), "Night Owl".to_owned())].into();
+        let to = |text| mentions_to_ids(text, &ids, &names);
+        assert_eq!(to("@night owl, and @Night Owl"), "@chief, and @chief");
+        assert_eq!(
+            to("a@Night Owl @Night Owls @Night"),
+            "a@Night Owl @Night Owls @Night"
+        );
+        let code = "`@Night Owl`\n\n```\n@Night Owl\n```\n";
+        assert_eq!(to(code), code);
+        assert_eq!(to("@Design"), "@Design");
     }
 
     #[test]

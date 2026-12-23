@@ -537,6 +537,16 @@ fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
             .color(k.c.text_base)
             .fit(k),
     );
+    // Under a display name, the id the role is addressed by (app.md, Role names).
+    if super::display_names::shown(&s.role).is_some() {
+        who = who.child(
+            text(s.role.clone())
+                .key("sheet-id")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    }
     if let Read::Ready(role, _) = &s.read
         && let Some((shown, read)) = state_words(role, now)
     {
@@ -568,13 +578,17 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(role, threads) => body(s, role, threads.as_ref(), now, k),
     };
     let role = s.role.clone();
-    let foot = row().w_full().px(16.0).py(8.0).child(
-        Button::new(format!("Message {}", home::name(&s.role)))
-            .variant(ButtonVariant::Outline)
+    // A display name can be long: the label wraps.
+    let label = format!("Message {}", home::name(&s.role));
+    let message = super::wrapping(label, k, |b| {
+        b.variant(ButtonVariant::Outline)
             .on_press(move |st: &mut State| channel::open(st, Place::Role(role.clone())))
-            .build(k)
-            .key("sheet-message"),
-    );
+    });
+    let foot = row()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .child(message.key("sheet-message"));
     col()
         .key("sheet")
         .w_full()

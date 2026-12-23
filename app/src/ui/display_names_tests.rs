@@ -1,0 +1,171 @@
+//! Roles typed and picked by display name in the reply box and the new-thread box, and the id
+//! the role's sheet keeps under its name (app.md, Role names).
+
+use std::sync::Arc;
+
+use rune::{Key, Runtime};
+use serde_json::{Value, json};
+
+use super::thread::tests::opened;
+use super::{State, rich, thread};
+use crate::client::Method;
+use crate::fixtures::Fake;
+use crate::ui_tests::{MAC, PHONE, has, press, rect, texts, until};
+
+/// The console's nav with a role `night` shown as "Night", and `design` as "Night Owl".
+fn named() -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["roles"]["night"] = json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null});
+    nav["roles"]["night"]["name"] = json!("Night");
+    nav["roles"]["design"]["name"] = json!("Night Owl");
+    fake.serve("/api/nav", nav.to_string());
+    fake
+}
+
+fn reply(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = opened(fake, size, 10);
+    crate::ui_tests::tap(&mut rt, "reply");
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn type_in(rt: &mut Runtime<State>, words: &str) {
+    for c in words.chars() {
+        press(rt, Key::Text(c.to_string()));
+    }
+}
+
+fn draft(rt: &mut Runtime<State>) -> String {
+    thread::draft(&mut rt.state, 10).text.clone()
+}
+
+/// The text and tags of the replies written.
+fn sent(rt: &mut Runtime<State>, fake: &Fake) -> Vec<(String, Value)> {
+    let replies = || -> Vec<(Method, String, Vec<u8>)> {
+        fake.written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with("/api/topics/10/reply"))
+            .collect()
+    };
+    until(rt, |_| !replies().is_empty());
+    replies()
+        .into_iter()
+        .map(|(_, _, body)| {
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            (
+                body["text"].as_str().unwrap().to_owned(),
+                body["tags"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn the_reply_list_finds_a_role_by_its_name_or_its_id() {
+    for typed in ["@Night o", "@des"] {
+        let fake = named();
+        let mut rt = reply(&fake, PHONE);
+        type_in(&mut rt, typed);
+        assert!(has(&rt, "reply-choice-design"), "{typed}");
+        assert!(texts(&rt).contains(&"Night Owl".to_owned()), "{typed}");
+        crate::ui_tests::tap(&mut rt, "reply-choice-design");
+        assert_eq!(draft(&mut rt), "@Night Owl ", "{typed}");
+    }
+}
+
+#[test]
+fn the_plain_reply_box_keeps_the_name_and_sends_the_id() {
+    for (typed, kept, body) in [
+        ("@Night Owl go", "@Night Owl go", "@design go"),
+        ("@night owl, go", "@night owl, go", "@design, go"),
+        ("@Night, go", "@Night, go", "@night, go"),
+        ("a@Night Owl", "a@Night Owl", "a@Night Owl"),
+        ("`@Night Owl`", "`@Night Owl`", "`@Night Owl`"),
+    ] {
+        let fake = named();
+        let mut rt = reply(&fake, PHONE);
+        type_in(&mut rt, typed);
+        assert_eq!(draft(&mut rt), kept);
+        crate::ui_tests::tap(&mut rt, "send");
+        assert_eq!(sent(&mut rt, &fake)[0].0, body, "{typed}");
+    }
+}
+
+#[test]
+fn the_macs_reply_box_waits_for_the_longest_name() {
+    for (typed, text, body, tags) in [
+        ("@Night Owl go", "@Night Owl go", "@design go", ["design"]),
+        (
+            "@NIGHT OWL, go",
+            "@Night Owl, go",
+            "@design, go",
+            ["design"],
+        ),
+        ("@Night ok", "@Night ok", "@night ok", ["night"]),
+        ("@night, go", "@Night, go", "@night, go", ["night"]),
+        // Sent while the list still waits for a longer name.
+        ("@Night", "@Night", "@night", ["night"]),
+    ] {
+        let fake = named();
+        let mut rt = reply(&fake, MAC);
+        type_in(&mut rt, typed);
+        if typed == "@Night" {
+            assert!(
+                rich::tags(thread::draft(&mut rt.state, 10)).is_empty(),
+                "still waiting"
+            );
+            assert!(has(&rt, "reply-panel"));
+            // Return would pick the marked row: the button sends.
+            crate::ui_tests::tap(&mut rt, "send");
+        } else {
+            assert_eq!(draft(&mut rt), text, "{typed}");
+            press(&mut rt, Key::Enter);
+        }
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(sent[0].0, body, "{typed}");
+        assert_eq!(sent[0].1, json!(tags), "{typed}");
+    }
+}
+
+#[test]
+fn a_roles_sheet_keeps_its_id_under_its_name() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    nav["roles"]["flywheel"]["name"] = json!("Lantern");
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt =
+        crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), PHONE);
+    until(&mut rt, |st| super::home::nav_now(st).is_some());
+    rt.update(|st, _| super::sheet::open(st, "flywheel"));
+    until(&mut rt, super::sheet::settled);
+    rt.frame(1.0);
+    let seen = texts(&rt);
+    assert!(seen.contains(&"Lantern".to_owned()), "{seen:?}");
+    assert!(seen.contains(&"Message Lantern".to_owned()), "{seen:?}");
+    let [_, y, _, h] = rect(&rt, "sheet-id");
+    assert!(h > 0.0 && y > 0.0);
+    crate::ui_tests::compare(&mut rt, "sheet-named-phone");
+}
+
+#[test]
+fn a_direct_row_reads_with_the_display_name() {
+    let fake = named();
+    let mut rt =
+        crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), PHONE);
+    until(&mut rt, |st| super::home::nav_now(st).is_some());
+    rt.frame(1.0);
+    let seen = texts(&rt);
+    assert!(seen.contains(&"Night Owl".to_owned()), "{seen:?}");
+    assert!(!seen.contains(&"Design".to_owned()), "{seen:?}");
+    crate::ui_tests::compare(&mut rt, "home-named-phone");
+}
+
+#[test]
+fn the_reply_list_is_drawn_with_names() {
+    let fake = named();
+    let mut rt = reply(&fake, PHONE);
+    type_in(&mut rt, "@");
+    rt.frame(1.0);
+    crate::ui_tests::compare(&mut rt, "reply-named-phone");
+}

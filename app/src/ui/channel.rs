@@ -469,7 +469,7 @@ fn landed(
     }
     if sent && let Some(u) = c.unsure.take() {
         // The thread is there: the draft that sent it is done with, unless it was edited since.
-        if c.draft.new_thread().text == u.text {
+        if c.draft.sending(&c.names).text == u.text {
             c.draft = c.blank();
         }
         keep(st);
@@ -605,7 +605,18 @@ pub(super) fn draft(st: &mut State) -> Option<&mut TextEdit> {
     find(st).map(|c| &mut c.draft.edit)
 }
 
+/// Takes the roles and channels of the nav as it stands: a role may have been named since the
+/// screen opened.
+pub(super) fn rename(st: &mut State) {
+    if let Some(names) = home::nav_now(st).map(Names::of)
+        && let Some(c) = find(st)
+    {
+        c.names = names;
+    }
+}
+
 pub(super) fn changed(st: &mut State) {
+    rename(st);
     if let Some(c) = find(st) {
         let names = c.names.clone();
         c.draft.changed(&names, true);
@@ -615,6 +626,7 @@ pub(super) fn changed(st: &mut State) {
 
 /// `changed` for text put in as it stands: nothing in it is read as typed.
 pub(super) fn pasted(st: &mut State) {
+    rename(st);
     if let Some(c) = find(st) {
         let names = c.names.clone();
         c.draft.pasted(&names, true);
@@ -627,6 +639,7 @@ fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone && ev.key == rune::Key::Tab {
         return false;
     }
+    rename(st);
     let Some(c) = find(st) else {
         return false;
     };
