@@ -432,7 +432,7 @@ fn a_lane_hosts_order_carries_a_token_for_yards_own_repo() {
     let left = ["lane-b".to_string()];
     let deploy = world
         .store
-        .begin_deploy_without(RUNNING, &left, &left)
+        .begin_deploy_without(RUNNING, &left, &left, None)
         .unwrap()
         .unwrap();
     let conn = rusqlite::Connection::open(world.dir.path().join("yard.db")).unwrap();
@@ -456,23 +456,52 @@ fn a_lane_hosts_order_carries_a_token_for_yards_own_repo() {
     assert_eq!(asked.as_deref(), Some("example/gears"));
 }
 
+/// `[service] own_repo` changes or goes while a deploy runs, and yardd starts
+/// again. The deploy is a rollback at its workers step, whose order to a host
+/// that connects carries a token.
 #[test]
 fn a_running_deploy_keeps_the_own_repo_it_started_with() {
     let mut world = world("own-repo-kept");
     world.serve_two(Some("example/gears"));
     world.deploy(&["start"]).unwrap();
-    let deploy = world.store.deploy().unwrap().unwrap();
-    world.serve_two(Some("example/widgets"));
-    let config = world.server.config.get();
+    let started = world.store.deploy().unwrap().unwrap();
+    assert_eq!(started.own_repo.as_deref(), Some("example/gears"));
+    assert!(world.store.end_deploy(started.id, "stopped").unwrap());
+
+    let hosts = ["lane-b".to_string()];
+    let own = world.server.config.get().own_repo().map(str::to_string);
+    let deploy = world
+        .store
+        .begin_rollback(RUNNING, &hosts, &[], own.as_deref())
+        .unwrap()
+        .unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, DeployStep::Workers)
+        .unwrap();
+    let helper = world.server.shared.helpers.own();
+    let answer = serde_json::json!({
+        "id": format!("{}-1", deploy.name()), "action": "previous", "commit": RUNNING,
+        "outcome": "installed", "reason": null, "running": RUNNING, "from": null, "to": null,
+    });
+    std::fs::write(helper.result_file(), answer.to_string()).unwrap();
     let tokens = crate::ports::github::live::TokenCache::default();
-    let helpers = &world.server.shared.helpers;
-    for (running, repo) in [
-        (Some(deploy.id), "example/gears"),
-        (None, "example/widgets"),
-    ] {
-        helpers.token(&config, &tokens, running).unwrap();
-        assert_eq!(helpers.asked_for().as_deref(), Some(repo));
+    for now in [Some("example/widgets"), None] {
+        world.serve_two(now);
+        // A yardd that starts now remembers nothing of the deploy.
+        let helpers = crate::service::deploy::Helpers::default();
+        helpers.set(helper.clone(), &RUNNING[..12], "ghs_x");
+        let config = world.server.config.get();
+        let (order, _) = helpers.refusing(&config, &world.store, &tokens, "lane-b", None);
+        assert!(order.expect("an order").token.is_some(), "{now:?}");
+        assert_eq!(helpers.asked_for().as_deref(), Some("example/gears"));
     }
+    // The next deploy takes the config's.
+    assert!(world.store.end_deploy(deploy.id, "stopped").unwrap());
+    world.serve_two(Some("example/widgets"));
+    world.deploy(&["start"]).unwrap();
+    let next = world.store.deploy().unwrap().unwrap();
+    assert_eq!(next.own_repo.as_deref(), Some("example/widgets"));
 }
 
 #[test]

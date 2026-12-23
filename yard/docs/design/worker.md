@@ -517,7 +517,7 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
 
 Yard's own repo (P-11806) is the one whose main `start` picks from, whose clone the units are compared in, and whose read-only token the helpers download with. `[service] own_repo = "<owner>/<name>"` in `yard.toml` names it. The key is optional and must name a `[repos]` table, else the load refuses the config. Unset with one repo served, it is that repo. Unset with several, `start` refuses and names the key, and `pick` asks for it or `--repo`.
 
-- `yard config reload` takes the key with no restart. A running deploy keeps the value it started with to its end; yardd holds that in memory, so a yardd that starts during a deploy reads the config's again.
+- `yard config reload` takes the key with no restart. A running deploy keeps the value it started with to its end, over a restart of yardd too: `deploys.own_repo` records it with the deploy. A rollback that starts with none known records none, and then uses the config's.
 - `rollback` works without the key, since it fetches nothing. With yard's repo known, it compares the units as `start` does. With several repos and no key it reads no repo, so it cannot compare them, and refuses until `--units-by-hand`.
 - A build from before the key refuses a config that holds it. So deploy a build that knows the key first, add the key, then reload; and take the key out before going back to an older build. When the saved build's `config check` refuses the config, the deploy fails with that check's words and nothing is changed.
 

@@ -88,7 +88,6 @@ pub fn start(
     }
     checks.units(Some(&repo), running.as_deref(), &sha)?;
     let deploy = checks.begin(&sha, Store::begin_deploy_without)?;
-    shared.helpers.keep_repo(deploy.id, repo);
     let mut text = format!(
         "{} started, of {sha}\n`yard deploy status` shows its steps",
         deploy.name()

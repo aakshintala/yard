@@ -598,7 +598,7 @@ fn fetch_on(
     }
     let token = match shared
         .helpers
-        .token(config, &shared.tokens, Some(deploy.id))
+        .token(config, &shared.tokens, deploy.own_repo.as_deref())
     {
         Ok(token) => token,
         Err(error) => {

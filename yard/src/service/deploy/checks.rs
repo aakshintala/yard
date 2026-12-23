@@ -50,7 +50,8 @@ pub(super) struct Checks<'a> {
 
 /// How a deploy is recorded: [`Store::begin_deploy_without`] or
 /// [`Store::begin_rollback`].
-type Begin = fn(&Store, &str, &[String], &[String]) -> Result<Option<Deploy>, StoreError>;
+type Begin =
+    fn(&Store, &str, &[String], &[String], Option<&str>) -> Result<Option<Deploy>, StoreError>;
 
 impl Checks<'_> {
     pub(super) fn refused(&self, why: impl std::fmt::Display) -> CliError {
@@ -86,13 +87,20 @@ impl Checks<'_> {
         })
     }
 
-    /// Record the deploy of `sha` at its first step.
+    /// Record the deploy of `sha` at its first step, with yard's own repo when
+    /// it is known.
     pub(super) fn begin(&self, sha: &str, begin: Begin) -> Result<Deploy, CliError> {
         let mut hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         if review_worker_counts(self.store)? {
             hosts.push(REVIEW_WORKER.to_string());
         }
-        if let Some(deploy) = begin(self.store, sha, &hosts, self.without)? {
+        if let Some(deploy) = begin(
+            self.store,
+            sha,
+            &hosts,
+            self.without,
+            self.config.own_repo(),
+        )? {
             return Ok(deploy);
         }
         Err(match self.store.deploy()? {
