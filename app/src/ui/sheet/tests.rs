@@ -10,6 +10,9 @@ use crate::ui_tests::{
     runtime, tap, texts, until,
 };
 
+/// The narrowest window with the sheet beside the page.
+const NARROWEST_WIDE: (f32, f32) = (900.0, 720.0);
+
 /// The fixtures' clock: 2 h after flywheel began what it says it is doing.
 const LATER: fn() -> i64 = || 1_796_219_760_000 + 7_230_000;
 
@@ -447,24 +450,141 @@ fn under_900_points_the_name_opens_the_sheet_as_a_screen_and_back_returns() {
 #[test]
 fn on_a_wide_window_the_sheet_opens_beside_the_page_until_the_name_close_or_escape() {
     let fake = talked();
-    let mut rt = direct_page(&fake, MAC);
-    let before = conversation(&rt);
-    assert!(!before.is_empty());
-    for shut in ["channel-about", "sheet-close", "escape"] {
-        open_from_name(&mut rt);
-        assert_eq!(shown_and_pressed(&mut rt), (true, true), "{shut}");
-        assert!(has(&rt, "sheet-close") && !has(&rt, "back"));
-        assert!(!conversation(&rt).is_empty(), "the conversation stays");
-        assert!(has(&rt, "compose-text"), "and can be written in");
-        match shut {
-            "escape" => send_key(&mut rt, Key::Escape),
-            key => press(&mut rt, key),
+    for size in [NARROWEST_WIDE, MAC] {
+        let mut rt = direct_page(&fake, size);
+        let before = conversation(&rt);
+        assert!(!before.is_empty());
+        for shut in ["channel-about", "sheet-close", "escape"] {
+            open_from_name(&mut rt);
+            assert_eq!(shown_and_pressed(&mut rt), (true, true), "{shut}");
+            assert!(has(&rt, "sheet-close") && !has(&rt, "back"));
+            for _ in 0..40 {
+                rt.frame(1.0 / 60.0);
+            }
+            beside_the_sheet(&rt);
+            // Only a card a thread could have has a boundary that drags.
+            assert_eq!(has(&rt, "thread-line"), size == MAC, "{size:?}");
+            match shut {
+                "escape" => send_key(&mut rt, Key::Escape),
+                key => press(&mut rt, key),
+            }
+            for _ in 0..40 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(shown_and_pressed(&mut rt), (false, false), "{shut}");
+            assert_eq!(conversation(&rt), before, "{shut}");
         }
+    }
+}
+
+/// The conversation is in view left of the sheet, not under it.
+fn beside_the_sheet(rt: &Runtime<State>) {
+    assert!(!conversation(rt).is_empty(), "the conversation stays");
+    let [x, _, w, _] = element(rt, "channel-list").expect("the conversation").rect;
+    let sheet = element(rt, "rail").expect("the sheet").rect;
+    assert!(w > 0.0 && x + w <= sheet[0], "{x}+{w} under {sheet:?}");
+}
+
+#[test]
+fn a_message_can_be_sent_from_the_page_with_the_sheet_open() {
+    for size in [NARROWEST_WIDE, MAC] {
+        let fake = talked();
+        let mut rt = direct_page(&fake, size);
+        open_from_name(&mut rt);
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
         }
-        assert_eq!(shown_and_pressed(&mut rt), (false, false), "{shut}");
-        assert_eq!(conversation(&rt), before, "{shut}");
+        beside_the_sheet(&rt);
+        press(&mut rt, "compose-text");
+        for c in "Good.".chars() {
+            send_key(&mut rt, Key::Text(c.to_string()));
+        }
+        press(&mut rt, "compose-send");
+        let sent = || {
+            fake.written()
+                .into_iter()
+                .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics"))
+                .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+                .collect::<Vec<serde_json::Value>>()
+        };
+        for _ in 0..200 {
+            if !sent().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+        let sent = sent();
+        assert_eq!(sent.len(), 1, "{size:?}");
+        assert_eq!(sent[0]["text"], "Good.");
+        assert_eq!(sent[0]["to"], "flywheel");
+        assert_eq!(shown_and_pressed(&mut rt), (true, true));
+    }
+}
+
+/// [`talked`], with the conversation several screens long.
+fn talked_at_length() -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    let page = include_str!("../../../../yard/console/fixtures/direct/coordinator.json");
+    let mut page: serde_json::Value =
+        serde_json::from_str(&page.replace("coordinator", "flywheel")).expect("the fixture");
+    let first = page["topics"][0].clone();
+    page["topics"] = (0..30)
+        .map(|i| {
+            let mut t = first.clone();
+            t["id"] = (1000 + i).into();
+            t["at"] = (1_796_214_000_000_u64 + i * 1000).into();
+            t["title"] = format!("Question {i}").into();
+            t["root_text"] = format!("Question {i}").into();
+            // Words only: a picture is shorter in a narrower column.
+            t["root_files"] = serde_json::json!([]);
+            t
+        })
+        .collect::<Vec<_>>()
+        .into();
+    fake.serve("/api/direct/flywheel", page.to_string());
+    fake
+}
+
+/// Presses `key` as [`press`] does, without first ending what is moving: that would take the
+/// conversation back to its foot.
+fn click(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = element(rt, key).expect(key).visible;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_scrolled_conversation_is_where_it_was_after_the_sheet_closes() {
+    let fake = talked_at_length();
+    for size in [PHONE, NARROWEST_WIDE, MAC] {
+        let mut rt = direct_page(&fake, size);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        let foot = conversation(&rt);
+        let [x, y, w, h] = element(&rt, "channel-list").expect("the conversation").rect;
+        rt.wheel(x + w / 2.0, y + h / 2.0, h * 1.5);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let before = conversation(&rt);
+        assert_ne!(before, foot, "{size:?}: scrolled away from the foot");
+        click(&mut rt, "channel-about");
+        until(&mut rt, settled);
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(shown_and_pressed(&mut rt).0, "{size:?}");
+        click(&mut rt, if size == PHONE { "back" } else { "sheet-close" });
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(shown_and_pressed(&mut rt), (false, false), "{size:?}");
+        assert_eq!(conversation(&rt), before, "{size:?}");
     }
 }
 

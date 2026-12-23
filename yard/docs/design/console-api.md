@@ -1475,7 +1475,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 
@@ -2049,7 +2049,7 @@ Opened from the name atop the role's Direct page (D-1426-1), and from nowhere el
 | Opening and closing | Rule |
 |---|---|
 | The button | The pill at the top of the Direct page, holding the role's name and its thread count, is one button. It carries no picture: the sheet shows that |
-| From 900px | The sheet opens in the right pane, where a thread goes, under an "About" bar with a close button. The conversation stays in view and usable, and the name shows pressed. The name again, Escape or the close button shuts it |
+| From 900px | The sheet opens in the right pane, where a thread goes, under an "About" bar with a close button. The conversation stays in view and usable, and the name shows pressed. Unlike a thread, the sheet never covers the conversation here: where a thread would not fit beside it ([A narrow window](#the-macs-shell)), the conversation keeps 320px, the sheet takes what is left, less than a thread's 460px, and the boundary between them does not drag. The name again, Escape or the close button shuts it |
 | A thread | A thread whose home is this Direct page goes over the sheet, and closing it brings the sheet back. A thread that lives in a channel opens in that channel |
 | Leaving the page | The page keeps its open sheet for the session, on the same tab, as a place keeps its thread (app.md, On the Mac) |
 | Under 900px | The sheet is a screen of its own, with Back to the conversation where it was left. A thread opened from it is pushed over it, and going back shows the sheet |

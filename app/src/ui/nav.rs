@@ -41,9 +41,15 @@ pub fn reset(st: &mut State, screen: Screen) {
 }
 
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
-/// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
+/// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`]. A role's
+/// sheet covers only under [`WIDE`].
 pub(super) fn rail_covers(st: &State) -> bool {
-    rail(st.top()) && (!st.widths.beside(st.width.get()) || solo(st))
+    let width = st.width.get();
+    let fits = match st.top() {
+        Screen::Sheet(_) => width >= super::WIDE,
+        _ => st.widths.beside(width),
+    };
+    rail(st.top()) && (!fits || solo(st))
 }
 
 /// The thread on top was expanded by its Expand, so it covers its channel though it fits
