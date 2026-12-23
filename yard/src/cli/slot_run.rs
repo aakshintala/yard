@@ -636,10 +636,19 @@ fn slot_call(
     let result = super::run_in(&cli, &|_| None).map(|_| ());
     #[cfg(not(test))]
     let result = super::run(&cli).map(|_| ());
+    if verb == "free" && matches!(result, Err(CliError::Unreachable(_))) && owner_gone() {
+        return Err(CliError::Usage(OWNER_GONE.to_string()));
+    }
+    // Only a local socket has a directory the client can check. A URL can
+    // name a remote yardd, so its local paths say nothing about the server.
     if verb == "free"
         && matches!(result, Err(CliError::Unreachable(_)))
-        && let Some(dir) = freer_directory(&cli)
-        && path_missing(&dir)
+        && std::env::var_os("YARD_URL").is_none_or(|url| url.is_empty())
+        && let Some(path) = cli.config.as_deref()
+        && let Ok(config) = crate::config::Config::load(path)
+        && config.client.url.as_deref().is_none_or(str::is_empty)
+        && let Some(dir) = config.service.socket.parent()
+        && path_missing(dir)
     {
         return Err(CliError::Usage(format!(
             "slot freer: directory missing: {}",
@@ -649,30 +658,28 @@ fn slot_call(
     result
 }
 
-/// The local directory whose removal ends a freer that cannot reach yardd.
-/// With a URL and a config, the config's directory is the yardd root the
-/// caller named: its restart leaves it in place, so only its removal ends the
-/// freer. Without a URL, the socket's directory is checked, as before. A
-/// config naming a URL's remote yardd gives none, as its local paths say
-/// nothing about the server.
-fn freer_directory(cli: &super::Cli) -> Option<PathBuf> {
-    let path = cli.config.as_deref()?;
-    if std::env::var_os("YARD_URL").is_some_and(|url| !url.is_empty()) {
-        return path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(Path::to_path_buf);
-    }
-    let config = crate::config::Config::load(path).ok()?;
-    if config
-        .client
-        .url
-        .as_deref()
-        .is_some_and(|url| !url.is_empty())
-    {
-        return None;
-    }
-    config.service.socket.parent().map(Path::to_path_buf)
+/// Tests set this to the pid of the run a freer is for. A run killed part
+/// way leaves its yardd root and config behind, so a freer whose run is gone
+/// ends here; a real job's freer has no such variable and keeps retrying.
+const OWNER_PID_ENV: &str = "YARD_TEST_OWNER_PID";
+
+/// The message of a freer whose run is gone: permanent, as its yardd is not
+/// coming back for it.
+const OWNER_GONE: &str = "slot freer: the run that started it is gone";
+
+/// Whether the run named by `OWNER_PID_ENV` has exited. Unset, or a pid that
+/// is not one, is not a gone run.
+fn owner_gone() -> bool {
+    let Some(pid) = std::env::var(OWNER_PID_ENV)
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return false;
+    };
+    // SAFETY: signal zero only asks whether this pid exists.
+    let signalled = unsafe { libc::kill(pid, 0) };
+    signalled == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }
 
 /// Missing, including a path below a file, but not a transient read error.
@@ -697,6 +704,7 @@ fn permanent_free_error(error: &CliError) -> bool {
         }
         CliError::Usage(message) => {
             message.starts_with("slot freer: directory missing:")
+                || message == OWNER_GONE
                 || message
                     == "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
                 || message.starts_with("token file ")
