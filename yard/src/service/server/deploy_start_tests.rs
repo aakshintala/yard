@@ -1,6 +1,6 @@
 //! `yard deploy start`, `status` and `stop` through the server: what each
 //! refuses, and what it does (worker.md, section 9a). The whole run of a
-//! deploy is tested in `worker::tests::deploys`.
+//! deploy is tested in `worker::tests::deploys`. `rollback` is in its own file.
 
 use super::*;
 use crate::conductor::ConductorError;
@@ -17,6 +17,8 @@ use crate::types::{CommitSha, Timestamp};
 use crate::update_helper::Helper;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
+
+mod rollback;
 
 /// Main's newest commit, whose CI has not finished.
 const HEAD: &str = "3333333333333333333333333333333333333333";

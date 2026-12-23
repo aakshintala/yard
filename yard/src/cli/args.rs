@@ -646,6 +646,20 @@ pub enum DeployCommand {
     Status,
     /// End the deploy before any host has changed, and restore the caps.
     Stop,
+    /// Go back to the build before, on every host or none, by the steps of a
+    /// deploy. Refused when a migration ran since the last deploy, with the
+    /// store's copy and its age. After a rollback, the build before is the
+    /// one it left.
+    Rollback {
+        /// Leave this host out: it takes no jobs until it has the older
+        /// build, which it gets when it next connects. May be given again.
+        #[arg(long, value_name = "HOST")]
+        without: Vec<String>,
+        /// The older build's units, plists, update helper or its config are
+        /// already installed by hand on every host.
+        #[arg(long)]
+        units_by_hand: bool,
+    },
     /// Print the newest commit of main whose full run passed, or check that
     /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
     /// the reason and the last green commit. Never waits for a run.

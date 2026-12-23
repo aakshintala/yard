@@ -496,8 +496,8 @@ pub enum Command {
         command: ToolsCommand,
     },
     /// Deploy yardd and its workers from a commit of main whose full run
-    /// passed: start, watch or stop a deploy, or name the commit to use
-    /// (worker.md, section 9a). yardd only.
+    /// passed: start, watch, stop or roll back a deploy, or name the commit
+    /// to use (worker.md, section 9a). yardd only.
     Deploy {
         #[command(subcommand)]
         command: DeployCommand,

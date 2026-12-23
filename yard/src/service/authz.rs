@@ -568,11 +568,12 @@ pub fn authorize(
         },
         // Deploying yard is the chief's.
         Command::Deploy {
-            command: DeployCommand::Start { .. } | DeployCommand::Stop,
+            command:
+                DeployCommand::Start { .. } | DeployCommand::Stop | DeployCommand::Rollback { .. },
         } => match who {
             Admin => Ok(()),
             Who::Role(name) if config.role(name).chief => Ok(()),
-            _ => refuse("start or stop a deploy: only the chief's role and admin may"),
+            _ => refuse("start, stop or roll back a deploy: only the chief's role and admin may"),
         },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended, or resume a

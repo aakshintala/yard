@@ -6,8 +6,9 @@
 //! Holds: the reader of the result file, the check each dispatcher tick
 //! makes of it, which confirms the deploy, ends it or goes on waiting, and
 //! what the chief is told. `helpers` holds what yardd asks of its own host's
-//! updater and of the lane hosts', `run` the steps of a deploy, and `start`
-//! the commands that start, show and stop one.
+//! updater and of the lane hosts', `run` the steps of a deploy, `start`
+//! the commands that start, show and stop one, `rollback` the one that goes
+//! back to the build before, and `checks` what it and `start` both refuse.
 //!
 //! Edit it for: What yardd does on the updater's result.
 
@@ -20,10 +21,13 @@ use crate::store::{Deploy, NewPost, OWNER, PostKind, Store, StoreError, YARDD, f
 use crate::types::Timestamp;
 use crate::update_helper::{Answer, read};
 
+mod checks;
 mod helpers;
+mod rollback;
 mod run;
 mod start;
 pub use helpers::Helpers;
+pub use rollback::{Rollback, rollback};
 pub use run::{Engine, apply_all};
 pub use start::{Start, start, status, stop};
 
@@ -263,13 +267,20 @@ fn rolled_back(deploy: &Deploy, result: &Answer) -> String {
             to.map_or("the restore".to_string(), at),
         ),
     };
+    // A rollback undone is told apart from the rollback itself.
+    let undone = if deploy.rollback {
+        "undone"
+    } else {
+        "rolled back"
+    };
     format!(
-        "{} was rolled back\n\n{lost}\n\n\
-         The old build, store and caps are back, and work goes on.\n\n{}\n\n\
-         It was a deploy of {}.",
+        "{} was {undone}\n\n{lost}\n\n\
+         The {} build, store and caps are back, and work goes on.\n\n{}\n\n\
+         It was {}.",
         deploy.name(),
+        if deploy.rollback { "newer" } else { "old" },
         reason(result),
-        deploy.commit,
+        deploy.what(),
     )
 }
 
@@ -278,10 +289,10 @@ fn refused(deploy: &Deploy, result: &Answer) -> String {
     format!(
         "{} failed: the updater refused it\n\n{}\n\n\
          yardd's build is unchanged, the caps are back, and work goes on.\n\n\
-         It was a deploy of {}.",
+         It was {}.",
         deploy.name(),
         reason(result),
-        deploy.commit,
+        deploy.what(),
     )
 }
 

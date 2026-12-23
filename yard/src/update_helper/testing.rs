@@ -99,6 +99,16 @@ impl Host {
     }
 }
 
+/// Write what the helper's `state.json` says of `host`'s builds.
+fn save(helper: &Helper, host: &Host) {
+    let state = json!({
+        "installed": host.installed, "previous": host.previous, "slot": 0, "operation": null,
+    });
+    let staged = helper.dir.join(".state");
+    fs::write(&staged, state.to_string()).unwrap();
+    fs::rename(&staged, helper.dir.join("state.json")).unwrap();
+}
+
 /// A fake helper that runs until dropped.
 pub(crate) struct FakeHelper {
     pub helper: Helper,
@@ -118,6 +128,7 @@ impl FakeHelper {
             every: Duration::from_millis(5),
             limit: crate::testing::wait::bound(),
         };
+        save(&helper, &host);
         let host = Arc::new(Mutex::new(host));
         let stop = Arc::new(AtomicBool::new(false));
         let (us, state, stopped) = (helper.clone(), host.clone(), stop.clone());
@@ -159,7 +170,7 @@ impl Drop for FakeHelper {
 
 /// Wait while the services of an install on `host` are watched. When the
 /// runner failed, put the old build back: its commit.
-fn watched(host: &Mutex<Host>, stopped: &AtomicBool) -> Option<String> {
+fn watched(helper: &Helper, host: &Mutex<Host>, stopped: &AtomicBool) -> Option<String> {
     while !stopped.load(Ordering::SeqCst) {
         let mut host = host.lock().unwrap();
         match host.services {
@@ -168,6 +179,7 @@ fn watched(host: &Mutex<Host>, stopped: &AtomicBool) -> Option<String> {
             Services::RunnerFailed => {
                 let old = host.previous.clone().unwrap();
                 host.previous = Some(std::mem::replace(&mut host.installed, old));
+                save(helper, &host);
                 return Some(host.installed.clone());
             }
         }
@@ -191,6 +203,7 @@ fn take(helper: &Helper, host: &Mutex<Host>, stopped: &AtomicBool, restarted: &d
         host.taken.push(request.clone());
         let before = host.installed.clone();
         let (outcome, reason) = host.done(&request);
+        save(helper, &host);
         (outcome, reason, before, host.installed.clone())
     };
     // The new yardd ran unconfirmed for a minute.
@@ -212,7 +225,7 @@ fn take(helper: &Helper, host: &Mutex<Host>, stopped: &AtomicBool, restarted: &d
     }
     if outcome == "installed"
         && request["action"] == "install"
-        && let Some(old) = watched(host, stopped)
+        && let Some(old) = watched(helper, host, stopped)
     {
         restarted(&old);
         answer("restored", RUNNER_FAILED, &old);
