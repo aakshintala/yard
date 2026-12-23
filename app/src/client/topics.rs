@@ -135,6 +135,10 @@ pub struct Row {
     pub repliers: Vec<String>,
     #[serde(default)]
     pub unread: bool,
+    /// Where the thread is placed, as the thread read's `place` (console-api.md, `topics[].place`);
+    /// `Direct` for a Direct conversation itself, `Direct · <role>` for a thread inside one.
+    #[serde(default)]
+    pub place: Option<String>,
     /// On a stand-up's thread, where its text is from (console-api.md, Stand-ups).
     #[serde(default)]
     pub standup: Option<RowStandup>,
