@@ -587,6 +587,10 @@ pub enum SlotCommand {
         #[arg(long)]
         #[serde(default)]
         wait_ms: Option<u64>,
+        /// Names one `slot run`: all its asks keep one place in the order.
+        #[arg(long)]
+        #[serde(default)]
+        run: Option<String>,
     },
     /// Record why this job exhausted its slot-run wait. yardd only.
     #[command(hide = true)]

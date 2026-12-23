@@ -2690,6 +2690,7 @@ fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {
             &triage,
             carried,
             Owners::default(),
+            false,
         )
         .unwrap();
         part(&built, "Subject").to_string()
