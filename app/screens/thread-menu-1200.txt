@@ -78,13 +78,12 @@ thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
-thread-place "Coordinator" 766 52 73 20 bg=#e0e0e0 ink=#606060 label="Coordinator"
+thread-place "General" 766 52 48 20 bg=#e0e0e0 ink=#606060 label="General"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
 thread-more "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
 thread-top "" 648 34 528 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 868 62 88 12 bg=#e0e0e0 ink=#e0e0e0
-- "Reply" 671 308 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 648 90 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 658 98 8 12 bg=#e0e0e0 ink=#202020
 - "You" 686 90 24 20 bg=#e0e0e0 ink=#202020

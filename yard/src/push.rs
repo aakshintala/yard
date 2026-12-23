@@ -17,7 +17,8 @@
 //! The payload is the role, the title and the thread's id, and nothing else,
 //! encrypted to the device's key (RFC 8291) by `web-push-native`. The Yard
 //! app is sent through Apple's push service instead, with fixed words in
-//! place of the title ([`apns`]).
+//! place of the title ([`apns`]); for a record to confirm it is also given
+//! the record's name, so a press opens its card.
 
 pub mod apns;
 mod h2;
@@ -291,6 +292,9 @@ pub struct Notice {
     pub role: String,
     pub title: String,
     pub thread: Option<i64>,
+    /// The name of the pending record this asks the owner to confirm: the
+    /// app opens a press of it on that card.
+    pub confirm: Option<String>,
 }
 
 impl Notice {
@@ -301,6 +305,7 @@ impl Notice {
             role: TEST_ROLE.to_string(),
             title: TEST_TITLE.to_string(),
             thread: None,
+            confirm: None,
         }
     }
 
@@ -310,6 +315,7 @@ impl Notice {
             role: role.to_string(),
             title: cut(title, TITLE_MAX_BYTES).to_string(),
             thread,
+            confirm: None,
         }
     }
 
@@ -1026,28 +1032,24 @@ impl Pusher {
     }
 }
 
-/// What a record waiting to be confirmed sends. A record in a thread is sent
-/// with that thread's title: the headline its own topic was opened with, not
-/// the owner's words that topic's root post holds. A record in no thread is
-/// sent with no thread id and a title that names its ticket.
+/// What a record waiting to be confirmed sends: that its role needs the
+/// owner to confirm an answer, with the question asked, on one line and cut
+/// to fit. The owner's own words are not sent. It names the record, and the
+/// thread when the record is in one.
 fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>, StoreError> {
     let role = answer.decision.recorded_by.as_deref().unwrap_or(YARDD);
-    let Some(thread) = answer.decision.topic else {
-        let title = match answer.decision.ticket {
-            Some(ticket) => format!("Confirm the answer recorded on {ticket}"),
-            None => "Confirm a recorded answer".to_string(),
-        };
-        return Ok(Some(Notice::in_thread(Why::NeedsYou, role, &title, None)));
+    let thread = match answer.decision.topic {
+        Some(topic) => Some(store.topic(topic)?.root.id),
+        None => None,
     };
-    let topic = store.topic(thread)?;
-    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
-    let title = labelled_title(store, topic.root.id, title)?;
-    Ok(Some(Notice::in_thread(
-        Why::NeedsYou,
-        role,
-        &title,
-        Some(topic.root.id),
-    )))
+    let mut title = "Needs you to confirm an answer".to_string();
+    if let Some(asked) = &answer.record.asked {
+        let asked: Vec<&str> = asked.split_whitespace().collect();
+        title = format!("{title}: {}", asked.join(" "));
+    }
+    let mut notice = Notice::in_thread(Why::NeedsYou, role, &title, thread);
+    notice.confirm = Some(answer.decision.name());
+    Ok(Some(notice))
 }
 
 #[cfg(test)]
