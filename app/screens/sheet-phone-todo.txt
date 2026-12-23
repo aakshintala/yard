@@ -25,7 +25,6 @@ back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "A worker never writes to the store directly; it goes through yardd." 16 466 313 20 bg=#e0e0e0 ink=#202020
 - "lapsed" 339 470 35 12 bg=#e0e0e0 ink=#606060
 - "The store crate does not depend on the conductor." 16 502 358 20 bg=#e0e0e0 ink=#202020
-- "Message Flywheel" 28 748 116 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

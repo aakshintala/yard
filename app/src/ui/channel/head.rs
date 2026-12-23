@@ -1,5 +1,6 @@
 //! A channel's header (console-api.md, The phone, "A channel's top"): Back, the place's name,
-//! and one quiet line of "<n> threads, <m> need you".
+//! and one quiet line of "<n> threads, <m> need you". On a role's page the name and the line
+//! are one button, which opens the role's sheet.
 
 use rune::{El, col, row, text};
 use rune_kit::Kit;
@@ -7,7 +8,7 @@ use rune_kit::Kit;
 use super::{Channel, Place, Read};
 use crate::client::topics;
 use crate::ui::Fit as _;
-use crate::ui::{Device, card};
+use crate::ui::{Device, State, card, sheet};
 
 /// The header's quiet line: "<n> threads, <m> need you", with no count of none that need the
 /// owner and "1 needs you" for one. `n` and `m` are `None` where only a part of the place is
@@ -78,7 +79,7 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
         if let Some(counts) = counts {
             words = words.child(counts);
         }
-        return bar.child(words);
+        return bar.child(about(c, words, k));
     }
     // Outside a card the counts sit under the name, so while the read is out (or failed) the
     // line is held blank at the counts' height: the name does not move when they land (t-1056).
@@ -89,7 +90,38 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
             .color(k.c.text_faint)
             .fit(k)
     });
-    bar.child(col().grow(1.0).min_w(0.0).child(name).child(counts))
+    let words = col().grow(1.0).min_w(0.0).child(name).child(counts);
+    bar.child(about(c, words, k))
+}
+
+/// On a role's page, `words` as the button that opens and shuts the role's sheet, shown pressed
+/// while the sheet is on top. It is as wide as its words, in the room `words` would take.
+fn about(c: &Channel, words: El, k: &Kit) -> El {
+    let Place::Role(role) = &c.place else {
+        return words;
+    };
+    let title = c.place.title();
+    let label = match matches!(c.read, Read::Ready).then(|| counts(c)) {
+        Some(counts) => format!("About {title}, {counts}"),
+        None => format!("About {title}"),
+    };
+    let role = role.clone();
+    let mut pill = row()
+        .key("channel-about")
+        .min_w(0.0)
+        .min_h(44.0)
+        .px(8.0)
+        .radius(8.0)
+        .center_y()
+        .role("button")
+        .label(label)
+        .a11y_selected(c.about_open)
+        .on_press(move |st: &mut State| sheet::toggle(st, &role))
+        .child(words);
+    if c.about_open {
+        pill = pill.fill(k.c.pressed);
+    }
+    row().grow(1.0).min_w(0.0).child(pill)
 }
 
 #[cfg(test)]

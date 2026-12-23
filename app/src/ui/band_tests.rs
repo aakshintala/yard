@@ -142,7 +142,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     until(&mut rt, crate::ui::search::settled);
     settled(&mut rt);
     out.push(("search", rt));
-    out.push(("section", settings(&["settings-roles"])));
+    out.push(("section", settings(&["settings-models"])));
     out.push((
         "setting",
         settings(&["settings-limits", "setting-jobs.job_timeout_secs"]),
