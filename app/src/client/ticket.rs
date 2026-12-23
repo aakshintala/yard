@@ -116,6 +116,25 @@ pub struct Detail {
     pub after: Option<String>,
     #[serde(default)]
     pub intro: Option<String>,
+    /// The body's other `## ` sections, in its order.
+    #[serde(default)]
+    pub sections: Vec<Section>,
+    /// Who filed it; null when nobody was recorded.
+    #[serde(default)]
+    pub filed_by: Option<String>,
+    /// Its own level: `urgent`, `normal` or `low`.
+    #[serde(default)]
+    pub priority: Option<String>,
+    /// The level it runs at, its own or one it inherits.
+    #[serde(default)]
+    pub priority_effective: Option<String>,
+    #[serde(default)]
+    pub priority_why: Option<String>,
+    /// The ticket whose level it inherits.
+    #[serde(default)]
+    pub priority_from: Option<String>,
+    #[serde(default)]
+    pub fixes_main: bool,
     #[serde(default)]
     pub review: Option<Review>,
     #[serde(default)]
@@ -157,7 +176,51 @@ pub struct Detail {
     pub shelves: Vec<super::shelf::Shelved>,
 }
 
+/// A section of the ticket's text under a heading of its own.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Section {
+    pub title: String,
+    pub text: String,
+}
+
+/// Why a ticket is urgent, as its Priority row says it (D-1500-1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Urgent {
+    /// Its own level, with the recorded reason, if any.
+    Own(Option<String>),
+    /// Its mark as the fix for main.
+    FixesMain,
+    /// The ticket that waits for it.
+    WaitedOn(String),
+    /// The read gives the level and no source.
+    Unsaid,
+}
+
 impl Detail {
+    /// Why it is urgent, when it is: the first that applies of its own level, its fix-for-main
+    /// mark and the level it inherits, as the list's "urgent" chip has it.
+    pub fn urgent(&self) -> Option<Urgent> {
+        if self.priority_effective.as_deref() != Some("urgent") {
+            return None;
+        }
+        if self.priority.as_deref() == Some("urgent") {
+            let why = self
+                .priority_why
+                .as_deref()
+                .map(str::trim)
+                .filter(|w| !w.is_empty());
+            return Some(Urgent::Own(why.map(str::to_owned)));
+        }
+        if self.fixes_main {
+            return Some(Urgent::FixesMain);
+        }
+        Some(
+            self.priority_from
+                .clone()
+                .map_or(Urgent::Unsaid, Urgent::WaitedOn),
+        )
+    }
+
     /// The milestone's name: the console gives a string, or an object with a `title`.
     pub fn milestone(&self) -> Option<String> {
         match self.milestone.as_ref()? {
@@ -423,14 +486,6 @@ impl Phase {
                     )
             })
     }
-
-    /// How many of its steps are failures: a park, a finding and a role's action are not.
-    pub fn failures(&self) -> usize {
-        self.steps
-            .iter()
-            .filter(|s| s.stand() == Some(Stand::Failure))
-            .count()
-    }
 }
 
 /// What an unpark did.
@@ -646,7 +701,6 @@ mod tests {
                 None
             ]
         );
-        assert_eq!(p.failures(), 1);
         assert_eq!(p.steps[0].run, Some(4));
         assert_eq!(
             p.steps[1].finding.as_ref().unwrap().file.as_deref(),
@@ -657,7 +711,7 @@ mod tests {
         let only = phase(
             serde_json::json!([{"kind": "finding", "stands_out": true, "finding": {"text": "x"}}]),
         );
-        assert_eq!((only.failures(), only.starts_open()), (0, true));
+        assert!(only.starts_open());
     }
 
     #[test]
