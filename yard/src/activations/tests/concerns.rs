@@ -9,14 +9,20 @@ use crate::store::{Declare, PostReach};
 const SENDER: &str = "surveyor";
 const THIRD: &str = "chief";
 
+/// The tables of [`SENDER`] and [`THIRD`].
+fn others() -> String {
+    [SENDER, THIRD]
+        .map(|name| {
+            format!(
+                "\n[roles.{name}]\ncharter = {{CHARTER}}\nactivations = false\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n"
+            )
+        })
+        .concat()
+}
+
 fn three(extra: &str) -> Harness {
-    let other = |name: &str| {
-        format!(
-            "\n[roles.{name}]\ncharter = {{CHARTER}}\nactivations = false\n\
-             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n"
-        )
-    };
-    harness(&format!("{extra}\n{}{}", other(SENDER), other(THIRD)))
+    harness(&format!("{extra}\n{}", others()))
 }
 
 /// A post of `kind` naming `to`: a root with its addressee first, or a
@@ -162,6 +168,81 @@ fn a_third_roles_reply_naming_nobody_starts_nothing_and_the_next_run_lists_it() 
         listed.contains(&format!("- P-{post} in thread P-{root}")),
         "{brief}"
     );
+}
+
+/// Whether the brief of the role's next run, on another subject, lists `post`.
+fn next_run_lists(h: &Harness, post: i64) -> bool {
+    drain(h);
+    let other = ticket(&h.store, "another subject", &[]).id;
+    h.jobs.hold(true);
+    h.park(other);
+    let [_] = h.tick().try_into().unwrap();
+    let brief = h.jobs.started().last().unwrap().brief.clone();
+    section(&brief, UNSTARTED_PART).contains(&format!("- P-{post} in thread"))
+}
+
+#[test]
+fn a_role_with_no_budget_is_listed_a_post_that_does_not_concern_it() {
+    let h = build(&others());
+    assert_eq!(h.config.role(ROLE).max_tokens_per_day, None);
+    let root = followed(&h);
+    let post = reply(&h, THIRD, root, &[]);
+    assert!(h.rows().is_empty());
+
+    // The owner starts the role, on another subject.
+    write(&h, "owner", PostKind::Decision, None, &[ROLE]);
+    h.jobs.hold(true);
+    let [_] = h.tick().try_into().unwrap();
+    let brief = h.jobs.started().last().unwrap().brief.clone();
+    let listed = section(&brief, UNSTARTED_PART);
+    assert!(
+        listed.contains(&format!("- P-{post} in thread P-{root}")),
+        "{brief}"
+    );
+}
+
+#[test]
+fn a_post_in_a_thread_with_a_session_attached_is_listed_unless_it_concerns_the_role() {
+    for named in [false, true] {
+        let h = three("");
+        let root = followed(&h);
+        h.store.attach_topic(root, THIRD).unwrap();
+        let to: &[&str] = if named { &[ROLE] } else { &[] };
+        let post = reply(&h, SENDER, root, to);
+        assert!(h.rows().is_empty());
+        // Named, only the attached session kept it from starting (D-1464-1).
+        assert_eq!(next_run_lists(&h, post), !named);
+    }
+}
+
+#[test]
+fn a_post_in_a_park_is_listed_for_a_subscriber_it_does_not_start() {
+    // Settled: the park starts nothing, its taker included.
+    let h = three("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    drain(&h);
+    let park = h.store.old_park_root(t1).unwrap();
+    h.store.unpark(t1, "owner", || Ok(())).unwrap();
+    drain(&h);
+    assert!(!h.store.topic(park).unwrap().open);
+    let before = h.rows().len();
+    let post = reply(&h, SENDER, park, &[ROLE]);
+    assert_eq!(h.rows().len(), before);
+    assert!(next_run_lists(&h, post));
+
+    // Open, with another role its taker.
+    let h = three("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let parked = json!({"step": "build", "reason": "job_failed", "for": SENDER});
+    h.store.append_event(t1, "parked", &parked).unwrap();
+    let park = h.store.old_park_root(t1).unwrap();
+    let topic = h.store.topic(park).unwrap();
+    assert!(topic.open && topic.root.addressee == SENDER);
+    h.store.subscribe_topic(park, ROLE).unwrap();
+    let post = reply(&h, THIRD, park, &[]);
+    assert!(h.rows().is_empty());
+    assert!(next_run_lists(&h, post));
 }
 
 #[test]

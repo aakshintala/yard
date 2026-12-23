@@ -56,6 +56,32 @@ impl Store {
         self.waits_on(role, thread, &post.sender)
     }
 
+    /// Record a role's `post` for each activating subscriber of its thread
+    /// that the rule does not start: its `--fyi` names it, it does not
+    /// concern it, or the thread is a park's, which starts its taker only,
+    /// and nobody once settled. A post that concerns a role which only its
+    /// budget or an attached session keeps from starting is not recorded
+    /// (D-1464-1). Not for a stand-up's thread. For the caller's transaction.
+    pub(super) fn record_unconcerned(&self, post: &Post) -> Result<(), StoreError> {
+        if !self.is_role(&post.sender) || post.topic.is_none() && !self.is_root(post)? {
+            return Ok(());
+        }
+        let topic = self.topic(post.id)?;
+        let park = topic.root.kind == PostKind::Park;
+        for role in &topic.subscribers {
+            if *role == post.sender || self.activating(role).is_none() {
+                continue;
+            }
+            if post.fyi.contains(role)
+                || park && (!topic.open || *role != topic.root.addressee)
+                || !self.post_concerns(post, topic.root.id, role)?
+            {
+                self.record_fyi_unstarted(post.id, role)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the newest ended run of `role` that had `thread` as its
     /// subject, or posted in it, ended with a declared wait on `on`.
     fn waits_on(&self, role: &str, thread: i64, on: &str) -> Result<bool, StoreError> {

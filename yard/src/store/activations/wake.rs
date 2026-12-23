@@ -230,6 +230,10 @@ impl Store {
         {
             return self.activate_in_standup(root, post);
         }
+        // Before any return below: what else keeps the post from starting a
+        // role (no daily budget, an attached session, a park) does not keep
+        // it off the role's list.
+        self.record_unconcerned(post)?;
         if post.sender == YARDD
             && let Some(root) = post.topic
             && self.conn.query_row(
