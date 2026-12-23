@@ -703,7 +703,8 @@ impl Store {
 
     /// `POST /api/decisions/{id}/confirm`: the owner confirms the pending
     /// record `name`, which then approves what it names, and each role it
-    /// is for is alerted.
+    /// is for is alerted. An answer that holds then releases the park it
+    /// answered, when the ticket is still on it.
     pub fn confirm_decision(&self, name: &str, by: &str) -> Result<LifeEvent, StoreError> {
         let tx = self.join()?;
         let (decision, record) = self.session_named(name)?;
@@ -717,6 +718,9 @@ impl Store {
         self.life_event(&decision, &record, DECISION_CONFIRMED, by, json!({}))?;
         self.alert_for_roles(&decision, &record)?;
         let state = self.answer_state(&decision)?;
+        if state == LifeState::Holds {
+            self.release_confirmed(&decision, &record)?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -724,6 +728,60 @@ impl Store {
             decision: name.to_string(),
             state,
         })
+    }
+
+    /// Keep with the pending answer `decision` the `release` events that
+    /// free the open park of its ticket's `rows`, for its confirmation.
+    pub(super) fn release_on_confirm(
+        &self,
+        decision: &Decision,
+        rows: &[super::EventRow],
+        release: &[(String, serde_json::Value)],
+    ) -> Result<(), StoreError> {
+        let Some(at) = super::open_stop(rows) else {
+            return Ok(());
+        };
+        let kept = json!({ "park": rows[at].seq, "events": release }).to_string();
+        self.conn.execute(
+            "UPDATE decisions SET on_confirm = ?2 WHERE id = ?1",
+            params![self.session_record(decision)?.row, kept],
+        )?;
+        Ok(())
+    }
+
+    /// Append what [`Store::release_on_confirm`] kept with `decision`, and
+    /// mark it as having unparked its ticket. Nothing when the ticket has
+    /// left that park since: a later park asks something else.
+    fn release_confirmed(
+        &self,
+        decision: &Decision,
+        record: &SessionRecord,
+    ) -> Result<(), StoreError> {
+        let kept: Option<String> = self.conn.query_row(
+            "SELECT on_confirm FROM decisions WHERE id = ?1",
+            [record.row],
+            |row| row.get(0),
+        )?;
+        let (Some(kept), Some(ticket)) = (kept, decision.ticket) else {
+            return Ok(());
+        };
+        let unread = |error: serde_json::Error| StoreError::OwnerSaid(error.to_string());
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).map_err(unread)?;
+        let rows = self.events(ticket)?;
+        let open = super::open_stop(&rows).map(|at| json!(rows[at].seq));
+        if open.as_ref() != Some(&kept["park"]) {
+            return Ok(());
+        }
+        let release: Vec<(String, serde_json::Value)> =
+            serde_json::from_value(kept["events"].take()).map_err(unread)?;
+        for (name, payload) in release {
+            self.append_event(ticket, &name, &payload)?;
+        }
+        self.conn.execute(
+            "UPDATE decisions SET unparked = 1 WHERE id = ?1",
+            [record.row],
+        )?;
+        Ok(())
     }
 
     /// One alert from `yardd` to each role the record is for.
@@ -1549,48 +1607,104 @@ mod tests {
         assert!(store.approves(subject, KeepItem::Permissions).unwrap());
     }
 
-    /// `yard answer --owner-said` on a keep-list question: pending when
-    /// anyone but the recorder asked it, a job or yardd included; else for
-    /// the recorder only, and the ticket stays parked.
-    #[test]
-    fn an_answer_to_a_keep_list_question_unparks_only_when_another_asked_it() {
+    /// A ticket parked on a keep-list question `sender` asked the owner, and
+    /// the answer surveyor recorded to it.
+    fn answered(sender: &str) -> (Store, TicketId, Decision) {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
         let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [], "recommendation": "A."}"#;
+        store
+            .new_post(&NewPost {
+                sender: sender.into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(id),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        park(&store, id);
+        let decision = store
+            .record_owner_answer(
+                &said(Some(id), store.now()),
+                |_| Ok(vec![]),
+                |_| {
+                    vec![
+                        ("questions.done".to_string(), json!({"by": "surveyor"})),
+                        ("unparked".to_string(), json!({"by": "surveyor"})),
+                    ]
+                },
+            )
+            .unwrap();
+        (store, id, decision)
+    }
+
+    fn park(store: &Store, id: TicketId) {
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+    }
+
+    /// The names of the ticket's events that answer or release its park.
+    fn releases(store: &Store, id: TicketId) -> Vec<String> {
+        let rows = store.events(id).unwrap();
+        rows.into_iter()
+            .map(|row| row.name)
+            .filter(|name| ["questions.done", "unparked"].contains(&name.as_str()))
+            .collect()
+    }
+
+    /// `yard answer --owner-said` on a keep-list question: pending when
+    /// anyone but the recorder asked it, a job or yardd included, and the
+    /// ticket stays parked until the owner confirms it; else for the recorder
+    /// only, and the ticket stays parked for good.
+    #[test]
+    fn an_answer_to_a_keep_list_question_unparks_only_once_confirmed() {
         for (sender, expected) in [
             ("surveyor", LifeState::Holds),
             ("flywheel", LifeState::Pending),
             (YARDD, LifeState::Pending),
         ] {
-            let (store, _clock) = store();
-            let id = ticket(&store, "one", &[]).id;
-            store
-                .new_post(&NewPost {
-                    sender: sender.into(),
-                    addressee: Some("owner".into()),
-                    kind: PostKind::Question,
-                    ticket: Some(id),
-                    reply_to: None,
-                    body: body.into(),
-                })
-                .unwrap();
-            let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
-            store.append_event(id, "parked", &park).unwrap();
-            let decision = store
-                .record_owner_answer(
-                    &said(Some(id), store.now()),
-                    |_| Ok(vec![]),
-                    |_| vec![("unparked".to_string(), json!({"by": "surveyor"}))],
-                )
-                .unwrap();
+            let (store, id, decision) = answered(sender);
             assert_eq!(state(&store, &decision), expected, "{sender}");
             let alone = expected == LifeState::Holds;
             assert_eq!(store.recorder_only(&decision).unwrap(), alone, "{sender}");
-            let unparked = store
-                .events(id)
-                .unwrap()
-                .iter()
-                .any(|row| row.name == "unparked");
-            assert_eq!(unparked, !alone, "{sender}");
+            assert!(releases(&store, id).is_empty(), "{sender}");
+            let rows = store.events(id).unwrap();
+            assert!(super::super::open_stop(&rows).is_some(), "{sender}");
+            let confirmed = store.confirm_decision(&decision.name(), "owner");
+            if alone {
+                assert!(confirmed.is_err());
+                assert!(releases(&store, id).is_empty());
+                continue;
+            }
+            assert_eq!(confirmed.unwrap().state, LifeState::Holds, "{sender}");
+            assert_eq!(releases(&store, id), ["questions.done", "unparked"]);
+            let rows = store.events(id).unwrap();
+            assert!(super::super::open_stop(&rows).is_none(), "{sender}");
+            // It unparked the ticket, so its retraction parks it again.
+            let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+            assert_eq!(retraction.reparked, Some(id), "{sender}");
         }
+    }
+
+    /// "Not what I said" on a pending answer releases nothing, and a
+    /// confirmation frees only the park the answer was given on.
+    #[test]
+    fn a_pending_answer_releases_no_other_park() {
+        let (store, id, decision) = answered("flywheel");
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
+        assert!(releases(&store, id).is_empty());
+
+        let (store, id, decision) = answered("flywheel");
+        let by = json!({"by": "design"});
+        store.append_event(id, "unparked", &by).unwrap();
+        park(&store, id);
+        let confirmed = store.confirm_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(confirmed.state, LifeState::Holds);
+        assert_eq!(releases(&store, id), ["unparked"]);
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
     }
 
     /// No unpark goes through on a recorder-only record, in its reason or in

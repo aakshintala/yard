@@ -8,7 +8,9 @@
 //! its own, opened read-only, under an authorizer that allows a `SELECT` and
 //! reads of the listed tables and refuses everything else. A role's journal
 //! lines are its own: a role's search shows only its own, and its query
-//! reads `journal` only through the view `journal_own`.
+//! reads `journal` only through the view `journal_own`. Its query reads
+//! `decisions` through a view of that name, without the words of a
+//! recorder-only record another role wrote (identities.md section 4a).
 //!
 //! Edit it for: What can be searched or queried (`docs/design/roles.md`,
 //! section 10).
@@ -83,11 +85,53 @@ pub const SESSION_RUNS_VIEW: &str = "session_runs_readable";
 pub const SESSION_EVENTS_VIEW: &str = "session_events_readable";
 
 /// The tables a role reads only through a view, and the view.
-const GUARDED: [(&str, &str); 3] = [
+const GUARDED: [(&str, &str); 4] = [
     ("journal", JOURNAL_VIEW),
     ("session_runs", SESSION_RUNS_VIEW),
     ("session_events", SESSION_EVENTS_VIEW),
+    ("decisions", DECISIONS_VIEW),
 ];
+
+/// The view a role's query reads `decisions` through: it has the table's
+/// name, so a query names the table as before.
+const DECISIONS_VIEW: &str = "decisions";
+
+/// What another role reads of a recorder-only record: which record it is
+/// and who may act on it. `text` reads as the note that says so, and every
+/// other column as NULL, one added later included.
+const RECORDER_ONLY_SHOWS: &[&str] = &[
+    "id",
+    "ticket_id",
+    "topic",
+    "n",
+    "kind",
+    "recorded_by",
+    "recorder_only",
+];
+
+/// The columns of `decisions` as `role`'s query selects them.
+fn decision_columns(conn: &Connection, role: &str) -> Result<String, StoreError> {
+    let columns: Vec<String> = conn
+        .prepare("SELECT name FROM pragma_table_info('decisions') ORDER BY cid")?
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
+    let note = format!(
+        "replace({}, '{{}}', recorded_by)",
+        quoted(&super::recorder_only_note("{}"))
+    );
+    let withheld = format!("recorder_only AND recorded_by IS NOT {}", quoted(role));
+    let shown: Vec<String> = columns
+        .iter()
+        .map(|column| match column.as_str() {
+            shown if RECORDER_ONLY_SHOWS.contains(&shown) => format!("\"{shown}\""),
+            "text" => format!("CASE WHEN {withheld} THEN {note} ELSE text END AS text"),
+            other => {
+                format!("CASE WHEN {withheld} THEN NULL ELSE \"{other}\" END AS \"{other}\"")
+            }
+        })
+        .collect();
+    Ok(shown.join(", "))
+}
 
 /// The kinds of record `yard search` reads.
 pub const SEARCH_KINDS: &[&str] = &["post", "decision", "journal", "lesson", "commitment"];
@@ -166,7 +210,7 @@ fn hidden_view(view: &str) -> Result<String, StoreError> {
 
 /// The hidden view of each table of [`GUARDED`], in its order: the only
 /// view a role's read of that table is allowed from.
-type Hidden = [String; 3];
+type Hidden = [String; 4];
 
 /// Why the authorizer refused `action`, or None when it allows it.
 /// `journal_reader` is the role a caller's journal and session log reads
@@ -212,6 +256,7 @@ fn refused(
                 let view = GUARDED[at].1;
                 let what = match at {
                     0 => "journal lines",
+                    3 => "decisions",
                     _ => "the session log",
                 };
                 return match (journal_reader, context.accessor) {
@@ -488,8 +533,9 @@ fn run_query(
             hidden_view(JOURNAL_VIEW)?,
             hidden_view(SESSION_RUNS_VIEW)?,
             hidden_view(SESSION_EVENTS_VIEW)?,
+            hidden_view(DECISIONS_VIEW)?,
         ];
-        let [journal, runs, events] = &hidden;
+        let [journal, runs, events, decisions] = &hidden;
         let (rows, readable) = match &reader {
             Some(role) => (
                 format!("WHERE role = {}", quoted(role)),
@@ -502,6 +548,14 @@ fn run_query(
             ),
             None => (String::new(), String::new()),
         };
+        // The owner and admin read the table itself.
+        if let Some(role) = &reader {
+            let columns = decision_columns(&conn, role)?;
+            conn.execute_batch(&format!(
+                "CREATE TEMP VIEW {decisions} AS SELECT {columns} FROM main.decisions;
+                 CREATE TEMP VIEW {DECISIONS_VIEW} AS SELECT * FROM {decisions};"
+            ))?;
+        }
         conn.execute_batch(&format!(
             "CREATE TEMP VIEW {journal} AS SELECT * FROM main.journal {rows};
              CREATE TEMP VIEW {JOURNAL_VIEW} AS SELECT * FROM {journal};
@@ -843,6 +897,98 @@ mod tests {
             )
             .contains("INSERT is refused")
         );
+    }
+
+    /// D-1452-1: a query gives another role none of the words of a
+    /// recorder-only record, whatever its shape.
+    #[test]
+    fn a_query_reads_no_words_of_another_roles_recorder_only_record() {
+        let (store, _files) = on_disk("recorder-only");
+        let t = ticket(&store, "a", &[]);
+        let said = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, zebra.",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            asked: Some("May I zebra?"),
+            covers: Some("the zebra"),
+            keep_list: Some(crate::store::KeepItem::Credentials),
+            ..Default::default()
+        };
+        store.record_owner_said_with(&said, &terms).unwrap();
+        store
+            .record_decision(
+                t.id,
+                crate::store::DecisionKind::Role,
+                "plain words",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let shapes = [
+            "SELECT * FROM decisions",
+            "SELECT text, asked, covers FROM decisions WHERE recorder_only = 1",
+            "SELECT d.text, d.asked FROM tickets t JOIN decisions d ON d.ticket_id = t.id",
+            "SELECT (SELECT group_concat(text || coalesce(covers, '')) FROM decisions)",
+            "SELECT * FROM (SELECT text, covers FROM temp.decisions)",
+            "WITH x AS (SELECT * FROM decisions) SELECT text, asked, covers FROM x",
+        ];
+        let guess = "SELECT count(*) FROM decisions WHERE text LIKE '%zebra%' \
+                     OR asked LIKE '%zebra%' OR covers LIKE '%zebra%'";
+        let mut store = store;
+        for (caller, whole) in [
+            ("flywheel", false),
+            ("surveyor", true),
+            ("owner", true),
+            ("admin", true),
+        ] {
+            store = store.with_caller(caller);
+            for sql in shapes {
+                if caller != "flywheel" && sql.contains("temp.") {
+                    continue;
+                }
+                let rows = format!("{:?}", store.query(sql).unwrap().rows);
+                assert_eq!(rows.contains("zebra"), whole, "{caller}: {sql}: {rows}");
+            }
+            let found = store.query(guess).unwrap().rows;
+            assert_eq!(found, [[serde_json::json!(i64::from(whole))]], "{caller}");
+        }
+        let store = store.with_caller("flywheel");
+        let rows = store
+            .query("SELECT id, ticket_id, recorded_by, text, asked, at FROM decisions ORDER BY id")
+            .unwrap()
+            .rows;
+        let note = crate::store::recorder_only_note("surveyor");
+        let null = serde_json::Value::Null;
+        assert_eq!(
+            rows[0],
+            [
+                serde_json::json!(1),
+                serde_json::json!(t.id.0),
+                serde_json::json!("surveyor"),
+                serde_json::json!(note),
+                null.clone(),
+                null,
+            ]
+        );
+        assert_eq!(rows[1][3], "plain words");
+        for sql in [
+            "SELECT text FROM main.decisions",
+            "WITH decisions AS (SELECT * FROM main.decisions) SELECT text FROM decisions",
+            "SELECT * FROM (SELECT * FROM main.decisions) AS decisions",
+        ] {
+            let refused = refusal(&store, sql);
+            assert!(
+                refused.contains("only through the view decisions"),
+                "{sql}: {refused}"
+            );
+        }
+        let schema = store.query_schema().unwrap();
+        assert!(schema.iter().any(|table| table.name == "decisions"));
     }
 
     #[test]

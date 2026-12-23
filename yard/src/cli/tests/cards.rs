@@ -212,6 +212,34 @@ fn a_card_question_answered_in_session_has_no_card_answer() {
     );
 }
 
+/// `yard answer --owner-said` on a keep-list question another role asked
+/// leaves the ticket parked, says so, and the owner's confirmation frees it.
+#[test]
+fn a_keep_list_answer_in_session_frees_its_ticket_once_confirmed() {
+    let world = parked_on_questions("keep-list-owner-said");
+    let ask = CARD_QUESTION.replace(r#""keep_list": false"#, r#""keep_list": true"#);
+    world
+        .yard(&[
+            "post", "--from", "flywheel", "--to", "owner", "--kind", "question", "--ticket", "t-1",
+            "--text", &ask,
+        ])
+        .unwrap();
+    let out = world
+        .yard(&["answer", "t-1", "--by", "surveyor", "--owner-said", "Yes."])
+        .unwrap();
+    assert_eq!(
+        out.text,
+        "D-1-1 recorded; t-1 stays parked until the owner confirms it on the console"
+    );
+    let parked = || {
+        let rows = world.store.events(TicketId(1)).unwrap();
+        crate::store::open_stop(&rows).is_some()
+    };
+    assert!(parked());
+    world.store.confirm_decision("D-1-1", "owner").unwrap();
+    assert!(!parked());
+}
+
 /// What roles are told (console-cards.md): `briefs/cards.md` holds three
 /// worked cards, a pick with a note, several values, and a date with a
 /// number, and `yard card check` passes each.

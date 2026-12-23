@@ -627,6 +627,14 @@ pub(super) fn answer_command(
             "{} recorded; {ticket} stays parked: {note}",
             decision.name()
         ),
+        None if owner_said.is_some()
+            && store.answer_state(&decision)? == crate::store::LifeState::Pending =>
+        {
+            format!(
+                "{} recorded; {ticket} stays parked until the owner confirms it on the console",
+                decision.name()
+            )
+        }
         None => format!("{} recorded; {ticket} may run again", decision.name()),
     };
     Output::new(decision, text)

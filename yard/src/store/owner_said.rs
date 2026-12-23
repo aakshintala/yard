@@ -370,9 +370,11 @@ impl Store {
 
     /// `yard answer --owner-said`: as [`Store::record_answer`], but the
     /// decision is the owner's answer recorded in session, and it is marked
-    /// as having unparked its ticket, so a retraction parks it again. When
-    /// the recorder asked the `keep_list` question itself, the record is for
-    /// the recorder only and the ticket stays as it is (D-1452-1).
+    /// as having unparked its ticket, so a retraction parks it again. An
+    /// answer to a `keep_list` question leaves the ticket parked: one the
+    /// recorder asked is for the recorder only, and any other is pending and
+    /// releases the park when the owner confirms it
+    /// ([`Store::confirm_decision`], D-1452-1).
     pub fn record_owner_answer(
         &self,
         said: &OwnerSaid<'_>,
@@ -395,8 +397,13 @@ impl Store {
         };
         let decision = self.insert_owner_said_with(said, &terms, true, keep_ask)?;
         if !self.recorder_only(&decision)? {
-            for (name, payload) in before.into_iter().chain(events(&decision)) {
-                self.append_event(ticket, &name, &payload)?;
+            let release: Vec<_> = before.into_iter().chain(events(&decision)).collect();
+            if self.answer_state(&decision)? == super::LifeState::Pending {
+                self.release_on_confirm(&decision, &rows, &release)?;
+            } else {
+                for (name, payload) in release {
+                    self.append_event(ticket, &name, &payload)?;
+                }
             }
         }
         tx.commit()?;
@@ -470,7 +477,7 @@ impl Store {
     /// A topic is stored as its root, and gives the ticket when none is named
     /// and its root names one. `keep_ask` is the keep-list question answered,
     /// where the topic does not show it. `unparks` says the answer unparks
-    /// its ticket, which a recorder-only one does not.
+    /// its ticket, which one to a keep-list question does not when written.
     fn insert_owner_said_with(
         &self,
         said: &OwnerSaid<'_>,
@@ -535,7 +542,7 @@ impl Store {
         let another = keep_ask == KeepAsk::ByAnother || for_another(terms, said.recorded_by);
         let needs_confirm = keep_list && another;
         let recorder_only = keep_list && !another;
-        let unparked = unparks && !recorder_only;
+        let unparked = unparks && !keep_list;
         let for_roles = serde_json::to_string(&terms.for_roles)
             .map_err(|error| StoreError::OwnerSaid(error.to_string()))?;
         let n: i64 = self.conn.query_row(
