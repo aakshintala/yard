@@ -208,12 +208,15 @@ pub(super) fn decision_record(
         },
     )?;
     let answer = store.session_answer(decision)?;
-    let text = format!(
+    let mut text = format!(
         "{} recorded as the owner's answer: {}, {}",
         answer.decision.name(),
         answer.record.life_line(),
         answer.state.word()
     );
+    if answer.record.recorder_only {
+        text.push_str(&format!("; {}", crate::store::recorder_only_note(by)));
+    }
     Output::new(answer, text)
 }
 

@@ -4,6 +4,7 @@
 
 use super::passkey::{enrolled_with, request};
 use super::*;
+use crate::ports::job_runner::JobState;
 use crate::service::actor;
 
 const BUILD: &str = "yard_lane_testtokenforthebuildjob";
@@ -72,11 +73,31 @@ fn the_session_routes_apply_the_readers_by_token() {
     let value: Value = serde_json::from_str(body(&owner(&events))).unwrap();
     assert_eq!(value["events"][1]["meta"]["result"], "zebrafile");
     assert_eq!(value["run"]["host"], "lane-host");
+    assert_eq!(value["run"]["repo"], "example/widgets");
+    // Its job still runs, so it has no outcome and no end.
+    assert_eq!(value["run"].get("outcome"), Some(&Value::Null));
+    assert_eq!(value["run"].get("ended_at"), Some(&Value::Null));
     let value: Value = serde_json::from_str(body(&owner(&format!("{events}?after=0")))).unwrap();
     assert_eq!(value["events"].as_array().unwrap().len(), 1);
     let value: Value = serde_json::from_str(body(&owner(search))).unwrap();
     assert_eq!(value["hits"][0]["run"], id);
     assert_eq!(value["hits"][0]["title"], "Work");
+
+    // A run with no ticket has no repo.
+    let activation = "t-0-activation-5-9";
+    world
+        .store
+        .log_append(
+            activation,
+            0,
+            &[json!({"kind": "said", "at": 1, "text": "hm"})],
+        )
+        .unwrap();
+    let id = world.store.session_run(activation).unwrap().unwrap().id;
+    let value: Value =
+        serde_json::from_str(body(&owner(&format!("/api/sessions/{id}/events")))).unwrap();
+    assert_eq!(value["run"]["ticket"], Value::Null);
+    assert_eq!(value["run"].get("repo"), Some(&Value::Null));
 
     // A fix job of the ticket reads the earlier build without the result.
     let answer = with_bearer(addr, &events, BUILD);
@@ -86,6 +107,8 @@ fn the_session_routes_apply_the_readers_by_token() {
     // Nor the run's host and cost, which the owner reads.
     assert_eq!(value["run"]["host"], Value::Null);
     assert_eq!(value["run"]["cost_usd"], Value::Null);
+    // A job knows its ticket's repo.
+    assert_eq!(value["run"]["repo"], "example/widgets");
     let value: Value = serde_json::from_str(body(&with_bearer(addr, search, BUILD))).unwrap();
     assert_eq!(value["hits"], json!([]));
     // Another ticket's runs are not its to ask for.
@@ -102,4 +125,12 @@ fn the_session_routes_apply_the_readers_by_token() {
     // A write to a route is 405.
     let answer = request(addr, Some(&phone.session), "POST", &events, "{}", None);
     assert_ne!(status(&answer), "200", "{answer}");
+
+    // Once the job ends, the run says how.
+    world
+        .store
+        .finish_job(earlier.id, JobState::Failed, "log", None)
+        .unwrap();
+    let value: Value = serde_json::from_str(body(&owner(&events))).unwrap();
+    assert_eq!(value["run"]["outcome"], "failed");
 }

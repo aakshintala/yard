@@ -647,6 +647,28 @@ fn the_preamble_says_what_the_owners_words_bind() {
     ));
 }
 
+/// t-1452: one exact question before a keep-list action, asked where the
+/// owner is, and what a record made in a session is for.
+#[test]
+fn the_preamble_asks_one_exact_question_before_a_keep_list_action() {
+    let rule = PREAMBLE
+        .lines()
+        .find(|line| line.starts_with("Act on a keep-list item only after"))
+        .expect("the keep-list rule");
+    for said in [
+        "the owner's plain yes to a question naming the exact action and its target",
+        "go ahead, do not ask twice",
+        "Raised unasked or in loose words: ask once, then wait for the yes",
+        "\"Yes, but\": change the plan and ask again",
+        "a `keep_list` question in that thread, whose answer yard holds, so record nothing",
+        "(break-glass)",
+        "`yard decision record --keep-list <item>`, the exact question in `--asked`",
+        "With no `--for` it holds at once for you alone; another role needs a confirmed record",
+    ] {
+        assert!(rule.contains(said), "{said}\n{rule}");
+    }
+}
+
 /// t-1414: a reply to the owner is short, and runs longer only on the
 /// owner's ask or when a decision's choices are argued; the same rule is
 /// in roles.md, section 3.
@@ -1672,7 +1694,7 @@ fn a_post_that_fits_the_subject_budget_is_shown_whole() {
     }
     let built = brief(&store, &format!("topic:{}", root.id));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 27_800 && subject.contains("posts left out"));
+    assert!(subject.len() <= 27_000 && subject.contains("posts left out"));
     assert!(subject.contains("late 9 "));
 }
 
@@ -1787,7 +1809,7 @@ fn a_park_report_survives_a_long_done_when_list_that_fits_the_budget() {
         .unwrap();
     let built = brief(&store, &format!("park:{}", park.seq));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 27_800);
+    assert!(subject.len() <= 27_000);
     assert!(subject.contains("done-when item 39"), "whole list kept");
     assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
     // Over the budget the list gives way, never the report.
@@ -2072,7 +2094,7 @@ fn a_park_on_a_ticket_with_a_huge_title_keeps_its_report_and_events() {
         .unwrap();
     let built = brief(&store, &format!("park:{}", park.seq));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 27_800);
+    assert!(subject.len() <= 27_000);
     assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
     assert!(subject.contains("claim.done"), "{subject}");
     assert!(subject.contains("- [ ] it works"));
@@ -2526,6 +2548,36 @@ fn an_owner_answer_in_session_is_shown_as_the_owners_at_the_time_said() {
     assert!(!decisions.contains("by -"), "{decisions}");
     let lines = ticket_decision_lines(&store, t1).unwrap();
     assert!(lines[0].contains(&expected), "{lines:?}");
+}
+
+/// D-1452-1: a recorder-only record is whole in its recorder's brief, and one
+/// line without its words in another role's.
+#[test]
+fn a_recorder_only_record_is_whole_in_its_recorders_brief_alone() {
+    for (recorder, whole) in [(ROLE, true), ("surveyor", false)] {
+        let (store, _clock) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let said = crate::store::OwnerSaid {
+            recorded_by: recorder,
+            ..said(t1, "Yes, delete the ZEBRA backup.", store.now())
+        };
+        let terms = crate::store::Terms {
+            asked: Some("May I delete the ZEBRA backup?"),
+            keep_list: Some(crate::store::KeepItem::Deletion),
+            ..Default::default()
+        };
+        store.record_owner_said_with(&said, &terms).unwrap();
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
+        let built = brief(&store, &format!("topic:{}", subject.id));
+        let decisions = part(&built, "Decisions");
+        assert_eq!(decisions.contains("ZEBRA"), whole, "{decisions}");
+        let note = format!("for {recorder} only; another role needs a confirmed record");
+        assert!(decisions.contains(&note), "{decisions}");
+        if !whole {
+            let line = format!("- D-1-1 recorded by surveyor, on t-1: {note}");
+            assert!(decisions.lines().any(|l| l == line), "{decisions}");
+        }
+    }
 }
 
 #[test]
