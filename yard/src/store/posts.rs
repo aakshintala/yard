@@ -565,7 +565,8 @@ pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
 impl Post {
     /// The post's headline: the first line of its body, or of a question's
     /// title, fitted to 140 bytes as [`fit_headline`] does (console-api.md,
-    /// Headlines). Only the owner's may be longer as written (D-996-1).
+    /// Headlines). The line may be longer as written (D-996-1, t-1489): a
+    /// body is stored whole, its leading blank lines dropped.
     pub fn headline(&self) -> String {
         // A template `yardd` wrote holds the one 70-character rule, not
         // the 140 bytes (D-1157-1): a long non-ASCII name is not cut twice.
@@ -627,8 +628,8 @@ pub fn fit_headline(text: &str) -> String {
 }
 
 /// The most characters a headline `yardd` writes from a template holds
-/// (console-api.md, "One template for every post `yardd` writes"). A role's
-/// post is still held to [`HEADLINE_MAX`] bytes.
+/// (console-api.md, "One template for every post `yardd` writes"). Any
+/// other sender's headline is fitted to [`HEADLINE_MAX`] bytes instead.
 pub const TEMPLATE_HEADLINE_CHARS: usize = 70;
 
 /// The most lines below the headline a post `yardd` writes shows.
@@ -750,25 +751,23 @@ fn headed_fitted(headline: String, body: &str) -> String {
     format!("{headline}\n\n{body}")
 }
 
-/// Why a body a writer gave is refused for its headline: its first line is
-/// blank or over 140 bytes (console-api.md, Headlines). Nothing is written
-/// then. A question's headline is its title, checked the same.
-pub fn check_headline(kind: PostKind, body: &str) -> Result<(), String> {
-    let line = match kind {
-        PostKind::Question => match QuestionBody::parse(body) {
-            Ok(question) => first_line(&question.title).to_string(),
-            Err(_) => return Ok(()),
-        },
-        _ => first_line(body).to_string(),
+/// Why the question in `body` is refused for its title, which the card asks
+/// and which is its headline: blank, or over 140 bytes (console-api.md,
+/// Headlines). Nothing is written then. A body that is no question passes;
+/// no other post is refused for the length of its first line.
+pub fn check_question_title(body: &str) -> Result<(), String> {
+    let Ok(question) = QuestionBody::parse(body) else {
+        return Ok(());
     };
-    if line.is_empty() {
-        return Err("the first line is the headline, and it is blank".into());
+    let title = first_line(&question.title);
+    if title.is_empty() {
+        return Err("the question's title is blank".into());
     }
-    if line.len() > HEADLINE_MAX {
+    if title.len() > HEADLINE_MAX {
         return Err(format!(
-            "the first line is the headline, at most {HEADLINE_MAX} bytes; this one is {}: \
-             put a short line first and the rest below it",
-            line.len()
+            "a question's title is at most {HEADLINE_MAX} bytes; this one is {}: \
+             shorten it and put the rest in the context",
+            title.len()
         ));
     }
     Ok(())

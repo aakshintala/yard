@@ -7,7 +7,7 @@ The facts pack below holds everything you need. Do not run a command to find a f
 Write one post in this order. Leave out a section with nothing in it, heading and all:
 
 ```
-<headline: the one thing the owner most needs to know, at most 140 bytes>
+<the one thing the owner most needs to know, in a normal sentence, no title above it>
 
 ## Needs you
 1. <what>. <Why it matters>. <What happens if the owner waits>. <The one action>.
