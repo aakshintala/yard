@@ -64,6 +64,7 @@ mod activation;
 mod args;
 mod board;
 mod post_edits;
+mod post_refs;
 pub use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
@@ -1884,7 +1885,7 @@ pub fn execute_store_on(
                 text,
             )
         }
-        Command::Edit(args) => post_edits::edit(store, args, stdin),
+        Command::Edit(args) => post_edits::edit(store, config, args, stdin),
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {
