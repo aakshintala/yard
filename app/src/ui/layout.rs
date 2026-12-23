@@ -56,6 +56,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
+    display_names::set(home::nav_now(st));
     post_actions::show(st);
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
@@ -74,6 +75,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
+    thread::menu::window(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],

@@ -299,7 +299,9 @@ fn read_cut(
 }
 
 /// The brief `name` gets for `subject` from the store as it is now, with
-/// `owners` given as messages of their own.
+/// `owners` given as messages of their own. `turn` is whether it is for a
+/// stand-up's run.
+#[allow(clippy::too_many_arguments)] // what one brief is built from, each named at the call
 pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
@@ -308,6 +310,7 @@ pub(crate) fn brief_of(
     subject: Subject,
     carried: Option<i64>,
     owners: Owners,
+    turn: bool,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -336,7 +339,7 @@ pub(crate) fn brief_of(
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build_carrying(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
-                owners,
+                owners, turn,
             )
             .map_err(|error| error.to_string())
         }
@@ -362,6 +365,7 @@ fn activation_brief(
         subject,
         carried,
         owners,
+        row.standup.is_some(),
     )?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
@@ -891,6 +895,16 @@ fn start(
         .map(|(run, _)| run.stable_hash.clone().unwrap_or_default());
     let attempt = match resume {
         Some((before, session, from)) => {
+            // A one-line prompt still carries the met commitments no cleanly
+            // ended run was told of (section 2a, D-1475-1).
+            let with_met = |line: String| -> Result<String, String> {
+                let met = crate::brief::met_part(store, &row.role, &role)
+                    .map_err(|error| error.to_string())?;
+                Ok(match met.is_empty() {
+                    true => line,
+                    false => format!("{line}\n\n{met}"),
+                })
+            };
             // Set when the session gets only the one line: it saw nothing new.
             let mut one_line = session.is_none().then(|| before.clone());
             let (prompt, listed, owners) = match session {
@@ -911,7 +925,7 @@ fn start(
                         }
                         None => Owners::default(),
                     };
-                    (owners.close(line), held_event, owners)
+                    (owners.close(with_met(line)?), held_event, owners)
                 }
                 Some(session) => {
                     // What the last run was sent while it ran is in its
@@ -969,7 +983,7 @@ fn start(
                     match line {
                         Some(line) if !unseen => {
                             one_line = Some(before.clone());
-                            (line, held_event, Owners::default())
+                            (with_met(line)?, held_event, Owners::default())
                         }
                         line => {
                             let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
@@ -1057,7 +1071,7 @@ fn start(
         _ => brief.fixed_record(),
     };
     let fresh = resumed.is_none();
-    let (handle, mut shown, mut revisions, shown_event, one_line, owners) = match resumed {
+    let (handle, mut shown, mut revisions, shown_event, one_line, owners, given) = match resumed {
         Some((handle, prompt, event, one_line, owners)) => {
             store
                 .set_activation_resumed(row.id)
@@ -1070,6 +1084,7 @@ fn start(
                 event,
                 one_line,
                 owners,
+                prompt,
             )
         }
         None => (
@@ -1080,6 +1095,7 @@ fn start(
             brief.shown_event,
             None,
             brief.owners.clone(),
+            spec.brief.clone(),
         ),
     };
     for message in &owners.below {
@@ -1131,6 +1147,17 @@ fn start(
             .record_prompt(session.id, seq, shown_event, &hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
+    // The met commitments this run was told of, used up if it ends cleanly.
+    let listed: Vec<i64> = store
+        .unlisted_met(&row.role)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|commitment| given.contains(&crate::brief::met_line(commitment)))
+        .map(|commitment| commitment.id)
+        .collect();
+    store
+        .record_met_listings(row.id, &listed)
+        .map_err(|error| error.to_string())?;
     // The role has the posts its brief or prompt shows once its job runs.
     store
         .pick_up(&row.role, &shown)

@@ -103,7 +103,7 @@ pub(super) fn bar(
         .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
         .children((wide && thread.is_some() && (split::solo() || split::fits())).then(|| expand(t.id, k)))
-        .child(super::menu::trigger(t.id, t.title.clone(), k));
+        .children(super::menu::trigger(t.id, t.title.clone(), thread, k));
     // A card's line is the header's own, so it sits right under the bar; the summary, while
     // "Summarise" has it shown, goes under both.
     let summary = thread.and_then(|th| super::menu::summary_block(t.id, th, k));

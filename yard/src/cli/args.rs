@@ -592,6 +592,10 @@ pub enum SlotCommand {
         #[arg(long)]
         #[serde(default)]
         wait_ms: Option<u64>,
+        /// Names one `slot run`: all its asks keep one place in the order.
+        #[arg(long)]
+        #[serde(default)]
+        run: Option<String>,
     },
     /// Record why this job exhausted its slot-run wait. yardd only.
     #[command(hide = true)]
@@ -884,6 +888,11 @@ pub enum CommitmentCommand {
         /// 10 per role.
         #[arg(long)]
         repeat: bool,
+        /// Fire when its ticket closes first. Without it, the close ends
+        /// one waiting for anything but closed, merged or live as met, and
+        /// starts no run.
+        #[arg(long, conflicts_with = "repeat")]
+        even_if_closed: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

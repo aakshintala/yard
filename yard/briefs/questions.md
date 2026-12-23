@@ -17,7 +17,7 @@ End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSO
 - `questions`: a list of the questions, each with its options; `[]` when there are none.
 - `description`: `ok`, `problem`, `after` or `problem,after`: which of the two parts the ticket is missing. Default `ok`.
 - `estimate`: the lines you expect the change to add plus delete.
-- `split`, only with an `estimate` over `split_lines` and no `questions`: 2 or 3 slices, each with `title`, `body` (what it builds, with its Done when) and `leaves` (what works once it merges).
+- `split`, only with an `estimate` over `split_lines` and no `questions`: 2 or 3 slices, each with `title`, `body` (`## Problem`, `## After this` for the owner, no code; `## Done when`) and `leaves` (what then works).
 
 `question`, only when this pass itself needs an answer no doc gives (one about the ticket goes in `questions`): `question`, `kind` (`design`, `process` or `tools`) and `checked` (what you read).
 
