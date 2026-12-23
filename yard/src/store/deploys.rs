@@ -1,8 +1,9 @@
 //! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
 //! its step, the request yardd last asked its host's updater for, the caps
 //! from before the drain, the hosts left out, whether it is a rollback, the
-//! store's schema from before it, whether the new build is confirmed, and
-//! whether the chief was told of it and of each host left out.
+//! store's schema from before it, yard's own repo as it began, whether the new
+//! build is confirmed, and whether the chief was told of it and of each host
+//! left out.
 //! Every place that must not act while it is not confirmed asks
 //! [`Store::unconfirmed_deploy`]. The moves yardd's own run of a deploy makes
 //! are in `run.rs`.
@@ -96,6 +97,9 @@ pub struct Deploy {
     /// [`Store::schema`] as the deploy began; `None` in a row from before it
     /// was recorded.
     pub schema_before: Option<String>,
+    /// Yard's own repo as the deploy began, which it uses to its end; `None`
+    /// when none was known.
+    pub own_repo: Option<String>,
 }
 
 impl Deploy {
@@ -151,17 +155,19 @@ impl Store {
         commit: &str,
         hosts: &[String],
     ) -> Result<Option<Deploy>, StoreError> {
-        self.begin_deploy_without(commit, hosts, &[])
+        self.begin_deploy_without(commit, hosts, &[], None)
     }
 
-    /// [`Store::begin_deploy`], with the hosts `without` left out of it.
+    /// [`Store::begin_deploy`], with the hosts `without` left out of it, and
+    /// `own_repo` as yard's own to its end.
     pub fn begin_deploy_without(
         &self,
         commit: &str,
         hosts: &[String],
         without: &[String],
+        own_repo: Option<&str>,
     ) -> Result<Option<Deploy>, StoreError> {
-        self.begin(commit, hosts, without, false)
+        self.begin(commit, hosts, without, own_repo, false)
     }
 
     /// [`Store::begin_deploy_without`], for a rollback to `commit`, the build
@@ -171,8 +177,9 @@ impl Store {
         commit: &str,
         hosts: &[String],
         without: &[String],
+        own_repo: Option<&str>,
     ) -> Result<Option<Deploy>, StoreError> {
-        self.begin(commit, hosts, without, true)
+        self.begin(commit, hosts, without, own_repo, true)
     }
 
     fn begin(
@@ -180,6 +187,7 @@ impl Store {
         commit: &str,
         hosts: &[String],
         without: &[String],
+        own_repo: Option<&str>,
         rollback: bool,
     ) -> Result<Option<Deploy>, StoreError> {
         self.atomically(|| {
@@ -187,8 +195,9 @@ impl Store {
                 return Ok(None);
             }
             self.conn.execute(
-                "INSERT INTO deploys (commit_sha, step, caps, without, started_at, rollback, schema_before)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO deploys (commit_sha, step, caps, without, started_at, rollback, schema_before,
+                                      own_repo)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     commit,
                     DeployStep::Fetch.as_str(),
@@ -196,7 +205,8 @@ impl Store {
                     serde_json::to_string(without)?,
                     self.now().0,
                     rollback,
-                    self.schema()?
+                    self.schema()?,
+                    own_repo
                 ],
             )?;
             self.deploy()
@@ -299,7 +309,7 @@ impl Store {
                 &format!(
                     "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome,
                             without, step_at, drained_at, ending, told_at, rollback,
-                            schema_before
+                            schema_before, own_repo
                      FROM deploys WHERE {wanted} ORDER BY id DESC LIMIT 1"
                 ),
                 [],
@@ -336,6 +346,7 @@ impl Store {
                         told_at: at(12)?,
                         rollback: row.get(13)?,
                         schema_before: row.get(14)?,
+                        own_repo: row.get(15)?,
                     };
                     Ok((deploy, row.get(7)?))
                 },
@@ -532,12 +543,15 @@ mod tests {
         assert_ne!(store.schema().unwrap(), after, "a squash");
 
         let without = ["mac".to_string()];
-        let back = store.begin_rollback("def456", &[], &without).unwrap();
+        let back = store.begin_rollback("def456", &[], &without, None).unwrap();
         let back = back.unwrap();
         assert!(back.rollback);
         assert_eq!(back.without, without);
         assert_eq!(back.what(), "a rollback to def456");
-        assert_eq!(store.begin_rollback("def456", &[], &[]).unwrap(), None);
+        assert_eq!(
+            store.begin_rollback("def456", &[], &[], None).unwrap(),
+            None
+        );
         store.end_deploy(back.id, "rolled back").unwrap();
         let kept = store.last_kept_deploy().unwrap().unwrap();
         assert_eq!(kept.id, first.id);

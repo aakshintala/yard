@@ -124,7 +124,7 @@ fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
                 path: PathBuf::from("backups"),
                 source: std::io::Error::other("never released"),
             })?;
-        Ok(PathBuf::from("backups/first.db.gz"))
+        Ok(PathBuf::from("backups/first.db.zst"))
     }));
 
     // The copy is blocked until released, so this returning shows the tick

@@ -108,6 +108,10 @@ static FRONT: AtomicBool = AtomicBool::new(false);
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 /// The screen in front, as `tick` last gave it.
 static SCREEN: Mutex<String> = Mutex::new(String::new());
+/// Held by each test that panics on purpose, or sets the panic hook, so one test's panic is not
+/// written to another's report: the hook is process-wide and the tests run in parallel.
+#[cfg(test)]
+pub(crate) static PANIC_TESTS: Mutex<()> = Mutex::new(());
 
 struct Mark {
     build: String,

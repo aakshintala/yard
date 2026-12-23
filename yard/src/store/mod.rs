@@ -202,7 +202,12 @@ pub use activations::{
     Declared, EndReason, Ended, Exit, Started, WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
-pub use backup_copy::{PRE_MIGRATION_KEEP, copy_stem, gunzip_copy, gzip_copy, hourly_copy_time};
+#[cfg(test)]
+pub(crate) use backup_copy::gzip_copy;
+pub use backup_copy::{
+    COMPRESS_ARG, COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, compress_in_a_child,
+    compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
+};
 pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
 pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
@@ -455,7 +460,7 @@ impl Store {
     /// [`Store::open`], but when a migration is pending (folding the records
     /// of the migrations `0000_baseline` replaced counts) it first writes a `VACUUM INTO` copy of the
     /// database to `backup_dir`, named `yard-before-<last applied
-    /// migration>-<UTC time>.db`, so the binary that wrote the store can be
+    /// migration>-<UTC time>.db.zst`, so the binary that wrote the store can be
     /// put back. A
     /// fresh store has nothing to copy. Fails, leaving the store as it was,
     /// when the copy cannot be written.

@@ -1,5 +1,6 @@
 //! The real `yardd` binary's own memory after concurrent console reads
-//! (t-1495): under 150 MB of its own once they end, with a peak under 300 MB.
+//! (t-1495): under 150 MB of its own once they end, with a peak under 300 MB,
+//! its first backup's compression included (t-1568).
 #![cfg(target_os = "linux")]
 
 #[path = "../src/testing/hermetic.rs"]
@@ -163,6 +164,21 @@ fn yardd_stays_within_its_memory_limits_under_concurrent_console_reads() {
             });
         }
     });
+
+    // The backup yardd starts with is part of the peak, so it is waited for.
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let backed_up = || {
+        std::fs::read_dir(&config.service.backup_dir)
+            .unwrap()
+            .any(|entry| {
+                let name = entry.unwrap().file_name();
+                name.to_string_lossy().ends_with(".db.zst")
+            })
+    };
+    while !backed_up() {
+        assert!(Instant::now() < deadline, "yardd wrote no backup");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 
     // The last answers are freed just after their clients have read them.
     let deadline = Instant::now() + Duration::from_secs(30);

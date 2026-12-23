@@ -7,15 +7,15 @@
 //! list`, `journal list`, `journal show`, `entry show`, `entry list`,
 //! `entry history`) and the refusal of every other
 //! before anything is opened; picking the copy (a file, or a directory's
-//! newest by the time it was taken); gunzipping a `.db.gz` into a private
-//! temporary file removed when the command ends; resolving the caller's
+//! newest by the time it was taken); unpacking a `.db.zst` or `.db.gz` into
+//! a private temporary file removed when the command ends; resolving the caller's
 //! token against the copy's own token hashes to the role whose filters
 //! apply; the header line naming the copy and when it was taken.
 //!
 //! Edit it for: A read that should also run over a backup copy.
 
-use std::fs::{DirBuilder, File, OpenOptions};
-use std::io::{BufReader, BufWriter, Write};
+use std::fs::{DirBuilder, OpenOptions};
+use std::io::{BufWriter, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -30,7 +30,9 @@ use super::{
 use crate::config::{Config, DEFAULT_ROLES};
 use crate::ports::clock::SystemClock;
 use crate::service::actor;
-use crate::store::{Store, format_at, hourly_copy_time, pre_migration_copy_time};
+use crate::store::{
+    Store, copy_reader, format_at, hourly_copy_time, is_compressed, pre_migration_copy_time,
+};
 use crate::types::Timestamp;
 
 /// The reads that run over a copy. Every other command is refused.
@@ -150,7 +152,7 @@ pub(super) fn pick(path: &Path) -> Result<Copy, CliError> {
     let (taken, name) = newest.ok_or_else(|| {
         unreadable(
             path,
-            "no copy of the store here (yard-<ms>.db.gz or yard-before-*.db.gz)",
+            "no copy of the store here (yard-<ms>.db.zst or yard-before-*.db.zst, .db.gz or .db)",
         )
     })?;
     Ok(Copy {
@@ -159,7 +161,7 @@ pub(super) fn pick(path: &Path) -> Result<Copy, CliError> {
     })
 }
 
-/// A private directory holding a gunzipped copy, removed with what it holds
+/// A private directory holding an unpacked copy, removed with what it holds
 /// when dropped: when the command ends, on an error or a panic too.
 struct Scratch(PathBuf);
 
@@ -169,7 +171,7 @@ impl Drop for Scratch {
     }
 }
 
-/// Gunzip `from` into a fresh directory under `root` (mode 0700) as a file
+/// Unpack `from` into a fresh directory under `root` (mode 0700) as a file
 /// of mode 0600, so no other user reads the copy while it is open.
 fn unpack(from: &Path, root: &Path) -> Result<(Scratch, PathBuf), CliError> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -189,7 +191,7 @@ fn unpack(from: &Path, root: &Path) -> Result<(Scratch, PathBuf), CliError> {
     let scratch = Scratch(dir);
     let file = scratch.0.join("yard.db");
     let written = (|| -> std::io::Result<()> {
-        let mut input = flate2::read::GzDecoder::new(BufReader::new(File::open(from)?));
+        let mut input = copy_reader(from)?;
         let mut output = BufWriter::new(
             OpenOptions::new()
                 .write(true)
@@ -200,7 +202,7 @@ fn unpack(from: &Path, root: &Path) -> Result<(Scratch, PathBuf), CliError> {
         std::io::copy(&mut input, &mut output)?;
         output.flush()
     })();
-    written.map_err(|error| unreadable(from, format!("gunzip: {error}")))?;
+    written.map_err(|error| unreadable(from, format!("unpacking it: {error}")))?;
     Ok((scratch, file))
 }
 
@@ -242,7 +244,7 @@ fn role_in_copy(
         })
 }
 
-/// Run `cli`'s read over the copy `path` names, a gunzipped one under
+/// Run `cli`'s read over the copy `path` names, an unpacked one under
 /// `scratch_root`, and put the header line first.
 pub(super) fn run(
     cli: &Cli,
@@ -256,7 +258,7 @@ pub(super) fn run(
     let copy = pick(path)?;
     // Declared before the store, so the store's connection closes first.
     let _scratch;
-    let file = match copy.path.extension().is_some_and(|ext| ext == "gz") {
+    let file = match is_compressed(&copy.path) {
         true => {
             let (scratch, file) = unpack(&copy.path, scratch_root)?;
             _scratch = scratch;

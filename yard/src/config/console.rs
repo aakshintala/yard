@@ -435,6 +435,10 @@ pub struct Service {
     pub socket: PathBuf,
     /// The configured host `yardd` runs conductor passes on.
     pub host: String,
+    /// Which of `[repos]` is yard's own, the one a deploy of yard reads;
+    /// [`super::Config::own_repo`] answers with it (worker.md, section 9a).
+    #[serde(default)]
+    pub own_repo: Option<String>,
     /// How often the dispatcher looks for work, in seconds.
     #[serde(default = "default_tick_secs")]
     pub tick_secs: u64,

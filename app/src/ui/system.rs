@@ -41,6 +41,8 @@ pub struct System {
     pub(super) unanswered: Option<bool>,
     /// The open tab and fold, as the app keeps them.
     pub(super) kept: system_tabs::Kept,
+    /// The check times' rows that are open, by repo and machine.
+    pub(super) checks_rows: Vec<(String, String)>,
     /// What the tabbed page last measured.
     pub(super) room: tabbed::Room,
     /// The last rounds report read (`GET /api/rounds`), drawn in Work's fold; none until one
@@ -149,6 +151,7 @@ pub fn open(st: &mut State) {
             to_section: None,
             unanswered: None,
             kept,
+            checks_rows: Vec::new(),
             room: tabbed::Room::default(),
             rounds,
             rounds_at,
@@ -574,6 +577,10 @@ mod tests {
         system["hosts"][0]["lanes"] = json!(18);
         system["hosts"][0]["lanes_busy"] = json!(18);
         system["hosts"][0]["waiting"]["lanes"] = json!(14);
+        // A version other than yard's, so each block draws its worker's row too.
+        for host in 0..2 {
+            system["hosts"][host]["worker"]["version"] = json!("0.0.9");
+        }
         let fake = Arc::new(Fake::console());
         fake.serve("/api/system", system.to_string());
         // Wide, where a card holds the dots on one line, and the phone, where it must wrap them;

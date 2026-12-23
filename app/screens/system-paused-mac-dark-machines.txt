@@ -73,10 +73,11 @@ system-tab-fuel "" 544 155 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 - "Fuel" 554 165 22 12 bg=#000000 ink=#e0e0e0
 - "2" 582 165 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 195 892 597 bg=#000000 ink=#e0e0e0
-system-panel "" 300 195 892 241 bg=#000000 ink=#e0e0e0 label="Machines"
+system-panel "" 300 195 892 435 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Machines" 332 215 65 21 bg=#000000 ink=#e0e0e0
 - "2 connected" 405 220 755 12 bg=#000000 ink=#e0e0e0
-- "box" 344 256 384 20 bg=#000000 ink=#e0e0e0
+- "box" 344 256 23 20 bg=#000000 ink=#e0e0e0
+- "connected" 375 260 55 12 bg=#000000 ink=#e0e0e0
 - "Lanes" 344 282 64 12 bg=#000000 ink=#c0c0c0
 - "Builds" 344 300 64 12 bg=#000000 ink=#c0c0c0
 - "Jobs" 344 318 64 12 bg=#000000 ink=#c0c0c0
@@ -86,19 +87,20 @@ system-panel "" 300 195 892 241 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Memory" 344 356 64 14 bg=#000000 ink=#c0c0c0
 - "✓" 418 357 10 12 bg=#40e080 ink=#000000
 - "39 GB free" 435 357 56 12 bg=#000000 ink=#e0e0e0
-- "Worker" 344 376 64 12 bg=#000000 ink=#c0c0c0
-- "0.1.0, 4 threads" 416 376 224 12 bg=#000000 ink=#e0e0e0
-- "mac" 764 256 384 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 764 282 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 836 282 16 12 bg=#000000 ink=#c0c0c0
-- "Builds" 764 300 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 836 300 16 12 bg=#000000 ink=#c0c0c0
-- "Jobs" 764 318 64 12 bg=#000000 ink=#c0c0c0
-- "Off" 836 318 16 12 bg=#000000 ink=#c0c0c0
-- "Disk" 764 336 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 836 336 224 12 bg=#000000 ink=#c0c0c0
-- "Memory" 764 354 64 12 bg=#000000 ink=#c0c0c0
-- "not known" 836 354 224 12 bg=#000000 ink=#c0c0c0
-- "Worker" 764 372 64 28 bg=#000000 ink=#c0c0c0
-- "0.1.0, 2 threads" 836 372 224 12 bg=#000000 ink=#e0e0e0
-- "no token issued" 855 387 82 12 bg=#000000 ink=#e0e0e0
+- "mac" 344 406 26 20 bg=#000000 ink=#e0e0e0
+- "connected" 378 410 55 12 bg=#000000 ink=#e0e0e0
+- "Lanes" 344 432 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 416 432 16 12 bg=#000000 ink=#c0c0c0
+- "Builds" 344 450 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 416 450 16 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 344 468 64 12 bg=#000000 ink=#c0c0c0
+- "Off" 416 468 16 12 bg=#000000 ink=#c0c0c0
+- "Disk" 344 486 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 416 486 644 12 bg=#000000 ink=#c0c0c0
+- "Memory" 344 504 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 416 504 644 12 bg=#000000 ink=#c0c0c0
+- "Worker" 344 522 64 28 bg=#000000 ink=#c0c0c0
+- "0.1.0, 2 threads" 416 522 644 12 bg=#000000 ink=#e0e0e0
+- "no token issued" 435 537 82 12 bg=#000000 ink=#e0e0e0
+- "Check times by repo" 332 580 137 21 bg=#000000 ink=#e0e0e0
+- "▸" 475 580 9 20 bg=#000000 ink=#c0c0c0

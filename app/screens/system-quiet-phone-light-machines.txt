@@ -27,10 +27,11 @@ system-tab-fuel "" 241 137 54 32 bg=#e0e0e0 ink=#202020 label="Fuel 2"
 - "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
 - "2" 279 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 393 bg=#e0e0e0 ink=#202020 label="Machines"
+system-panel "" 0 177 390 401 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Machines" 16 197 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 89 202 285 12 bg=#e0e0e0 ink=#606060
-- "box" 28 238 334 20 bg=#e0e0e0 ink=#202020
+- "box" 28 238 23 20 bg=#e0e0e0 ink=#202020
+- "connected" 59 242 55 12 bg=#e0e0e0 ink=#606060
 - "Lanes" 28 264 64 12 bg=#e0e0e0 ink=#808080
 - "Builds" 28 282 64 12 bg=#e0e0e0 ink=#808080
 - "Jobs" 28 300 64 12 bg=#e0e0e0 ink=#808080
@@ -40,21 +41,20 @@ system-panel "" 0 177 390 393 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Memory" 28 338 64 14 bg=#e0e0e0 ink=#808080
 - "✓" 102 339 10 12 bg=#008020 ink=#e0e0e0
 - "39 GB free" 119 339 56 12 bg=#e0e0e0 ink=#202020
-- "Worker" 28 358 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 100 358 174 12 bg=#e0e0e0 ink=#606060
-- "mac" 28 406 334 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 28 432 64 12 bg=#e0e0e0 ink=#808080
+- "mac" 28 388 26 20 bg=#e0e0e0 ink=#202020
+- "connected" 62 392 55 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 28 414 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 100 414 16 12 bg=#e0e0e0 ink=#808080
+- "Builds" 28 432 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 100 432 16 12 bg=#e0e0e0 ink=#808080
-- "Builds" 28 450 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 28 450 64 12 bg=#e0e0e0 ink=#808080
 - "Off" 100 450 16 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 28 468 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 100 468 16 12 bg=#e0e0e0 ink=#808080
-- "Disk" 28 486 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 28 468 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 100 468 174 12 bg=#e0e0e0 ink=#808080
+- "Memory" 28 486 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 100 486 174 12 bg=#e0e0e0 ink=#808080
-- "Memory" 28 504 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 100 504 174 12 bg=#e0e0e0 ink=#808080
-- "Worker" 28 522 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 100 522 174 12 bg=#e0e0e0 ink=#606060
+- "Check times by repo" 16 528 137 21 bg=#e0e0e0 ink=#202020
+- "▸" 159 528 9 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
