@@ -450,7 +450,7 @@ fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i
     if slug == "general" {
         return Err(Refusal::coded(400, "general", "General cannot be edited"));
     }
-    if store.work(slug).is_err() {
+    if store.find_work(slug)?.is_none() {
         return Err(Refusal::new(404, format!("no channel has slug {slug}")));
     }
     let edit = WorkEdit {

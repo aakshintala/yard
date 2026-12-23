@@ -356,3 +356,23 @@ fn a_status_channel_is_numbered_when_another_channel_shows_its_name() {
         format!("2: {REPO} status")
     );
 }
+
+#[test]
+fn a_failed_read_of_the_channels_ends_the_note_with_its_error() {
+    let (store, _clock) = activating();
+    store
+        .open_work(&NewWork {
+            slug: "other".to_string(),
+            name: "Other".to_string(),
+            scope: "Any.".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        })
+        .unwrap();
+    execute(&store, "UPDATE works SET scope = CAST(x'ff' AS TEXT)", []);
+    let error = store.note_status(REPO, OWNER).unwrap_err();
+    assert!(matches!(error, StoreError::Sqlite(_)), "{error}");
+    // The note's transaction ended with it.
+    assert!(store.conn.is_autocommit());
+    assert!(status_subjects(&store).is_empty());
+}

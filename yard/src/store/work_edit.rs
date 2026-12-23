@@ -171,3 +171,82 @@ impl Store {
         .collect()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::store::NewWork;
+    use crate::types::Timestamp;
+
+    fn new(slug: &str, name: &str) -> NewWork {
+        NewWork {
+            slug: slug.to_string(),
+            name: name.to_string(),
+            scope: "Any.".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        }
+    }
+
+    fn named(name: &str) -> WorkEdit {
+        WorkEdit {
+            name: Some(name.to_string()),
+            ..WorkEdit::default()
+        }
+    }
+
+    /// `second` runs on its own connection while the first connection holds
+    /// an uncommitted edit giving `kiln` the name "Ovens". A check made
+    /// before `second` has the write lock reads the store without that name
+    /// and lets it through.
+    fn refused_while_ovens_is_given(
+        test: &str,
+        second: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
+    ) {
+        let dir = crate::testing::TempDir::new("work-edit", test);
+        let path = dir.join("yard.db");
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        store.open_work(&new("kiln", "Kiln")).unwrap();
+        store.open_work(&new("attic", "Attic")).unwrap();
+        let other = Store::open(&path, clock).unwrap();
+        let tx = store.transaction().unwrap();
+        store.edit_work("kiln", &named("Ovens"), OWNER).unwrap();
+        let (starting, started) = mpsc::channel();
+        let racing = std::thread::spawn(move || {
+            starting.send(()).unwrap();
+            second(&other)
+        });
+        started.recv().unwrap();
+        // Time for `second` to reach the write lock and wait for it.
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!racing.is_finished(), "it did not wait for the first write");
+        tx.commit().unwrap();
+        let error = racing.join().unwrap().unwrap_err();
+        assert!(
+            matches!(&error, StoreError::Taken(why) if why == "ovens is already a channel"),
+            "{error}"
+        );
+        let names: Vec<_> = store.works().unwrap().into_iter().map(|w| w.name).collect();
+        assert_eq!(names, ["Ovens", "Attic"]);
+        assert_eq!(store.work_events().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn of_two_edits_at_once_to_one_name_the_second_is_refused() {
+        refused_while_ovens_is_given("edits", |store| {
+            store.edit_work("attic", &named("ovens"), OWNER).map(drop)
+        });
+    }
+
+    #[test]
+    fn a_channel_opened_during_an_edit_to_its_name_is_refused() {
+        refused_while_ovens_is_given("open", |store| {
+            store.open_work(&new("fresh", "ovens")).map(drop)
+        });
+    }
+}

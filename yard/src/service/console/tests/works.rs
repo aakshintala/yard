@@ -272,6 +272,51 @@ fn no_two_places_are_given_the_same_shown_name() {
 }
 
 #[test]
+fn a_shown_name_that_makes_no_slug_is_refused_as_taken() {
+    let (world, phone) = enrolled_with("works-edit-no-slug", false);
+    open_work(&world, "kiln", "Kiln");
+    for name in ["123", "窯"] {
+        ok(&world, &phone, "/api/works/kiln", json!({"name": name}));
+        let body = json!({"name": name, "scope": "New."});
+        let (code, value) = write(&world, &phone, "/api/works", &body);
+        assert_eq!(
+            (code.as_str(), &value["error"]),
+            ("409", &json!(format!("{name} is already a channel"))),
+            "{value}"
+        );
+        // `yard work open` with a bad slug of its own.
+        let opened = world.store.open_work(&NewWork {
+            slug: "1st".to_string(),
+            name: name.to_string(),
+            scope: "New.".to_string(),
+            keeper: None,
+            by: "surveyor".to_string(),
+        });
+        assert_eq!(
+            opened.unwrap_err().to_string(),
+            format!("{name} is already a channel")
+        );
+    }
+    // A name nothing shows is still refused for its slug.
+    let body = json!({"name": "456", "scope": "New."});
+    refused(&world, &phone, "/api/works", body, "400");
+}
+
+#[test]
+fn a_channel_that_cannot_be_read_is_a_server_error_and_not_a_404() {
+    let (world, phone) = enrolled_with("works-edit-unreadable", false);
+    open_work(&world, "kiln", "Kiln");
+    crate::store::testing::execute(
+        &world.store,
+        "UPDATE works SET scope = CAST(x'ff' AS TEXT) WHERE slug = 'kiln'",
+        [],
+    );
+    let body = json!({"scope": "Firing."});
+    let (code, value) = write(&world, &phone, "/api/works/kiln", &body);
+    assert_eq!(code, "500", "{value}");
+}
+
+#[test]
 fn a_new_name_keeps_the_slug_threads_and_shelf_and_the_sidebar_gives_it() {
     let (world, phone) = enrolled_with("works-edit-keeps", false);
     open_work(&world, "kiln", "Kiln");

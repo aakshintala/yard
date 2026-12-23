@@ -136,11 +136,13 @@ impl Store {
                 "--keeper {keeper} is not a configured role"
             )));
         }
-        check_slug(&new.slug)?;
         check_line("name", &new.name)?;
         check_line("scope", &new.scope)?;
         let tx = self.join()?;
+        // Before the slug: a slug made from a shown name may be a bad one, and
+        // the refusal names the place that shows it.
         self.check_shown_name(&new.name, None)?;
+        check_slug(&new.slug)?;
         if new.slug == GENERAL {
             return Err(StoreError::Board(format!("{GENERAL} is General's name")));
         }
@@ -180,15 +182,22 @@ impl Store {
 
     /// The channel with `slug`, current or finished.
     pub fn work(&self, slug: &str) -> Result<Work, StoreError> {
+        self.find_work(slug)?
+            .ok_or_else(|| StoreError::Board(format!("no channel has slug {slug}")))
+    }
+
+    /// [`Store::work`], or `None` when no channel has `slug`: an error is
+    /// always a failed read.
+    pub fn find_work(&self, slug: &str) -> Result<Option<Work>, StoreError> {
         let now = self.now();
-        self.conn
+        Ok(self
+            .conn
             .query_row(
                 &format!("SELECT {} FROM works w WHERE w.slug = ?1", columns()),
                 [slug],
                 |row| row_work(row, now),
             )
-            .optional()?
-            .ok_or_else(|| StoreError::Board(format!("no channel has slug {slug}")))
+            .optional()?)
     }
 
     fn work_by_id(&self, id: i64) -> Result<Work, StoreError> {
