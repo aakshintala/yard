@@ -671,6 +671,11 @@ impl Store {
         self.clock.now()
     }
 
+    /// Time on the store's clock that never steps back: for a wait's length.
+    pub fn monotonic(&self) -> Duration {
+        self.clock.monotonic()
+    }
+
     /// Let `duration` pass on the store's clock (a fake one moves on).
     pub fn sleep(&self, duration: Duration) {
         self.clock.sleep(duration);
