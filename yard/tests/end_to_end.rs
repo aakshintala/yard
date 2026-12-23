@@ -434,6 +434,58 @@ mod workflow_edit {
         assert_eq!(world.github.opened()[0].head, sha("c1"));
     }
 
+    /// The ticket's record from its build to its first push, each event with
+    /// the commit it is bound to and, for a check or review, its verdict.
+    fn build_to_push(world: &World, ticket: TicketId) -> Vec<String> {
+        let mut steps = Vec::new();
+        for row in world.store.events(ticket).unwrap() {
+            let text = |key: &str| row.payload[key].as_str();
+            if row.name == "job.started"
+                || row.name.starts_with("wip.")
+                || (steps.is_empty() && row.name != "build.done")
+            {
+                continue;
+            }
+            let mut step = row.name.clone();
+            step.extend(text("commit").map(|commit| format!(" {commit}")));
+            if matches!(row.name.as_str(), "check.done" | "review.done") {
+                step.extend(text("outcome").map(|outcome| format!(" {outcome}")));
+                step.extend(text("kind").map(|kind| format!(" {kind}")));
+            }
+            steps.push(step);
+            if row.name == "push.done" {
+                break;
+            }
+        }
+        steps
+    }
+
+    /// A conflict with main before the first push was repaired as `c2`, and
+    /// `c2` passed the check and the review of its resolution before it was
+    /// pushed. It is the only commit pushed, and nothing was held or parked.
+    fn assert_repaired_before_push(world: &World, ticket: TicketId) {
+        assert_eq!(
+            build_to_push(world, ticket),
+            [
+                "build.done c1",
+                "check.done c1 pass",
+                "review.done c1 approved code",
+                "review.done c1 approved behaviour",
+                "merge.repair_started",
+                "merge.repaired c2",
+                "merge.resolved c2",
+                "check.done c2 pass",
+                "review.done c2 approved merge",
+                "push.done c2",
+            ]
+        );
+        let record = world.record(ticket);
+        assert!(!record.contains(&"push.held".to_string()), "{record:?}");
+        assert!(!record.contains(&"parked".to_string()), "{record:?}");
+        assert_eq!(world.git.pushed(), [sha("c2")]);
+        assert_eq!(world.github.opened()[0].head, sha("c2"));
+    }
+
     /// The park text for a first push GitHub refuses on a workflow only
     /// main changed (t-1170).
     const BEHIND: &str = "GitHub refuses a new branch that is behind main on .github/workflows/ci.yml; the branch does not edit it.";
@@ -457,9 +509,19 @@ mod workflow_edit {
         let record = world.record(ticket);
         assert!(!record.contains(&"push.held".to_string()), "{record:?}");
         assert!(!record.contains(&"parked".to_string()), "{record:?}");
-        let merged = record.iter().position(|name| name == "wait_ci.merged_main");
-        let pushed = record.iter().position(|name| name == "push.done");
-        assert!(merged.is_some() && merged < pushed, "{record:?}");
+        assert_eq!(
+            build_to_push(&world, ticket),
+            [
+                "build.done c1",
+                "check.done c1 pass",
+                "review.done c1 approved code",
+                "review.done c1 approved behaviour",
+                // A clean merge keeps the reviews and is checked again.
+                "wait_ci.merged_main m1",
+                "check.done m1 pass",
+                "push.done m1",
+            ]
+        );
         assert_eq!(world.github.opened()[0].head, sha("m1"));
     }
 
@@ -479,13 +541,8 @@ mod workflow_edit {
             },
         );
 
-        world.run(ticket);
-        let record = world.record(ticket);
-        assert!(!record.contains(&"push.held".to_string()), "{record:?}");
-        assert!(
-            record.contains(&"merge.repair_started".to_string()),
-            "{record:?}"
-        );
+        assert_eq!(world.run(ticket), done());
+        assert_repaired_before_push(&world, ticket);
     }
 
     /// A first push GitHub refuses for want of `workflows` on a branch that
@@ -507,9 +564,19 @@ mod workflow_edit {
         let record = world.record(ticket);
         assert!(!record.contains(&"push.held".to_string()), "{record:?}");
         assert!(!record.contains(&"parked".to_string()), "{record:?}");
-        let merged = record.iter().position(|name| name == "wait_ci.merged_main");
-        let pushed = record.iter().position(|name| name == "push.done");
-        assert!(merged.is_some() && merged < pushed, "{record:?}");
+        assert_eq!(
+            build_to_push(&world, ticket),
+            [
+                "build.done c1",
+                "check.done c1 pass",
+                "review.done c1 approved code",
+                "review.done c1 approved behaviour",
+                // A clean merge keeps the reviews and is checked again.
+                "wait_ci.merged_main m1",
+                "check.done m1 pass",
+                "push.done m1",
+            ]
+        );
         assert_eq!(world.git.pushed(), [sha("m1")]);
         assert_eq!(world.github.opened()[0].head, sha("m1"));
     }
@@ -530,13 +597,8 @@ mod workflow_edit {
             },
         );
 
-        world.run(ticket);
-        let record = world.record(ticket);
-        assert!(!record.contains(&"push.held".to_string()), "{record:?}");
-        assert!(
-            record.contains(&"merge.repair_started".to_string()),
-            "{record:?}"
-        );
+        assert_eq!(world.run(ticket), done());
+        assert_repaired_before_push(&world, ticket);
     }
 
     /// GitHub refusing the branch after main is merged parks the same way.
