@@ -214,3 +214,20 @@ fn a_job_lost_with_no_files_while_yardd_is_down_ends_once_and_is_not_run_again()
     assert_eq!(job.runs(), 1);
     assert_no_repeating_error(&rig.yard);
 }
+
+#[test]
+fn a_taken_worker_port_at_the_first_start_still_brings_yardd_and_the_worker_up() {
+    let mut rig = Rig::new("w-taken");
+    let config = std::fs::read_to_string(rig.dir().join("worker.toml")).unwrap();
+    let address = config
+        .lines()
+        .find_map(|line| line.strip_prefix("yardd = "))
+        .expect("worker.toml names yardd")
+        .trim_matches('"');
+    // Another process takes the worker's port before yardd binds it.
+    let _held = std::net::TcpListener::bind(address).unwrap();
+    rig.yard.start();
+    rig.start_runner();
+    rig.start_worker();
+    rig.wait_registered();
+}
