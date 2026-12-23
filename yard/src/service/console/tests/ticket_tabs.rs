@@ -76,6 +76,33 @@ fn a_ticket_gives_its_other_sections_in_order() {
 }
 
 #[test]
+fn a_fence_ends_only_at_its_own_closing_line() {
+    let world = world("tabs-fences", Duration::from_secs(5));
+    // Each block holds a line that looks like its end and is not: a shorter
+    // fence, one with text after it, the other character, one indented as
+    // code. A longer fence does end a block.
+    for block in [
+        "````markdown\n```\n## Example\n```\n````",
+        "```\n```sh\n## Example\n```",
+        "~~~\n```\n## Example\n~~~",
+        "```\n    ```\n## Example\n```",
+        "```\n## Example\n`````  ",
+        "```not a fence``` is inline code",
+    ] {
+        let body = format!("## Notes\n\n{block}\n\nStill notes.\n\n## Next\n\nMore.\n");
+        let id = ticket(&world, "example/yard", "Fences", &body, None);
+        assert_eq!(
+            read(&world, id)["sections"],
+            json!([
+                {"title": "Notes", "text": format!("{block}\n\nStill notes.")},
+                {"title": "Next", "text": "More."},
+            ]),
+            "{block}"
+        );
+    }
+}
+
+#[test]
 fn a_ticket_gives_its_filer_and_its_prioritys_reason() {
     let world = world("tabs-filer", Duration::from_secs(5));
     let id = ticket(&world, "example/yard", "Filed", "", None);

@@ -824,6 +824,40 @@ pub fn section(body: &str, name: &str) -> Option<String> {
     Some(text.join("\n").trim().to_string())
 }
 
+/// An open code fence: its character, how many of them opened it, and how
+/// far the line was indented.
+struct Fence {
+    mark: char,
+    length: usize,
+    indent: usize,
+}
+
+impl Fence {
+    /// The fence `line` opens: three or more backticks or tildes. After
+    /// backticks, another backtick makes the line inline code, not a fence.
+    fn opened_by(line: &str) -> Option<Self> {
+        let text = line.trim_start();
+        let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let info = text.trim_start_matches(mark);
+        let length = text.len() - info.len();
+        (length >= 3 && !(mark == '`' && info.contains('`'))).then_some(Self {
+            mark,
+            length,
+            indent: line.len() - text.len(),
+        })
+    }
+
+    /// Whether `line` closes it: the same character, at least as many of
+    /// them, nothing after, and not indented four or more past the opening.
+    fn closed_by(&self, line: &str) -> bool {
+        let text = line.trim_start();
+        let rest = text.trim_start_matches(self.mark);
+        text.len() - rest.len() >= self.length
+            && rest.trim().is_empty()
+            && line.len() - text.len() < self.indent + 4
+    }
+}
+
 /// The body's `## ` sections the read gives no field of its own, in the
 /// body's order, as `{title, text}`: all but Problem, After this and Done
 /// when. A line inside a code fence is text, whatever it starts with.
@@ -831,14 +865,15 @@ fn other_sections(body: &str) -> Vec<Value> {
     let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
     // Whether the lines read now belong to the last section.
     let mut open = false;
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<Fence> = None;
     for line in body.lines() {
-        let mark = ["```", "~~~"]
-            .into_iter()
-            .find(|mark| line.trim_start().starts_with(mark));
-        match (fence, mark) {
-            (None, Some(_)) => fence = mark,
-            (Some(within), Some(mark)) if within == mark => fence = None,
+        match (&fence, Fence::opened_by(line)) {
+            (Some(within), _) => {
+                if within.closed_by(line) {
+                    fence = None;
+                }
+            }
+            (None, Some(opened)) => fence = Some(opened),
             (None, None) if line.starts_with("## ") => {
                 let title = line[3..].trim();
                 open = !["problem", "after this", "done when"]
