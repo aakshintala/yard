@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::evidence::Note as EvidenceNote;
 use super::measure::Full;
-use super::step::ParkReport;
+use super::step::{ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::github::RunAttempt;
 use crate::ports::job_runner::{Description, Diagnosis, JobKind};
@@ -1031,6 +1031,19 @@ pub enum Event {
     /// section 2, t-1065).
     #[serde(rename = "host_check.worktree_made")]
     CheckWorktreeMade { host: String },
+    /// A host check of `step` on `commit` started on `host`, connected and
+    /// accepted, and lost it before it ended. The pass waits on the host; a
+    /// second in a row parks `environment` (parks.md section 1, t-1471).
+    #[serde(rename = "host_check.lost")]
+    HostCheckLost {
+        step: Step,
+        commit: CommitSha,
+        host: String,
+    },
+    /// A host check of `step` ran to its end after a `host_check.lost`,
+    /// which counts no more.
+    #[serde(rename = "host_check.completed")]
+    HostCheckCompleted { step: Step },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md

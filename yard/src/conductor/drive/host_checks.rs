@@ -21,6 +21,11 @@ pub trait OtherHosts {
         check: &str,
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError>;
+
+    /// Whether `host` is in the fleet, connected or not.
+    fn in_fleet(&self, _host: &str) -> bool {
+        true
+    }
 }
 
 impl Conductor<'_> {
@@ -30,9 +35,11 @@ impl Conductor<'_> {
     /// failed local check: `check.failed` is recorded and the ticket is
     /// marked for the check's host as a diagnosis marks it (t-823), so the
     /// fix round runs where the failure reproduces; a host that cannot be
-    /// marked parks `ci_failed`. A host out of the fleet or whose worker
-    /// does not answer parks `environment`; a wait for its build slot is a
-    /// wait.
+    /// marked parks `ci_failed`. A host whose worker is not connected, or
+    /// was refused, is a wait on the host, as is a wait for its build slot
+    /// (parks.md section 1, t-1471). A host lost while the check ran waits
+    /// too, and parks `environment` the second time in a row on one head;
+    /// a host out of the fleet parks `environment` at once.
     pub(super) fn host_checks(
         &self,
         ticket: &Ticket,
@@ -94,13 +101,20 @@ impl Conductor<'_> {
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));
             });
+            // `run` is called only for a host that is connected and
+            // accepted, so this says how the host was at the start.
+            let started = ran.is_some();
             let ran = match reached {
                 Ok(()) => ran.unwrap_or(Ok(None)),
                 Err(error) => Err(Halt::Error(error.into())),
             };
             match ran {
-                Ok(Some(Ran::Passed(job))) => self.store.write_receipt(&key, job)?,
+                Ok(Some(Ran::Passed(job))) => {
+                    self.store.write_receipt(&key, job)?;
+                    self.host_check_completed(ticket.id, step)?;
+                }
                 Ok(Some(Ran::Failed { job, result })) => {
+                    self.host_check_completed(ticket.id, step)?;
                     return Err(self.host_check_failed(ticket, step, check, pushed, job, result)?);
                 }
                 Ok(None) => {
@@ -111,11 +125,10 @@ impl Conductor<'_> {
                     ));
                 }
                 Err(Halt::Error(ConductorError::Port(PortError::HostDown { .. }))) => {
-                    return Err(unreachable(
-                        step,
-                        check,
-                        "its worker does not answer, or it is not in the fleet".into(),
-                    ));
+                    if !others.in_fleet(&check.host) {
+                        return Err(unreachable(step, check, "it is not in the fleet".into()));
+                    }
+                    return Err(self.host_lost(ticket.id, step, check, pushed, started)?);
                 }
                 Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
                     message, ..
@@ -131,6 +144,69 @@ impl Conductor<'_> {
                 }
                 Err(halt) => return Err(halt),
             }
+        }
+        Ok(())
+    }
+
+    /// What a pass halts with when the check's host is not there. A host
+    /// gone before the check started is a wait and is never counted, so a
+    /// deploy parks nothing. One lost after it started is recorded, and
+    /// parks on the second in a row for this step, head and host.
+    fn host_lost(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        check: &HostCheck,
+        pushed: &CommitSha,
+        started: bool,
+    ) -> Result<Halt, Halt> {
+        let wait = Halt::Wait(step, Wait::HostDown(check.host.clone()));
+        if !started {
+            return Ok(wait);
+        }
+        let again = self
+            .lost_check(ticket, step)?
+            .is_some_and(|(commit, host)| commit == *pushed && host == check.host);
+        if again {
+            return Ok(unreachable(
+                step,
+                check,
+                "its worker was lost twice in a row while the check ran".into(),
+            ));
+        }
+        let (commit, host) = (pushed.clone(), check.host.clone());
+        self.append(ticket, &Event::HostCheckLost { step, commit, host })?;
+        Ok(wait)
+    }
+
+    /// The head and host of the last check of `step` whose host was lost,
+    /// with no check of the step completed and no unpark since.
+    fn lost_check(
+        &self,
+        ticket: TicketId,
+        step: Step,
+    ) -> Result<Option<(CommitSha, String)>, Halt> {
+        let mut lost = None;
+        for event in self.events(ticket)? {
+            match event {
+                Event::HostCheckLost {
+                    step: at,
+                    commit,
+                    host,
+                } if at == step => lost = Some((commit, host)),
+                Event::HostCheckCompleted { step: at } if at == step => lost = None,
+                Event::Unparked { .. } => lost = None,
+                _ => {}
+            }
+        }
+        Ok(lost)
+    }
+
+    /// A check of `step` ran to its end: a lost host recorded before it no
+    /// longer counts.
+    fn host_check_completed(&self, ticket: TicketId, step: Step) -> Result<(), Halt> {
+        if self.lost_check(ticket, step)?.is_some() {
+            self.append(ticket, &Event::HostCheckCompleted { step })?;
         }
         Ok(())
     }

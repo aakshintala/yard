@@ -802,3 +802,93 @@ fn a_job_stop_on_a_disconnected_host_follows_its_lease() {
     );
     assert_eq!(state().state, Some(JobState::Failed));
 }
+
+/// The id of the open alert that far-host is down.
+fn far_host_alert(world: &World) -> Option<i64> {
+    let alert = world.store.open_alert("host far-host").unwrap()?;
+    Some(alert.id)
+}
+
+/// D-1471-1: a refused worker's host is down although no ticket is placed on
+/// it or waits for it, and is alerted once after `host_alert_secs`.
+#[test]
+fn a_refused_host_with_no_placed_ticket_is_alerted_once() {
+    let world = two_hosts("host-refused-idle", |text| text);
+    let workers = &world.shared.workers;
+    workers.note_sent(
+        "far-host",
+        yard::ports::job_runner::remote::WorkerSent {
+            refused: Some("another build".to_string()),
+            ..Default::default()
+        },
+    );
+    let started = workers.started();
+    let limit = world.config().service.host_alert_secs as i64 * 1000;
+    let look = |now| {
+        yard::service::hosts::alert_down(&world.store, world.config(), &world.shared, now);
+    };
+
+    look(started + limit - 1);
+    assert_eq!(far_host_alert(&world), None);
+    look(started + limit);
+    let first = far_host_alert(&world);
+    assert!(first.is_some(), "the host is not alerted");
+    look(started + limit + 60_000);
+    assert_eq!(far_host_alert(&world), first);
+}
+
+/// D-1471-1: a ticket that waits on a host counts for its down alert though
+/// it is not placed there and the worker has not connected since `yardd`
+/// started.
+#[test]
+fn a_ticket_waiting_on_a_host_it_is_not_placed_on_counts_for_its_down_alert() {
+    use yard::store::{Reason, Waiting};
+
+    let mut world = two_hosts("host-waited-on", |text| text);
+    // The run of `yardd` ticks, so its waits are recorded.
+    world.store.start_yardd_run().unwrap();
+    world.tick();
+    let started = world.shared.workers.started();
+    let limit = world.config().service.host_alert_secs as i64 * 1000;
+    let ticket = world.ticket("a", TicketKind::Task);
+    let look = |world: &World| {
+        yard::service::hosts::alert_down(
+            &world.store,
+            world.config(),
+            &world.shared,
+            started + limit,
+        );
+    };
+    look(&world);
+    assert_eq!(far_host_alert(&world), None);
+
+    let waiting = Waiting::new(Reason::Host).on("far-host");
+    assert!(world.store.wait_set(ticket, &waiting).unwrap());
+    look(&world);
+    assert!(far_host_alert(&world).is_some());
+}
+
+/// t-1471: a ticket that waits on a host it is not placed on, as for a host
+/// check, is among the tickets of that host's condition.
+#[test]
+fn a_ticket_waiting_on_a_host_it_is_not_placed_on_is_in_its_condition() {
+    use yard::store::{Reason, Waiting};
+
+    let mut world = two_hosts("host-waited-on-condition", |text| text);
+    world.store.start_yardd_run().unwrap();
+    // The one lane of the one connected host is taken, so `b` is not placed.
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    assert_eq!(world.tick(), [a]);
+    let waiting = Waiting::new(Reason::Host).on("far-host");
+    assert!(world.store.wait_set(b, &waiting).unwrap());
+
+    world.tick();
+
+    let status = world.ask(&["status"]).value;
+    let conditions = status["conditions"].as_array().unwrap();
+    let far = conditions
+        .iter()
+        .find(|open| open["name"] == "host:far-host")
+        .unwrap_or_else(|| panic!("no condition: {conditions:?}"));
+    assert_eq!(far["tickets"], json!([b.to_string()]));
+}
