@@ -70,6 +70,7 @@ impl Section {
         self.system = system;
     }
 
+    #[cfg(test)]
     pub(super) fn system(&self) -> Option<&System> {
         self.system.as_ref()
     }

@@ -47,6 +47,8 @@ icons! {
     BACK = "back", r#"<path d="m15 18-6-6 6-6"/>"#;
     /// Attach: the mock's plus.
     PLUS = "plus", r#"<path d="M12 5v14M5 12h14"/>"#;
+    /// A number stepper's less: a minus.
+    MINUS = "minus", r#"<path d="M5 12h14"/>"#;
     /// Previous: a chevron pointing up.
     UP = "up", r#"<path d="m18 15-6-6-6 6"/>"#;
     /// Next: a chevron pointing down.

@@ -1,9 +1,10 @@
 //! The app's colours and which of them it draws in (app.md, The page in the app, "the colours",
-//! and Theme): light is Rune's neutral kit, dark follows a terminal theme's colours, here Ghostty's
-//! "12-bit Rainbow". A theme is one [`Theme`] of values; another is one more constant beside
-//! [`RAINBOW_12BIT`]. Light or dark is "System", which follows the device, "Light" or "Dark",
-//! chosen on Settings' "Theme" row. The choice is kept in the device's settings, never sent to
-//! `yardd`. The app draws its own screens in it; this also tells what the system draws for the app.
+//! and Theme): light is Rune's neutral kit (with a grey off switch), dark follows a terminal
+//! theme's colours, here Ghostty's "12-bit Rainbow". A theme is one [`Theme`] of values; another
+//! is one more constant beside [`RAINBOW_12BIT`]. Light or dark is "System", which follows the
+//! device, "Light" or "Dark", chosen on Settings' "Theme" row. The choice is kept in the device's
+//! settings, never sent to `yardd`. The app draws its own screens in it; this also tells what the
+//! system draws for the app.
 //!
 //! Edit for: a theme's values, how a kit is built from them, or the light and dark choice.
 
@@ -54,13 +55,19 @@ pub const DARK: Theme = RAINBOW_12BIT;
 /// The contrast a state's text keeps on its own fill and on the surfaces it is drawn over.
 const STATE_TEXT: f32 = 4.5;
 
-/// The kit the app draws in: Rune's neutral light, or [`DARK`].
+/// The kit the app draws in: Rune's neutral light with a grey track under a switch that is off,
+/// or [`DARK`].
 pub fn kit(dark: bool) -> Kit {
-    if dark {
-        DARK.kit()
-    } else {
-        Kit::neutral(false)
-    }
+    if dark { DARK.kit() } else { light() }
+}
+
+/// Rune's neutral light, but a switch that is off has the grey of a control that is off: the
+/// neutral kit fills its track (`layer_04`, which only a switch reads) as white as its thumb and
+/// the page.
+fn light() -> Kit {
+    let mut k = Kit::neutral(false);
+    k.c.layer_04 = k.c.layer_03;
+    k
 }
 
 /// The highlight of selected text in a field or selectable text: dark's theme selection, light's

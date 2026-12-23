@@ -28,21 +28,39 @@ fn yes_or_no(text: &str) -> Option<&'static str> {
         .find(|word| text.eq_ignore_ascii_case(word))
 }
 
-/// The answer `word` gives `question`: the option that is that word, as a
-/// press of it writes it, or the word when the question offers none.
+/// Whether an option labelled `label` is one for `word`: it is that word, or
+/// starts with it and then a comma, a full stop, a colon or a dash (D-1487-1).
+/// An en or em dash may follow spaces; a hyphen must, so "No-op" is not "No".
+fn says(label: &str, word: &str) -> bool {
+    if yes_or_no(label) == Some(word) {
+        return true;
+    }
+    let label = label.trim();
+    let Some((start, rest)) = label.split_at_checked(word.len()) else {
+        return false;
+    };
+    let spaced = rest.trim_start();
+    start.eq_ignore_ascii_case(word)
+        && (rest.starts_with([',', '.', ':'])
+            || spaced.starts_with(['–', '—'])
+            || (spaced.len() < rest.len() && spaced.starts_with('-')))
+}
+
+/// The answer `word` gives `question`: the only option for that word, as a
+/// press of it writes it, or the word when the question offers none. None
+/// when no option or several are for it.
 fn fitting(question: &QuestionBody, word: &str) -> Option<String> {
     if question.options.is_empty() {
         return Some(word.to_string());
     }
-    question
+    let mut fits = question
         .options
         .iter()
-        .find(|option| {
-            [&option.key, &option.label]
-                .iter()
-                .any(|text| yes_or_no(text) == Some(word))
-        })
-        .map(|option| format!("{}. {}", option.key, option.label))
+        .filter(|option| yes_or_no(&option.key) == Some(word) || says(&option.label, word));
+    match (fits.next(), fits.next()) {
+        (Some(option), None) => Some(format!("{}. {}", option.key, option.label)),
+        _ => None,
+    }
 }
 
 /// Whether `post` is a question to the owner with `keep_list` set.
@@ -178,6 +196,9 @@ impl Store {
             let open = topic.open && !topic.is_answered(&to) && !recorded(reply, &topic);
             return Ok(open.then(|| still_open(id)));
         }
+        if let Some(note) = self.no_single_option(reply, &to)? {
+            return Ok(Some(note));
+        }
         if let Some(id) = self.card_below(reply, &to)? {
             return Ok(Some(still_open(id)));
         }
@@ -212,6 +233,36 @@ impl Store {
                      the button on its card confirms it.)"
                 )
             }))
+    }
+
+    /// The note for the owner's yes or no `reply` to `to` that would have
+    /// answered a keep-list question had one option, and only one, been for
+    /// the word.
+    fn no_single_option(&self, reply: &Post, to: &Post) -> Result<Option<String>, StoreError> {
+        let Some(word) = yes_or_no(&reply.body) else {
+            return Ok(None);
+        };
+        let topic = self.topic(to.id)?;
+        // A reply to a post inside the thread names it, quote stored or not.
+        let named = self.quote_of(reply.id)?.or(to.topic.map(|_| to.id));
+        let then = topic.before(reply.id);
+        let open = open_keep_lists(&then, named);
+        let [(question, asked)] = open.as_slice() else {
+            return Ok(None);
+        };
+        let addressed = named.is_some() || newest_role_post(&then) == Some(question.id);
+        if !then.open || carded(question) || !addressed || fitting(asked, word).is_some() {
+            return Ok(None);
+        }
+        let state = match topic.open && !topic.is_answered(question) {
+            true => "is still open",
+            false => "was left open by it, and has been settled since",
+        };
+        Ok(Some(format!(
+            "(yard: this reply approves nothing. No single option of question P-{} matched the \
+             word {word}: the question {state}.)",
+            question.id
+        )))
     }
 
     /// The post that post `id` quotes, if any.

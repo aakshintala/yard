@@ -46,8 +46,8 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel "" 301 36 690 756 bg=#e0e0e0 ink=#202020
-channel-counts "1 thread, 1 needs you" 359 56 109 12 bg=#e0e0e0 ink=#202020
-channel-shelf "" 867 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-counts "1 thread, 1 needs you" 370 56 109 12 bg=#e0e0e0 ink=#202020
+channel-shelf "" 879 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 690 550 bg=#e0e0e0 ink=#202020
 new-replies "" 522 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 compose "" 313 643 666 138 bg=#e0e0e0 ink=#202020
@@ -59,10 +59,9 @@ thread-bar "" 300 36 692 52 bg=#e0e0e0 ink=#202020
 back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 368 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 434 52 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
-thread-rail "" 885 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 931 56 5 12 bg=#e0e0e0 ink=#806000
-thread-more "" 943 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 955 52 9 20 bg=#e0e0e0 ink=#202020
+thread-rail "" 873 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 919 56 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 932 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 300 89 692 527 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -288 660 16 empty
 - "Wed 2 Dec 2026" 602 -260 88 12 empty

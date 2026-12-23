@@ -97,11 +97,11 @@ pub(super) fn world(name: &str) -> World {
 
 impl World {
     /// Send `args` as admin.
-    fn send(&self, args: &[&str]) -> Result<Output, Failure> {
+    pub(super) fn send(&self, args: &[&str]) -> Result<Output, Failure> {
         self.send_as(actor::Actor::Admin, args)
     }
 
-    fn send_as(&self, actor: actor::Actor, args: &[&str]) -> Result<Output, Failure> {
+    pub(super) fn send_as(&self, actor: actor::Actor, args: &[&str]) -> Result<Output, Failure> {
         let command = crate::cli::Cli::try_parse_from(["yard", "--config", "c"].iter().chain(args))
             .unwrap()
             .command;
