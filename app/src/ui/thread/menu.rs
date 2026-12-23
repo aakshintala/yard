@@ -30,6 +30,10 @@ pub struct ThreadMenu {
     title: TextEdit,
     /// The thread being moved.
     moving: Option<u64>,
+    /// Set when a list row opened the menu: whether the row's thread is inside a Direct
+    /// conversation, decided from the row's data, so the menu holds no Thread details and does not
+    /// change when the thread is read (D-1517-1).
+    row: Option<bool>,
     /// The threads whose summary is shown under the bar.
     summary: HashSet<u64>,
 }
@@ -57,6 +61,7 @@ pub(in crate::ui) fn show(st: &State) {
 /// Opens the menu, as a sheet on iPhone.
 fn open(st: &mut State, id: u64, title: String, point: Option<[f32; 2]>) {
     st.acts.thread.open = Some((id, title, point));
+    st.acts.thread.row = None;
     if st.device.phone {
         drop(st.acts.thread.sheet.open_at(SheetDetent::Medium));
     }
@@ -75,8 +80,16 @@ pub(in crate::ui) fn trigger(id: u64, title: String, k: &Kit) -> El {
 }
 
 /// Opens the menu for thread `id` at `point`: a long press or a right click on its row in a list.
-pub(in crate::ui) fn open_at(st: &mut State, id: u64, title: String, point: [f32; 2]) {
+/// `in_conversation` is the row's own data: a thread inside a Direct conversation offers Move alone.
+pub(in crate::ui) fn open_row_at(
+    st: &mut State,
+    id: u64,
+    title: String,
+    point: [f32; 2],
+    in_conversation: bool,
+) {
     open(st, id, title, Some(point));
+    st.acts.thread.row = Some(in_conversation);
 }
 
 /// The thread `id`'s read, when it is open and read.
@@ -153,10 +166,10 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
             if let Some([x, y]) = point {
                 menu = menu.at(*x, *y);
             }
-            if let Some(details) = super::rail::details_item(st, id) {
+            if let Some(details) = super::rail::details_item(st, id).filter(|_| m.row.is_none()) {
                 menu = menu.item(details);
             }
-            let whole = !in_conversation(st, id);
+            let whole = !m.row.unwrap_or_else(|| in_conversation(st, id));
             if whole {
                 menu = menu.item(MenuItem::new("Rename").key("thread-rename").on_select_tx(
                     move |st: &mut State, tx: &mut Tx| start_rename(st, tx, id, &title),
@@ -194,12 +207,12 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
 /// The iPhone's sheet: "Thread details" when the rail holds something, then the four actions.
 fn actions_sheet(st: &State, id: u64, title: String, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let mut rows = col().w_full();
-    if let Some(label) = super::rail::details_label(st, id) {
+    if let Some(label) = super::rail::details_label(st, id).filter(|_| st.acts.thread.row.is_none()) {
         rows = rows.child(sheet_row("thread-details", &label, k, move |st, _| {
             super::rail::open_details(st, id)
         }));
     }
-    let whole = !in_conversation(st, id);
+    let whole = !st.acts.thread.row.unwrap_or_else(|| in_conversation(st, id));
     if whole {
         rows = rows.child(sheet_row("thread-rename", "Rename", k, move |st, tx| {
             start_rename(st, tx, id, &title)
