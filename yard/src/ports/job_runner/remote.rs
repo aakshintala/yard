@@ -1100,6 +1100,10 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).reported_tokens(job)
     }
 
+    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
+        self.by_key(&job.0).hub_answers(job)
+    }
+
     fn compactions_confirmed(
         &self,
         job: &JobHandle,
@@ -1534,6 +1538,22 @@ impl JobRunner for RemoteJobRunner {
         match connection.call(|id| Message::Tokens { id, key })? {
             Message::Reply { ok, .. } => Ok(ok.as_u64()),
             other => Err(failed(format!("unexpected reply to tokens: {other:?}"))),
+        }
+    }
+
+    /// Asked of the job's worker, whose runner connects as the job did.
+    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let connection = self.connection()?;
+        let key = key.to_string();
+        match connection.call(|id| Message::HubAnswers { id, key })? {
+            Message::Reply { ok, .. } => ok
+                .as_bool()
+                .ok_or_else(|| failed(format!("unexpected reply to hub_answers: {ok}"))),
+            other => Err(failed(format!(
+                "unexpected reply to hub_answers: {other:?}"
+            ))),
         }
     }
 

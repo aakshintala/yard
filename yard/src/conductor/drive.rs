@@ -98,6 +98,7 @@ mod fix_ci;
 mod forms;
 mod generated;
 mod host_checks;
+mod lost_hub;
 mod mac_only;
 mod merging;
 mod pick;

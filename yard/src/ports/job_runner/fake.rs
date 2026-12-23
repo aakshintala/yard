@@ -93,6 +93,10 @@ pub struct FakeJobRunner {
     /// What the jobs report once a stop is confirmed, when set.
     tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
     confirmed: std::cell::Cell<Option<u32>>,
+    /// How many more asks of the hub say it does not answer.
+    hub_down: std::cell::Cell<u32>,
+    /// How many times the hub was asked.
+    hub_asked: std::cell::Cell<u32>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
     /// The jobs held whatever `held` says, by handle.
@@ -196,6 +200,8 @@ impl FakeJobRunner {
             tokens: std::cell::Cell::new(Some(100)),
             tokens_after_stop: std::cell::Cell::new(None),
             confirmed: std::cell::Cell::new(None),
+            hub_down: std::cell::Cell::new(0),
+            hub_asked: std::cell::Cell::new(0),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
             held_jobs: RefCell::default(),
@@ -297,6 +303,17 @@ impl FakeJobRunner {
     /// followed: counted once the job has ended, not while it runs.
     pub fn use_compactions_pending(&self, count: u32) {
         self.pending.set(count);
+    }
+
+    /// Say the hub does not answer the next `asks` times it is asked;
+    /// `u32::MAX` for one that stays down. It answers by default.
+    pub fn use_hub_down(&self, asks: u32) {
+        self.hub_down.set(asks);
+    }
+
+    /// How many times the hub was asked whether it answers.
+    pub fn hub_asked(&self) -> u32 {
+        self.hub_asked.get()
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -916,6 +933,14 @@ impl JobRunner for FakeJobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(self.tokens.get())
+    }
+
+    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
+        let _ = job;
+        self.hub_asked.set(self.hub_asked.get() + 1);
+        let down = self.hub_down.get();
+        self.hub_down.set(down.saturating_sub(1));
+        Ok(down == 0)
     }
 
     fn compactions_confirmed(

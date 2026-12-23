@@ -96,6 +96,50 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
     );
 }
 
+/// A job that lost its host's hub is retried once the hub answers: the remote
+/// runner asks the job's worker whether it does.
+#[test]
+fn a_remote_runner_asks_the_worker_whether_a_jobs_hub_answers() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::HubAnswers { id, key })) = read(&mut reader) {
+            let ok = serde_json::json!(key.ends_with("-1"));
+            replies
+                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                .unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-hub");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    let job = |key: &str| JobHandle(key.to_string());
+    assert!(runner.hub_answers(&job("t-0-review-1000-1")).unwrap());
+    assert!(!runner.hub_answers(&job("t-0-review-1000-2")).unwrap());
+}
+
 #[test]
 fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() {
     let job = JobHandle("t-1-build-1000-1".to_string());

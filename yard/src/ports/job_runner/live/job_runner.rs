@@ -245,6 +245,18 @@ impl JobRunner for LiveJobRunner {
         })
     }
 
+    /// With the environment of the job's order, so it asks the hub of the
+    /// same `FIBER_HOME` the job did.
+    fn hub_answers(&self, job: &JobHandle) -> Result<bool, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let order = read(&self.dir(key).join(ORDER))?
+            .ok_or_else(|| failed(format!("no job under key {key}")))?;
+        let order: Order =
+            serde_json::from_str(&order).map_err(|e| failed(format!("order of {key}: {e}")))?;
+        Ok(harness::fiber::answers::answers(&order.env))
+    }
+
     fn compactions_confirmed(
         &self,
         job: &JobHandle,
