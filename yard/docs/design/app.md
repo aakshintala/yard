@@ -437,6 +437,12 @@ The standing topic opened or acted on from anywhere else is the Direct conversat
 - Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen. Back returns to the sheet on its Threads tab. From 900 points that page is already beside the sheet, so the press changes nothing.
 - Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. It holds Details when there is any; with nothing left the ⋯ button is not drawn. No thread has the button until it is read, since only the read says whether it is a standing topic. A long press or right click on its Inbox or Home row opens no menu.
 
+The Unread heading has "Mark all read" at its right, the words a channel uses, at least 44 points tall on the iPhone; an empty Unread list has none (t-1521).
+
+- One press sends one write, `POST /api/seen?in=inbox` with the newest `last_id` the read held, and asks nothing first (console-api.md, Writes).
+- The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
+- A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).
