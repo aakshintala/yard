@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::store::{gunzip_copy, gzip_copy};
+use crate::store::{compress_copy, unpack_copy};
 use crate::testing::TempDir;
 
 const DAY: i64 = 24 * HOUR_MS;
@@ -20,11 +20,11 @@ const LIMITS: Limits = Limits {
     each: Duration::from_secs(60),
 };
 
-/// A gzipped copy named for `at` in `dir`, holding `bytes`.
+/// A compressed copy named for `at` in `dir`, holding `bytes`.
 fn copy(dir: &Path, at: i64, bytes: &[u8]) -> PathBuf {
     let partial = dir.join(format!("yard-{at}.db.partial"));
     std::fs::write(&partial, bytes).unwrap();
-    gzip_copy(&partial).unwrap()
+    compress_copy(&partial).unwrap()
 }
 
 fn names(dir: &Path) -> Vec<String> {
@@ -41,7 +41,7 @@ fn names(dir: &Path) -> Vec<String> {
 fn ok(destination: &str, at: i64) -> BackupPushed {
     BackupPushed {
         destination: destination.into(),
-        file: format!("yard-{at}.db.gz"),
+        file: format!("yard-{at}.db.zst"),
         ok: true,
         error: None,
         at: Timestamp(at),
@@ -61,7 +61,7 @@ fn path(dir: &Path) -> String {
 }
 
 #[test]
-fn a_pushed_copy_gunzips_to_the_store_and_leaves_no_partial() {
+fn a_pushed_copy_unpacks_to_the_store_and_leaves_no_partial() {
     let dir = TempDir::new("backup-push", "round-trip");
     let (local, to) = (dir.join("local"), dir.join("away"));
     std::fs::create_dir_all(&local).unwrap();
@@ -78,12 +78,15 @@ fn a_pushed_copy_gunzips_to_the_store_and_leaves_no_partial() {
         LIMITS,
     );
 
-    assert_eq!(names(&to.join("daily")), [format!("yard-{THURSDAY}.db.gz")]);
+    assert_eq!(
+        names(&to.join("daily")),
+        [format!("yard-{THURSDAY}.db.zst")]
+    );
     // Not a Sunday: no weekly copy.
     assert!(names(&to.join("weekly")).is_empty());
     let back = dir.join("back.db");
-    gunzip_copy(
-        &to.join("daily").join(format!("yard-{THURSDAY}.db.gz")),
+    unpack_copy(
+        &to.join("daily").join(format!("yard-{THURSDAY}.db.zst")),
         &back,
     )
     .unwrap();
@@ -101,11 +104,11 @@ fn a_partial_left_by_a_stopped_push_is_renamed_over_and_cleared() {
     std::fs::create_dir_all(&local).unwrap();
     std::fs::create_dir_all(to.join("daily")).unwrap();
     // What a push stopped part way leaves: the name it was writing.
-    let stale = format!("yard-{}.db.gz.partial", THURSDAY - DAY);
+    let stale = format!("yard-{}.db.zst.partial", THURSDAY - DAY);
     std::fs::write(to.join("daily").join(&stale), b"half").unwrap();
     std::fs::write(
         to.join("daily")
-            .join(format!("yard-{THURSDAY}.db.gz.partial")),
+            .join(format!("yard-{THURSDAY}.db.zst.partial")),
         b"half",
     )
     .unwrap();
@@ -119,7 +122,10 @@ fn a_partial_left_by_a_stopped_push_is_renamed_over_and_cleared() {
         Timestamp(THURSDAY),
         LIMITS,
     );
-    assert_eq!(names(&to.join("daily")), [format!("yard-{THURSDAY}.db.gz")]);
+    assert_eq!(
+        names(&to.join("daily")),
+        [format!("yard-{THURSDAY}.db.zst")]
+    );
 }
 
 #[test]
@@ -139,47 +145,61 @@ fn a_sunday_push_also_writes_the_weekly_copy() {
         Timestamp(SUNDAY),
         LIMITS,
     );
-    let name = format!("yard-{SUNDAY}.db.gz");
+    let name = format!("yard-{SUNDAY}.db.zst");
     assert_eq!(names(&to.join("daily")), std::slice::from_ref(&name));
     assert_eq!(names(&to.join("weekly")), [name]);
 }
 
 #[test]
-fn daily_and_weekly_are_pruned_but_files_never() {
+fn daily_and_weekly_are_pruned_across_endings_but_files_never() {
     let dir = TempDir::new("backup-push", "prune");
     let (local, to) = (dir.join("local"), dir.join("away"));
     std::fs::create_dir_all(local.join("files")).unwrap();
     for sub in ["daily", "weekly", "files"] {
         std::fs::create_dir_all(to.join(sub)).unwrap();
     }
-    for at in [SUNDAY - 3 * DAY, SUNDAY - 2 * DAY, SUNDAY - DAY] {
-        std::fs::write(to.join("daily").join(format!("yard-{at}.db.gz")), b"old").unwrap();
+    // The newest old one of each is gzip, older than it are the other two:
+    // the time in the name orders them, not the ending.
+    for (at, ending) in [(3, "db.zst"), (2, "db"), (1, "db.gz")] {
+        let name = format!("yard-{}.{ending}", SUNDAY - at * DAY);
+        std::fs::write(to.join("daily").join(name), b"old").unwrap();
     }
-    for at in [SUNDAY - 14 * DAY, SUNDAY - 7 * DAY] {
-        std::fs::write(to.join("weekly").join(format!("yard-{at}.db.gz")), b"old").unwrap();
+    for (at, ending) in [(21, "db.zst"), (14, "db"), (7, "db.gz")] {
+        let name = format!("yard-{}.{ending}", SUNDAY - at * DAY);
+        std::fs::write(to.join("weekly").join(name), b"old").unwrap();
+    }
+    for (sub, ending) in [("daily", "db.gz.partial"), ("weekly", "db.zst.partial")] {
+        std::fs::write(to.join(sub).join(format!("yard-1.{ending}")), b"half").unwrap();
     }
     // A post file only the destination holds stays.
     std::fs::write(to.join("files").join("gone-here"), b"post").unwrap();
     let written = copy(&local, SUNDAY, b"new");
     let (store, _) = crate::store::testing::store();
+    let limits = Limits { weeks: 2, ..LIMITS };
     push(
         &store,
         &[path(&to)],
         &written,
         &local.join("files"),
         Timestamp(SUNDAY),
-        LIMITS,
+        limits,
     );
     // Two days kept: the newest old one and the one just pushed.
     assert_eq!(
         names(&to.join("daily")),
         [
             format!("yard-{}.db.gz", SUNDAY - DAY),
-            format!("yard-{SUNDAY}.db.gz")
+            format!("yard-{SUNDAY}.db.zst")
         ]
     );
-    // One week kept: the one just pushed.
-    assert_eq!(names(&to.join("weekly")), [format!("yard-{SUNDAY}.db.gz")]);
+    // Two weeks kept: the same.
+    assert_eq!(
+        names(&to.join("weekly")),
+        [
+            format!("yard-{}.db.gz", SUNDAY - 7 * DAY),
+            format!("yard-{SUNDAY}.db.zst")
+        ]
+    );
     assert_eq!(names(&to.join("files")), ["gone-here"]);
 }
 

@@ -943,7 +943,7 @@ An install from before the keys moved has them in `/etc/yard/keys`: move them to
 
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
 
-When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build (`yard deploy rollback` refuses then), restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
+When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db.zst`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build (`yard deploy rollback` refuses then), restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
 
 ### The update helper
 
@@ -1013,11 +1013,11 @@ What it does and prints is in [contracts.md](../docs/contracts.md) (Off-host pus
 
 ## Restore
 
-To put the database back to a backup: the `yard-before-*.db` copy from an upgrade, or one of the hourly `yard-<unix time>.db` files.
+To put the database back to a backup: the `yard-before-*.db.zst` copy from an upgrade, or one of the hourly `yard-<unix time in ms>.db.zst` files. Unpack it onto the database with `zstd -d` (the `zstd` package; no flag is needed). A copy from before zstd ends `.db.gz`, unpacked with `gunzip -c <backup>`, or `.db`, copied as it is. A build from before zstd neither reads nor prunes `.db.zst` copies, so after a rollback they stay until this build runs again; nothing is lost, and `zstd -d` opens one.
 
 ```sh
 sudo systemctl stop yardd
-sudo -u yard cp <[service] backup_dir>/<backup> /var/lib/yard/yard.db
+sudo -u yard zstd -d -f <[service] backup_dir>/<backup> -o /var/lib/yard/yard.db
 sudo rm -f /var/lib/yard/yard.db-wal /var/lib/yard/yard.db-shm
 sudo systemctl start yardd
 ```
@@ -1035,7 +1035,7 @@ yard --backup <copy or directory> read --decisions --ticket <ticket>
 yard --backup <copy or directory> journal list
 ```
 
-It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`, and refuses every other command before it opens anything. A `.db` copy is opened read-only where it is; a `.db.gz` copy is unpacked into a private temporary file, removed when the command ends. A directory means its newest copy, hourly or `yard-before-*`. The first line of the output names the file read and when it was taken; with `--json` the read's value is under `value`, beside `backup`.
+It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`, and refuses every other command before it opens anything. A `.db` copy is opened read-only where it is; a `.db.zst` or `.db.gz` copy is unpacked into a private temporary file, removed when the command ends. A directory means its newest copy, hourly or `yard-before-*`. The first line of the output names the file read and when it was taken; with `--json` the read's value is under `value`, beside `backup`.
 
 The caller's token is found as for any command (`YARD_TOKEN`, `YARD_TOKEN_FILE` or `[client] token_file`) and must be a live role token in the copy itself: a token issued after the copy was taken is refused. The role sees what it sees through `yardd`, its own journal lines and no other's. The copy must be readable by the user running the command: `backup_dir` is `yard`'s own, mode 0700, so a role reads a pushed copy (`daily/` or `weekly/` at a `backup_push` destination) or one copied to it. The rules are in contracts.md (Migrations, "Reading a copy").
 
