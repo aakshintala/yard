@@ -5,6 +5,7 @@
 //! Edit it for: a test of what `store/tickets.rs` does.
 
 use super::*;
+use crate::store::Held;
 use crate::store::testing::{new_ticket, store, ticket};
 use std::time::Duration;
 
