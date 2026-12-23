@@ -74,8 +74,15 @@ pub struct Run {
     pub started_at: Option<i64>,
     #[serde(default)]
     pub ended_at: Option<i64>,
+    /// The machine it ran on, by the name yard gives it.
     #[serde(default)]
-    pub events: u64,
+    pub host: Option<String>,
+    /// What its job cost; none until one is recorded. Zero is a cost.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    /// How its job ended: `done`, `failed` or `stopped`; none while it runs.
+    #[serde(default)]
+    pub outcome: Option<String>,
 }
 
 /// The fields the page draws. Each is optional or defaulted, so a console older or newer than
@@ -158,6 +165,9 @@ pub struct Detail {
     pub decisions: Vec<Decision>,
     #[serde(default)]
     pub spend: Option<Spend>,
+    /// How many of its jobs ran and ended with no session run to list: its checks.
+    #[serde(default)]
+    pub jobs_without_session: u32,
     #[serde(default)]
     pub waiting: Option<Waiting>,
     #[serde(default)]
@@ -320,6 +330,12 @@ pub struct Decision {
     pub ratified_by: Option<String>,
     #[serde(default)]
     pub replaced_by: Option<String>,
+    /// When it was given.
+    #[serde(default)]
+    pub at: Option<i64>,
+    /// The words asked, where yard stored them.
+    #[serde(default)]
+    pub asked: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -330,6 +346,9 @@ pub struct Spend {
     pub cost_usd: f64,
     #[serde(default)]
     pub cost_jobs: u32,
+    /// How many jobs ended with no cost given. None from a console older than the field.
+    #[serde(default)]
+    pub no_cost_jobs: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -64,6 +64,7 @@
   "shelves": [],
   "spend": {
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "cost_usd": 0.0,
     "estimated_usd": 0.0,
     "jobs": 0,

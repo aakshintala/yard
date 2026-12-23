@@ -103,6 +103,9 @@ pub struct Spent {
     pub cost_usd: f64,
     /// How many of `jobs` gave a cost.
     pub cost_jobs: usize,
+    /// How many of `jobs` ran and ended with no cost given. One that still
+    /// runs, or never started, is not missing its cost.
+    pub no_cost_jobs: usize,
     /// How much of `cost_usd` is the runner's estimate; a cost whose record
     /// lacks the flag counts as estimated.
     pub estimated_usd: f64,
@@ -141,6 +144,11 @@ impl Spent {
             jobs: ended.len(),
             cost_usd: costs.clone().fold(0.0, |sum, (cost, _)| sum + cost),
             cost_jobs: costs.clone().count(),
+            no_cost_jobs: jobs
+                .iter()
+                .filter(|job| job.kind != JobKind::Check)
+                .filter(|job| job.started() && job.usage.cost_usd.is_none())
+                .count(),
             estimated_usd: costs
                 .filter(|(_, estimated)| *estimated != Some(false))
                 .fold(0.0, |sum, (cost, _)| sum + cost),
@@ -1183,6 +1191,8 @@ mod tests {
 
         let spent = Spent::of(&store.jobs(id).unwrap());
         assert_eq!(spent.jobs, 3);
+        // The review with no cost is missing it; the running fix is not.
+        assert_eq!(spent.no_cost_jobs, 1);
         assert_eq!((spent.cost_usd, spent.cost_jobs), (4.0, 1));
         assert_eq!(spent.estimated_usd, 4.0);
         let sums: Vec<_> = spent

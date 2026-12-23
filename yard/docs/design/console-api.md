@@ -443,6 +443,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `spend.jobs` | integer | How many jobs the sums are over | as above |
 | `spend.cost_usd` | number | Cost in USD, estimated or not | jobs.cost_usd |
 | `spend.cost_jobs` | integer | How many of `spend.jobs` gave a cost; fewer means the cost is partial ("3 of 5 jobs") | jobs.cost_usd not NULL |
+| `spend.no_cost_jobs` | integer | How many of `spend.jobs` ran and ended with no cost given. A job that still runs, or never started, is not counted; a recorded cost of 0 is a cost | jobs.state, jobs.cost_usd NULL |
 | `spend.estimated_usd` | number | How much of `spend.cost_usd` is the runner's estimate; a cost with no flag counts as estimated | jobs.cost_estimated |
 | `spend.tokens[].kind` | `input`, `output`, `cache_read`, `cache_write` | Kind of token, in that order | |
 | `spend.tokens[].total` | integer | Tokens of that kind | jobs.input_tokens, output_tokens, cache_read_tokens, cache_write_tokens |
@@ -1442,8 +1443,9 @@ The page has a head and four tabs, the same on the Mac and the iPhone, in the se
 | Waits on, Holds up | `blocked_by[]` and `blocks[]`, in Details. Each line is the state's mark, `t-<n>` and the title; a closed one (state `done`) is quiet and comes after the open ones, and a line opens that ticket |
 | Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it: the claim step's `source` (else its `host`), and the review's reviewers and round |
 | Activity | Phases down one line, newest first: one per entry of a stage (Merged, Review round 2, Fix, Review round 1, Build), with Filed last. A phase's row holds its mark, its name, its outcome in a few words, its span of time and a chevron. A phase starts open when it is the current one or holds a failure, a finding, a park or a running step; the rest start folded. The steps of an open phase are oldest first. "Expand all" opens every phase and goes once all are open |
-| Decisions | Each ruling: its id, its text, and who decided, ratified or replaced it. Then "Threads", the linked threads (`threads[]`), each opening its thread. With neither: "No decisions or threads yet." |
-| Runs | The session runs (see "Sessions"), then "Spend" once a job has run: "<n> jobs ran; $<x> recorded over <m> of them.", or "<n> jobs ran. Their cost was not recorded." |
+| Decisions | Each ruling: its id, its text, and who decided it and when, then who ratified it and what replaced it. A ruling with stored words asked (`asked`) has "Show the question" under it, which opens those words in place and then reads "Hide the question"; one with none has no control. It shows no options and links no thread (D-1493-1). Then "Threads", the linked threads (`threads[]`), each opening its thread. With neither: "No decisions or threads yet." |
+| Runs | The cost line, the session runs (see "Sessions"), one quiet line "<n> checks ran without a session" (`jobs_without_session`, left out at 0), then "Spend" with "<n> jobs ended." |
+| The cost line | From `spend`, over the jobs that ended: `cost_jobs` have a cost and `no_cost_jobs` have none, and Spend's count is the two added, so the two never disagree. Every one has a cost: "$<x> so far", or "$<x> in all" on a closed ticket. Some have none: "At least $<x> so far", or "At least $<x>" when closed, with the quiet line "<n> jobs recorded no cost" under it. None has one: "No cost recorded". With no job ended there is no cost line and no Spend. A job still running is not missing its cost, and a recorded cost of zero is a cost (D-1501-1) |
 | A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason. In the read, `stands_out` is `null` for a routine step, else `failure`, `park`, `finding` or `action`. A `failure` step carries `run` (the session run whose log it links; the app opens that run's stub); a `finding` step carries `finding`: `{severity, file, text, resolution}`; an `action` step carries `source` (the role) and `reason`. |
 | The read | `GET /api/tickets/{id}` gives `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes |
 
@@ -2200,8 +2202,9 @@ A ticket's runs, newest first. Fixture: `fixtures/tickets/*/sessions.json`. 401 
 | `runs[].pruned_at` | ms or null | When its events were deleted by age (`[session_log] keep_days`); the row stays | session_runs.pruned_at |
 | `runs[].host` | string or null | The host its job ran on; `null` for an activation or a helper with no host, and to a job's token | jobs.slot_host, jobs.host, else runs.host |
 | `runs[].cost_usd` | number or null | What its job cost in USD, estimated or not; `null` until the job gives a cost, for an activation, and to a job's token | jobs.cost_usd |
+| `runs[].outcome` | `done`, `failed`, `stopped` or null | How its job ended; `null` while the job runs and for an activation. A job that ended with a question or with findings is `done`: both are normal ends | jobs.state, jobs.reason |
 
-On the ticket page, the Runs tab lists them, one row each: the kind, "review" for a review-side run, the model, when it started and "running" or when it ended, and the count of events. A row opens the run's page. With no run the tab says "No sessions yet."
+On the ticket page, the Runs tab lists them, newest first, two lines each (D-1501-1). The first line is the kind, with "review" for a review-side run, and at its right end how long it took, or "Running" with the time so far. The second, quiet, is the host, the model, the cost and when it started, and says "Failed" or "Stopped" first when the job ended so. A value yard does not have is left out, never "unknown" or $0.00, and the second line wraps rather than drops anything. A row opens the run's page, which has the end time and the count of events. With no run the tab says "No sessions yet."
 
 ### GET /api/sessions/{run}/events
 
@@ -2219,7 +2222,7 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 | `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
 | `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `call1_usage`, nullable `input`, `cache_read` and `cache_write`; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
 
-The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket at its Runs tab, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; and the count of secrets removed, when any were. Then its events in order, each with its time:
+The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket at its Runs tab, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; the count of events; and the count of secrets removed, when any were. Then its events in order, each with its time:
 
 - Told: "Told", and the text whole, as plain text.
 - Said: "Said", and the text whole, as plain text.
