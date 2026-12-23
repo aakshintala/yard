@@ -386,12 +386,14 @@ fn standing_stopper(events: &[EventRow]) -> Option<&str> {
     stop.payload["stopped_by"].as_str()
 }
 
-/// The `by` of the newest `job.stopped` since the last `unparked`.
+/// The `by` of the newest `job.stopped` since the last `unparked` or
+/// `park.moved`: a stop from before a move is over, so a park the conductor
+/// repeats after it is no one's own stop.
 fn last_job_stopper(events: &[EventRow]) -> Option<String> {
     events
         .iter()
         .rev()
-        .take_while(|event| event.name != crate::dispatcher::UNPARKED)
+        .take_while(|event| event.name != crate::dispatcher::UNPARKED && event.name != PARK_MOVED)
         .find(|event| event.name == "job.stopped")?
         .payload["by"]
         .as_str()

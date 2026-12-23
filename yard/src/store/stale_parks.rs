@@ -1481,4 +1481,27 @@ mod tests {
             assert_eq!(alerts(&store).len(), 1, "stopped by {by}");
         }
     }
+
+    /// Moved back to the role that stopped it, then parked again by the
+    /// conductor for the same stopped job: the absent taker's limit holds.
+    #[test]
+    fn a_stop_repeated_after_a_move_keeps_the_absent_takers_limit() {
+        let (store, clock) = store();
+        let id = ticket(&store, "Fix the socket path", &[]).id;
+        let payload = json!({"step": "build", "reason": "stopped", "seen": "x", "logs": []});
+        store
+            .append_event(id, "job.stopped", &json!({"job": 1, "by": "surveyor"}))
+            .unwrap();
+        store.append_event(id, "parked", &payload).unwrap();
+        for to in ["flywheel", "surveyor"] {
+            store
+                .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
+                .unwrap();
+        }
+        store.append_event(id, "parked", &payload).unwrap();
+        clock.advance(MINUTE * 29);
+        assert!(alerts(&store).is_empty());
+        clock.advance(MINUTE);
+        assert_eq!(alerts(&store).len(), 1);
+    }
 }

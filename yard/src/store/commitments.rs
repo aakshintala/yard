@@ -2395,6 +2395,7 @@ mod tests {
             .parks
             .insert("stopped".to_string(), "surveyor".to_string());
         for role in ["surveyor", "flywheel"] {
+            routing.roles.push(role.to_string());
             routing.activating.insert(
                 role.to_string(),
                 Activating {
@@ -2458,6 +2459,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The conductor parks the interrupted job again after the park was moved
+    /// back to the role that stopped it: that repeat is not its own stop.
+    #[test]
+    fn a_park_repeated_after_a_move_is_not_the_stoppers_own_stop() {
+        let store = stops();
+        let id = ticket(&store, "one", &[]).id;
+        stop(&store, id, Some("surveyor"));
+        // A repeat before any move still is.
+        stop(&store, id, None);
+        assert!(runs(&store, "surveyor", id).is_empty());
+        for to in ["flywheel", "surveyor"] {
+            store
+                .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
+                .unwrap();
+        }
+        let trigger = format!("ticket:{id}:parked:stopped");
+        let own = store
+            .add_commitment("surveyor", &trigger, "look", CAP)
+            .unwrap()
+            .id;
+
+        stop(&store, id, None);
+
+        let event = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(event.payload["for"], "surveyor");
+        assert!(event.payload["stopped_by"].is_null());
+        assert!(runs(&store, "surveyor", id).contains(&"due".to_string()));
+        let fired = store
+            .commitments(Some("surveyor"), &[CommitmentState::Fired])
+            .unwrap();
+        assert_eq!(fired.iter().map(|c| c.id).collect::<Vec<_>>(), [own]);
     }
 
     #[test]
