@@ -183,7 +183,7 @@ mod tests {
         assert!(given.contains("<command>"), "{given}");
         let noisy = "sh -c 'head -c 300000 /dev/zero | tr \"\\0\" x; touch finished; \
                      echo LAST; exit 7'";
-        let ran = std::process::Command::new("sh")
+        let ran = crate::testing::command("sh")
             .args(["-c", &given.replace("<command>", noisy)])
             .current_dir(&dir)
             .env("TMPDIR", &*dir)
