@@ -141,7 +141,7 @@ mod session_log;
 mod session_read;
 mod shelf;
 mod stale_quarantine;
-pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
+pub use shelf::{ShelfItem, ShelfKind, ShelfPlace, ShelfPut};
 mod severity;
 mod supersede;
 #[cfg(test)]

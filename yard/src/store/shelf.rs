@@ -1,11 +1,15 @@
 //! The channel's shelf (`docs/design/console-api.md`, The channel's shelf,
-//! Contract): table `shelf_items`, one row per `work` and `ref`, and the
+//! Contract): table `shelf_items`, one row per shelf and `ref`, and the
 //! rows `yardd` writes on its own: a `file` row for each file put on a post
 //! in a channel's thread, in the post's transaction, and a `ticket` row for
 //! a ticket an activation files from a thread, in the filing's transaction.
 //! Each row carries the thread's channel (null for General) and its root as
 //! `topic`. A Direct conversation (a role's standing topic) is in no
-//! channel, so nothing from it is shelved; nor is a post in no thread.
+//! channel, so nothing from it is shelved on its own; nor is a post in no
+//! thread.
+//!
+//! A shelf is a channel's (`work`), a role's Direct shelf (`direct`) or
+//! General (neither): [`ShelfPlace`].
 //!
 //! The writes anyone makes, from the console or `yard shelf`: put a
 //! ticket or a link on a shelf, pin or unpin an item, remove one.
@@ -45,6 +49,34 @@ impl ShelfKind {
     }
 }
 
+/// The shelf a read or a put names. `From<Option<&str>>` reads a slug as
+/// that channel's and `None` as General.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShelfPlace<'a> {
+    General,
+    /// A channel or piece of work, by slug.
+    Work(&'a str),
+    /// A role's Direct shelf, by the role's name.
+    Direct(&'a str),
+}
+
+impl<'a> ShelfPlace<'a> {
+    /// The row's `work` and `direct` columns.
+    fn columns(self) -> (Option<&'a str>, Option<&'a str>) {
+        match self {
+            ShelfPlace::General => (None, None),
+            ShelfPlace::Work(slug) => (Some(slug), None),
+            ShelfPlace::Direct(role) => (None, Some(role)),
+        }
+    }
+}
+
+impl<'a> From<Option<&'a str>> for ShelfPlace<'a> {
+    fn from(work: Option<&'a str>) -> Self {
+        work.map_or(ShelfPlace::General, ShelfPlace::Work)
+    }
+}
+
 /// What `yard shelf put` and `POST /api/works/{slug}/shelf` put on a shelf.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShelfPut {
@@ -74,8 +106,11 @@ fn web_url(url: &str) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShelfItem {
     pub id: i64,
-    /// The channel's slug; `None` for General.
+    /// The channel's slug; `None` for General and a Direct shelf.
     pub work: Option<String>,
+    /// The role whose Direct shelf holds it; `None` for General and a
+    /// channel's shelf.
+    pub direct: Option<String>,
     pub kind: ShelfKind,
     /// The file id, the ticket id (`t-<n>`) or the URL.
     pub reference: String,
@@ -88,13 +123,17 @@ pub struct ShelfItem {
     pub pinned_at: Option<Timestamp>,
 }
 
-const COLUMNS: &str = "id, work, kind, ref, title, by, at, topic, pinned_by, pinned_at";
+/// A shelf as a row names it, `(work, direct)`: both `None` for General.
+pub type ShelfColumns = (Option<String>, Option<String>);
+
+const COLUMNS: &str = "id, work, kind, ref, title, by, at, topic, pinned_by, pinned_at, direct";
 
 fn row_item(row: &Row<'_>) -> rusqlite::Result<ShelfItem> {
     let kind: String = row.get(2)?;
     Ok(ShelfItem {
         id: row.get(0)?,
         work: row.get(1)?,
+        direct: row.get(10)?,
         kind: ShelfKind::parse(&kind).ok_or_else(|| {
             rusqlite::Error::FromSqlConversionFailure(
                 2,
@@ -207,13 +246,17 @@ impl Store {
         )
     }
 
-    /// Every item on the shelf of `work` (`None` for General), oldest
-    /// first.
-    pub fn shelf(&self, work: Option<&str>) -> Result<Vec<ShelfItem>, StoreError> {
+    /// Every item on the shelf `place`, oldest first.
+    pub fn shelf<'a>(
+        &self,
+        place: impl Into<ShelfPlace<'a>>,
+    ) -> Result<Vec<ShelfItem>, StoreError> {
+        let (work, direct) = place.into().columns();
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM shelf_items WHERE work IS ?1 ORDER BY at, id"
+            "SELECT {COLUMNS} FROM shelf_items WHERE work IS ?1 AND direct IS ?2
+             ORDER BY at, id"
         ))?;
-        let rows = statement.query_map([work], row_item)?;
+        let rows = statement.query_map([work, direct], row_item)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -226,13 +269,14 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The channels whose shelves hold `ticket` (`None` for General), in
-    /// the order it was put on them.
-    pub fn shelves_of_ticket(&self, ticket: TicketId) -> Result<Vec<Option<String>>, StoreError> {
+    /// The shelves that hold `ticket`, in the order it was put on them.
+    pub fn shelves_of_ticket(&self, ticket: TicketId) -> Result<Vec<ShelfColumns>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT work FROM shelf_items WHERE kind = 'ticket' AND ref = ?1 ORDER BY at, id",
+            "SELECT work, direct FROM shelf_items WHERE kind = 'ticket' AND ref = ?1
+             ORDER BY at, id",
         )?;
-        let rows = statement.query_map([ticket.to_string()], |row| row.get(0))?;
+        let rows =
+            statement.query_map([ticket.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -248,18 +292,20 @@ impl Store {
             .ok_or_else(|| refused("missing", format!("no shelf holds item {id}")))
     }
 
-    /// Put a ticket or a link on the shelf of `work` (`None` for General) as
-    /// `by`, with no `topic`. Refused, writing nothing: `work` for a slug no
-    /// piece of work or stream has; `ref` for a ticket the store does not
+    /// Put a ticket or a link on the shelf `place` as `by`, with no `topic`.
+    /// Whether a Direct shelf's role is configured is the caller's to check.
+    /// Refused, writing nothing: `work` for a slug no piece of work or
+    /// stream has; `ref` for a ticket the store does not
     /// hold or a URL that is not http or https; `title` for a link with a
     /// blank title; `duplicate` for a ticket or URL already on that shelf.
     /// A ticket row takes the ticket's title.
-    pub fn put_on_shelf(
+    pub fn put_on_shelf<'a>(
         &self,
-        work: Option<&str>,
+        place: impl Into<ShelfPlace<'a>>,
         put: &ShelfPut,
         by: &str,
     ) -> Result<ShelfItem, StoreError> {
+        let (work, direct) = place.into().columns();
         if let Some(slug) = work {
             match self.work(slug) {
                 Ok(_) => {}
@@ -295,14 +341,22 @@ impl Store {
         };
         // One statement: the unique index decides a race, not a lookup.
         let put = self.conn.execute(
-            "INSERT OR IGNORE INTO shelf_items (work, kind, ref, title, by, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![work, kind.word(), reference, title, by, self.now().0],
+            "INSERT OR IGNORE INTO shelf_items (work, kind, ref, title, by, at, direct)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                work,
+                kind.word(),
+                reference,
+                title,
+                by,
+                self.now().0,
+                direct
+            ],
         )?;
         if put == 0 {
             let id: i64 = self.conn.query_row(
-                "SELECT id FROM shelf_items WHERE work IS ?1 AND ref = ?2",
-                params![work, reference],
+                "SELECT id FROM shelf_items WHERE work IS ?1 AND direct IS ?2 AND ref = ?3",
+                params![work, direct, reference],
                 |row| row.get(0),
             )?;
             return Err(refused(
@@ -359,7 +413,7 @@ impl Store {
     ) -> Result<i64, StoreError> {
         self.shelve(work, kind, reference, title, by, None)?;
         let id = self.conn.query_row(
-            "SELECT id FROM shelf_items WHERE work IS ?1 AND ref = ?2",
+            "SELECT id FROM shelf_items WHERE work IS ?1 AND direct IS NULL AND ref = ?2",
             params![work, reference],
             |row| row.get(0),
         )?;
