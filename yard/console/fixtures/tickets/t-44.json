@@ -31,6 +31,7 @@
     "Buffered events replay oldest first when it returns",
     "No event is written twice"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "mac",
   "id": "t-44",

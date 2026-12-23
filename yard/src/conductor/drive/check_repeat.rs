@@ -3,7 +3,8 @@
 //! check merges main and runs again once per main head, so a failure that
 //! repeats on that merge, or a format or lint failure, which no merge or
 //! rerun fixes, goes to the repair with no merge of main, and a moving main
-//! never keeps a deterministic failure from it.
+//! never keeps a deterministic failure from it. So does the third failure in
+//! a row that names nothing (t-1531; `docs/design/pipeline.md`, section 1).
 //!
 //! Holds: what failed in a local check, as the merge of main it made
 //! records it, and whether a failure is a repeat of the one merged onto or
@@ -12,17 +13,29 @@
 //! Edit it for: What counts as the same local check failure, or as a
 //! format or lint failure.
 
+use crate::conductor::position::UNNAMED_CHECK;
+use crate::ports::job_runner::scans::{SCAN, failed_scans};
+
 use super::*;
+
+/// How many failures in a row that name nothing send the last to the repair.
+const UNNAMED_LIMIT: u32 = 3;
 
 /// What failed in a local check: each failed test and test still running
 /// at a timeout, `format:<file>` for each file the formatter's check
 /// (rustfmt's `Diff in <file>`) says differs, and `lint:<lint>` for each
 /// lint denied as an error (clippy's, or rustc's under `-D warnings`), and
-/// `error:<message>` for each compiler error. A check that names none of
+/// `error:<message>` for each compiler error, and `scan:<name>` for each scan
+/// the log names as failed. A check that names none of
 /// those is `timeout` when killed at its timeout, else `check`; those two
 /// name nothing, so they never make a repeat.
 pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
     let mut failures = suspects(output);
+    for scan in failed_scans(log) {
+        if !failures.contains(&scan) {
+            failures.push(scan);
+        }
+    }
     for line in log.lines() {
         for failure in format_failure(line).into_iter().chain(lint_failure(line)) {
             if !failures.contains(&failure) {
@@ -41,7 +54,7 @@ pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
     if failures.is_empty() {
         let timed_out = matches!(output,
             JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
-        failures.push(if timed_out { "timeout" } else { "check" }.to_string());
+        failures.push(if timed_out { "timeout" } else { UNNAMED_CHECK }.to_string());
     }
     failures
 }
@@ -61,12 +74,36 @@ pub(super) fn repeated(facts: &Facts, commit: &CommitSha, now: &[String]) -> Vec
     match &facts.check_merged_failure {
         Some((merge, before)) if merge == commit => now
             .iter()
-            .filter(|failure| !matches!(failure.as_str(), "check" | "timeout"))
+            .filter(|failure| !matches!(failure.as_str(), UNNAMED_CHECK | "timeout"))
             .filter(|failure| before.contains(failure))
             .cloned()
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Whether `failures` names what failed.
+pub(super) fn is_named(failures: &[String]) -> bool {
+    failures
+        .iter()
+        .any(|failure| !matches!(failure.as_str(), UNNAMED_CHECK | "timeout"))
+}
+
+/// Whether `now` names nothing and so did the failures before it, up to
+/// [`UNNAMED_LIMIT`] in a row on the ticket: it goes to the repair.
+pub(super) fn unnamed_too_often(facts: &Facts, now: &[String]) -> bool {
+    matches!(now, [only] if only == UNNAMED_CHECK) && facts.unnamed_checks + 1 >= UNNAMED_LIMIT
+}
+
+/// Whether a scan failed and the base fails everything that did: main's
+/// failure, which the branch is not repaired for.
+pub(super) fn main_fails_the_scan(output: &JobOutput) -> bool {
+    let JobOutput::Check { failed_on_base, .. } = output else {
+        return false;
+    };
+    let suspects = suspects(output);
+    suspects.iter().any(|name| name.starts_with(SCAN))
+        && suspects.iter().all(|name| failed_on_base.contains(name))
 }
 
 /// `format:<file>` for rustfmt's `Diff in <file>:<line>:` (or, from an
@@ -231,6 +268,24 @@ mod tests {
             check_failures(&failed_check(&[], "timeout"), ""),
             ["timeout"]
         );
+    }
+
+    /// t-1496's failure: a repo scan, named on repo-checks.sh's last line,
+    /// is a failure by that name, so it repeats on the merge of main.
+    #[test]
+    fn a_failed_repo_scan_is_named_and_repeats() {
+        let log = "yard/tests/restarts.rs:322: hermetic finding\n\
+                   repo-checks.sh: hermetic: FAILED (exit 1), 0.42 s\n\
+                   repo-checks.sh: failed: scan:hermetic\n\
+                   local-check: repo-checks failed 3s\n";
+        let failures = check_failures(&failed_check(&[], "exit 1"), log);
+        assert_eq!(failures, ["scan:hermetic"]);
+        let merge = CommitSha("m1".to_string());
+        let facts = Facts {
+            check_merged_failure: Some((merge.clone(), failures.clone())),
+            ..Facts::default()
+        };
+        assert_eq!(repeated(&facts, &merge, &failures), failures);
     }
 
     /// A failure repeats only on the merge recorded for it, and only in

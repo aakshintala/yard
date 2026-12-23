@@ -1208,6 +1208,7 @@ fn a_pass_that_died_while_the_repair_ran_waits_on_that_job_and_starts_no_second(
             tests: vec!["widgets::holds_three".to_string()],
             log: "logs/check.log".to_string(),
             running: None,
+            named: true,
         },
     ] {
         append(&world, ticket, &event);
@@ -1301,6 +1302,7 @@ pub(super) fn failed_check_awaiting_repair(world: &World, ticket: TicketId) -> y
             tests: vec!["widgets::holds_three".to_string()],
             log: "logs/check.log".to_string(),
             running: None,
+            named: true,
         },
     ] {
         append(world, ticket, &event);

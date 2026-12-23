@@ -1,0 +1,55 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-38" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 126 bg=#e0e0e0 ink=#202020
+- "●" 28 130 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked for Flywheel: merge conflict in 2 files." 50 130 312 20 bg=#e0e0e0 ink=#202020
+- "Merge conflict in 2 files, second time on the same step." 50 152 312 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 50 166 312 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 40 190 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 115 190 47 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 244 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 252 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 262 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 89 252 73 32 bg=#e0e0e0 ink=#202020 label="Activity 3"
+- "Activity" 99 262 40 12 bg=#e0e0e0 ink=#202020
+- "3" 145 262 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 166 252 81 32 bg=#e0e0e0 ink=#202020 label="Decisions 1"
+- "Decisions" 176 262 51 12 bg=#e0e0e0 ink=#202020
+- "1" 233 262 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 261 262 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#202020
+- "Expand all" 298 314 64 20 bg=#e0e0e0 ink=#202020
+- "●" 16 354 12 20 bg=#e0e0e0 ink=#806000 label="parked"
+- "Parked" 36 354 44 20 bg=#e0e0e0 ink=#202020
+- "waits on flywheel" 87 358 198 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 293 358 64 12 bg=#e0e0e0 ink=#808080
+- "▾" 365 354 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 08:26" 40 384 64 20 bg=#e0e0e0 ink=#808080
+- "Parked: the job failed twice" 112 384 262 20 bg=#e0e0e0 ink=#202020
+- "✓" 16 427 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Build" 36 427 31 20 bg=#e0e0e0 ink=#202020
+- "failed once" 74 431 135 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 218 431 140 12 bg=#e0e0e0 ink=#808080
+- "▾" 365 427 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 08:26" 40 457 64 20 bg=#e0e0e0 ink=#808080
+- "Build started" 112 457 262 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 40 483 64 20 bg=#e0e0e0 ink=#808080
+- "The gate failed" 112 483 262 20 bg=#e0e0e0 ink=#202020
+- "✓" 16 526 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Plan" 36 526 27 20 bg=#e0e0e0 ink=#202020
+- "planned" 70 530 140 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 218 530 140 12 bg=#e0e0e0 ink=#808080
+- "▸" 365 526 9 20 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

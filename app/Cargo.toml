@@ -24,6 +24,8 @@ path = "src/bin/notify.rs"
 # Rune has no release. Pinned to one commit of its dev branch; a bump is its own pull request.
 rune = { git = "https://github.com/anomalyco/rune", rev = "cef4034e8877bbc74f8979a803a691d7f77507a3" }
 rune-kit = { git = "https://github.com/anomalyco/rune", rev = "cef4034e8877bbc74f8979a803a691d7f77507a3", default-features = false, features = ["markdown", "syntax", "swipe-row", "sortable", "extra-widgets", "shell-layout"] }
+# Takes accented letters apart, so that Search finds a name with or without its accents.
+rune-unicode = { git = "https://github.com/anomalyco/rune", rev = "cef4034e8877bbc74f8979a803a691d7f77507a3" }
 # The shelf reads a post as the rendered post is read, to find its links outside code.
 pulldown-cmark = { version = "0.13", default-features = false }
 serde = { version = "1", features = ["derive"] }

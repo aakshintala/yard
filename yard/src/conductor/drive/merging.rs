@@ -374,6 +374,7 @@ impl Conductor<'_> {
                 tests,
                 running,
                 log: result.log,
+                named: true,
             })?);
             self.store.append_held_all(self.held(ticket.id), &rows)?;
             return Ok(false);

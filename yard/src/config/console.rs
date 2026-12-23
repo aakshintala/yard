@@ -98,6 +98,11 @@ pub struct Console {
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
     #[serde(default)]
     pub yardd_replies_to: Option<String>,
+    /// The role the app's reports of a launch that ended badly go to
+    /// (console-api.md, "The app's reports"). Absent, `yardd` refuses them
+    /// and the app keeps them.
+    #[serde(default)]
+    pub app_reports: Option<String>,
     /// Lines of a workflow file's diff a permissions question draws first;
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
