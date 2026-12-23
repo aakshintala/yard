@@ -996,7 +996,9 @@ impl Store {
     }
 
     /// [`Store::fire_on_post`]; with `wake` false a fired commitment starts
-    /// no activation for its role (a withdrawn card starts none).
+    /// no activation for its role (a withdrawn card starts none). Nor does
+    /// the asker's own on the note that closes its question, which starts
+    /// the asker itself ([`Store::start_for_close_note`]).
     pub(super) fn fire_on_post_waking(&self, post: &Post, wake: bool) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM commitments
@@ -1020,6 +1022,9 @@ impl Store {
             (PostKind::Park, Some(ticket)) => self.own_stopper(ticket)?,
             _ => None,
         };
+        // The note that closes a question starts its asker once, on the
+        // thread: the asker's own commitment fires with no second start.
+        let started = self.closing_note.borrow().clone();
         for commitment in open {
             let Ok(trigger) = Trigger::parse(&commitment.trigger) else {
                 continue;
@@ -1036,7 +1041,7 @@ impl Store {
                     &commitment,
                     &format!("post: {}", post.id),
                     post.ticket,
-                    wake,
+                    wake && started.as_deref() != Some(commitment.role.as_str()),
                 )?;
             }
         }

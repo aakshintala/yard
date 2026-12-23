@@ -143,6 +143,31 @@ fn each_kind_of_question_closes_and_starts_only_its_asker() {
     assert_eq!(queued(&store), started);
 }
 
+/// The asker's own `post:post` commitment matches the note: it fires, and
+/// the asker still starts once, on the thread.
+#[test]
+fn an_asker_with_a_commitment_on_posts_starts_once() {
+    for repeat in [false, true] {
+        let (world, _phone) = enrolled_with(&format!("close-commitment-{repeat}"), false);
+        let store = activating(&world);
+        let question = ask(&world, &asks(false, true));
+        let commitment = match repeat {
+            true => {
+                store.add_repeating_commitment("switchyard", "post:post", "read it", 30, Some(1))
+            }
+            false => store.add_commitment("switchyard", "post:post", "read it", 30),
+        }
+        .unwrap();
+        store.close_with_note(question, "Neither.", &[]).unwrap();
+        closed_with(&store, question, "switchyard", "Neither.");
+        let started = ("switchyard".to_string(), format!("topic:{question}"));
+        assert_eq!(queued(&store), [started], "repeat: {repeat}");
+        let fired = store.commitment(commitment.id).unwrap();
+        assert_eq!(fired.fires, 1, "repeat: {repeat}");
+        assert!(fired.fired_post.is_some(), "repeat: {repeat}");
+    }
+}
+
 #[test]
 fn a_question_yardd_asked_starts_who_reads_a_reply_to_it() {
     let (world, _phone) = enrolled_with("close-yardd", false);
