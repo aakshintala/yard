@@ -1,6 +1,7 @@
 //! How a thread's cards look: a question's card with its options and answer buttons, and a form
 //! card with its fields and buttons. Edit it when what a card shows or how it is laid out changes;
-//! what the owner has done to a card and sending its answer are in `cards.rs`.
+//! what the owner has done to a card and sending its answer are in `cards.rs`, and a form's
+//! values in `form.rs`.
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::MissingImage;

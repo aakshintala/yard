@@ -6,6 +6,10 @@ use super::*;
 pub fn push(st: &mut State, screen: Screen) {
     // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
     home::cancel_inbox(st);
+    // A ticket page another page is opened over is left; a sheet or a form over it is not.
+    if !matches!(screen, Screen::Act(_) | Screen::TicketSheet(_)) {
+        super::ticket::covered(st);
+    }
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
@@ -25,9 +29,19 @@ pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) 
 /// place alone in the main column, to the place left before it (`places`). Does nothing at the
 /// bottom.
 pub fn back(st: &mut State) {
+    // A Stop the console refused leaves its page to read again once its form is closed (D-1518-1).
+    let watch = match st.top() {
+        Screen::Act(a) if a.reread => a.page.map(|page| (*st.nav.top(), page)),
+        _ => None,
+    };
     if !places::back(st) {
         drop(st.nav.pop_at(st.clock));
         places::returned(st);
+    }
+    // The popped form stays in `screens` while its exit animation runs (`prune`), so the stack
+    // is what says it has closed.
+    if let Some((_, page)) = watch.filter(|(form, _)| !st.nav.entries().contains(form)) {
+        super::ticket::refresh(st, page);
     }
 }
 

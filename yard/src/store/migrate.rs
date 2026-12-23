@@ -16,7 +16,7 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
-    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, gzip_copy, posts,
+    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, compress_copy, posts,
     pre_migration_copy_time, wal,
 };
 use crate::config::Config;
@@ -274,12 +274,12 @@ pub fn check_backup(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db.gz`
+/// Write `dir/yard-before-<name from [`copy_name`]>-<UTC time>.db.zst`
 /// when there is one. A name is never reused, and a later copy never sorts
 /// before an earlier one: the time is `now` or, when a copy already in `dir`
 /// is as new as that (two attempts in one second, or a wall clock stepped
 /// back), the second after the newest copy. The copy is written under a
-/// `.partial` name, gzipped and renamed once whole (`backup_copy`), so one a
+/// `.partial` name, compressed and renamed once whole (`backup_copy`), so one a
 /// crash cut short is never taken for a backup; leftovers of that kind are
 /// removed first.
 pub(super) fn back_up_before_migrating(
@@ -328,11 +328,11 @@ pub(super) fn back_up_before_folding(
     let copied = conn
         .execute("VACUUM INTO ?1", [partial.to_string_lossy()])
         .map_err(StoreError::from);
-    let zipped = copied.and_then(|_| gzip_copy(&partial).map_err(error));
-    if zipped.is_err() {
+    let packed = copied.and_then(|_| compress_copy(&partial).map_err(error));
+    if packed.is_err() {
         let _ = std::fs::remove_file(&partial);
     }
-    zipped.map(drop)
+    packed.map(drop)
 }
 
 /// Err naming a recorded migration that `migrations` does not list.

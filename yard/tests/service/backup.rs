@@ -15,7 +15,7 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     };
     world.ticket("kept", TicketKind::Task);
     world.tick();
-    assert_eq!(backups(&world), ["yard-1000000.db.gz"]);
+    assert_eq!(backups(&world), ["yard-1000000.db.zst"]);
     world.clock.advance(Duration::from_secs(60));
     world.tick();
     assert_eq!(backups(&world).len(), 1);
@@ -25,11 +25,11 @@ fn backups_are_made_on_schedule_and_the_oldest_are_deleted() {
     }
     assert_eq!(
         backups(&world),
-        ["yard-4660000.db.gz", "yard-8260000.db.gz"]
+        ["yard-4660000.db.zst", "yard-8260000.db.zst"]
     );
     let dir = &world.config().service.backup_dir;
     let restored = dir.join("restored.db");
-    yard::store::gunzip_copy(&dir.join("yard-8260000.db.gz"), &restored).unwrap();
+    yard::store::unpack_copy(&dir.join("yard-8260000.db.zst"), &restored).unwrap();
     let copy = Store::open(&restored, world.clock.clone()).unwrap();
     assert_eq!(copy.list_tickets().unwrap().len(), 1);
 }
@@ -59,8 +59,9 @@ fn backup_copies_files_with_the_database() {
 }
 
 /// The copies from before a migration do not count toward `backup_keep`:
-/// the newest 3 are kept apart from the hourly copies, and an hourly copy
-/// from before gzip prunes by the same rule as a gzipped one.
+/// the newest 3 are kept apart from the hourly copies. Copies of every
+/// ending, from before compression, gzip and zstd, count and prune together
+/// by the time in the name, and a `.partial` of either compression goes.
 #[test]
 fn the_newest_3_copies_from_before_a_migration_are_kept_apart_from_the_hourly_ones() {
     let mut world = World::with("backup-before", |text| {
@@ -69,11 +70,14 @@ fn the_newest_3_copies_from_before_a_migration_are_kept_apart_from_the_hourly_on
     let dir = world.config().service.backup_dir.clone();
     std::fs::create_dir_all(&dir).unwrap();
     for name in [
-        "yard-500000.db",
+        "yard-400000.db",
+        "yard-500000.db.gz",
+        "yard-600000.db.gz.partial",
+        "yard-700000.db.zst.partial",
         "yard-before-202612010000_a-20261201T000000Z.db",
-        "yard-before-202612010000_a-20261202T000000Z.db.gz",
+        "yard-before-202612010000_a-20261202T000000Z.db",
         "yard-before-202612020000_b-20261203T000000Z.db.gz",
-        "yard-before-202612030000_c-20261204T000000Z.db.gz",
+        "yard-before-202612030000_c-20261204T000000Z.db.zst",
         "yard-before-user_version_13.db",
     ] {
         std::fs::write(dir.join(name), "").unwrap();
@@ -88,18 +92,18 @@ fn the_newest_3_copies_from_before_a_migration_are_kept_apart_from_the_hourly_on
     };
     world.tick();
     let before = [
-        "yard-before-202612010000_a-20261202T000000Z.db.gz",
+        "yard-before-202612010000_a-20261202T000000Z.db",
         "yard-before-202612020000_b-20261203T000000Z.db.gz",
-        "yard-before-202612030000_c-20261204T000000Z.db.gz",
+        "yard-before-202612030000_c-20261204T000000Z.db.zst",
         "yard-before-user_version_13.db",
     ];
-    let mut kept = vec!["yard-1000000.db.gz", "yard-500000.db"];
+    let mut kept = vec!["yard-1000000.db.zst", "yard-500000.db.gz"];
     kept.extend(before);
     assert_eq!(names(), kept);
 
     world.clock.advance(Duration::from_secs(3_600));
     world.tick();
-    let mut kept = vec!["yard-1000000.db.gz", "yard-4600000.db.gz"];
+    let mut kept = vec!["yard-1000000.db.zst", "yard-4600000.db.zst"];
     kept.extend(before);
     assert_eq!(names(), kept);
 }
@@ -135,7 +139,7 @@ fn listed(dir: &std::path::Path) -> Vec<String> {
 fn the_hourly_backup_pushes_one_copy_a_day() {
     let (mut world, away) = pushing("backup-push");
     world.tick();
-    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.gz"]);
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.zst"]);
     for _ in 0..23 {
         world.clock.advance(Duration::from_secs(3_600));
         world.tick();
@@ -147,8 +151,8 @@ fn the_hourly_backup_pushes_one_copy_a_day() {
     assert_eq!(
         listed(&away.join("daily")),
         [
-            "yard-1000000.db.gz".to_string(),
-            format!("yard-{day}.db.gz")
+            "yard-1000000.db.zst".to_string(),
+            format!("yard-{day}.db.zst")
         ]
     );
     let pushes = world
@@ -184,7 +188,22 @@ fn a_failed_push_is_tried_again_at_the_next_hourly_backup() {
         read(&world).iter().map(|p| p.ok).collect::<Vec<_>>(),
         [false, true]
     );
-    assert_eq!(listed(&away.join("daily")), ["yard-4600000.db.gz"]);
+    assert_eq!(listed(&away.join("daily")), ["yard-4600000.db.zst"]);
+    // Sent whole: the local copy's bytes, and it unpacks.
+    let sent = away.join("daily").join("yard-4600000.db.zst");
+    let local = world
+        .config()
+        .service
+        .backup_dir
+        .join("yard-4600000.db.zst");
+    assert_eq!(std::fs::read(&sent).unwrap(), std::fs::read(local).unwrap());
+    let back = world.config().service.backup_dir.join("back");
+    yard::store::unpack_copy(&sent, &back).unwrap();
+    assert!(
+        std::fs::read(&back)
+            .unwrap()
+            .starts_with(b"SQLite format 3\0")
+    );
     let _ = std::fs::remove_dir_all(&away);
 }
 
@@ -205,13 +224,13 @@ fn a_backup_written_after_the_wall_clock_steps_back_is_kept() {
     world.tick();
     world.clock.advance(Duration::from_secs(3_600));
     world.tick();
-    assert_eq!(backups(), ["yard-1000000.db.gz", "yard-4600000.db.gz"]);
+    assert_eq!(backups(), ["yard-1000000.db.zst", "yard-4600000.db.zst"]);
 
     // The wall clock steps back a day; an hour later the next backup is due.
     world.clock.step(Timestamp(4_600_000 - 86_400_000));
     world.clock.advance(Duration::from_secs(3_600));
     world.tick();
-    assert_eq!(backups(), ["yard--78200000.db.gz", "yard-4600000.db.gz"]);
+    assert_eq!(backups(), ["yard--78200000.db.zst", "yard-4600000.db.zst"]);
 }
 
 /// A failed backup is tried again `backup_retry_secs` later, not every
@@ -241,7 +260,7 @@ fn a_failed_backup_is_tried_again_after_the_retry_delay() {
             .unwrap()
             .filter(|entry| {
                 let name = entry.as_ref().unwrap().file_name();
-                name.to_string_lossy().ends_with(".db.gz")
+                name.to_string_lossy().ends_with(".db.zst")
             })
             .count()
     };
@@ -277,9 +296,9 @@ fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
     assert_eq!(
         names,
         [
-            "yard-1000000.db.gz",
-            "yard-1000001.db.gz",
-            "yard-4600000.db.gz"
+            "yard-1000000.db.zst",
+            "yard-1000001.db.zst",
+            "yard-4600000.db.zst"
         ]
     );
 }
@@ -306,10 +325,10 @@ fn backup_now_pushes_inside_the_24_hours_and_counts_as_the_days_push() {
     let answer = world.ask(&["backup", "now"]);
     assert_eq!(answer.code, 0);
     let to = &world.config().service.backup_push[0];
-    assert_eq!(answer.text, format!("yard-4600000.db.gz\n{to}: pushed"));
+    assert_eq!(answer.text, format!("yard-4600000.db.zst\n{to}: pushed"));
     assert_eq!(
         listed(&away.join("daily")),
-        ["yard-1000000.db.gz", "yard-4600000.db.gz"]
+        ["yard-1000000.db.zst", "yard-4600000.db.zst"]
     );
     let read = world.store.backup_pushes(std::slice::from_ref(to)).unwrap();
     assert_eq!(read.iter().map(|p| p.ok).collect::<Vec<_>>(), [true, true]);
@@ -326,7 +345,7 @@ fn backup_now_pushes_inside_the_24_hours_and_counts_as_the_days_push() {
 }
 
 /// The copy and its attachments go out under the names the hourly path gives
-/// them: `yard-<ms>.db.gz`, and each file by its hash in `files/`.
+/// them: `yard-<ms>.db.zst`, and each file by its hash in `files/`.
 #[test]
 fn backup_now_pushes_the_copy_and_its_files_under_the_hourly_names() {
     let away = private_dir("backup-now-names-away");
@@ -350,8 +369,8 @@ fn backup_now_pushes_the_copy_and_its_files_under_the_hourly_names() {
     for dir in [local.join("files"), away.join("files")] {
         assert_eq!(listed(&dir), [hash.as_str()]);
     }
-    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.gz"]);
-    assert!(local.join("yard-1000000.db.gz").is_file());
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.zst"]);
+    assert!(local.join("yard-1000000.db.zst").is_file());
     let _ = std::fs::remove_dir_all(&away);
 }
 
@@ -376,14 +395,14 @@ fn backup_now_names_the_destination_that_failed_and_exits_non_zero() {
     assert_eq!(answer.code, 1);
     let lines: Vec<_> = answer.text.lines().collect();
     assert_eq!(lines.len(), 3, "{}", answer.text);
-    assert_eq!(lines[0], "yard-1000000.db.gz");
+    assert_eq!(lines[0], "yard-1000000.db.zst");
     assert!(
         lines[1].starts_with(&format!("{}: failed: daily: ", to[0])),
         "{}",
         lines[1]
     );
     assert_eq!(lines[2], format!("{}: pushed", to[1]));
-    assert_eq!(listed(&good.join("daily")), ["yard-1000000.db.gz"]);
+    assert_eq!(listed(&good.join("daily")), ["yard-1000000.db.zst"]);
     let read = world.store.backup_pushes(&to).unwrap();
     assert_eq!(read.iter().map(|p| p.ok).collect::<Vec<_>>(), [false, true]);
     assert!(owner_alerts(&world).is_empty(), "the caller was told");
@@ -425,7 +444,7 @@ fn backup_now_fails_and_records_each_destination_when_the_files_do_not_sync() {
     assert_eq!(answer.code, 1);
     let lines: Vec<_> = answer.text.lines().collect();
     assert_eq!(lines.len(), 3, "{}", answer.text);
-    assert_eq!(lines[0], "yard-1000000.db.gz");
+    assert_eq!(lines[0], "yard-1000000.db.zst");
     for (line, to) in lines[1..].iter().zip(&to) {
         let failed = format!("{to}: failed: syncing the backup's files before the push: ");
         assert!(line.starts_with(&failed), "{line}");
@@ -460,7 +479,7 @@ fn backup_now_exits_non_zero_when_a_push_cannot_be_recorded() {
     assert!(line.starts_with(&failed), "{line}");
     assert!(line.contains("the disk is full"), "{line}");
     assert!(owner_alerts(&world).is_empty(), "the caller was told");
-    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.gz"]);
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.zst"]);
     let _ = std::fs::remove_dir_all(&away);
 }
 
@@ -471,11 +490,11 @@ fn backup_now_with_no_destination_makes_the_local_backup() {
     assert_eq!(answer.code, 0);
     assert_eq!(
         answer.text,
-        "yard-1000000.db.gz\nnothing was pushed: no [service] backup_push destination is set"
+        "yard-1000000.db.zst\nnothing was pushed: no [service] backup_push destination is set"
     );
     assert_eq!(
         listed(&world.config().service.backup_dir),
-        ["yard-1000000.db.gz"]
+        ["yard-1000000.db.zst"]
     );
 }
 
@@ -526,7 +545,7 @@ fn backup_now_and_the_scheduled_backup_never_run_at_once() {
     assert!(listed(&dir).is_empty(), "{:?}", listed(&dir));
     drop(asked);
     world.tick();
-    assert_eq!(listed(&dir), ["yard-1000000.db.gz"]);
+    assert_eq!(listed(&dir), ["yard-1000000.db.zst"]);
 }
 
 #[test]

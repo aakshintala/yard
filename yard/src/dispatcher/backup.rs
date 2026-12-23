@@ -1,7 +1,7 @@
 //! The hourly backup of the store, on its own thread, and the nightly push that follows it
 //! (contracts.md, the store).
 //!
-//! Holds: The hourly backup: writing, gzipping and pruning copies in
+//! Holds: The hourly backup: writing, compressing and pruning copies in
 //! `backup_dir`, and starting the nightly push. The run of the same code for
 //! `yard backup now`, and [`BackupRuns`], which keeps the two apart.
 //!
@@ -313,7 +313,7 @@ impl Dispatcher {
         Some(written)
     }
 
-    /// Write one gzipped backup on this thread, with a store connection of
+    /// Write one compressed backup on this thread, with a store connection of
     /// its own, as the backup's thread does.
     #[cfg(test)]
     pub(super) fn write_backup(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
@@ -339,7 +339,7 @@ impl Dispatcher {
 }
 
 impl Copier {
-    /// Write one gzipped backup, check it opens and reads whole, and prune.
+    /// Write one compressed backup, check it opens and reads whole, and prune.
     pub(super) fn write(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
         let service = &self.service;
         let dir = &service.backup_dir;
@@ -364,7 +364,7 @@ impl Copier {
         // After the wall clock steps back, `now` can name a backup kept from
         // before the step: the new one never takes its name.
         let mut at = now.0;
-        while [".db", ".db.gz"]
+        while crate::store::COPY_SUFFIXES
             .iter()
             .any(|suffix| dir.join(format!("yard-{at}{suffix}")).exists())
         {
@@ -381,9 +381,9 @@ impl Copier {
                 source: std::io::Error::other(source),
             });
         }
-        // A copy that fails to gzip is a failed backup; nothing is left.
+        // A copy that fails to compress is a failed backup; nothing is left.
         let written =
-            crate::store::gzip_copy(&partial).map_err(|source| DispatchError::Backup {
+            crate::store::compress_copy(&partial).map_err(|source| DispatchError::Backup {
                 path: partial.clone(),
                 source,
             })?;
@@ -397,13 +397,13 @@ impl Copier {
         if !self.push_busy.load(Ordering::SeqCst) {
             crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
         }
-        // The hourly copies, gzipped or from before gzip, to `backup_keep`;
+        // The hourly copies, whatever their ending, to `backup_keep`;
         // the one just written is kept whatever its name.
         let hourly = copies(dir, crate::store::hourly_copy_time).map_err(error)?;
         let hourly: Vec<_> = hourly.into_iter().filter(|(_, p)| *p != written).collect();
         prune(hourly, service.backup_keep.saturating_sub(1)).map_err(error)?;
         // The copies taken before migrating, `yard-before-<migration>-<UTC
-        // time>.db.gz`, are kept to the newest 3 of their own.
+        // time>` and a copy suffix, are kept to the newest 3 of their own.
         let before = copies(dir, crate::store::pre_migration_copy_time).map_err(error)?;
         prune(before, PRE_MIGRATION_KEEP).map_err(error)?;
         Ok(written)

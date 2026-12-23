@@ -116,9 +116,11 @@ fn a_one_line_restart_lists_a_met_reminder_again() {
                 None
             }
             false => {
-                let due = h.store.add_commitment(ROLE, "in:5m", "water", 30).unwrap();
-                h.clock.advance(Duration::from_secs(6 * 60));
-                h.store.fire_due().unwrap();
+                let trigger = format!("ticket:{t1}:merged");
+                let due = h.store.add_commitment(ROLE, &trigger, "water", 30).unwrap();
+                h.store
+                    .append_event(t1, "merge.done", &json!({"pr": 1, "commit": "c"}))
+                    .unwrap();
                 Some(due.id)
             }
         };

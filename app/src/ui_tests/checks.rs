@@ -8,6 +8,9 @@ use std::time::Duration;
 
 #[test]
 fn a_wait_that_times_out_says_how_long_it_waited_and_where() {
+    let _alone = crate::ended::PANIC_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
     let line = line!() + 2;
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

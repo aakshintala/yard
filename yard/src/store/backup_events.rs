@@ -1,7 +1,7 @@
 //! The off-host push's record (contracts.md, the store, "Off-host push"):
 //! one `backup_pushed` event per destination per push, in `backup_events`.
 //!
-//! Holds: Copy names, gzip and gunzip; the `backup_pushed` events.
+//! Holds: Copy names, compressing and unpacking; the `backup_pushed` events.
 //!
 //! Edit it for: A copy's format or name; what a push records.
 
@@ -16,7 +16,7 @@ use crate::types::Timestamp;
 pub struct BackupPushed {
     /// The destination as `[service] backup_push` names it.
     pub destination: String,
-    /// The copy's file name, `yard-<ms>.db.gz`.
+    /// The copy's file name, `yard-<ms>.db.zst`.
     pub file: String,
     pub ok: bool,
     /// Why it failed; `None` when it worked.
@@ -77,7 +77,7 @@ mod tests {
         let (store, _) = crate::store::testing::store();
         let pushed = |destination: &str, ok: bool, at: i64| BackupPushed {
             destination: destination.into(),
-            file: format!("yard-{at}.db.gz"),
+            file: format!("yard-{at}.db.zst"),
             ok,
             error: (!ok).then(|| "refused".to_string()),
             at: Timestamp(at),
