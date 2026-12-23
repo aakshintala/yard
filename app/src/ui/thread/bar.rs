@@ -325,6 +325,36 @@ mod tests {
         assert!(!has(&rt, "thread-bar"), "Close closes the thread");
     }
 
+    /// Under 1096 points the channel and the thread do not fit side by side: the thread covers
+    /// the channel already, so the bar has no Expand (app.md, Expand).
+    #[test]
+    fn where_the_thread_covers_the_channel_the_bar_ends_more_close_with_no_expand() {
+        let fake = Arc::new(Fake::console());
+        for width in [900.0, 1000.0] {
+            let mut rt = opened(&fake, (width, 800.0), 10);
+            assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "it covers at {width}");
+            assert!(!has(&rt, "thread-expand"), "nothing to expand over at {width}");
+            assert!(rect(&rt, "thread-more")[0] < rect(&rt, "thread-close")[0]);
+            rt.click("thread-close");
+            rt.frame(1.0 / 60.0);
+            assert!(!has(&rt, "thread-bar"), "Close closes the thread at {width}");
+        }
+    }
+
+    #[test]
+    fn a_direct_threads_bar_has_move_before_more_expand_close() {
+        let fake = Arc::new(Fake::console());
+        let body = serde_json::json!({
+            "id": 500, "title": "T", "state": "open", "direct_in": 80, "direct_role": "design",
+            "members": ["owner", "design"], "posts": [],
+        });
+        fake.serve("/api/topics/500", body.to_string());
+        let rt = opened(&fake, WIDE, 500);
+        let keys = ["thread-move", "thread-more", "thread-expand", "thread-close"];
+        let left = keys.map(|k| rect(&rt, k)[0]);
+        assert!(left.is_sorted_by(|a, b| a < b), "{keys:?} {left:?}");
+    }
+
     #[test]
     fn close_closes_an_expanded_thread_and_the_channel_takes_the_window() {
         let fake = Arc::new(Fake::console());

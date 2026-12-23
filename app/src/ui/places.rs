@@ -331,11 +331,15 @@ pub(super) fn back(st: &mut State) -> bool {
     true
 }
 
-/// The thread bar's Close: the thread on top closes as by Back, and where its place is right
-/// under it, a thread a route kept for that place does not open in its stead.
+/// The thread bar's Close: the thread on top closes as by Back, and where its place is under
+/// it, with at most a role's sheet between, a thread a route kept for that place does not open in its stead.
 pub(super) fn close_thread(st: &mut State) {
-    let under = st.nav.entries().iter().rev().nth(1).copied();
-    let under = under.and_then(|id| Spot::of(st.screen(id)));
+    // A role's sheet is beside its page, as in `returned`: the page is what is under.
+    let under = st.nav.entries().iter().rev().skip(1);
+    let under = under
+        .map(|id| st.screen(*id))
+        .find(|s| !matches!(s, Screen::Sheet(_)))
+        .and_then(Spot::of);
     if let (Some(under), Some(here)) = (under, &st.places.here)
         && under.key() == here.key()
     {
