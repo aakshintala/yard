@@ -317,7 +317,7 @@ pub enum DecisionCommand {
     /// Record an answer the owner gave in this role's session as the
     /// owner's (kind `owner_session`), on a ticket or a board topic. Of two
     /// owner answers on one subject, the one the owner said later holds.
-    /// yardd reports each record to the owner, who can retract it.
+    /// The owner can retract it under Settings on the console.
     Record {
         /// The owner's words, quoted, with nothing added.
         #[arg(long)]

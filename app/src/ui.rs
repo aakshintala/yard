@@ -87,6 +87,9 @@ screens! {
     Tickets: tickets,
 }
 
+mod about;
+#[cfg(test)]
+mod about_tests;
 pub mod answers;
 pub mod attach;
 pub mod bar;
@@ -123,6 +126,8 @@ mod rounds;
 pub mod signin;
 pub mod split;
 mod system_page;
+mod system_tabs;
+mod tabbed;
 pub mod theme;
 
 use layout::{CARD_GAP, narrow_target};
@@ -140,6 +145,8 @@ mod foot_tests;
 mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
+#[cfg(test)]
+mod system_tabs_tests;
 #[cfg(test)]
 pub(crate) mod system_tests;
 
@@ -291,6 +298,8 @@ pub struct State {
     going: HashMap<(String, u64), u64>,
     /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
     ticket_tabs: HashMap<String, ticket::Tab>,
+    /// System's open tab and fold.
+    system_kept: system_tabs::Kept,
     /// Bumped by each reply sent.
     sends: u64,
     /// The threads, by origin and id, whose edit has a Save out (`thread::edit`).
@@ -481,6 +490,7 @@ impl State {
             spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
             ticket_tabs: HashMap::new(),
+            system_kept: system_tabs::Kept::default(),
             sends: 0,
             saving: HashSet::new(),
             history: None,

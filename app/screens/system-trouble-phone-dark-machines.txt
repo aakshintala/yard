@@ -2,146 +2,49 @@ system "" 0 0 390 778 bg=#000000 ink=#e0e0e0
 back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
 - "System" 68 14 50 21 bg=#000000 ink=#e0e0e0
 - "running" 126 14 47 20 bg=#000000 ink=#e0e0e0
-system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
-- "Yard is running, with 7 things to watch." 38 14 336 21 cut by the top
-- "✓" 18 52 10 12 bg=#40e080 ink=#000000
-- "yardd up 6 h 20 min" 35 52 104 12 bg=#000000 ink=#e0e0e0
-- "!" 157 52 3 12 bg=#e0a0a0 ink=#000000
-- "main red in yard" 170 52 84 12 bg=#000000 ink=#e0e0e0
-- "!" 271 52 3 12 bg=#e0a0a0 ink=#000000
-- "backup 38 h ago" 285 52 87 12 bg=#000000 ink=#e0e0e0
-- "!" 21 78 3 12 bg=#e0a0a0 ink=#000000
-- "1 of 2 machines connected" 35 78 139 12 bg=#000000 ink=#e0e0e0
-- "Surveyor silent 1 h 20 min" 205 78 133 12 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 107 358 12 bg=#000000 ink=#c0c0c0
-- "!" 33 144 3 12 bg=#e0a0a0 ink=#000000
-- "main is red in yard" 52 143 310 20 bg=#000000 ink=#e0e0e0
-- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 52 165 310 24 bg=#000000 ink=#e0e0e0
-- "!" 33 206 3 12 bg=#e0a0a0 ink=#000000
-- "box is past its disk and memory guards" 52 205 310 20 bg=#000000 ink=#e0e0e0
-- "No new lane starts there until it is back under. Switchyard has it." 52 227 310 24 bg=#000000 ink=#e0e0e0
-- "!" 33 268 3 12 bg=#e0a0a0 ink=#000000
-- "mac is not connected since 2 Dec 13:15" 52 267 310 20 bg=#000000 ink=#e0e0e0
-- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 52 289 310 24 bg=#000000 ink=#e0e0e0
-- "!" 33 330 3 12 bg=#e0a0a0 ink=#000000
-- "Last night's backup failed" 52 329 310 20 bg=#000000 ink=#e0e0e0
-- "The last good one to second disk is 38 h old." 52 351 310 12 bg=#000000 ink=#e0e0e0
-- "t-49 is running longer than it should" 52 379 310 20 bg=#000000 ink=#e0e0e0
-- "It holds its lane until it ends." 52 401 310 12 bg=#000000 ink=#e0e0e0
-- "Design has no daily budget" 52 429 310 20 bg=#000000 ink=#e0e0e0
-- "3 posts to it since 2 Dec 09:50 started nothing." 52 451 310 12 bg=#000000 ink=#e0e0e0
-- "A topic waits for Surveyor to triage it" 52 479 310 20 bg=#000000 ink=#e0e0e0
-- "Since 2 Dec 10:06." 52 501 310 12 bg=#000000 ink=#e0e0e0
-- "Machines" 16 537 65 21 bg=#000000 ink=#e0e0e0
-- "1 of 2 connected" 89 542 285 12 bg=#000000 ink=#e0e0e0
-- "box" 28 578 334 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 28 604 64 12 bg=#000000 ink=#c0c0c0
-- "Builds" 28 622 64 12 bg=#000000 ink=#c0c0c0
-- "Jobs" 28 640 64 12 bg=#000000 ink=#c0c0c0
-- "Disk" 28 658 64 14 bg=#000000 ink=#c0c0c0
-- "!" 105 659 3 12 bg=#e0a0a0 ink=#000000
-- "9 GB free" 119 659 49 12 bg=#000000 ink=#e0e0e0
-- "Memory" 28 678 64 14 bg=#000000 ink=#c0c0c0
-- "!" 105 679 3 12 bg=#e0a0a0 ink=#000000
-- "3 GB free" 119 679 49 12 bg=#000000 ink=#e0e0e0
-- "Worker" 28 698 64 12 bg=#000000 ink=#c0c0c0
-- "0.1.0, 4 threads" 100 698 174 12 bg=#000000 ink=#e0e0e0
-- "!" 33 750 3 12 bg=#e0a0a0 ink=#000000
-- "mac" 50 746 26 20 bg=#000000 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 84 750 168 12 bg=#000000 ink=#e0a0a0
-- "Work" 16 794 35 21 under the bar
-- "3 running, 0 parked, 0 waiting" 59 799 315 12 under the bar
-- "Running 3" 28 825 63 20 under the bar
-- "Parked 0" 117 825 55 20 under the bar
-- "Waiting 0" 198 825 58 20 under the bar
-- "t-49" 16 863 44 12 empty
-- "Console 46: System: the page" 70 859 304 20 empty
-- "in review" 70 881 46 12 empty
-- "box" 126 881 19 12 empty
-- "0 min" 156 881 29 12 empty
-- "t-41" 16 907 44 12 empty
-- "Console 45: System: what is running" 70 903 304 20 empty
-- "building" 70 925 41 12 empty
-- "box" 121 925 19 12 empty
-- "0 min" 150 925 29 12 empty
-- "t-39" 16 951 44 12 empty
-- "Retry the flaky upload test" 70 947 304 20 empty
-- "waiting on CI" 70 969 68 12 empty
-- "box" 148 969 19 12 empty
-- "0 min" 177 969 29 12 empty
-- "Fuel" 16 1001 28 21 empty
-- "0 of 2 run out before their reset" 52 1006 322 12 empty
-- "Claude" 16 1031 90 20 empty
-- "58% left" 116 1035 64 12 empty
-- "now" 190 1040 134 12 empty
-- "reset" 324 1040 26 12 empty
-- "lasts, 17% to spare" 16 1062 97 12 empty
-- "resets Mon 09:00" 123 1062 92 12 empty
-- "Codex" 16 1082 90 20 empty
-- "44% left" 116 1086 64 12 empty
-- "lasts, 32% to spare" 16 1112 100 12 empty
-- "resets Fri 00:00" 126 1112 82 12 empty
-- "Fix rounds by cause, last 7 days" 16 1140 213 21 empty
-- "spec gap" 16 1171 57 20 empty
-- "Rounds 2.0" 16 1193 59 12 empty
-- "Share 50%" 85 1193 57 12 empty
-- "regression" 16 1215 65 20 empty
-- "Rounds 1.0" 16 1237 56 12 empty
-- "Share 25%" 82 1237 57 12 empty
-- "implementation" 16 1259 94 20 empty
-- "Rounds 0.7" 16 1281 58 12 empty
-- "Share 17%" 84 1281 55 12 empty
-- "test gap" 16 1303 50 20 empty
-- "Rounds 0.3" 16 1325 58 12 empty
-- "Share 8%" 84 1325 51 12 empty
-- "Over 3 tickets merged." 16 1347 358 12 empty
-- "Where waiting went, last 7 days" 16 1375 212 21 empty
-- "lane cap on box" 16 1406 98 20 empty
-- "Tickets 1" 16 1428 45 12 empty
-- "Total 167.3 h" 71 1428 64 12 empty
-- "Median 167.3 h" 145 1428 77 12 empty
-- "90th percentile 167.3 h" 232 1428 117 12 empty
-- "Most at once 1" 16 1450 75 12 empty
-- "Holding a lane 0 min" 101 1450 106 12 empty
-- "job cap on box" 16 1472 91 20 empty
-- "Tickets 1" 16 1494 45 12 empty
-- "Total 15 min" 71 1494 61 12 empty
-- "Median 15 min" 142 1494 74 12 empty
-- "90th percentile 15 min" 227 1494 115 12 empty
-- "Most at once 1" 16 1516 75 12 empty
-- "Holding a lane 15 min" 101 1516 110 12 empty
-- "Not recorded" 16 1538 81 20 empty
-- "Total 0 min" 16 1560 57 12 empty
-- "Parked, held and blocked tickets are in the parks report." 16 1582 358 12 empty label="Parked, held and blocked tickets are in the parks report."
-- "Blocked on a ticket, last 7 days" 16 1610 206 21 empty
-- "t-5" 16 1641 15 20 empty
-- "Stuck" 39 1641 35 20 empty
-- "State open" 16 1663 56 12 empty
-- "Tickets 1" 82 1663 45 12 empty
-- "Total 30 min" 137 1663 64 12 empty
-- "Only blocker (upper bound) 30 min" 16 1685 182 12 empty
-- "Merged with no help, last 7 days: 2 of 3" 16 1715 263 21 empty
-- "No park and no hand between claim and merge." 16 1744 358 12 empty
-- "Parks, last 7 days" 16 1772 117 21 empty
-- "ci failed" 16 1803 48 20 empty
-- "Parks 1" 16 1825 37 12 empty
-- "Median 20 min" 63 1825 77 12 empty
-- "90th percentile 20 min" 150 1825 117 12 empty
-- "Repeated 0%" 277 1825 70 12 empty
-- "questions" 16 1847 60 20 empty
-- "Parks 1" 16 1869 37 12 empty
-- "Median 30 min" 63 1869 77 12 empty
-- "90th percentile 30 min" 150 1869 117 12 empty
-- "Repeated 0%" 278 1869 70 12 empty
-- "Wait conditions, last 7 days" 16 1899 182 21 empty
-- "github" 16 1930 39 20 empty
-- "Opened 1" 16 1952 49 12 empty
-- "Time open 15 min" 75 1952 91 12 empty
-- "Most tickets 1" 176 1952 71 12 empty
-- "host:box" 16 1974 53 20 empty
-- "Opened 1" 16 1996 49 12 empty
-- "Time open 15 min" 75 1996 91 12 empty
-- "Most tickets 2" 176 1996 73 12 empty
+system-head "" 0 48 390 81 bg=#000000 ink=#e0e0e0
+- "Yard is running, with 7 things to watch." 38 56 336 21 bg=#000000 ink=#e0e0e0
+- "✓" 18 86 10 12 bg=#40e080 ink=#000000
+- "yardd up 6 h 20 min" 35 86 104 12 bg=#000000 ink=#e0e0e0
+- "!" 157 86 3 12 bg=#e0a0a0 ink=#000000
+- "main red in yard" 170 86 84 12 bg=#000000 ink=#e0e0e0
+- "!" 271 86 3 12 bg=#e0a0a0 ink=#000000
+- "backup 38 h ago" 285 86 87 12 bg=#000000 ink=#e0e0e0
+- "!" 21 112 3 12 bg=#e0a0a0 ink=#000000
+- "1 of 2 machines connected" 35 112 139 12 bg=#000000 ink=#e0e0e0
+- "Surveyor silent 1 h 20 min" 205 112 133 12 bg=#000000 ink=#e0e0e0
+system-tab-bar "" 0 129 390 48 bg=#000000 ink=#e0e0e0
+system-tabs "" 16 129 358 48 bg=#000000 ink=#e0e0e0 label="System"
+system-tab-overview "" 16 137 69 32 bg=#000000 ink=#e0e0e0 label="Overview"
+- "Overview" 26 147 49 12 bg=#000000 ink=#e0e0e0
+system-tab-work "" 89 137 60 32 bg=#000000 ink=#e0e0e0 label="Work 3"
+- "Work" 99 147 27 12 bg=#000000 ink=#e0e0e0
+- "3" 132 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-machines "" 153 137 84 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
+- "Machines" 163 147 51 12 bg=#000000 ink=#e0e0e0
+- "2" 220 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-fuel "" 241 137 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
+- "Fuel" 251 147 22 12 bg=#000000 ink=#e0e0e0
+- "2" 279 147 7 12 bg=#000000 ink=#e0e0e0
+system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
+system-panel "" 0 177 390 285 bg=#000000 ink=#e0e0e0 label="Machines"
+- "Machines" 16 197 65 21 bg=#000000 ink=#e0e0e0
+- "1 of 2 connected" 89 202 285 12 bg=#000000 ink=#e0e0e0
+- "box" 28 238 334 20 bg=#000000 ink=#e0e0e0
+- "Lanes" 28 264 64 12 bg=#000000 ink=#c0c0c0
+- "Builds" 28 282 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 28 300 64 12 bg=#000000 ink=#c0c0c0
+- "Disk" 28 318 64 14 bg=#000000 ink=#c0c0c0
+- "!" 105 319 3 12 bg=#e0a0a0 ink=#000000
+- "9 GB free" 119 319 49 12 bg=#000000 ink=#e0e0e0
+- "Memory" 28 338 64 14 bg=#000000 ink=#c0c0c0
+- "!" 105 339 3 12 bg=#e0a0a0 ink=#000000
+- "3 GB free" 119 339 49 12 bg=#000000 ink=#e0e0e0
+- "Worker" 28 358 64 12 bg=#000000 ink=#c0c0c0
+- "0.1.0, 4 threads" 100 358 174 12 bg=#000000 ink=#e0e0e0
+- "!" 33 410 3 12 bg=#e0a0a0 ink=#000000
+- "mac" 50 406 26 20 bg=#000000 ink=#e0e0e0
+- "not connected since 2 Dec 13:15" 84 410 168 12 bg=#000000 ink=#e0a0a0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0

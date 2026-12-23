@@ -1413,6 +1413,7 @@ mod standing;
 mod system;
 mod threads;
 mod ticket_tabs;
+mod ticket_title;
 mod tickets;
 mod topics;
 mod typed_answer;

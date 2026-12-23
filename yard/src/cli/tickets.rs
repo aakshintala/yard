@@ -401,6 +401,12 @@ pub(super) fn ticket_command(
                 }
             }
         }
+        TicketCommand::Reopen(TicketReopenArgs { ticket, by }) => {
+            let by = named(by)?;
+            store.reopen_by_hand(*ticket, by)?;
+            let text = format!("{ticket} reopened by {by}");
+            Output::new(json!({"ticket": ticket}), text)
+        }
         TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;

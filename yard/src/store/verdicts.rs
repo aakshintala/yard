@@ -22,7 +22,8 @@ use crate::types::{TicketId, Timestamp};
 /// `pending`); `description`; `forgiven` and `new` (tests by full identity,
 /// `workflow/job: binary test`); `main_commit` (main's decided head whose
 /// failing tests were read; null when none was); and what it was decided from:
-/// `runs` (each `[run, attempt]`), `failures`, `main_failing`, `main_red`
+/// `runs` (each `[run, attempt]`), `failures`, `failed_in` (their tests by
+/// run, each `[run, attempt, tests]`), `main_failing`, `main_red`
 /// (main's decided head had a run that did not succeed, whatever failed; null
 /// when main was not read), `runner_seconds`. A pass posts only when the state,
 /// description or runs differ from the last on that head.

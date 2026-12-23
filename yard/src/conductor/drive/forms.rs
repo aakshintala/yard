@@ -212,8 +212,15 @@ pub(super) fn missing_parts_note(
 /// A build's brief: the ticket's, then the confirmed cause's file, line and
 /// reproduction, which the build must make pass, then the diagnosis report's
 /// text, read here, so a build on another host does not need this host's
-/// files (review-rounds.md, section 2a).
-pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> String {
+/// files (review-rounds.md, section 2a). With `ask_test`, the build of a
+/// `bug` ticket whose diagnosis wrote no test is told what commit holds the
+/// failing test (section 2e).
+pub(super) fn with_diagnosis(
+    brief: String,
+    facts: &Facts,
+    handoff: Option<String>,
+    ask_test: bool,
+) -> String {
     let Some(path) = &facts.diagnosis else {
         return brief;
     };
@@ -233,19 +240,37 @@ pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<Strin
             if let Some(command) = command {
                 lines.push(format!("Reproduction, a command: `{command}`"));
             }
-            lines.push(
-                "The reproduction above must pass when you are done; keep it as a test."
+            // A command shows the bug and is no test yet; whether one can
+            // be written is the build's to say.
+            let no_test = ask_test && test.is_none() && test_patch.is_none();
+            lines.push(match no_test {
+                true => "The reproduction above must pass when you are done.".to_string(),
+                false => "The reproduction above must pass when you are done; keep it as a test."
                     .to_string(),
-            );
+            });
             if let Some(patch) = test_patch {
                 lines.push(format!(
                     "\nThe diagnosis wrote this test and saw it fail. Keep it and make it \
-                     pass; do not weaken it.\n\n```diff\n{}\n```",
+                     pass; do not weaken it. It is committed already, by itself: your fix \
+                     goes on top.\n\n```diff\n{}\n```",
                     patch.trim_end()
                 ));
+            } else if no_test {
+                let seen = command
+                    .as_deref()
+                    .map(|command| format!(" `{command}` shows the bug."))
+                    .unwrap_or_default();
+                lines.push(format!("\n{}", ASK_TEST.replace("{seen}", &seen)));
+            } else if ask_test {
+                lines.push(
+                    "\nThe diagnosis says this test already fails, so make no commit for a \
+                     test alone."
+                        .to_string(),
+                );
             }
             format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
         }
+        _ if ask_test => format!("\n\n## Diagnosis\n\n{}", ASK_TEST.replace("{seen}", "")),
         _ => String::new(),
     };
     // The diagnosis's handoff; a diagnosis recorded before forms gave its
@@ -253,6 +278,15 @@ pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<Strin
     let report = handoff.unwrap_or_else(|| read_report(path));
     format!("{brief}{cause}\n\n## Diagnosis report\n\n{report}")
 }
+
+/// What a build is told when a bug's diagnosis wrote no test
+/// (review-rounds.md, section 2e); `{seen}` is how to see the bug.
+const ASK_TEST: &str = "The diagnosis wrote no test.{seen} Before any fix, write a test that \
+    fails because of the bug, run it and see it fail, then commit it alone with `git commit`: \
+    this one commit is yours to make, and the rest of your change stays uncommitted. If no test \
+    can show the bug, make no test commit and say why, in one or two sentences, on one line of \
+    your form's `left_out` that starts `Why no test:`. Never make an empty commit, or one of a \
+    test that does not fail without the fix, to fill the place.";
 
 /// The node of the author's job `spec` starts, whose form it ends with
 /// through `yard job end`: `repair` for a check repair and `merge` for a

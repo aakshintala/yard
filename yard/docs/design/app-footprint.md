@@ -1,6 +1,6 @@
 # The Mac app's memory, CPU and energy
 
-Status: first measurement, 2026-12-13; step 4 on the owner's Mac, 2026-12-18. The memory and idle-CPU budget it sets is in `app.md`, Budget. Items marked UNVERIFIED are claims nobody has checked; OPEN marks a measurement not yet taken.
+Status: first measurement, 2026-12-13; step 4 on the owner's Mac, 2026-12-18; hidden and minimised measured again, 2026-12-23, on main `97017afca305` with Rune `080b6271e3f0` (holds rune#11348). The memory and idle-CPU budget it sets is in `app.md`, Budget. Items marked UNVERIFIED are claims nobody has checked; OPEN marks a measurement not yet taken.
 
 ## How to measure
 
@@ -150,7 +150,27 @@ Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, neve
 
 ## Hidden and minimised
 
-Taken on 2026-12-16 (t-739) by step 4, with a release build of main at `3f065659b`, signed ad hoc, against the running console. Window 3600 × 2260 pixels (maximised on a 16-inch Retina screen), scale 2. Footprint read every 15 seconds for 4 minutes after the `measuring` line; CPU over 30 samples of 2 seconds.
+### 2026-12-23, current
+
+Measured with `--measure-state` on the installed app: main `97017afca305`, Rune `080b6271e3f0`, which holds rune#11348. `hidden` is the whole-app hide that Command-H leaves (`app.md`, The toolkit), not a window hide. Each row is the state after the wait shown.
+
+| State | Wait after the state was reached | Footprint | Drawables | CPU |
+|---|---|---|---|---|
+| Hidden | 5 s | 101 MB | 2 × 31.7 MB | 0.18% |
+| Hidden | 5 s | 69 MB | 1 × 31.7 MB | 0.09% |
+| Minimised | 5 s | 73 MB | 1 × 31.7 MB | 0.16% |
+| Hidden | 60 s | 66 MB | 1 × 31.7 MB | 0.13% |
+| Hidden | 60 s | 68 MB | 1 × 31.7 MB | 0.15% |
+| Minimised | 60 s | 69 MB | 1 × 31.7 MB | 0.12% |
+
+- rune#11348 does not free the last drawable: a hidden app still holds one 31.7 MB drawable at 60 s.
+- Minimised went from two drawables (63 MB, in the older readings below) to one on this pin, at both 5 s and 60 s.
+- A second drawable can still be there 5 s after a hide (the first hidden row, 101 MB). How long it stays is not timed: the other 5 s hidden row has one.
+- A hide during a redraw was not taken, because `--measure-state` has no such state. The t-1012 finding (a second drawable held when the window hides during a redraw) is not re-checked on this pin.
+
+### Older readings, 2026-12-16 and 2026-12-18, on older Rune pins
+
+Older, taken on 2026-12-16 (t-739) by step 4, with a release build of main at `3f065659b`, signed ad hoc, against the running console. Window 3600 × 2260 pixels (maximised on a 16-inch Retina screen), scale 2. Footprint read every 15 seconds for 4 minutes after the `measuring` line; CPU over 30 samples of 2 seconds.
 
 | State | Footprint | IOSurface | CPU, average (max) |
 |---|---|---|---|
@@ -166,7 +186,7 @@ Rune has an option, `App::release_gpu_when_closed`, that drops the surface, the 
 
 ## Step 4 on the owner's Mac
 
-Taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1684), with the installed app, build 1033 (main at `a091fe22e`), signed in to its console. Window 3600 × 2260 pixels, maximised, scale 2. Each state ran as a scratch copy (`--data-dir` seeded with `prefs.json` and `pictures/`) beside the owner's copy. Footprint read every 15 seconds for 1 minute, starting 60 seconds after the `measuring` line; CPU and power are the means of 30 `top` samples of 2 seconds.
+Older: taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1684), with the installed app, build 1033 (main at `a091fe22e`), signed in to its console. Window 3600 × 2260 pixels, maximised, scale 2. Each state ran as a scratch copy (`--data-dir` seeded with `prefs.json` and `pictures/`) beside the owner's copy. Footprint read every 15 seconds for 1 minute, starting 60 seconds after the `measuring` line; CPU and power are the means of 30 `top` samples of 2 seconds.
 
 | State | Footprint | IOSurface | `MALLOC_SMALL` | `heap` footprint / peak | CPU, power |
 |---|---|---|---|---|---|
@@ -185,7 +205,7 @@ Against `app.md`, Budget:
 
 ## Not yet measured
 
-- OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. Command-H stays OPEN until step 4 runs again: `--measure-state hidden` is a whole-app hide since t-1108, and the hidden rows above are a window hide. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. A Command-H key press stays OPEN until step 4 runs again on the Mac. The 2026-12-23 hidden rows are whole-app hides (`--measure-state hidden`, the state Command-H leaves), taken without a key press; the hidden rows of 2026-12-16 and 2026-12-18 are window hides. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: sizes by owner after use. At launch every part is measured (t-753); after 3 h only the totals are. Which callers own the 128 KB+ heap nodes, and how many image pages the GPU holds, needs the same launch-time trace and malloc history taken after channels with pictures are opened.
 - OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound. D-826-1 asked for it, and the 2026-12-18 run on issue #1684 has no number for it (D-826-2 lists hidden, minimised and scrolling only), so `app.md`'s 200 MB row stays provisional. It needs a person using the app for an hour, which no lane can do, so t-1014 takes it. When t-1014 has the number, record it here and judge it against that row; a number over 200 MB gets its own ticket.
 
@@ -195,7 +215,7 @@ Each is step 4 above, taken by the owner or by a job once a script may press key
 
 | Cause | At rest | Target | Ticket |
 |---|---|---|---|
-| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. The fix is the Rune issue below; t-924 meets the target once Rune ships it |
+| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. Open on t-924, with the 40 MB target, waiting on anomalyco/rune#11441; t-924 meets the target once Rune ships it |
 | malloc fragmentation | 8 MB | None yet: below the budget's margin | |
 
-Rune issue for the owner to read before it goes out (not filed; design shows it to the owner and files it, and t-924 links it). Title: "Release a hidden or minimised macOS window's drawables". Body: "A window's `CAMetalLayer` holds three drawables at its full pixel size (`maximumDrawableCount` 3, set in `rune-gpu` `metal/surface.rs`). For a window of 3600 × 2260 pixels that is 95 MB of a 127 MB app. When the window hides, Rune shrinks `drawableSize` to 1 × 1 (`HiddenDrawable`), and Core Animation drops two of them, but the last one presented stays, shared with WindowServer: 32 MB, and the app holds 67 MB hidden. When the window is minimised, Rune keeps the layer as it is and two drawables stay: 63 MB, 99 MB in all, unchanged after 4 minutes. Measured with `footprint -p` and `vmmap`, which names each one `CAMetalLayer Display Drawable`, 3600x2260. Without them the app would hold about 35 MB in either state. `App::release_gpu_when_closed` reaches 25 MB hidden, but it rebuilds the window and the GPU device on every reopen and does nothing on a minimise. Ask: while a window is hidden or minimised, let the layer hold no window-sized drawable (on hide and on minimise; for example by also clearing the layer's `contents`, or unconfiguring the surface while keeping the window and the device), and restore the size before the next show so the first frame back is drawn at full size with no flicker. On by default or an `App` option, either serves." OPEN until filed.
+Rune issues, filed after the 2026-12-18 readings: [anomalyco/rune#9606](https://github.com/anomalyco/rune/issues/9606) and [anomalyco/rune#11441](https://github.com/anomalyco/rune/issues/11441). The swap chain row above is open on t-924 and waits on rune#11441. The drafted issue text is replaced by these links.
