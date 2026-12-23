@@ -629,3 +629,47 @@ fn a_second_workspace_unresolvable_offline_does_not_make_the_build_cold() {
     assert!(matches!(prepared, Prepared::Cleaned(_)), "{prepared:?}");
     assert_eq!(rlibs(&target), dep_built, "the dependency was rebuilt");
 }
+
+/// t-1526: the same tree at a second path, built into the same target
+/// directory, runs a binary compiled at its own path.
+#[test]
+fn the_same_tree_at_another_path_is_built_at_that_path() {
+    let root = scratch("other-path");
+    let (one, two, target) = (root.join("one"), root.join("two"), root.join("target"));
+    for dir in [&one, &two] {
+        tree(dir, "", None);
+        let main = dir.join("src/main.rs");
+        fs::write(
+            &main,
+            "fn main() { println!(\"{}\", env!(\"CARGO_MANIFEST_DIR\")); }\n",
+        )
+        .unwrap();
+        age(&main);
+    }
+    let at = |dir: &Path| dir.canonicalize().unwrap().display().to_string();
+    assert_eq!(build(&one, &target).1, at(&one));
+    let (prepared, said) = build(&two, &target);
+    assert_eq!(said, at(&two), "prepared: {prepared:?}");
+}
+
+/// t-1526: another path cleans the workspace's crates and leaves third-party
+/// ones built; a record naming only a tree, the old format, cleans too.
+#[test]
+fn another_path_or_an_old_record_cleans_and_dependencies_stay_built() {
+    let root = scratch("old-record");
+    let (one, two) = (root.join("one"), root.join("two"));
+    let (lib, target) = (root.join("dep"), root.join("target"));
+    dep(&lib);
+    tree(&one, "same", Some(&lib));
+    tree(&two, "same", Some(&lib));
+    let cleaned = Prepared::Cleaned(vec!["same@0.1.0".to_string()]);
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    let dep_built = rlibs(&target);
+    assert_eq!(build(&two, &target).0, cleaned);
+    assert_eq!(build(&two, &target).0, Prepared::Same);
+    let record = fs::read_to_string(target.join(RECORD)).unwrap();
+    let tree_only = format!("{}\n", record.lines().next().unwrap());
+    fs::write(target.join(RECORD), tree_only).unwrap();
+    assert_eq!(build(&two, &target).0, cleaned);
+    assert_eq!(rlibs(&target), dep_built, "the dependency was rebuilt");
+}

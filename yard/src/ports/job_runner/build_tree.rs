@@ -1,4 +1,5 @@
-//! A shared cargo build directory's record of the tree last built in it
+//! A shared cargo build directory's record of the tree last built in it, and
+//! the directory it was built in
 //! (repos.md section 3, "A shared build directory knows its last tree",
 //! D-1171-1). Edited for how a build in a slot's directory is kept from
 //! linking a workspace crate another tree built.
@@ -7,11 +8,13 @@
 //! and judges them fresh by their sources' mtimes against the artifacts', so
 //! a source older than an artifact another tree built is taken as built. A
 //! build into a shared `CARGO_TARGET_DIR` therefore runs [`prepare`] first:
-//! it reads the tree id the directory records, and when it is not the tree
-//! about to build, runs `cargo clean -p` for every workspace member (third
-//! party crates stay built), in that directory and in every cargo target
-//! directory nested under it, which a build may make for a cargo it runs
-//! itself (t-1259). The record is removed for the build and written
+//! it reads the tree id and build directory recorded there, and when either
+//! is not that of the build about to run, runs `cargo clean -p` for every
+//! workspace member (third party crates stay built), in that directory and in
+//! every cargo target directory nested under it, which a build may make for a
+//! cargo it runs itself (t-1259). The path counts because a crate may compile
+//! it in (`env!("CARGO_MANIFEST_DIR")`), which cargo does not see change
+//! (t-1526). The record is removed for the build and written
 //! again by [`built`] only after a build that passed, so a build that failed
 //! or was killed half way leaves no record, and the next build cleans.
 //! Each cargo run here is made in its manifest's directory, so rustup picks
@@ -30,9 +33,10 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 /// The file in the target directory naming the tree its workspace crates
-/// were last built from, by a build that passed.
+/// were last built from, by a build that passed, and on a second line the
+/// directory they were built in.
 pub const RECORD: &str = ".yard-tree";
-/// The tree the build running now builds, renamed to [`RECORD`] once it
+/// The record of the build running now, renamed to [`RECORD`] once it
 /// passes.
 const PENDING: &str = ".yard-tree.pending";
 /// The scratch index the tree id is computed with.
@@ -41,12 +45,12 @@ const INDEX: &str = ".yard-tree.index";
 /// What [`prepare`] did before a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prepared {
-    /// The directory last built this tree: nothing cleaned.
+    /// The directory last built this tree at this path: nothing cleaned.
     Same,
     /// The directory was empty or new: nothing to clean.
     Fresh,
-    /// It last built another tree, or none it recorded: these workspace
-    /// crates were cleaned.
+    /// It last built another tree or at another path, or recorded none:
+    /// these workspace crates were cleaned.
     Cleaned(Vec<String>),
     /// The crates could not be cleaned, so the whole directory was removed: this build is
     /// cold. The reason.
@@ -61,12 +65,12 @@ impl Prepared {
         match self {
             Prepared::Same | Prepared::Fresh | Prepared::NoTree => None,
             Prepared::Cleaned(crates) => Some(format!(
-                "yard: the build directory last built another tree: cleaned {} workspace crate(s) ({})",
+                "yard: the build directory last built another tree or path: cleaned {} workspace crate(s) ({})",
                 crates.len(),
                 crates.join(", ")
             )),
             Prepared::Removed(why) => Some(format!(
-                "yard: the build directory last built another tree and its clean failed ({why}): removed it, this build is cold"
+                "yard: the build directory last built another tree or path and its clean failed ({why}): removed it, this build is cold"
             )),
         }
     }
@@ -92,14 +96,15 @@ pub fn pairs(entries: &[String]) -> Vec<(String, String)> {
 }
 
 /// Before a build into `target`: the tree of the git worktree `tree_dir` (its
-/// files as they are, untracked ones included, ignored ones not) against the
-/// one `target` records. When they differ, or `target` records none, every
+/// files as they are, untracked ones included, ignored ones not) and
+/// `build_dir`, resolved, against what `target` records. When either differs,
+/// or `target` records none (one naming no path included), every
 /// workspace member found under `build_dir` (where the build runs: the
 /// worktree itself, or a copy of it) is cleaned with `cargo clean -p`, run
 /// with `env` added. Crates that can be neither cleaned nor have their build
 /// records removed, or a workspace that cannot be read, remove `target` whole.
 /// The record is
-/// removed, and the tree is kept as pending for [`built`].
+/// removed, and this build's is kept as pending for [`built`].
 pub fn prepare(
     tree_dir: &Path,
     build_dir: &Path,
@@ -122,10 +127,12 @@ pub fn prepare(
             return Ok(Prepared::Removed(why));
         }
     };
+    let built_at = build_dir.canonicalize()?;
+    let record = format!("{tree}\n{}\n", built_at.display());
     let recorded = fs::read_to_string(target.join(RECORD)).ok();
     remove_if_there(&target.join(RECORD))?;
     remove_if_there(&target.join(PENDING))?;
-    let prepared = if recorded.as_deref().map(str::trim) == Some(tree.as_str()) {
+    let prepared = if recorded.as_deref() == Some(record.as_str()) {
         Prepared::Same
     } else if !existed || only_records(target)? {
         Prepared::Fresh
@@ -139,11 +146,11 @@ pub fn prepare(
             }
         }
     };
-    fs::write(target.join(PENDING), format!("{tree}\n"))?;
+    fs::write(target.join(PENDING), record)?;
     Ok(prepared)
 }
 
-/// After a build into `target` that passed: the tree [`prepare`] kept, the one
+/// After a build into `target` that passed: what [`prepare`] kept, its tree the one
 /// taken before the build and compared against, becomes the directory's record.
 /// It is not taken again after the build: a check may edit its own sources, and
 /// the next check at the same head must still find the directory built for it.
