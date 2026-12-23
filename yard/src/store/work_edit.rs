@@ -174,8 +174,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::{Arc, mpsc};
-    use std::time::Duration;
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
@@ -199,10 +199,29 @@ mod tests {
         }
     }
 
+    thread_local! {
+        /// Of a racing writer's thread: tells that it waits for the write
+        /// lock, and hears when the lock is free.
+        static AT_THE_LOCK: RefCell<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> =
+            const { RefCell::new(None) };
+    }
+
+    /// SQLite calls this only when the connection finds the write lock taken.
+    fn wait_at_the_lock(_: i32) -> bool {
+        AT_THE_LOCK.with_borrow(|ends| {
+            let (waiting, freed) = ends.as_ref().unwrap();
+            let _ = waiting.send(());
+            // Ends when the first connection has committed, or its test failed.
+            let _ = freed.recv();
+        });
+        true
+    }
+
     /// `second` runs on its own connection while the first connection holds
     /// an uncommitted edit giving `kiln` the name "Ovens". A check made
     /// before `second` has the write lock reads the store without that name
-    /// and lets it through.
+    /// and lets it through. The first commits only once `second` waits for
+    /// the lock, so no sleep orders the two.
     fn refused_while_ovens_is_given(
         test: &str,
         second: impl FnOnce(&Store) -> Result<(), StoreError> + Send + 'static,
@@ -213,19 +232,21 @@ mod tests {
         let store = Store::open(&path, clock.clone()).unwrap();
         store.open_work(&new("kiln", "Kiln")).unwrap();
         store.open_work(&new("attic", "Attic")).unwrap();
-        let other = Store::open(&path, clock).unwrap();
+        let mut other = Store::open(&path, clock).unwrap();
         let tx = store.transaction().unwrap();
         store.edit_work("kiln", &named("Ovens"), OWNER).unwrap();
-        let (starting, started) = mpsc::channel();
+        other.conn.busy_handler(Some(wait_at_the_lock)).unwrap();
+        let (waiting, at_the_lock) = mpsc::channel();
+        let (free, freed) = mpsc::channel();
         let racing = std::thread::spawn(move || {
-            starting.send(()).unwrap();
+            AT_THE_LOCK.set(Some((waiting, freed)));
             second(&other)
         });
-        started.recv().unwrap();
-        // Time for `second` to reach the write lock and wait for it.
-        std::thread::sleep(Duration::from_millis(300));
-        assert!(!racing.is_finished(), "it did not wait for the first write");
+        at_the_lock
+            .recv()
+            .expect("the second write did not wait for the first");
         tx.commit().unwrap();
+        drop(free);
         let error = racing.join().unwrap().unwrap_err();
         assert!(
             matches!(&error, StoreError::Taken(why) if why == "ovens is already a channel"),
