@@ -31,7 +31,127 @@ mod output_tests {
         ));
         let old = serde_json::json!({"run": {"model": "m", "prompt_file": "-"}});
         let command: JobCommand = serde_json::from_value(old).unwrap();
-        assert!(matches!(command, JobCommand::Run { output: false, .. }));
+        assert!(matches!(
+            command,
+            JobCommand::Run {
+                output: false,
+                keep: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn keep_goes_with_a_slot_and_output_and_not_with_edit() {
+        let base = ["yard", "job", "run", "--model", "m", "--prompt-file", "-"];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
+        assert!(parse(&["--keep", "--edit", "--repo", "o/r"]).is_err());
+        for extra in [&["--keep"][..], &["--keep", "--slot", "--output"][..]] {
+            assert!(matches!(
+                parse(extra).unwrap().command,
+                Command::Job {
+                    command: JobCommand::Run { keep: true, .. }
+                }
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod post_id_tests {
+    use super::*;
+
+    /// Whether `yard <args>` parses, with the `--config` the CLI tests pass.
+    fn parses(args: &[&str]) -> bool {
+        let argv = ["yard", "--config", "unused.toml"]
+            .into_iter()
+            .chain(args.iter().copied());
+        Cli::try_parse_from(argv).is_ok()
+    }
+
+    #[test]
+    fn a_post_id_takes_its_p_prefix_and_a_cursor_takes_zero() {
+        assert!(parses(&["read", "--topic", "P-5"]));
+        assert!(parses(&["read", "--topic", "5"]));
+        assert!(!parses(&["read", "--topic", "P-0"]));
+        assert!(!parses(&["read", "--topic", "P-x"]));
+        assert!(parses(&["wait", "--for", "owner", "--after", "0"]));
+        assert!(parses(&["wait", "--for", "owner", "--after", "P-5"]));
+        assert!(!parses(&["wait", "--for", "owner", "--after", "P-x"]));
+    }
+
+    /// `template` with each `ID` replaced by `id`.
+    fn with_id<'a>(template: &[&'a str], id: &'a str) -> Vec<&'a str> {
+        template
+            .iter()
+            .map(|arg| if *arg == "ID" { id } else { *arg })
+            .collect()
+    }
+
+    /// One command per post-id argument the CLI takes, with `ID` for the id.
+    const POST_ID_COMMANDS: &[&[&str]] = &[
+        &[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "post",
+            "--reply-to",
+            "ID",
+            "--text",
+            "x",
+        ],
+        &[
+            "post", "--from", "owner", "--kind", "post", "--seen", "ID", "--text", "x",
+        ],
+        &[
+            "post", "--from", "owner", "--kind", "post", "--quote", "ID", "--text", "x",
+        ],
+        &[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "post",
+            "--replaces",
+            "ID",
+            "--text",
+            "x",
+        ],
+        &["edit", "ID", "--at", "1", "--text", "x"],
+        &["react", "ID", "+1", "--from", "owner"],
+        &["resolve", "ID", "--by", "owner"],
+        &["miss", "ID", "--kind", "context", "--why", "x"],
+        &["read", "--id", "ID"],
+        &["read", "--topic", "ID"],
+        &["read", "--for", "owner", "--after", "ID"],
+        &["export", "--topic", "ID"],
+        &["wait", "--for", "owner", "--after", "ID"],
+        &["topic", "list", "--between", "roles", "--before", "ID"],
+        &["topic", "place", "ID", "--work", "w"],
+        &["topic", "rename", "ID", "--title", "t"],
+        &["topic", "detach", "ID"],
+        &["topic", "pass", "ID", "--why", "x"],
+        &["topic", "subscribe", "ID"],
+        &["topic", "unsubscribe", "ID"],
+        &["alert", "hand", "ID", "--why", "x"],
+        &["card", "withdraw", "ID", "--why", "x"],
+    ];
+
+    #[test]
+    fn every_post_id_argument_takes_its_p_prefix_and_refuses_a_non_number() {
+        for template in POST_ID_COMMANDS {
+            assert!(
+                parses(&with_id(template, "P-5")),
+                "P-5 refused: {template:?}"
+            );
+            assert!(parses(&with_id(template, "5")), "5 refused: {template:?}");
+            assert!(
+                !parses(&with_id(template, "P-x")),
+                "P-x taken: {template:?}"
+            );
+        }
     }
 }
 
@@ -77,7 +197,8 @@ pub enum CardCommand {
     /// (console-api.md, Kinds, `question`): it leaves Needs you, nothing is
     /// recorded as an answer, and an answer to it is refused 409.
     Withdraw {
-        /// The question, or any post in its thread.
+        /// The question, or any post in its thread, `P-<n>` or `<n>`.
+        #[arg(value_parser = super::lessons::parse_post)]
         id: i64,
         /// Who withdraws it: the role that asked. Checked against the
         /// caller's token: it must be the caller's own name. Default: the
@@ -237,7 +358,7 @@ pub enum DecisionCommand {
         #[arg(long, value_parser = parse_ticket, required_unless_present_any = ["topic", "title"])]
         ticket: Option<TicketId>,
         /// Any post in the topic it answers.
-        #[arg(long)]
+        #[arg(long, value_parser = super::lessons::parse_post)]
         topic: Option<i64>,
         /// The role recording it. Checked against the caller's token: it
         /// must be the caller's own name. Default: the caller.
@@ -342,6 +463,11 @@ pub enum JobCommand {
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
     /// nothing else; it is given no credential to push or open a PR.
+    /// With `--keep`, from an activation only, it goes on running when the
+    /// activation ends, until the job timeout, and a commitment on its end
+    /// is recorded: the end starts your role on the same subject again.
+    /// `yard activation stop` stops it. A role has at most `max_parallel`
+    /// of them running.
     #[command(group(clap::ArgGroup::new("job_mode").args(["edit", "slot"])))]
     Run {
         /// The model it runs on, as a model list names it.
@@ -362,6 +488,11 @@ pub enum JobCommand {
         #[arg(long, requires = "slot", conflicts_with = "edit")]
         #[serde(default)]
         output: bool,
+        /// Keep it running when your activation ends; its end starts you on
+        /// the same subject again.
+        #[arg(long, conflicts_with = "edit")]
+        #[serde(default)]
+        keep: bool,
         /// The repo to build or edit.
         #[arg(long, requires = "job_mode")]
         #[serde(default)]
@@ -528,6 +659,26 @@ pub enum BackupCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
+    /// Deploy yardd and every worker from the commit `pick` prints: fetch on
+    /// every host, drain, yardd, workers, caps restored. yardd runs it and
+    /// posts the result to the chief; this returns at once. The new build is
+    /// kept on every host or undone on every host.
+    Start {
+        /// A full commit hash to deploy. Default: the newest green commit.
+        sha: Option<String>,
+        /// Leave this host out: it takes no jobs until it has the new build,
+        /// which it gets when it next connects. May be given again.
+        #[arg(long, value_name = "HOST")]
+        without: Vec<String>,
+        /// The changed units, plists, update helper or its config are
+        /// already installed by hand on every host.
+        #[arg(long)]
+        units_by_hand: bool,
+    },
+    /// The deploy's step, each host's build, and what it waits on.
+    Status,
+    /// End the deploy before any host has changed, and restore the caps.
+    Stop,
     /// Print the newest commit of main whose full run passed, or check that
     /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
     /// the reason and the last green commit. Never waits for a run.
@@ -613,7 +764,8 @@ pub enum AlertCommand {
     /// host, GitHub, queued-check, token-cap and failed-activation alerts,
     /// while the cause is open and the owner does not have it yet.
     Hand {
-        /// The alert yardd posted to a role.
+        /// The alert yardd posted to a role, `P-<n>` or `<n>`.
+        #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why the owner should have it, one line: what you need of them.
         #[arg(long)]
@@ -1013,8 +1165,8 @@ pub enum TopicCommand {
         /// Which threads: `roles`, the only value for now.
         #[arg(long, value_parser = ["roles"])]
         between: String,
-        /// The page below this post id: a page's `next_before`.
-        #[arg(long)]
+        /// The page below this post id, `P-<n>` or `<n>`: a page's `next_before`.
+        #[arg(long, value_parser = super::lessons::parse_post_cursor)]
         before: Option<i64>,
     },
     /// Set the channel of the topic a post is in, and write an event in it
@@ -1022,6 +1174,7 @@ pub enum TopicCommand {
     /// places one out of a channel with a keeper.
     Place {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The channel, by slug.
         #[arg(long, required_unless_present = "general", conflicts_with = "general")]
@@ -1040,6 +1193,7 @@ pub enum TopicCommand {
     /// subscribed to.
     Rename {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The new title: one line, 1 to 120 bytes after trimming.
         #[arg(long)]
@@ -1054,7 +1208,11 @@ pub enum TopicCommand {
     /// With `--new`, open the topic first.
     Attach {
         /// The topic's root, or any post in it.
-        #[arg(required_unless_present = "new", conflicts_with = "new")]
+        #[arg(
+            required_unless_present = "new",
+            conflicts_with = "new",
+            value_parser = super::lessons::parse_post
+        )]
         topic: Option<i64>,
         /// Open a topic with `--to`, `--kind` and `--text`, and attach to it.
         #[arg(long, requires_all = ["to", "text"])]
@@ -1077,6 +1235,7 @@ pub enum TopicCommand {
     /// activation again.
     Detach {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The role whose session detaches. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
@@ -1089,7 +1248,8 @@ pub enum TopicCommand {
     /// name, or wrote in your standing topic: those need a reply. Writes no
     /// post; `yard activation list` shows the pass and its reason.
     Pass {
-        /// The post: your activation's subject post, or a post in its topic.
+        /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.
+        #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why you have nothing to add, in one line.
         #[arg(long)]
@@ -1099,6 +1259,7 @@ pub enum TopicCommand {
     /// you through `yard wait` and starts your activation. Writes no post.
     Subscribe {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The role or owner subscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
@@ -1109,6 +1270,7 @@ pub enum TopicCommand {
     /// reach you, until you post or are tagged there again. Writes no post.
     Unsubscribe {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The role or owner unsubscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.

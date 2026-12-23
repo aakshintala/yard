@@ -1096,6 +1096,8 @@ impl FakeGit {
                 .insert(merge.clone(), paths.clone());
             *self.head.borrow_mut() = Some(merge);
             *self.merging.borrow_mut() = None;
+            // A repaired merge of main brings main's workflow files too.
+            self.workflow_behind.borrow_mut().clear();
             if repair == FakeRepair::Markers {
                 *self.markers.borrow_mut() = paths;
             }
@@ -1628,6 +1630,8 @@ impl Git for FakeGit {
                     .insert(head.clone(), vec![parent, main]);
                 self.conflicted.borrow_mut().insert(head.clone(), paths);
                 *self.merging.borrow_mut() = None;
+                // A resolved merge of main brings main's workflow files too.
+                self.workflow_behind.borrow_mut().clear();
             }
         }
         *self.head.borrow_mut() = Some(head.clone());

@@ -34,6 +34,7 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
             },
             compact_window_tokens: 0,
             auto_mode_settings: settings,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(kind)
     }

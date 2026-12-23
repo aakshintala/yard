@@ -1110,6 +1110,59 @@ fn a_running_activations_token_is_accepted_over_the_network() {
     );
 }
 
+/// Over the network too, `yard job wait` is a kept helper's read only once
+/// its client got the answer (t-1446): not when the client left first, nor
+/// when the job's text cannot be read.
+#[test]
+fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer() {
+    use crate::store::CommitmentState::{Done, Open};
+    for (name, text, leaves, state) in [
+        ("kept-read", true, false, Done),
+        ("kept-missing", false, false, Open),
+        ("kept-left", true, true, Open),
+    ] {
+        let world = world_from(name, Duration::from_secs(5), None, None, &enforced());
+        let log = world.dir.join("text");
+        if text {
+            std::fs::write(&log, "The result.").unwrap();
+        }
+        let token = "yard_role_keptoverthenetwork";
+        let (store, job) =
+            crate::store::testing::ended_kept_helper(world.store, "surveyor", token, &log);
+        let body = serde_json::to_string(&command(&["job", "wait", &job.0.to_string()])).unwrap();
+        let request = format!(
+            "POST /v1/command HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            world.addr,
+            body.len()
+        );
+        // Answered on this thread, so the client has left before the read.
+        let console = Console {
+            config: world.live.clone(),
+            clock: world.clock.clone(),
+            shared: world.shared.clone(),
+            lanes: world.lanes.clone(),
+            timeout: Duration::from_secs(5),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let stream = listener.accept().unwrap().0;
+        client.write_all(request.as_bytes()).unwrap();
+        let mut client = (!leaves).then_some(client);
+        let names = Names::new(world.addr, None, None);
+        console.connection(&stream, &names, &AtomicUsize::new(0));
+        drop(stream);
+        if let Some(client) = &mut client {
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            assert_eq!(answer.contains("The result."), text, "{answer}");
+            assert_eq!(answer.contains("cannot be read"), !text, "{answer}");
+        }
+        let commitment = store.kept_commitment(job).unwrap().unwrap();
+        assert_eq!(commitment.state, state, "{name}");
+    }
+}
+
 /// The Mac's worker token (INSTALL.md, section 11) is one string in two
 /// places: `yardd`'s `worker_token` file, which a registration is checked
 /// against, and the store, which the network API checks. Issued by `yardd`,

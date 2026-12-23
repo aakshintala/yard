@@ -97,7 +97,8 @@ impl Store {
     /// queued or running on it: that one is marked `again` instead, so a new
     /// event that came while it ran is not lost (section 5). Returns the new
     /// row's id. A `post` and a `topic` subject with one id are one subject:
-    /// a topic's root is both. For the caller's transaction.
+    /// a topic's root is both. One queued only for kept helpers now has
+    /// another reason to start. For the caller's transaction.
     pub(in crate::store) fn queue_activation(
         &self,
         role: &str,
@@ -105,6 +106,33 @@ impl Store {
         ticket: Option<TicketId>,
         uncapped: bool,
         started_by: &str,
+    ) -> Result<Option<i64>, StoreError> {
+        self.queue(role, subject, ticket, uncapped, started_by, false)
+    }
+
+    /// [`Store::queue_activation`] for the end of a kept helper: a new row
+    /// is marked `for_kept`, and one already queued keeps the mark it has.
+    pub(in crate::store) fn queue_for_kept(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<(), StoreError> {
+        if let Some(id) = self.queue(role, subject, ticket, false, YARDD, true)? {
+            self.conn
+                .execute("UPDATE activations SET for_kept = 1 WHERE id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    fn queue(
+        &self,
+        role: &str,
+        subject: Subject,
+        ticket: Option<TicketId>,
+        uncapped: bool,
+        started_by: &str,
+        kept: bool,
     ) -> Result<Option<i64>, StoreError> {
         let (kind, id) = (text(&subject.kind)?, subject.written_id());
         let live: Option<(i64, String)> = self
@@ -124,6 +152,12 @@ impl Store {
             if state == "running" {
                 self.conn
                     .execute("UPDATE activations SET again = 1 WHERE id = ?1", [live])?;
+            }
+            if !kept {
+                self.conn.execute(
+                    "UPDATE activations SET for_kept = 0 WHERE id = ?1 AND for_kept = 1",
+                    [live],
+                )?;
             }
             if uncapped {
                 self.conn.execute(

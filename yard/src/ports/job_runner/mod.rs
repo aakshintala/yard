@@ -104,6 +104,10 @@ pub struct ActivationJob {
     /// its launch (`config::auto_mode::settings`). `None` for a helper job,
     /// which never ratifies.
     pub auto_mode_settings: Option<String>,
+    /// The owner's posts the session is given after the brief or the resume
+    /// prompt, each a message of its own, framed (roles.md section 10,
+    /// "The owner's words"). Empty for a helper job.
+    pub owner_messages: Vec<String>,
 }
 
 // The token is a credential: it is never printed.
@@ -591,6 +595,11 @@ pub struct Usage {
     pub compactions: Option<u32>,
     #[serde(default)]
     pub last_context: Option<u64>,
+    /// How many of an activation's owner messages, counted from the last,
+    /// the session was not seen to take (`docs/design/harness.md`, section
+    /// 1). `None` from a harness that takes one message.
+    #[serde(default)]
+    pub owner_unread: Option<u32>,
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,

@@ -393,11 +393,20 @@ fn parse_lesson(text: &str) -> Result<i64, String> {
 
 /// A post id, written `P-<n>` or `<n>`.
 pub(super) fn parse_post(text: &str) -> Result<i64, String> {
+    parse_post_cursor(text)
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a post id (expected P-<n>)"))
+}
+
+/// A post id or a position in the posts, `P-<n>` or `<n>`: `--after 0` is
+/// the start of a thread, so 0 is taken here.
+pub(super) fn parse_post_cursor(text: &str) -> Result<i64, String> {
     text.strip_prefix("P-")
         .unwrap_or(text)
         .parse()
         .ok()
-        .filter(|id| *id > 0)
+        .filter(|id| *id >= 0)
         .ok_or_else(|| format!("`{text}` is not a post id (expected P-<n>)"))
 }
 

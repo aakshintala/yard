@@ -111,6 +111,11 @@ impl Store {
         self.activation.as_ref().map(|(id, _)| *id)
     }
 
+    /// The role of that activation.
+    pub fn activation_role(&self) -> Option<&str> {
+        self.activation.as_ref().map(|(_, role)| role.as_str())
+    }
+
     /// The store with no activation's token behind its writes.
     #[cfg(test)]
     pub(crate) fn without_activation(mut self) -> Store {

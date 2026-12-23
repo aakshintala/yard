@@ -269,8 +269,13 @@ fn a_reply_in_a_park_topic_delivered_mid_run_is_not_in_the_resume_prompt() {
     h.jobs.hold(true);
     h.tick();
     let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
-    assert!(prompt.contains("NEW-AFTER"), "{prompt}");
-    assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
+    let spec = h.jobs.resumed_specs().pop().unwrap();
+    let [message] = spec.activation.unwrap().owner_messages.try_into().unwrap();
+    assert!(message.ends_with("\nNEW-AFTER"), "{message}");
+    assert!(!prompt.contains("NEW-AFTER"), "{prompt}");
+    for text in [&prompt, &message] {
+        assert!(!text.contains("DELIVERED-MID-RUN"), "{text}");
+    }
 }
 
 /// With a post delivered in its subject and nothing new in it, the
@@ -493,12 +498,21 @@ fn a_park_activation_after_an_earlier_one_carries_the_new_posts_in_its_topic() {
     };
     h.store.new_post(&new).unwrap();
     let [second] = h.tick().try_into().unwrap();
-    let brief = &h.jobs.started()[1].brief;
+    let spec = &h.jobs.started()[1];
+    let brief = &spec.brief;
     assert!(brief.contains(&format!("Thread P-{topic}")), "{brief}");
     let line = brief
         .lines()
         .position(|line| line.contains("from owner") && line.ends_with("(new) [revision 1]"))
         .unwrap_or_else(|| panic!("{brief}"));
-    assert!(brief.lines().nth(line + 1).unwrap().contains("narrow fix"));
+    assert_eq!(
+        brief.lines().nth(line + 1).unwrap(),
+        "Given below, in the owner's own message."
+    );
+    assert!(!brief.contains("narrow fix"), "{brief}");
+    let [message] = &spec.activation.as_ref().unwrap().owner_messages[..] else {
+        panic!("one owner message");
+    };
+    assert!(message.ends_with("\nResume it with the narrow fix."));
     assert_eq!(h.row(second).subject, h.row(first).subject);
 }

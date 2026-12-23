@@ -178,7 +178,7 @@ fi
 root_dir "${program%/*}" make
 root_dir "$briefs" make
 own_dir "$state" 0 755
-own_dir "$state/builds" 0 700
+own_dir "$state/builds" 0 755
 own_dir "$state/request" "$uid" 700
 # Written 0600 by an older helper. The Mac's services read it as they start.
 [ ! -e "$R$state/state.json" ] || chmod 644 "$R$state/state.json"

@@ -1,58 +1,58 @@
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-51" 68 18 254 12 bg=#e0e0e0 ink=#606060
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
-- "Blocked" 16 48 358 21 bg=#e0e0e0 ink=#202020
-ticket-block "" 16 81 358 44 bg=#e0e0e0 ink=#202020
-- "⊖" 28 93 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "Blocked by t-50" 56 93 306 20 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 141 358 72 bg=#e0e0e0 ink=#202020
-- "State" 28 153 96 20 bg=#e0e0e0 ink=#606060
-- "⊖" 136 153 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "Blocked" 160 153 49 20 bg=#e0e0e0 ink=#202020
-- "Filed" 28 181 96 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 136 181 226 20 bg=#e0e0e0 ink=#202020
-- "Problem" 16 241 55 21 bg=#e0e0e0 ink=#202020
-- "The lease is not renewed by \u{2066}\u{202f}\u{202f}\u{2066}yard wait\u{2069}\u{202f}\u{202f}\u{2069}. See \u{2066}t-38\u{2069} and the doc." 16 270 358 45 bg=#e0e0e0 ink=#202020
-- "•" 16 327 32 22 bg=#e0e0e0 ink=#606060
-- "a lane that stops" 48 327 326 22 bg=#e0e0e0 ink=#202020
-- "•" 16 353 32 22 bg=#e0e0e0 ink=#606060
-- "a lane that moves" 48 353 326 22 bg=#e0e0e0 ink=#202020
-- "read the lease" 48 380 326 22 bg=#e0e0e0 ink=#202020
-- "write the test" 48 406 326 22 bg=#e0e0e0 ink=#202020
-- "After this" 16 436 358 12 bg=#e0e0e0 ink=#606060
-- "A lease that lapses is back within a minute." 16 456 358 22 bg=#e0e0e0 ink=#202020
-- "Done when" 16 507 76 21 bg=#e0e0e0 ink=#202020
-- "0 of 2" 100 511 274 12 bg=#e0e0e0 ink=#606060
-- "☐" 16 536 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 33 536 341 22 bg=#e0e0e0 ink=#202020
-- "☐" 16 566 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "t-39 says so" 33 566 341 22 bg=#e0e0e0 ink=#202020
-- "Activity" 16 617 51 21 bg=#e0e0e0 ink=#202020
-- "1 step, 0 failures" 75 621 299 12 bg=#e0e0e0 ink=#606060
-- "◉" 16 650 9 20 bg=#e0e0e0 ink=#202020 label="now"
-- "Filed" 33 650 30 20 bg=#e0e0e0 ink=#202020
-- "Blocked by t-50" 70 654 215 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 293 654 64 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 650 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 05:40" 40 682 64 20 bg=#e0e0e0 ink=#808080
-- "Filed" 112 682 262 20 bg=#e0e0e0 ink=#606060
-- "Decisions" 16 730 65 21 bg=#e0e0e0 ink=#202020
-- "1" 89 734 285 12 bg=#e0e0e0 ink=#606060
-- "D-51-1" 16 759 358 20 under the bar
-- "Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 16 781 358 20 under the bar
-- "Decided by Flywheel" 16 803 358 12 under the bar
-- "Sessions" 16 843 60 21 under the bar
-- "0" 84 847 290 12 empty
-- "No sessions yet." 16 872 358 20 empty
-- "Blocks" 16 920 45 21 empty
-- "1 open" 69 924 305 12 empty
-- "Waits on" 16 949 358 12 empty
-- "○" 16 973 12 20 empty label="Ready"
-- "t-50" 36 973 26 20 empty
-- "Copy mode" 70 973 304 20 empty
-- "✓" 16 1009 12 20 empty label="Done"
-- "t-39" 36 1009 26 20 empty
-- "Base-commit check" 69 1009 305 20 empty
+- "Blocked" 16 48 358 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 89 358 44 bg=#e0e0e0 ink=#202020
+- "⊖" 28 101 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "Blocked by t-50" 56 101 306 20 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 149 358 72 bg=#e0e0e0 ink=#202020
+- "State" 28 161 96 20 bg=#e0e0e0 ink=#606060
+- "⊖" 136 161 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "Blocked" 160 161 49 20 bg=#e0e0e0 ink=#202020
+- "Filed" 28 189 96 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 136 189 226 20 bg=#e0e0e0 ink=#202020
+- "Problem" 16 249 55 21 bg=#e0e0e0 ink=#202020
+- "The lease is not renewed by \u{2066}\u{202f}\u{202f}\u{2066}yard wait\u{2069}\u{202f}\u{202f}\u{2069}. See \u{2066}t-38\u{2069} and the doc." 16 278 358 45 bg=#e0e0e0 ink=#202020
+- "•" 16 335 32 22 bg=#e0e0e0 ink=#606060
+- "a lane that stops" 48 335 326 22 bg=#e0e0e0 ink=#202020
+- "•" 16 361 32 22 bg=#e0e0e0 ink=#606060
+- "a lane that moves" 48 361 326 22 bg=#e0e0e0 ink=#202020
+- "read the lease" 48 387 326 22 bg=#e0e0e0 ink=#202020
+- "write the test" 48 414 326 22 bg=#e0e0e0 ink=#202020
+- "After this" 16 444 358 12 bg=#e0e0e0 ink=#606060
+- "A lease that lapses is back within a minute." 16 464 358 22 bg=#e0e0e0 ink=#202020
+- "Done when" 16 515 76 21 bg=#e0e0e0 ink=#202020
+- "0 of 2" 100 519 274 12 bg=#e0e0e0 ink=#606060
+- "☐" 16 544 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
+- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 33 544 341 22 bg=#e0e0e0 ink=#202020
+- "☐" 16 574 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
+- "t-39 says so" 33 574 341 22 bg=#e0e0e0 ink=#202020
+- "Activity" 16 624 51 21 bg=#e0e0e0 ink=#202020
+- "1 step, 0 failures" 75 629 299 12 bg=#e0e0e0 ink=#606060
+- "◉" 16 657 9 20 bg=#e0e0e0 ink=#202020 label="now"
+- "Filed" 33 657 30 20 bg=#e0e0e0 ink=#202020
+- "Blocked by t-50" 70 661 215 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 293 661 64 12 bg=#e0e0e0 ink=#808080
+- "▾" 365 657 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 05:40" 40 689 64 20 bg=#e0e0e0 ink=#808080
+- "Filed" 112 689 262 20 bg=#e0e0e0 ink=#606060
+- "Decisions" 16 737 65 21 bg=#e0e0e0 ink=#202020
+- "1" 89 742 285 12 bg=#e0e0e0 ink=#606060
+- "D-51-1" 16 766 358 20 under the bar
+- "Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 16 788 358 20 under the bar
+- "Decided by Flywheel" 16 810 358 12 under the bar
+- "Sessions" 16 850 60 21 empty
+- "0" 84 855 290 12 empty
+- "No sessions yet." 16 879 358 20 empty
+- "Blocks" 16 927 45 21 empty
+- "1 open" 69 932 305 12 empty
+- "Waits on" 16 956 358 12 empty
+- "○" 16 980 12 20 empty label="Ready"
+- "t-50" 36 980 26 20 empty
+- "Copy mode" 70 980 304 20 empty
+- "✓" 16 1016 12 20 empty label="Done"
+- "t-39" 36 1016 26 20 empty
+- "Base-commit check" 69 1016 305 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
@@ -63,6 +63,6 @@ bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
-- "t-38" 319 270 28 23 bg=#e0e0e0 ink=#2080e0 label="t-38"
-- "the doc" 45 293 50 23 bg=#e0e0e0 ink=#2080e0 label="the doc"
-- "t-39" 33 566 28 23 bg=#e0e0e0 ink=#2080e0 label="t-39"
+- "t-38" 319 278 28 23 bg=#e0e0e0 ink=#2080e0 label="t-38"
+- "the doc" 45 300 50 23 bg=#e0e0e0 ink=#2080e0 label="the doc"
+- "t-39" 33 574 28 23 bg=#e0e0e0 ink=#2080e0 label="t-39"

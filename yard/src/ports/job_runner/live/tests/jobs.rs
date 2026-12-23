@@ -47,6 +47,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -117,6 +118,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             token: String::new(),
             compact_window_tokens: 0,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Helper)
     };
@@ -285,6 +287,7 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
         token: String::new(),
         compact_window_tokens: 0,
         auto_mode_settings: None,
+        owner_messages: Vec::new(),
     };
     let spec = JobSpec {
         models: None,
@@ -690,4 +693,40 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("ran past its timeout of 2 s"), "{log}");
+}
+
+/// t-1446: a helper's order carries the limit its spec names, which for a
+/// kept one is the job timeout, and the job ends there.
+#[test]
+fn a_helper_job_past_the_limit_of_its_spec_is_cancelled_and_fails() {
+    let setup = Setup::new("helper-timeout");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = setup.runner();
+    let spec = JobSpec {
+        brief: "Test it.\n".to_string(),
+        activation: Some(super::super::super::ActivationJob {
+            outputs: None,
+            id: 9,
+            model: "example/reader".to_string(),
+            timeout_ms: 60_000,
+            token: String::new(),
+            compact_window_tokens: 0,
+            auto_mode_settings: None,
+            owner_messages: Vec::new(),
+        }),
+        ..setup.spec(JobKind::Helper)
+    };
+    let key = "t-0-helper-1000-4";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.bin("claude-1.stdin"));
+    let short = Duration::from_millis(10);
+    assert_eq!(runner.wait_for(&job, short).unwrap(), None);
+    started_ago(&setup, key, 2 * MINUTE);
+    assert_eq!(
+        runner.wait_for(&job, short).unwrap(),
+        Some(JobState::Failed)
+    );
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("ran past its timeout of 60 s"), "{log}");
 }

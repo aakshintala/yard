@@ -265,15 +265,15 @@ impl Store {
         Ok(token)
     }
 
-    /// Insert the token of the `--slot` helper job `key` of running
-    /// activation `activation`: identity `helper:<key>`, scope
-    /// `{"job": <key>}`. Bound to the activation like its own token, it is
-    /// valid only while the activation runs, and is revoked when the job
-    /// ends ([`Store::finish_helper`]). It runs `yard slot` for that job and
-    /// nothing else (harness.md section 1).
+    /// Insert the token of the `--slot` helper job `key`: identity
+    /// `helper:<key>`, scope `{"job": <key>}`. Bound to `activation` like
+    /// that one's own token, it is valid only while the activation runs; a
+    /// kept helper outlives its activation, so its token is bound to none.
+    /// Either is revoked when the job ends ([`Store::finish_helper`]). It
+    /// runs `yard slot` for that job and nothing else (harness.md section 1).
     pub fn issue_helper_token(
         &self,
-        activation: i64,
+        activation: Option<i64>,
         key: &str,
         hash: &str,
         expires_at: Timestamp,

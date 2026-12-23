@@ -55,6 +55,7 @@ printf '%s\n' '{{"type":"result","is_error":false,"session_id":"s","result":"don
             token: String::new(),
             compact_window_tokens: 0,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
             outputs: Some(OutputLimits {
                 files: 8,
                 mb: 1,

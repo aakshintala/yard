@@ -388,6 +388,35 @@ impl Server {
         Ok((self.configured_repo(repo.trim())?, held))
     }
 
+    /// `yard deploy start`, `status` and `stop`; `pick` opens no store.
+    pub(super) fn deploy_command(
+        &self,
+        command: &crate::cli::DeployCommand,
+        caller: &crate::service::actor::Actor,
+    ) -> Result<Output, CliError> {
+        use crate::cli::DeployCommand;
+        use crate::service::deploy;
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        match command {
+            DeployCommand::Start {
+                sha,
+                without,
+                units_by_hand,
+            } => {
+                let asked = deploy::Start {
+                    sha: sha.as_deref(),
+                    without,
+                    units_by_hand: *units_by_hand,
+                };
+                deploy::start(&config, &store, &self.shared, &*self.lanes, &asked)
+            }
+            DeployCommand::Status => deploy::status(&config, &store, &self.shared, &*self.clock),
+            DeployCommand::Stop => deploy::stop(&config, &store, &self.shared, &caller.name()),
+            DeployCommand::Pick { .. } => Err(CliError::NeedsService("deploy pick")),
+        }
+    }
+
     pub(super) fn caps_command(&self, command: &Command) -> Result<Output, CliError> {
         let Command::Caps(CapsArgs {
             host: on,
@@ -605,10 +634,22 @@ impl Server {
                 command: JobCommand::Run { output: true, .. }
             }
         );
+        let keep = matches!(
+            &request.command,
+            Command::Job {
+                command: JobCommand::Run { keep: true, .. }
+            }
+        );
         let named = match helper_caller(caller) {
             HelperCaller::Named(name) => Some(name),
             _ => None,
         };
+        if keep && let Some(name) = &named {
+            return Err(CliError::Service(format!(
+                "yard job run --keep is for an activation: a job {name} runs already outlives \
+                 the command. Run it without --keep"
+            )));
+        }
         // Edit mode is the chief's and the owner token's alone (harness.md,
         // Edit mode): an activation, a lane, any other identity and admin
         // are refused it.
@@ -710,6 +751,7 @@ impl Server {
                         &place,
                         model,
                         &request.stdin,
+                        keep,
                     )
                 } else {
                     crate::activations::run_helper(
@@ -719,20 +761,36 @@ impl Server {
                         model,
                         &request.stdin,
                         cwd,
+                        keep,
                     )
                 }
             }
-            HelperCaller::Admin | HelperCaller::None => {
-                crate::activations::run_helper(&store, &config, &*jobs, model, &request.stdin, cwd)
-            }
+            HelperCaller::Admin | HelperCaller::None => crate::activations::run_helper(
+                &store,
+                &config,
+                &*jobs,
+                model,
+                &request.stdin,
+                cwd,
+                keep,
+            ),
         }
         .map_err(CliError::Service)?;
+        let notes = match store.kept_commitment(helper.id)? {
+            Some(commitment) => vec![format!(
+                "C-{} is recorded: when job {} ends, it starts you on {} again. You can end now",
+                commitment.id,
+                helper.id.0,
+                commitment.subject.unwrap_or_default()
+            )],
+            None => Vec::new(),
+        };
         Ok(Output {
             value: serde_json::to_value(&helper)?,
             text: helper.id.0.to_string(),
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -1365,6 +1423,22 @@ impl Server {
             notes: Vec::new(),
         })
     }
+}
+
+/// The helper job `request` waits for, when `caller` is a role: an answer
+/// that says how it ended is that role's read of it, and admin's is nobody's.
+pub(super) fn waited_job(request: &Request, caller: &Caller) -> Option<JobId> {
+    let Command::Job {
+        command: JobCommand::Wait { job },
+    } = &request.command
+    else {
+        return None;
+    };
+    matches!(
+        helper_caller(caller),
+        HelperCaller::Activation(..) | HelperCaller::Named(_)
+    )
+    .then_some(JobId(*job))
 }
 
 /// Who a helper job command comes from (harness.md, section 1).

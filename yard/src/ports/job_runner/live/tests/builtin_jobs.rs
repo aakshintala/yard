@@ -141,6 +141,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             // No compaction; the last turn's input, cache read and write.
             compactions: Some(0),
             last_context: Some(30_094),
+            owner_unread: Some(0),
             ..Usage::default()
         }
     );
@@ -562,6 +563,7 @@ fn ticketless_activation(setup: &Setup) -> JobSpec {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(JobKind::Activation)
     }

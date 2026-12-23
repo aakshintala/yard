@@ -495,6 +495,11 @@ pub struct Service {
         deserialize_with = "off_or_lane_wait"
     )]
     pub lane_wait_move_secs: u64,
+    /// The longest a `yard deploy start` waits for the running jobs to end,
+    /// in minutes; the jobs still running then are stopped by the install
+    /// (worker.md section 9a).
+    #[serde(default = "default_deploy_drain_minutes")]
+    pub deploy_drain_minutes: u64,
     /// Optional: the group the socket is given, mode 0660, so its members
     /// reach it (identities.md section 3). Absent, the socket keeps
     /// `yardd`'s own group.
@@ -508,6 +513,10 @@ fn default_worker_lease_secs() -> u64 {
 
 fn default_host_alert_secs() -> u64 {
     3600
+}
+
+fn default_deploy_drain_minutes() -> u64 {
+    45
 }
 
 fn default_lane_wait_move_secs() -> u64 {
