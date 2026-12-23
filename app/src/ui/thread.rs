@@ -126,6 +126,9 @@ pub struct Thread {
     edit_next: Option<u64>,
     /// The role list the Mac reply's `@` has open (`mention.rs`).
     mention: Option<mention::Mention>,
+    /// The `@` names picked or typed in the iPhone's reply box, in lower case: its pills, which
+    /// it has as plain text. Those still in a reply are its tags.
+    picked: Vec<String>,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
@@ -341,6 +344,8 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         find,
         quoting: None,
         mention: None,
+        picked: crate::prefs::get::<Vec<String>>(&st.prefs, &mention::picked_key(&key))
+            .unwrap_or_default(),
         goto,
         lit: None,
         cards,
@@ -879,7 +884,7 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     let draft = rich::to_markdown(edit::reply_draft(t));
     let nav = t.nav.clone();
     let sendable = sendable(nav.as_ref(), edit::reply_draft(t));
-    let tags = rich::tags(edit::reply_draft(t));
+    let tags = mention::tags(t);
     let words = sendable.trim().to_owned();
     let pick = if answer { t.cards.pick.clone() } else { None };
     if answer && pick.is_none() {
@@ -1090,6 +1095,7 @@ pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut
             *draft = TextEdit::default();
             if !editing {
                 t.before.clear();
+                t.picked.clear();
             }
         }
         t.quoting = None;
@@ -1120,6 +1126,7 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     let key = draft_key(origin, id);
     if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
         st.unset(&key);
+        st.unset(&mention::picked_key(&key));
     }
 }
 
@@ -1182,7 +1189,14 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
     let words = rich::to_markdown(&t.draft);
     let (key, pills) = (draft_key(&t.origin, id), rich::pills(&t.draft));
+    let picked = mention::keep_picked(t);
     mac_box::keep_pills(st, &key, &words, pills);
+    let picked_key = mention::picked_key(&key);
+    if picked.is_empty() {
+        st.unset(&picked_key);
+    } else {
+        st.put(&picked_key, &picked);
+    }
     if words.is_empty() {
         st.unset(&key);
     } else {

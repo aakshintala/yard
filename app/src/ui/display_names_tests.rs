@@ -76,20 +76,48 @@ fn the_reply_list_finds_a_role_by_its_name_or_its_id() {
 
 #[test]
 fn the_plain_reply_box_keeps_the_name_and_sends_the_id() {
-    for (typed, kept, body) in [
-        ("@Night Owl go", "@Night Owl go", "@design go"),
-        ("@night owl, go", "@night owl, go", "@design, go"),
-        ("@Night, go", "@Night, go", "@night, go"),
-        ("a@Night Owl", "a@Night Owl", "a@Night Owl"),
-        ("`@Night Owl`", "`@Night Owl`", "`@Night Owl`"),
+    for (typed, body, tags) in [
+        ("@Night Owl go", "@design go", json!(["design"])),
+        ("@night owl, go", "@design, go", json!(["design"])),
+        ("@Night, go", "@night, go", json!(["night"])),
+        ("@design go", "@design go", json!(["design"])),
+        ("a@Night Owl", "a@Night Owl", json!([])),
+        ("`@Night Owl`", "`@Night Owl`", json!([])),
     ] {
         let fake = named();
         let mut rt = reply(&fake, PHONE);
         type_in(&mut rt, typed);
-        assert_eq!(draft(&mut rt), kept);
+        assert_eq!(draft(&mut rt), typed);
         crate::ui_tests::tap(&mut rt, "send");
-        assert_eq!(sent(&mut rt, &fake)[0].0, body, "{typed}");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!((sent[0].0.as_str(), &sent[0].1), (body, &tags), "{typed}");
     }
+}
+
+#[test]
+fn a_role_picked_in_the_plain_reply_box_is_tagged_after_the_thread_is_left() {
+    let fake = named();
+    let mut rt = reply(&fake, PHONE);
+    type_in(&mut rt, "@des");
+    crate::ui_tests::tap(&mut rt, "reply-choice-design");
+    type_in(&mut rt, "go");
+    rt.update(|st, _| crate::ui::back(st));
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    let origin = rt.state.kept().unwrap();
+    rt.update(|st, _| thread::open(st, origin, 10, String::new()));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), super::Screen::Thread(t) if !matches!(t.read, thread::Read::Loading)),
+    );
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    crate::ui_tests::tap(&mut rt, "send");
+    let sent = sent(&mut rt, &fake);
+    assert_eq!(sent[0].0, "@design go");
+    assert_eq!(sent[0].1, json!(["design"]));
 }
 
 #[test]

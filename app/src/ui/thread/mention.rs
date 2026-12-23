@@ -1,15 +1,16 @@
 //! The role list of a reply on the Mac (app.md, The box on the Mac): `@`, typed or pressed in
 //! the controls row, opens the roles the nav names above the box, narrowed as letters of an id
 //! or a display name are typed. Up and Down move the mark, Return or Tab picks it, Escape closes.
-//! A pick is a pill, and the pills in the box are the tags the reply is sent with.
+//! A pick is a pill, and the pills in the box are the tags the reply is sent with. The iPhone's
+//! box holds plain text, so it remembers the names picked or typed there, which are its tags.
 
 use rune::{Key, KeyEvent, el, row, text};
 use rune_kit::Kit;
 
-use super::{Thread, find, keep_draft};
+use super::{Thread, edit, find, keep_draft};
 use crate::ui::compose::Names;
-use crate::ui::display_names::{self, Display};
-use crate::ui::{State, home, rich};
+use crate::ui::display_names::{self, Display, Typed};
+use crate::ui::{State, home, links, rich};
 
 /// An open list: where the `@` that opened it stands, and the row marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +89,63 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
 
 fn settle(t: &mut Thread, at: usize) {
     let (roles, names) = (roles(t), names(t));
-    rich::settle(&mut t.draft, at, &roles, &names);
+    if t.draft.is_rich() {
+        rich::settle(&mut t.draft, at, &roles, &names);
+        return;
+    }
+    let text = &t.draft.text;
+    let Some(word) = text.get(at..).and_then(|w| w.strip_prefix('@')) else {
+        return;
+    };
+    let word = word.split('\n').next().unwrap_or(word);
+    if t.editing.is_none()
+        && let Typed::Role(m) = display_names::typed(word, &roles, &names, true, true)
+    {
+        t.picked.push(text[at..at + 1 + m.len].to_lowercase());
+    }
+}
+
+/// Where the names picked in the plain box of the draft kept at `draft` are kept.
+pub(super) fn picked_key(draft: &str) -> String {
+    format!("{draft}:picked")
+}
+
+/// Drops each picked name the draft no longer holds whole: changed or deleted, it is unpicked.
+/// Returns the rest, to keep with the draft.
+pub(super) fn keep_picked(t: &mut Thread) -> Vec<String> {
+    let text = t.draft.text.to_lowercase();
+    let whole = |name: &String| {
+        text.match_indices(name.as_str()).any(|(at, _)| {
+            !text[at + name.len()..]
+                .starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '-')
+        })
+    };
+    t.picked.retain(whole);
+    t.picked.sort();
+    t.picked.dedup();
+    t.picked.clone()
+}
+
+/// The roles the reply is sent to: the Mac box's pills, or each name picked in the plain box
+/// that the reply still mentions, read with the nav's names of now (D-1448-1).
+pub(super) fn tags(t: &mut Thread) -> Vec<String> {
+    let (roles, names) = (roles(t), names(t));
+    let picked = t.picked.clone();
+    let draft = edit::reply_draft(t);
+    if draft.is_rich() {
+        return rich::tags(draft);
+    }
+    let text = &draft.text;
+    let mut tags: Vec<String> = Vec::new();
+    for at in links::mentions(text) {
+        if let Some(m) = display_names::longest(&text[at + 1..], &roles, &names, true)
+            && picked.contains(&text[at..at + 1 + m.len].to_lowercase())
+            && !tags.iter().any(|r| r == m.id)
+        {
+            tags.push(m.id.to_owned());
+        }
+    }
+    tags
 }
 
 /// Picks the role named whole at the open list's `@`, and closes the list: the draft is being
@@ -172,6 +229,9 @@ fn pick(st: &mut State, id: u64, role: &str) {
         // writes its id (D-1448-1).
         t.draft.set_selection(m.at, end);
         t.draft.insert(&format!("{token} "));
+        if t.editing.is_none() {
+            t.picked.push(token.to_lowercase());
+        }
         keep_draft(st, id);
         return;
     }

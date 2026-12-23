@@ -876,6 +876,17 @@ fn opener(line: &str, d: &str, after: &str) -> Option<usize> {
     Some(o)
 }
 
+/// Whether a display name at the `@` at `at` of the Mac's box is a mention: not after a letter,
+/// and not in code.
+pub(super) fn name_counts(edit: &TextEdit, at: usize) -> bool {
+    !edit.text[..at].chars().next_back().is_some_and(joins_name)
+        && block_at(edit, edit.line_of_byte(at)) != Block::Code
+        && !edit
+            .marks()
+            .iter()
+            .any(|m| m.mark == Mark::Code && m.start <= at && at < m.end)
+}
+
 /// What the box sends: its Markdown, where a pill is the role's id. A plain box (the iPhone's)
 /// keeps a display name as it was typed, so the send writes the id there (D-1448-1).
 pub(super) fn sendable(edit: &TextEdit, roles: &[String], names: &Display) -> String {

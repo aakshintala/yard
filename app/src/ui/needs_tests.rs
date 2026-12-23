@@ -1510,3 +1510,25 @@ fn home_inbox_keeps_its_card_header_while_home_loads_or_fails() {
         assert_eq!(line(&rt), 0.0);
     }
 }
+
+#[test]
+fn inbox_and_needs_you_rows_read_with_the_display_name() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    for (role, name) in [("surveyor", "Theodolite"), ("flywheel", "Lantern"), ("design", "Night Owl")] {
+        nav["roles"][role]["name"] = json!(name);
+    }
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = needs(&fake, PHONE);
+    rt.frame(1.0 / 60.0);
+    let mut seen = texts(&rt);
+    // The unread rows sit under the questions.
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 10_000.0));
+    for _ in 0..3 {
+        rt.frame(1.0 / 60.0);
+    }
+    seen.extend(texts(&rt));
+    for part in ["Theodolite in ", "Lantern in ", "Night Owl: "] {
+        assert!(seen.iter().any(|t| t.contains(part)), "{part}: {seen:?}");
+    }
+}

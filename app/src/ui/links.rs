@@ -186,6 +186,31 @@ pub(super) fn mentions_to_ids(text: &str, ids: &[String], names: &Display) -> St
     })
 }
 
+/// Where each `@` of `text` that can be a mention stands: not in code or a link, and not after
+/// a letter.
+pub(super) fn mentions(text: &str) -> Vec<usize> {
+    const AT: char = '\u{E000}';
+    let refs = labels(text);
+    let marked = in_prose(text, |p| {
+        inline(p, &refs, |p, i| {
+            let counts = p[i..].starts_with('@')
+                && !p[..i].chars().next_back().is_some_and(rich::joins_name);
+            counts.then(|| (1, AT.to_string()))
+        })
+    });
+    let mut at = 0;
+    let mut out = Vec::new();
+    for c in marked.chars() {
+        if c == AT && text.as_bytes().get(at) == Some(&b'@') {
+            out.push(at);
+            at += 1;
+        } else {
+            at += c.len_utf8();
+        }
+    }
+    out
+}
+
 /// `body` with each paragraph of prose put through `say`, and code blocks as they are.
 fn in_prose(body: &str, say: impl Fn(&str) -> String) -> String {
     let mut out = String::with_capacity(body.len());

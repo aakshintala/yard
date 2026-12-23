@@ -2160,4 +2160,27 @@ mod tests {
         let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
         assert!(edit(&mut rt.state).is_none());
     }
+
+    #[test]
+    fn a_direct_result_reads_with_the_display_name() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["coordinator"]["name"] = json!("Lantern");
+        nav["roles"]["switchyard"]["name"] = json!("Shunter");
+        fake.serve("/api/nav", nav.to_string());
+        let mut found: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+        let t = &mut found["results"][0];
+        t["title"] = json!("coordinator");
+        t["place"] = json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false});
+        t["line"]["sender"] = json!("switchyard");
+        t["line"]["text"] = json!("merge is running");
+        fake.serve("/api/search?q=merge", found.to_string());
+        let mut rt = home(&fake, PHONE);
+        open(&mut rt, "bar-search");
+        search(&mut rt, "merge");
+        let seen = texts(&rt);
+        assert!(seen.iter().any(|t| t.contains("Lantern")), "{seen:?}");
+        assert!(seen.iter().any(|t| t.contains("Shunter: ")), "{seen:?}");
+        assert!(!seen.iter().any(|t| t == "coordinator"), "{seen:?}");
+    }
 }

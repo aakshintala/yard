@@ -354,7 +354,18 @@ impl Draft {
 
     /// The picks whose names are still whole in the text, in the order they stand.
     fn live(&self) -> Vec<&Pick> {
-        let mut out: Vec<&Pick> = self.picks.iter().filter(|p| self.whole(p)).collect();
+        // The plain box writes a display name as an id only where it is a mention, so a name
+        // picks only there too (D-1448-1).
+        let mentions = match self.edit.is_rich() {
+            true => Vec::new(),
+            false => links::mentions(&self.edit.text),
+        };
+        let mut out: Vec<&Pick> = self
+            .picks
+            .iter()
+            .filter(|p| self.whole(p))
+            .filter(|p| self.edit.is_rich() || p.written.is_none() || mentions.contains(&p.at))
+            .collect();
         out.sort_by_key(|p| p.at);
         out
     }
@@ -470,6 +481,9 @@ impl Draft {
         let typed = self.edit.text[at..end].to_owned();
         let tag = Named::Tag(role);
         if self.edit.is_rich() {
+            if named && !rich::name_counts(&self.edit, at) {
+                return;
+            }
             let spaced = self.edit.text[end..].starts_with(' ');
             self.write(tag, at..end + usize::from(spaced), spaced);
             return;
@@ -748,11 +762,37 @@ impl Draft {
     pub fn sending(&self, names: &Names) -> NewThread {
         let mut d = self.clone();
         d.finish(names);
+        if !d.edit.is_rich() {
+            d.reread();
+        }
         let mut new = d.new_thread();
         if !d.edit.is_rich() {
             new.text = links::mentions_to_ids(&new.text, &names.roles, &names.display);
         }
         new
+    }
+
+    /// Reads each pick made by a display name again, with the nav's names of now, so it names
+    /// who the text sent does (D-1448-1). A name that is no role's any more picks nobody.
+    fn reread(&mut self) {
+        let (text, names) = (&self.edit.text, &self.names);
+        self.picks.retain_mut(|p| {
+            let Some(written) = &p.written else {
+                return true;
+            };
+            if text.get(p.at..p.at + written.len()) != Some(written.as_str()) {
+                return true;
+            }
+            let rest = &text[p.at + 1..];
+            let Some(m) = display_names::longest(rest, &names.roles, &names.display, true) else {
+                return false;
+            };
+            if let Named::Tag(role) | Named::Copy(role) = &mut p.named {
+                *role = m.id.to_owned();
+                p.written = Some(text[p.at..p.at + 1 + m.len].to_owned());
+            }
+            true
+        });
     }
 
     /// The new thread the text and its picks give ("Where a new thread goes").
@@ -1464,6 +1504,73 @@ mod tests {
         assert_eq!(back.text(), "#eval @surveyor hi");
         let n = back.new_thread();
         assert!(n.work.is_none() && n.to.is_none());
+    }
+
+    #[test]
+    fn a_display_name_after_a_letter_or_in_code_picks_nobody() {
+        for words in ["a@Night Owl hi", "`@Night Owl `", "`@Night Owl`"] {
+            for start in [Draft::new(), rich_box()] {
+                let rich = start.edit.is_rich();
+                let mut d = start;
+                owl_typed(&mut d, words);
+                let new = d.sending(&owls());
+                // The Mac's box has no code until the closing mark is typed: a name before
+                // it is a pill there, as the id is.
+                if rich && words == "`@Night Owl `" {
+                    let mut id = rich_box();
+                    owl_typed(&mut id, "`@design `");
+                    assert_eq!(new.to, id.sending(&owls()).to);
+                    continue;
+                }
+                assert_eq!((new.to, new.tags), (None, vec![]), "{words} {rich}");
+                if !rich {
+                    assert_eq!(new.text, words);
+                }
+            }
+        }
+        // The Mac's code block.
+        let mut d = rich_box();
+        owl_typed(&mut d, "```@Night Owl hi");
+        assert!(
+            !d.text().contains('`'),
+            "the fence made a block: {}",
+            d.text()
+        );
+        let new = d.sending(&owls());
+        assert_eq!((new.to, new.tags), (None, vec![]));
+        // A name picked from the list after a letter.
+        let mut d = Draft::new();
+        owl_typed(&mut d, "a@");
+        if d.panel.is_some() {
+            d.pick(Named::Tag("design".into()));
+        }
+        assert_eq!(d.sending(&owls()).to, None);
+    }
+
+    #[test]
+    fn a_role_renamed_before_send_is_read_by_the_names_at_the_send() {
+        let renamed = |night: Option<&str>| {
+            let mut display = vec![("design".to_owned(), "Heron".to_owned())];
+            display.extend(night.map(|n| ("night".to_owned(), n.to_owned())));
+            Names {
+                display: display.into_iter().collect(),
+                ..owls()
+            }
+        };
+        // Nobody holds the name any more: it is text.
+        let mut d = Draft::new();
+        owl_typed(&mut d, "@Night Owl hi");
+        let now = renamed(None);
+        d.finish(&now);
+        let new = d.sending(&now);
+        assert_eq!((new.to, new.tags), (None, vec![]));
+        assert_eq!(new.text, "@Night Owl hi");
+        // Another role holds it: that role is addressed.
+        let mut d = Draft::new();
+        owl_typed(&mut d, "@Night Owl hi");
+        let new = d.sending(&renamed(Some("Night Owl")));
+        assert_eq!(new.to, Some(To::One("night".into())));
+        assert_eq!(new.text, "@night hi");
     }
 
     #[test]
