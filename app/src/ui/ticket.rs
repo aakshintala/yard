@@ -51,6 +51,9 @@ pub struct Ticket {
     /// The console's warning on an accepted Stop, a line under the head until it is closed, a read
     /// shows the ticket parked, or the page is left.
     warning: Option<String>,
+    /// Counts the accepted Stops on this page: a read begun before one lands nothing, so a stale
+    /// read cannot put back a running ticket the Stop parked (D-1518-1).
+    epoch: u64,
     /// The roles' marks and pictures, from Home's nav when the page opened and each read since.
     nav: Option<Nav>,
     /// The decision a `D-<t>-<n>` link opened the page at, until the first read lands.
@@ -131,6 +134,7 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         line: None,
         stopping: false,
         warning: None,
+        epoch: 0,
         nav,
         goto: decision,
         sought: None,
@@ -159,6 +163,7 @@ fn find(st: &mut State, at: u64) -> Option<&mut Ticket> {
 pub(super) fn refresh(st: &mut State, at: u64) {
     let Some(t) = find(st, at) else { return };
     let (origin, id) = (t.origin.clone(), t.id.clone());
+    let epoch = t.epoch;
     let work = move |f: &dyn crate::client::Fetch| {
         let detail = client::get(f, &origin, &id);
         let runs = match &detail {
@@ -167,19 +172,28 @@ pub(super) fn refresh(st: &mut State, at: u64) {
         };
         (detail, runs)
     };
-    let started = super::run(st, work, move |st, (detail, runs), tx| landed(st, at, detail.ok(), runs, tx));
+    let started =
+        super::run(st, work, move |st, (detail, runs), tx| landed(st, at, epoch, detail.ok(), runs, tx));
     if !started {
-        landed(st, at, None, None, &mut Tx::default());
+        landed(st, at, epoch, None, None, &mut Tx::default());
     }
 }
 
 /// A Stop the console accepted (D-1518-1): "Stopping…" until a read shows the ticket parked, the
-/// console's warning under the head, and the page reads again.
+/// console's warning under the head, and the page reads again. Reads begun before it land nothing.
 pub(super) fn stopped(st: &mut State, at: u64, warning: Option<String>) {
     let Some(t) = find(st, at) else { return };
     t.stopping = true;
     t.warning = warning;
+    t.epoch += 1;
     refresh(st, at);
+}
+
+/// A page is opened over the ticket page on top, which is left: its warning goes (D-1518-1).
+pub(super) fn covered(st: &mut State) {
+    if let Some((_, Screen::Ticket(t))) = st.screens.last_mut() {
+        t.warning = None;
+    }
 }
 
 /// Stop (D-1518-1): the stop-a-lane form with this ticket picked, over the page at `at`.
@@ -213,10 +227,21 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
-fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>, tx: &mut Tx) {
+fn landed(
+    st: &mut State,
+    at: u64,
+    epoch: u64,
+    detail: Option<Option<Detail>>,
+    runs: Option<Vec<Run>>,
+    tx: &mut Tx,
+) {
     let roles = home::role_names(st);
     let nav = home::nav_now(st).cloned();
     let Some(t) = find(st, at) else { return };
+    // A read begun before an accepted Stop answers the ticket as it was (6372): it lands nothing.
+    if t.epoch != epoch {
+        return;
+    }
     if nav.is_some() {
         t.nav = nav;
     }

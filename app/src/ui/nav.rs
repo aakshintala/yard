@@ -6,6 +6,10 @@ use super::*;
 pub fn push(st: &mut State, screen: Screen) {
     // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
     home::cancel_inbox(st);
+    // A ticket page another page is opened over is left; a sheet or a form over it is not.
+    if !matches!(screen, Screen::Act(_) | Screen::TicketSheet(_)) {
+        super::ticket::covered(st);
+    }
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
