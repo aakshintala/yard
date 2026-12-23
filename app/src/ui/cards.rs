@@ -1996,11 +1996,12 @@ mod tests {
     #[test]
     fn every_form_field_shows_its_label_as_text() {
         let mut card = every_field();
-        card["fields"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"key": "at", "type": "date", "time": true, "label": "Restart at"}));
+        card["fields"].as_array_mut().unwrap().extend([
+            json!({"key": "at", "type": "date", "time": true, "label": "Restart at"}),
+            json!({"key": "who", "type": "text", "label": "Who to tell"}),
+        ]);
         card["values"]["at"] = json!("2026-12-10T09:00");
+        card["values"]["who"] = json!("");
         let fake = Arc::new(Fake::console());
         serve(&fake, 10, with_card(card.clone()));
         let rt = opened(&fake, TALL, 10);
