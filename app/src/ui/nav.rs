@@ -1,4 +1,4 @@
-//! Navigation actions and the rules for the rail and card widths.
+//! Navigation actions and the rules for what opens in the rail or the ticket card.
 
 use super::*;
 
@@ -56,22 +56,6 @@ pub(super) fn rail_covers(st: &State) -> bool {
 /// beside it. A screen pushed again has a new id, so closing the thread ends it.
 pub(super) fn solo(st: &State) -> bool {
     matches!(st.screens.last(), Some((id, Screen::Thread(_))) if st.solo == Some(*id))
-}
-
-/// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
-const CARD: f32 = 560.0;
-/// The Tickets list keeps this much beside the card while the card is wider than `CARD_MIN`
-/// (console-api.md, "Two cards"); under that the card holds at `CARD_MIN` and the list takes
-/// what is left, as it folds by its own width. A ticket never covers its list from 900 points
-/// (Tickets, "A press"); only a thread covers its channel.
-const LIST_MIN: f32 = 320.0;
-const CARD_MIN: f32 = 460.0;
-
-/// The second card's width when the left column leaves `room` points for the list's card, the
-/// second card and the room around both (`CARD_GAP` twice): `CARD` at first, narrowing as the
-/// window does so the list keeps `LIST_MIN`, and never under `CARD_MIN`.
-pub(super) fn card_width(room: f32) -> f32 {
-    CARD.min(room - LIST_MIN - 2.0 * CARD_GAP).max(CARD_MIN)
 }
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.

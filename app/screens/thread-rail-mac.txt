@@ -79,11 +79,10 @@ thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#fiber-cutover" 766 52 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
-thread-rail "" 1004 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 2 waiting on you"
-- "2" 1050 56 7 12 bg=#e0e0e0 ink=#806000
-- "Expand" 1077 52 46 20 bg=#e0e0e0 ink=#202020
-thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
+thread-rail "" 993 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 2 waiting on you"
+- "2" 1039 56 7 12 bg=#e0e0e0 ink=#806000
+- "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
+thread-more "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
 thread-top "" 648 -340 528 44 empty
 thread-continues "Continues The box's first week." 648 -328 528 12 empty
