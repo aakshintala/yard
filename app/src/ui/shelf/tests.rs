@@ -145,6 +145,7 @@ fn under_900_a_press_on_the_glyph_opens_the_shelf_and_back_returns_to_the_channe
 fn general_under_900_has_the_glyph_and_no_more() {
     let fake = Arc::new(Fake::console());
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
     rt.click("channel-general");
     until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
