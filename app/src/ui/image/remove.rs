@@ -3,11 +3,12 @@
 //! asks first, and the `DELETE /api/files/{id}` that takes the file off. The post changes only
 //! once the console has taken it: a refused or failed write leaves the file and shows why.
 
-use rune::{Cx, El, Tx, col, row, text};
+use rune::{El, Key, KeyEvent, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, MenuItem};
 
 use crate::client::files::{self, File};
 use crate::client::picture::WriteError;
+use crate::ui::post_actions::At;
 use crate::ui::thread::Read;
 use crate::ui::{Screen, State, attach, nav};
 
@@ -21,29 +22,66 @@ pub struct Removing {
     pub name: String,
 }
 
-/// The file drawn under `point` (window coordinates) among a post's `files`, if the owner can
-/// remove it: a file that is removed or missing has no action. `cx` lays each file out under
-/// the key `file-<id>`.
-pub fn pressed(
-    cx: &Cx<State>,
-    origin: &str,
-    thread: u64,
-    files: &[File],
-    [px, py]: [f32; 2],
-) -> Option<Removing> {
+/// The file whose press, or whose menu key with it focused, opened a post's menu: the tile or the
+/// file's row records it. A press records the point the menu opened at, and the menu offers
+/// "Remove file…" only at that point. A menu key records no point: the post's row opens its menu
+/// where it always does, so the menu at `at` is the one for the file. The More tool and a press on
+/// the post's text record nothing, so their menus have no row.
+#[derive(Clone)]
+pub struct Pressed {
+    pub at: At,
+    pub point: Option<[f32; 2]>,
+    pub removing: Removing,
+}
+
+/// The keys that open a context menu: the Menu key, and Shift+F10.
+pub fn is_menu_key(ev: &KeyEvent) -> bool {
+    let m = ev.mods;
+    let plain = !m.cmd && !m.ctrl && !m.alt && !m.logo;
+    match ev.key {
+        Key::ContextMenu => plain,
+        Key::Function(10) => plain && m.shift,
+        _ => false,
+    }
+}
+
+/// A press on a file, or the menu key with it focused: records the file and opens the post's
+/// menu at `point`.
+pub fn press(st: &mut State, at: At, removing: Removing, [x, y]: [f32; 2]) {
+    st.acts.file_press = Some(Pressed {
+        at,
+        point: Some([x, y]),
+        removing,
+    });
+    drop(st.acts.swipe.open_context_menu(at, [x, y]));
+}
+
+/// The menu key with the file focused: records the file for the menu that the key opens at
+/// `at`. It opens nothing itself, so the post's row opens its menu as it does for any key.
+pub fn focused(st: &mut State, at: At, removing: Removing) {
+    st.acts.file_press = Some(Pressed {
+        at,
+        point: None,
+        removing,
+    });
+}
+
+/// The file the menu at `at` and `point` was opened for, while it is still a file that can be
+/// removed (`files`: the post's files as they are now).
+pub fn pressed(st: &State, at: At, point: [f32; 2], files: &[File]) -> Option<Removing> {
+    let p = st.acts.file_press.as_ref()?;
+    if p.at != at || p.point.is_some_and(|q| q != point) {
+        return None;
+    }
     files
         .iter()
-        .filter(|f| !f.removed && !f.missing)
-        .find(|f| {
-            cx.window_layout(&format!("file-{}", f.id))
-                .is_some_and(|[x, y, w, h]| px >= x && px < x + w && py >= y && py < y + h)
-        })
-        .map(|f| Removing {
-            origin: origin.to_owned(),
-            thread,
-            file: f.id,
-            name: f.name.clone(),
-        })
+        .any(|f| f.id == p.removing.file && !f.removed && !f.missing)
+        .then(|| p.removing.clone())
+}
+
+/// VoiceOver's "Remove file" on a file: the question, as the menu's row asks.
+pub fn ask(st: &mut State, r: Removing) {
+    st.acts.removing = Some(r);
 }
 
 /// The menu's "Remove file…" row, in the destructive style: it closes the menu and asks first.
@@ -53,7 +91,7 @@ pub fn item(r: Removing) -> MenuItem {
         .danger(true)
         .on_select_tx(move |st: &mut State, _: &mut Tx| {
             drop(st.acts.swipe.close_context_menu());
-            st.acts.removing = Some(r.clone());
+            ask(st, r.clone());
         })
 }
 
@@ -147,6 +185,9 @@ fn mark(st: &mut State, r: &Removing) {
             Screen::Channel(c) => {
                 for row in &mut c.rows {
                     gone(&mut row.root_files, r.file);
+                }
+                for p in &mut c.messages {
+                    gone(&mut p.files, r.file);
                 }
             }
             _ => {}

@@ -3,12 +3,16 @@
 
 use std::sync::Arc;
 
-use rune::Runtime;
+use rune::rune_a11y::{Action, ActionData};
+use rune::rune_json::Value;
+use rune::{Key, Runtime, TouchPhase};
 
+use super::{Removing, send};
 use crate::fixtures::Fake;
-use crate::ui::State;
+use crate::ui::thread::Read;
 use crate::ui::thread::tests::{opened, with_files};
-use crate::ui_tests::{MAC, compare, has, rect, tap, texts, until};
+use crate::ui::{Screen, State};
+use crate::ui_tests::{MAC, PHONE, compare, has, press, rect, tap, texts, until};
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
     for _ in 0..n {
@@ -172,10 +176,14 @@ fn a_file_removed_elsewhere_is_read_again_and_offers_no_removal() {
     fake.answer_writes(404, r#"{"ok":false,"error":"not_found"}"#);
     remove_through_menu(&mut rt, "file-7");
     until(&mut rt, |_| !deletes(&fake).is_empty());
-    for _ in 0..300 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    // The refused delete reads the post again: the file shows as removed, and its menu has no row.
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Thread(t) if matches!(&t.read, Read::Ready(th)
+                if th.posts.iter().any(|p| p.files.iter().any(|f| f.id == 7 && f.removed))))
+        })
+    });
+    frames(&mut rt, 2);
     right_click(&mut rt, "file-7");
     assert!(!has(&rt, "menu-remove-file"), "the post was read again: the file is removed");
 }
@@ -188,4 +196,105 @@ fn the_question_names_the_file_on_the_mac() {
     tap(&mut rt, "menu-remove-file");
     frames(&mut rt, 2);
     compare(&mut rt, "file-remove-mac");
+}
+
+/// Opens the question for file 7 of thread 500 as the menu's row would.
+fn wide(origin: &str) -> Removing {
+    Removing {
+        origin: origin.to_owned(),
+        thread: 500,
+        file: 7,
+        name: "wide.png".to_owned(),
+    }
+}
+
+#[test]
+fn an_open_full_size_view_closes_when_its_file_is_removed() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = post(&fake);
+    fake.answer_writes(200, r#"{"ok":true,"text":"wide.png was removed"}"#);
+    tap(&mut rt, "file-7");
+    frames(&mut rt, 4);
+    assert!(matches!(rt.state.top(), Screen::Image(i) if i.id == 7), "the full-size view opened");
+    let origin = rt
+        .state
+        .screens
+        .iter()
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) => Some(t.origin.clone()),
+            _ => None,
+        })
+        .expect("thread 500 is open");
+    send(&mut rt.state, wide(&origin));
+    until(&mut rt, |_| !deletes(&fake).is_empty());
+    frames(&mut rt, 2);
+    assert!(!matches!(rt.state.top(), Screen::Image(_)), "the full-size view closed");
+    assert!(shows(&rt, "wide.png was removed"), "{:?}", texts(&rt));
+}
+
+/// The id the platform is given for the custom action `label` on the node keyed `key`.
+fn custom_action_id(rt: &Runtime<State>, key: &str, label: &str) -> i32 {
+    fn node<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
+        if v["key"] == key {
+            return Some(v);
+        }
+        v["children"].as_array()?.iter().find_map(|c| node(c, key))
+    }
+    let dump = rt.accessibility_json();
+    let found = node(&dump, key).unwrap_or_else(|| panic!("{key} is in the tree"));
+    let actions = found["customActions"].as_array().expect("custom actions on the node");
+    let action = actions
+        .iter()
+        .find(|a| a["description"] == label)
+        .unwrap_or_else(|| panic!("{label} is a custom action of {key}"));
+    action["id"].as_i64().expect("an id") as i32
+}
+
+#[test]
+fn voiceover_removes_a_file_through_its_remove_file_action() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = post(&fake);
+    frames(&mut rt, 2);
+    let id = custom_action_id(&rt, "file-7", "Remove file");
+    assert!(rt.accessibility_action("file-7", Action::CustomAction, Some(ActionData::CustomAction(id))));
+    frames(&mut rt, 2);
+    assert!(shows(&rt, "Remove wide.png? It can't be put back."), "{:?}", texts(&rt));
+    assert!(deletes(&fake).is_empty(), "nothing is sent before the answer");
+}
+
+#[test]
+fn the_menu_key_with_a_file_focused_offers_its_removal() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = post(&fake);
+    assert!(rt.accessibility_action("file-8", Action::Focus, None), "the file takes focus");
+    frames(&mut rt, 2);
+    press(&mut rt, Key::ContextMenu);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "menu-remove-file"), "{:?}", texts(&rt));
+    tap(&mut rt, "menu-remove-file");
+    frames(&mut rt, 2);
+    assert!(shows(&rt, "Remove plan.pdf? It can't be put back."), "{:?}", texts(&rt));
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_a_file_offers_its_removal_under_a_separator() {
+    let fake = Arc::new(Fake::console());
+    with_files(&fake);
+    let mut rt = opened(&fake, PHONE, 500);
+    let [x, y, w, h] = rect(&rt, "file-7");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, TouchPhase::Ended, x, y, 0.8);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "menu-remove-file"), "{:?}", texts(&rt));
+    let [_, share_y, _, share_h] = rect(&rt, "menu-share");
+    let [_, remove_y, _, _] = rect(&rt, "menu-remove-file");
+    assert!(
+        remove_y > share_y + share_h,
+        "the remove row sits below Share, with a separator between"
+    );
+    compare(&mut rt, "file-remove-phone");
 }

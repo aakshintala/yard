@@ -1167,3 +1167,19 @@ fn opening_at_a_message_scrolls_the_conversation_to_it_not_to_its_foot() {
     }
     assert!(on_screen(&rt, 205), "{:?}", rect(&rt, "message-205"));
 }
+
+/// A Direct message with a picture (t-1519): its menu offers Remove file… for the picture pressed.
+#[test]
+fn on_the_mac_a_file_on_a_direct_message_offers_its_removal() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut posts: Value = serde_json::from_str(&standing(THREE)).unwrap();
+    posts["posts"][1]["files"] = json!([{
+        "id": 21, "name": "wide.png", "kind": "png", "size": 3000, "width": 1600,
+        "height": 800, "removed": false, "missing": false,
+    }]);
+    fake.serve("/api/topics/90", posts.to_string());
+    let mut rt = opened(&fake, WIDE);
+    right_click(&mut rt, "file-21");
+    assert!(has(&rt, "menu-remove-file"), "a Direct message's picture offers removal");
+}

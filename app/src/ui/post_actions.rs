@@ -78,6 +78,8 @@ pub struct Acts {
     pub(super) thread: super::thread::menu::ThreadMenu,
     /// The file the owner asked to remove, until its question is answered (`image/remove.rs`).
     pub(crate) removing: Option<crate::ui::image::remove::Removing>,
+    /// The file whose press opened the menu now open, if any (`image/remove.rs`).
+    pub(crate) file_press: Option<crate::ui::image::remove::Pressed>,
     /// What was shared and copied, for tests: Rune keeps its own records to itself.
     #[cfg(test)]
     pub shared: Vec<String>,
@@ -100,6 +102,7 @@ impl Acts {
             more_at: [0.0, 0.0],
             thread: Default::default(),
             removing: None,
+            file_press: None,
             #[cfg(test)]
             shared: Vec::new(),
             #[cfg(test)]
@@ -536,7 +539,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
-                    files: Vec::new(),
+                    files: p.files.clone(),
                 });
             }
             // A message of a standing topic that has a thread is drawn as an entry (D-998-1).
@@ -555,7 +558,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
-                    files: Vec::new(),
+                    files: p.files.clone(),
                 });
             }
             Screen::Channel(c) if at.entry => {
@@ -792,6 +795,7 @@ fn share(st: &mut State, at: At, tx: &mut Tx) {
 /// Closes the menu.
 fn close(st: &mut State) {
     drop(st.acts.swipe.close_context_menu());
+    st.acts.file_press = None;
 }
 
 fn open_picker(st: &mut State, at: At) {
@@ -807,7 +811,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     }
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
-        let pressed = pressed_file(st, cx, open.id, open.point);
+        let pressed = pressed_file(st, open.id, open.point);
         match st.device.phone {
             true => lifted(st, open.id, pressed, k, cx, layer),
             false => menu(st, open.id, open.point, pressed, k, layer),
@@ -819,19 +823,14 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     image::remove::dialog(st, k, layer);
 }
 
-/// The file of the post under the menu's point, when the menu opened on a press on it: the menu
-/// of the More tool (at `more_at`) and the menu key name no file.
-fn pressed_file(
-    st: &State,
-    cx: &Cx<State>,
-    at: At,
-    point: [f32; 2],
-) -> Option<image::remove::Removing> {
+/// The file the menu at `point` was opened for, when a press on it (or the menu key with it
+/// focused) opened the menu. The menu of the More tool (at `more_at`) names no file.
+fn pressed_file(st: &State, at: At, point: [f32; 2]) -> Option<image::remove::Removing> {
     if point == st.acts.more_at {
         return None;
     }
     let s = said(st, at)?;
-    image::remove::pressed(cx, &s.origin, at.thread, &s.files, point)
+    image::remove::pressed(st, at, point, &s.files)
 }
 
 /// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
@@ -1120,7 +1119,8 @@ fn menu_items(
             .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
     );
     if let Some(r) = pressed {
-        m = add(m, image::remove::item(r));
+        rows += 1;
+        m = m.separator().item(image::remove::item(r));
     }
     (m, rows)
 }
