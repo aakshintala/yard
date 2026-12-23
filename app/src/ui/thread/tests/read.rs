@@ -128,7 +128,8 @@ fn a_read_that_lands_after_the_thread_was_closed_and_opened_again_changes_nothin
         crate::ui::back(st);
         open(st, KEPT.into(), 10, "Again".into());
         // The first screen's read, answered late: its number is the new screen's first.
-        landed(st, 10, old, Some(stale), tx);
+        let written = crate::ui::thread::menu::written(st, 10);
+        landed(st, 10, old, Some(stale), written, tx);
         let t = find(st, 10).unwrap();
         assert!(!matches!(&t.read, Read::Ready(th) if th.id == 500), "stale posts replaced the new screen's");
     });
