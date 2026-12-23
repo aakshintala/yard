@@ -1028,7 +1028,7 @@ fn a_read_begun_before_an_accepted_stop_does_not_put_back_the_running_ticket() {
     let before = read(&mut rt, |st| st.ran);
     fake.release_next_read();
     until(&mut rt, move |st| st.ran > before);
-    assert!(read(&mut rt, |st| parked_read(st)), "a read begun before the Stop put back the running ticket");
+    assert!(read(&mut rt, parked_read), "a read begun before the Stop put back the running ticket");
     assert!(has(&rt, "ticket-unpark") && !has(&rt, "ticket-stop"), "{:?}", texts(&rt));
 }
 
