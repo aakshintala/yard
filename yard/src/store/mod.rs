@@ -402,6 +402,9 @@ pub struct Store {
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
     /// for a store that claims for no host.
     only_marked: std::collections::BTreeSet<String>,
+    /// The configured hosts that run inside `yardd`: they are connected
+    /// with no worker of their own (worker.md).
+    local_hosts: std::collections::BTreeSet<String>,
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
@@ -527,6 +530,14 @@ impl Store {
                     .filter(|host| config.remote(host))
                     .cloned()
                     .collect(),
+            )
+            .with_local_hosts(
+                config
+                    .hosts
+                    .keys()
+                    .filter(|host| !config.remote(host))
+                    .cloned()
+                    .collect(),
             );
         store.route_backfilled()?;
         store.alert_old_records()?;
@@ -594,6 +605,7 @@ impl Store {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            local_hosts: Default::default(),
             branch_heads: None,
             tools_repo: None,
             last_settings: Default::default(),

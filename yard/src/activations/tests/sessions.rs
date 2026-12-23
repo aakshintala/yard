@@ -248,6 +248,65 @@ fn a_write_made_while_the_session_ran_is_in_its_next_boundary_prompt() {
     );
 }
 
+/// t-1472: a ticket action made after a prompt read the store and before its
+/// activation started is in neither that prompt nor lost: the next lists it.
+#[test]
+fn a_ticket_action_made_while_a_prompt_was_built_is_in_the_next_one() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let t2 = ticket(&h.store, "two", &[]).id;
+    let first = h.settled_park(t1);
+    let session = h.row(first).session_id.unwrap();
+    h.jobs.hold(true);
+    h.park(t2);
+    let [other] = h.tick().try_into().unwrap();
+    // The next prompt reads the store here, and the other session acts
+    // before that prompt's activation starts.
+    let read = (h.store.write_seq().unwrap(), h.store.action_seq().unwrap());
+    h.writing(Some(other));
+    h.store
+        .append_event(t1, "ticket.edited", &json!({}))
+        .unwrap();
+    h.writing(None);
+    let acted = h.store.action_seq().unwrap();
+    assert!(acted > read.1);
+    h.clock.advance(Duration::from_secs(60));
+    h.resumed_park(t1);
+    h.end_all(&[t1]);
+    let held = h.store.role_session(session).unwrap();
+    assert_eq!(held.shown_action, Some(acted));
+    h.store
+        .record_prompt(
+            session,
+            read.0,
+            held.shown_event,
+            read.1,
+            held.fixed_hash.as_deref().unwrap(),
+            held.job.as_deref().unwrap(),
+        )
+        .unwrap();
+
+    h.clock.advance(Duration::from_secs(60));
+    let prompt = h.resumed_park(t1);
+    let headlines = section(&prompt, crate::brief::HEADLINES);
+    assert!(headlines.contains(&format!("on {t1}, ")), "{prompt}");
+    assert!(headlines.contains("edited"), "{prompt}");
+    // Shown once: the prompt after it starts past it.
+    h.end_all(&[t1]);
+    let again = h.resumed_park(t1);
+    let headlines = section(&again, crate::brief::HEADLINES);
+    assert!(!headlines.contains("edited"), "{again}");
+
+    // A session from before the cursor was kept goes on from when the
+    // activation it last ran was queued.
+    let mut old = h.store.role_session(session).unwrap();
+    old.shown_action = None;
+    assert_eq!(h.store.shown_action(&old, &h.row(first)).unwrap(), 0);
+    let last = h.rows().into_iter().next_back().unwrap();
+    assert_eq!(h.store.shown_action(&old, &last).unwrap(), acted);
+}
+
 #[test]
 fn a_reply_and_a_topic_opened_on_the_subjects_ticket_are_headlines() {
     let mut h = harness("");

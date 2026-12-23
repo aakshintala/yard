@@ -119,7 +119,8 @@ const ACTIONS: &str = "
            OR ta.action LIKE 'blocked by %' OR ta.action LIKE 'unblocked from %')
       AND (?2 IS NULL OR a.session_id IS NOT ?2)
       AND (?3 IS NULL OR ta.ticket_id = ?3)
-      AND (?4 IS NULL OR ta.at >= ?4)
+      AND (?4 IS NULL OR ta.seq > ?4)
+      AND (?5 IS NULL OR ta.at >= ?5)
     ORDER BY ta.seq DESC";
 
 fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
@@ -262,13 +263,14 @@ impl Store {
     }
 
     /// The ticket actions of `role`'s activations a headline reports, newest
-    /// first: of sessions other than `session`, on `ticket` and at or after
-    /// `since`, each when given.
+    /// first: of sessions other than `session`, on `ticket`, after the
+    /// action `after` and at or after `since`, each when given.
     pub fn role_actions(
         &self,
         role: &str,
         session: Option<i64>,
         ticket: Option<TicketId>,
+        after: Option<i64>,
         since: Option<Timestamp>,
     ) -> Result<Vec<Write>, StoreError> {
         let mut statement = self.conn.prepare(ACTIONS)?;
@@ -277,6 +279,7 @@ impl Store {
                 role,
                 session,
                 ticket.map(|ticket| ticket.0),
+                after,
                 since.map(|since| since.0)
             ],
             row_action,
@@ -305,7 +308,7 @@ impl Store {
         writes.retain(|write| {
             write.kind != WriteKind::Journal || reader.is_none_or(|reader| reader == role)
         });
-        writes.extend(self.role_actions(role, None, None, Some(since))?);
+        writes.extend(self.role_actions(role, None, None, None, Some(since))?);
         // Newest first: a stable sort keeps each list's own order within
         // one instant.
         writes.sort_by_key(|write| std::cmp::Reverse(write.at));

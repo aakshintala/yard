@@ -297,10 +297,7 @@ impl Store {
         let (mut connected, all) = (0, known.len());
         for (host, line) in known {
             let condition = |name: String| factory.waits.iter().any(|(open, _)| open.name == name);
-            let down = self
-                .host_worker(&host)?
-                .is_some_and(|worker| worker.down_at.is_some())
-                || condition(format!("host:{host}"));
+            let down = !self.host_connected(&host)? || condition(format!("host:{host}"));
             connected += usize::from(!down);
             if !hosts.contains(&host) {
                 continue;

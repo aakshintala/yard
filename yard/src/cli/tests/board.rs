@@ -698,7 +698,7 @@ fn an_activations_reply_to_an_unshown_root_is_refused() {
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), 0, "h", "j")
         .unwrap();
     let root = world
         .yard(&[
@@ -764,7 +764,7 @@ fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), 0, "h", "j")
         .unwrap();
     // The owner writes after the prompt was built.
     let later = world

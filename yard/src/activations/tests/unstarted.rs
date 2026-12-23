@@ -237,6 +237,7 @@ fn a_post_written_while_a_prompt_is_built_is_listed_only_by_the_next() {
         shown_seq: held.shown_seq.unwrap(),
         read_at,
         shown_event: held.shown_event,
+        shown_action: 0,
         fixed_hash: held.fixed_hash,
     };
     let subject = Subject::parse(&row.subject).unwrap();
@@ -250,7 +251,7 @@ fn a_post_written_while_a_prompt_is_built_is_listed_only_by_the_next() {
 
     // The prompt recorded `read_at`: the next lists the rest, once.
     h.store
-        .record_prompt(held.id, read_at, held.shown_event, "", "job")
+        .record_prompt(held.id, read_at, held.shown_event, 0, "", "job")
         .unwrap();
     let next = next_brief(&h, "two");
     let listed = section(&next, UNSTARTED_PART);

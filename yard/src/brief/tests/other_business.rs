@@ -394,6 +394,48 @@ fn the_factory_shows_the_tickets_host_only_while_something_is_wrong_with_it() {
     );
 }
 
+/// A host with caps whose worker has never registered is disconnected; one
+/// that runs inside `yardd` registers none and is connected.
+#[test]
+fn a_host_whose_worker_never_registered_is_disconnected_unless_it_runs_in_yardd() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let caps = crate::store::Caps {
+        lanes: 2,
+        builds: 2,
+    };
+    store.set_caps("mac", caps).unwrap();
+    store.set_host_mark(t1, Some("mac"), "surveyor").unwrap();
+    let note = write(&store, PostKind::Post, Some(t1), "Look.");
+    let subject = format!("post:{}", note.id);
+    let line = "- host mac: lanes 0 of 2, builds 0 of 2; disconnected\n";
+
+    let built = brief(&store, &subject);
+    let factory = part(&built, "The factory now");
+    assert!(factory.contains(line), "{factory}");
+    assert!(factory.contains(" 0 of 1 hosts connected, "), "{factory}");
+
+    let store = store.with_local_hosts(["mac".to_string()].into());
+    let built = brief(&store, &subject);
+    let factory = part(&built, "The factory now");
+    assert!(!factory.contains("- host "), "{factory}");
+    assert!(factory.contains(" 1 of 1 hosts connected, "), "{factory}");
+
+    // A store opened from the config knows which hosts those are.
+    let dir = crate::testing::TempDir::new("brief", "local-hosts");
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    let text = crate::config::testing::text("yard.db");
+    let mut config = crate::config::Config::parse(&text, dir.path()).unwrap();
+    let host = config.host_order[0].clone();
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    assert!(store.host_connected(&host).unwrap());
+    drop(store);
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("lane.token".into());
+    let store = Store::open_configured(&config, clock).unwrap();
+    assert!(!store.host_connected(&host).unwrap());
+}
+
 /// The bytes `built` had before t-1472 with this preamble: its commitments,
 /// headlines and factory parts are given in full, as they were then.
 fn bytes_in_full(store: &Store, built: &Brief) -> usize {

@@ -51,6 +51,9 @@ pub struct RoleSession {
     /// The newest ticket event seq when its last prompt was built: events
     /// after it are new to the session. None before it was kept.
     pub shown_event: Option<i64>,
+    /// The newest ticket action seq when its last prompt was built. None
+    /// before it was kept: [`Store::shown_action`] reads it.
+    pub shown_action: Option<i64>,
     pub last_ended_at: Option<Timestamp>,
     pub compactions: i64,
     pub reset_at: Option<Timestamp>,
@@ -61,7 +64,7 @@ pub struct RoleSession {
 
 /// A lane's session (kind `lane`) has no role: it reads as `""`.
 const COLUMNS: &str = "id, COALESCE(role, ''), kind, key, job, fixed_hash, shown_seq, last_ended_at, \
-     compactions, reset_at, reset_by, reset_why, created_at, shown_event";
+     compactions, reset_at, reset_by, reset_why, created_at, shown_event, shown_action";
 
 fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
     let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
@@ -82,6 +85,7 @@ fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
         reset_why: row.get(11)?,
         created_at: Timestamp(row.get(12)?),
         shown_event: row.get(13)?,
+        shown_action: row.get(14)?,
     })
 }
 
@@ -279,6 +283,37 @@ impl Store {
         )?)
     }
 
+    /// The newest ticket action's seq now, 0 with none: a prompt built from
+    /// here on has read every action up to it. Actions keep their own
+    /// sequence, apart from `writes` and `events`.
+    pub fn action_seq(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM ticket_actions",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The newest ticket action `session`'s last prompt can have read: its
+    /// cursor, or for a session from before the cursor was kept the last
+    /// action before `last`, the activation it last ran, was queued. Its
+    /// prompt was built after that, so an action may come twice and none is
+    /// missed.
+    pub fn shown_action(
+        &self,
+        session: &RoleSession,
+        last: &Activation,
+    ) -> Result<i64, StoreError> {
+        match session.shown_action {
+            Some(seq) => Ok(seq),
+            None => Ok(self.conn.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM ticket_actions WHERE at < ?1",
+                [last.queued_at.0],
+                |row| row.get(0),
+            )?),
+        }
+    }
+
     /// Whether an earlier activation of `session` ran on `subject`: its
     /// prompt carried the subject already.
     pub fn session_had_subject(
@@ -433,20 +468,29 @@ impl Store {
     }
 
     /// Record a prompt the session was given: the sequence number it read
-    /// the store at, the newest event it read, the stable part it carried or the session already had,
-    /// and the harness conversation it went to.
+    /// the store at, the newest event and ticket action it read, the stable
+    /// part it carried or the session already had, and the harness conversation it went to.
     pub fn record_prompt(
         &self,
         session: i64,
         shown_seq: i64,
         shown_event: Option<i64>,
+        shown_action: i64,
         fixed_hash: &str,
         job: &str,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE sessions SET shown_seq = ?2, shown_event = ?3, fixed_hash = ?4, job = ?5
+            "UPDATE sessions SET shown_seq = ?2, shown_event = ?3, shown_action = ?4,
+                 fixed_hash = ?5, job = ?6
              WHERE id = ?1",
-            params![session, shown_seq, shown_event, fixed_hash, job],
+            params![
+                session,
+                shown_seq,
+                shown_event,
+                shown_action,
+                fixed_hash,
+                job
+            ],
         )?;
         Ok(())
     }

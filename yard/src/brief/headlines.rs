@@ -47,12 +47,12 @@ pub fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
     )
 }
 
-/// Where a boundary prompt's headlines start: after the session's cursor,
-/// and for ticket actions, which keep no such cursor, at or after the start
-/// of the activation it last ran.
+/// Where a boundary prompt's headlines start: after the session's
+/// cursors into the store's writes and into ticket actions, which keep a
+/// sequence of their own.
 pub(super) struct Since {
     pub seq: i64,
-    pub at: Option<Timestamp>,
+    pub action: i64,
 }
 
 /// The headlines part (section 10, Headlines): one line per write of the
@@ -98,8 +98,8 @@ pub(super) fn headlines(
                 || of_part(write)
         });
         if let Some(ticket) = about.ticket {
-            let since = after.as_ref().and_then(|since| since.at);
-            writes.extend(store.role_actions(name, session, Some(ticket), since)?);
+            let action = after.as_ref().map(|since| since.action);
+            writes.extend(store.role_actions(name, session, Some(ticket), action, None)?);
         }
         let given = given(shown);
         writes.retain(|write| match write.kind {

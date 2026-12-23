@@ -45,6 +45,9 @@ pub struct Resuming {
     /// events after it are new to the session. None for a session whose
     /// last prompt predates the cursor: it gets the whole subject part.
     pub shown_event: Option<i64>,
+    /// The newest ticket action when the session's last prompt was built:
+    /// actions after it are new to the session.
+    pub shown_action: i64,
     /// The stable part the session last saw, if recorded: a
     /// [`Brief::fixed_record`], or a bare stable hash.
     pub fixed_hash: Option<String>,
@@ -307,7 +310,7 @@ pub fn resume_prompt_shown(
     .text;
     let since = Since {
         seq: last.shown_seq,
-        at: store.activation(last.id)?.started_at,
+        action: last.shown_action,
     };
     // The headlines give nothing the rest of the prompt does.
     let given = format!("{text}{decided}");
