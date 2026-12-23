@@ -103,16 +103,20 @@ struct Refused {
 }
 
 /// `POST <origin>/api/files` with the file's bytes: the id it is stored under, to put on a
-/// post. `sent` is told how many bytes have gone so far.
+/// post. `unnamed` says the owner gave it no name and `name` is the app's, as for a pasted image.
+/// `sent` is told how many bytes have gone so far.
 pub fn upload(
     fetch: &dyn Fetch,
     origin: &str,
     name: &str,
+    unnamed: bool,
     bytes: &[u8],
     sent: &(dyn Fn(u64) + Sync),
 ) -> Result<u64, WriteError> {
+    let query = if unnamed { "?unnamed=1" } else { "" };
+    let url = format!("{origin}/api/files{query}");
     let answer = fetch
-        .upload(&format!("{origin}/api/files"), &encode(name), bytes, sent)
+        .upload(&url, &encode(name), bytes, sent)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
     if answer.status == 401 {
         return Err(WriteError::SignIn);
@@ -152,7 +156,7 @@ mod tests {
             200,
             r#"{"id":7,"name":"a b.png","kind":"png","size":3}"#,
         )));
-        let id = upload(&fake, ORIGIN, "a b.png", b"abc", &|_| {}).unwrap();
+        let id = upload(&fake, ORIGIN, "a b.png", false, b"abc", &|_| {}).unwrap();
         assert_eq!(id, 7);
         assert_eq!(
             fake.uploads(),
@@ -169,26 +173,26 @@ mod tests {
         let fake = Fake::console();
         fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
         assert_eq!(
-            upload(&fake, ORIGIN, "big.pdf", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "big.pdf", false, b"x", &|_| {}),
             Err(WriteError::Refused(
                 "this file is too large for Yard".into()
             ))
         );
         fake.answer_uploads(Some((400, r#"{"error":"kind"}"#)));
         assert_eq!(
-            upload(&fake, ORIGIN, "a.exe", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "a.exe", false, b"x", &|_| {}),
             Err(WriteError::Refused(
                 "Yard does not take this kind of file".into()
             ))
         );
         fake.answer_uploads(Some((401, "{}")));
         assert_eq!(
-            upload(&fake, ORIGIN, "a.png", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "a.png", false, b"x", &|_| {}),
             Err(WriteError::SignIn)
         );
         fake.lose_writes(false);
         assert_eq!(
-            upload(&fake, ORIGIN, "a.png", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "a.png", false, b"x", &|_| {}),
             Err(WriteError::NoAnswer)
         );
     }

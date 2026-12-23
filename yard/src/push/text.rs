@@ -131,22 +131,14 @@ fn names(files: &[FileRow]) -> Option<String> {
     })
 }
 
-/// Whether `file` is an image sent without a name: it has one a client or
-/// `yardd` gave it (`pasted-<n>` from the app, `image` from a browser's or a
-/// phone's paste, `file` for an empty name).
+/// Whether `file` is an image its sender gave no name, as the upload said
+/// ([`FileRow::unnamed`]). The name alone does not tell.
 fn unnamed_picture(file: &FileRow) -> bool {
     let image = matches!(
         file.kind,
         FileKind::Png | FileKind::Jpeg | FileKind::Webp | FileKind::Gif
     );
-    let stem = file
-        .name
-        .rsplit_once('.')
-        .map_or(file.name.as_str(), |(stem, _)| stem);
-    let pasted = stem
-        .strip_prefix("pasted-")
-        .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()));
-    image && (pasted || stem == "image" || stem == "file")
+    image && file.unnamed
 }
 
 /// `text` cut to at most `max` bytes on a word, ending "…" when cut. A

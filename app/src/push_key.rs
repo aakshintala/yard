@@ -104,7 +104,7 @@ pub trait Content {
 /// body becomes the start of the message, under the subtitle if it names one, and the card id and
 /// console origin, if it names them, join the user info, and this gives `true`. The title stays
 /// the role's name. With no `text` the body becomes the thread's title, and with an empty one the
-/// line stays as it came. When nothing opens the notification is left as it came, the role-only
+/// line stays as it came, under the subtitle. When nothing opens the notification is left as it came, the role-only
 /// line (D-1152-1).
 pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     let (ct, enc) = (content.info("ct"), content.info("enc"));
@@ -113,9 +113,10 @@ pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     };
     match sealed.text.as_deref() {
         None => content.set_body(&sealed.title),
-        Some("") => {}
         Some(text) => {
-            content.set_body(text);
+            if !text.is_empty() {
+                content.set_body(text);
+            }
             if let Some(subtitle) = &sealed.subtitle {
                 content.set_subtitle(subtitle);
             }
@@ -386,12 +387,16 @@ mod tests {
         assert!(present(&mut content, &store));
         assert_eq!(content.subtitle, None);
         assert_eq!(content.body.as_deref(), Some("Ship it?"));
-        // Nothing to say: the line stays as it came, and a press still knows the card.
-        let mut content = arrived(&key, r#"{"title":"Docs","card_id":"42","text":""}"#);
+        // Nothing to say: the line stays as it came under the thread's title, and a press
+        // still knows the card.
+        let mut content = arrived(
+            &key,
+            r#"{"title":"Docs","card_id":"42","subtitle":"Release notes","text":""}"#,
+        );
         assert!(present(&mut content, &store));
         assert_eq!(
             (content.subtitle.as_deref(), content.body.as_deref()),
-            (None, None)
+            (Some("Release notes"), None)
         );
         assert_eq!(content.info("card_id").as_deref(), Some("42"));
     }

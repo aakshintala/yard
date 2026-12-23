@@ -21,8 +21,8 @@
 //!   origin, subtitle, text}` encrypted to it by HPKE (RFC 9180, the `hpke`
 //!   crate), with `mutable-content` so its extension shows them. `text`, the
 //!   start of the message, is cut further where the payload would pass
-//!   [`PAYLOAD_MAX_BYTES`]. With no key, or when sealing fails, the payload
-//!   is the role-only one alone.
+//!   [`PAYLOAD_MAX_BYTES`]. With no key, when sealing fails, or when the
+//!   payload is over with no text left to cut, it is the role-only one alone.
 
 use std::path::Path;
 use std::time::Duration;
@@ -88,8 +88,9 @@ pub struct Sealed {
 /// before `text` shows the title as it did.
 ///
 /// `text` is the start of the message. Empty, the app leaves the fixed line as
-/// it came. `subtitle` is the thread's title, left out with no text to show and
-/// when it repeats the role or the start of the text, so no line shows twice.
+/// it came. `subtitle` is the thread's title, left out when it repeats the role
+/// or the start of the body (the text, or with none the fixed line), so no line
+/// shows twice.
 pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, String> {
     use hpke::Serializable as _;
     let key = check_key(key)?;
@@ -100,10 +101,14 @@ pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, 
     });
     if let Some(text) = &notice.text {
         plain["text"] = json!(text);
+        let body = match text.is_empty() {
+            true => line(notice),
+            false => text,
+        };
         if let Some(subtitle) = notice
             .subtitle
             .as_deref()
-            .filter(|subtitle| !text.is_empty() && !repeats(subtitle, &notice.role, text))
+            .filter(|subtitle| !repeats(subtitle, &notice.role, body))
         {
             plain["subtitle"] = json!(subtitle);
         }
@@ -123,12 +128,12 @@ pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, 
     })
 }
 
-/// Whether `subtitle` is the role's name or the start of `text`, compared
+/// Whether `subtitle` is the role's name or the start of `body`, compared
 /// without case and outer spaces. A title cut with "…" is compared without it.
-fn repeats(subtitle: &str, role: &str, text: &str) -> bool {
+fn repeats(subtitle: &str, role: &str, body: &str) -> bool {
     let fold = |line: &str| line.trim().to_lowercase();
     let subtitle = fold(subtitle);
-    subtitle == fold(role) || fold(text).starts_with(subtitle.trim_end_matches('…').trim_end())
+    subtitle == fold(role) || fold(body).starts_with(subtitle.trim_end_matches('…').trim_end())
 }
 
 /// The push host a device registered under `environment` is reached at.
@@ -420,7 +425,8 @@ pub struct To<'a> {
 }
 
 /// The payload for `to`, its message cut until the whole is within
-/// [`PAYLOAD_MAX_BYTES`].
+/// [`PAYLOAD_MAX_BYTES`]. Where it is over with no message left to cut, as
+/// with a very long origin, the role-only payload, nothing sealed.
 fn fitted(to: &To<'_>, notice: &Notice) -> Vec<u8> {
     let mut notice = notice.clone();
     loop {
@@ -439,6 +445,7 @@ fn fitted(to: &To<'_>, notice: &Notice) -> Vec<u8> {
                 let max = text.len().saturating_sub(over * 3 / 4 + 8);
                 notice.text = Some(cut_words(text, max));
             }
+            _ if over > 0 => return payload(&notice, to.badge, to.id, None),
             _ => return body,
         }
     }

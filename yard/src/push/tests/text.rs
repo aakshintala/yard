@@ -45,7 +45,8 @@ impl Phone {
     }
 
     /// What is sealed for the role's post `body` in a new thread, with
-    /// `files` on it.
+    /// `files` on it. A file with an empty name is one sent without a name, as
+    /// the app sends a pasted image.
     fn said(&mut self, body: &str, files: Files) -> (Vec<u8>, Value) {
         let root = self.thread();
         let post = self
@@ -58,7 +59,11 @@ impl Phone {
         let ids: Vec<i64> = files
             .iter()
             .map(|(name, bytes)| {
-                let file = self.bench.store.add_file(name, bytes, "surveyor", &limits);
+                let store = &self.bench.store;
+                let file = match name.is_empty() {
+                    true => store.add_unnamed_file("pasted-1.png", bytes, "surveyor", &limits),
+                    false => store.add_file(name, bytes, "surveyor", &limits),
+                };
                 file.unwrap().id
             })
             .collect();
@@ -155,18 +160,23 @@ fn a_post_with_no_words_is_named_by_what_it_holds() {
 
     let png: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0";
     let note: &[u8] = b"note";
-    let cases: [(&str, Files, &str); 6] = [
+    let cases: [(&str, Files, &str); 10] = [
         ("---", &[("plan.txt", note)], "plan.txt"),
         (
             "---",
             &[("plan.txt", note), ("log.txt", note), ("shot.png", png)],
             "plan.txt and 2 more",
         ),
-        ("---", &[("pasted-1.png", png)], "Picture"),
+        ("---", &[("", png)], "Picture"),
+        ("---", &[("", png), ("", png)], "2 pictures"),
+        // A name its sender gave, though a client makes the same ones.
+        ("---", &[("image.png", png)], "image.png"),
+        ("---", &[("file.png", png)], "file.png"),
+        ("---", &[("pasted-1.png", png)], "pasted-1.png"),
         (
             "---",
             &[("pasted-1.png", png), ("image.png", png)],
-            "2 pictures",
+            "pasted-1.png and 1 more",
         ),
         (code, &[("plan.txt", note)], "plan.txt"),
         ("Here it is.", &[("plan.txt", note)], "Here it is."),
@@ -176,10 +186,11 @@ fn a_post_with_no_words_is_named_by_what_it_holds() {
         assert_eq!(sealed["text"], expected, "{body:?}");
     }
 
-    // Nothing to say: the app leaves the fixed line as it came.
+    // Nothing to say: the app leaves the fixed line as it came, under the
+    // thread's title.
     let (_, sealed) = phone.said("---", &[]);
     assert_eq!(sealed["text"], "");
-    assert!(sealed.get("subtitle").is_none(), "{sealed}");
+    assert_eq!(sealed["subtitle"], "Release notes");
 }
 
 #[test]
@@ -260,4 +271,37 @@ fn no_message_is_in_the_clear_and_the_largest_payload_is_within_apples_limit() {
     assert!(bytes.len() <= PAYLOAD_MAX_BYTES, "{}", bytes.len());
     let text = sealed["text"].as_str().unwrap();
     assert!(text.len() < whole && text.ends_with("zebra…"), "{text}");
+}
+
+/// An origin that alone passes Apple's limit: no cut of the message helps, so
+/// the role-only payload goes.
+#[test]
+fn an_origin_too_long_to_fit_leaves_the_role_only_payload() {
+    let (pem, _) = p8();
+    let mut phone = keyed(bench_with("text-limit-irreducible", move |dir| {
+        let path = key_file(dir, &pem, 0o600);
+        let host = format!("{}.", "a".repeat(60)).repeat(70);
+        format!(
+            "apns_key_file = {:?}\n{SETTINGS}origin = \"https://{host}example\"\n",
+            path.display().to_string()
+        )
+    }));
+    let root = phone.thread();
+    phone.bench.post(
+        "surveyor",
+        OWNER,
+        PostKind::Post,
+        Some(root),
+        &"zebra ".repeat(200),
+    );
+    let got = phone.bench.tick();
+    assert_eq!(got.len(), 1);
+    let bytes = &got[0].body;
+    assert!(bytes.len() <= PAYLOAD_MAX_BYTES, "{}", bytes.len());
+    let clear = payload(&got[0]);
+    for key in ["ct", "enc"] {
+        assert!(clear.get(key).is_none(), "{clear}");
+    }
+    assert!(clear["aps"].get("mutable-content").is_none(), "{clear}");
+    assert!(!clear.to_string().contains("zebra"), "{clear}");
 }
