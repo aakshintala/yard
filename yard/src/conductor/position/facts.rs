@@ -630,6 +630,10 @@ pub struct MergeRepair {
     /// What failed in CI when this merge began; see
     /// [`Event::MergeRepairStarted`].
     pub failed: Vec<String>,
+    /// The worktree was made again after the repair started. The new one is
+    /// clean on the last real commit, with no merge in progress, so main is
+    /// merged again before a new job starts.
+    pub rerooted: bool,
 }
 
 /// A merge of main a fix job finished (`merge.repaired`).

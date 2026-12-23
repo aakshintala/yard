@@ -21,7 +21,7 @@ The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup 
 The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
 
 - the app enrols a passkey from a one-time code and adds one from Settings ("Add a device");
-- every screen this document describes is reachable in the app, and its posts and threads are acted on there as on the page (reply, quote, forward, rename, move, summarise, unsubscribe).
+- every screen this document describes is reachable in the app, and its posts and threads are acted on there as on the page (reply, quote, forward, rename, move, summarise, subscribe or unsubscribe).
 
 The page's notifications are not a condition: the owner receives none from it today.
 
@@ -965,7 +965,7 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
 
 ### Who gets a post
 
@@ -1557,7 +1557,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
-| ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and Unsubscribe. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
+| ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and one of Unsubscribe or Subscribe: Unsubscribe while the owner is among the thread's subscribers, Subscribe while not. Either sends `POST /api/topics/{id}/unsubscribe` or `POST /api/topics/{id}/subscribe` and takes effect at once; the label changes only after the console takes the write, and a refused write leaves it and shows the refusal. A thread inside a Direct conversation (`direct_in` set) shows neither. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
 | No title | The bar shows no title. The title is in search results, notifications and Forward's picker, and Rename stays in ⋯ because those three show it |
 | The thread's first block | Holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them |
 
@@ -1911,7 +1911,7 @@ A role may set the name the owner sees in place of its id. The id (roles.d) stay
 | Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored. An alert that goes to a role first keeps ids until the owner's card of it is written, which has the names of that moment. The line that ends an alert follows the same rule: names on the owner's card, ids in the role's thread |
 | Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role, such as the owner's card of an alert a role handed on (the role is a member of its thread). A card's buttons name a role by its id |
 
-The app's own labels still show the id (app.md).
+The app shows the label too, and reads a name typed after `@` (app.md, Role names).
 
 ## Notifications
 

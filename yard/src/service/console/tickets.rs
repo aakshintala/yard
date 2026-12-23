@@ -818,10 +818,16 @@ pub fn section(body: &str, name: &str) -> Option<String> {
             .strip_prefix("## ")
             .is_some_and(|title| title.trim().eq_ignore_ascii_case(name))
     })?;
-    let text: Vec<&str> = lines
-        .take_while(|line| !(line.starts_with("# ") || line.starts_with("## ")))
-        .collect();
+    let text: Vec<&str> = lines.take_while(|line| heading(line).is_none()).collect();
     Some(text.join("\n").trim().to_string())
+}
+
+/// The line from its `#` on when it is a first or second level heading, which
+/// Markdown lets stand behind up to three spaces.
+pub fn heading(line: &str) -> Option<&str> {
+    let text = line.trim_start_matches(' ');
+    let opens = text.starts_with("# ") || text.starts_with("## ");
+    (opens && line.len() - text.len() <= 3).then_some(text)
 }
 
 /// An open code fence: its character, how many of them opened it, and how
@@ -874,8 +880,8 @@ fn other_sections(body: &str) -> Vec<Value> {
                 }
             }
             (None, Some(opened)) => fence = Some(opened),
-            (None, None) if line.starts_with("## ") => {
-                let title = line[3..].trim();
+            (None, None) if heading(line).is_some_and(|text| text.starts_with("## ")) => {
+                let title = line.trim_start()[3..].trim();
                 open = !["problem", "after this", "done when"]
                     .iter()
                     .any(|own| title.eq_ignore_ascii_case(own));
@@ -884,7 +890,7 @@ fn other_sections(body: &str) -> Vec<Value> {
                 }
                 continue;
             }
-            (None, None) if line.starts_with("# ") => open = false,
+            (None, None) if heading(line).is_some() => open = false,
             _ => {}
         }
         if let (true, Some((_, text))) = (open, sections.last_mut()) {
