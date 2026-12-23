@@ -1659,7 +1659,7 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
     let body = match subject.kind {
         SubjectKind::Topic => format!(
             "Settle topic P-{id}{ticket}: post the reply, answer or decision it needs, \
-             or close it with `yard close`. Stop once it is closed or the other party owes the next post."
+             or end your activation with `yard activation end --settled --why <line>`. Stop once you have ended it or the other party owes the next post."
         ),
         SubjectKind::Post => format!(
             "Act on post P-{id}{ticket}: answer it, ratify or object to the decision, or \

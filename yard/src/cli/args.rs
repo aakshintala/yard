@@ -35,6 +35,103 @@ mod output_tests {
     }
 }
 
+#[cfg(test)]
+mod post_id_tests {
+    use super::*;
+
+    /// Whether `yard <args>` parses, with the `--config` the CLI tests pass.
+    fn parses(args: &[&str]) -> bool {
+        let argv = ["yard", "--config", "unused.toml"]
+            .into_iter()
+            .chain(args.iter().copied());
+        Cli::try_parse_from(argv).is_ok()
+    }
+
+    #[test]
+    fn a_post_id_takes_its_p_prefix_and_a_cursor_takes_zero() {
+        assert!(parses(&["read", "--topic", "P-5"]));
+        assert!(parses(&["read", "--topic", "5"]));
+        assert!(!parses(&["read", "--topic", "P-0"]));
+        assert!(!parses(&["read", "--topic", "P-x"]));
+        assert!(parses(&["wait", "--for", "owner", "--after", "0"]));
+        assert!(parses(&["wait", "--for", "owner", "--after", "P-5"]));
+        assert!(!parses(&["wait", "--for", "owner", "--after", "P-x"]));
+    }
+
+    /// `template` with each `ID` replaced by `id`.
+    fn with_id<'a>(template: &[&'a str], id: &'a str) -> Vec<&'a str> {
+        template
+            .iter()
+            .map(|arg| if *arg == "ID" { id } else { *arg })
+            .collect()
+    }
+
+    /// One command per post-id argument the CLI takes, with `ID` for the id.
+    const POST_ID_COMMANDS: &[&[&str]] = &[
+        &[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "post",
+            "--reply-to",
+            "ID",
+            "--text",
+            "x",
+        ],
+        &[
+            "post", "--from", "owner", "--kind", "post", "--seen", "ID", "--text", "x",
+        ],
+        &[
+            "post", "--from", "owner", "--kind", "post", "--quote", "ID", "--text", "x",
+        ],
+        &[
+            "post",
+            "--from",
+            "owner",
+            "--kind",
+            "post",
+            "--replaces",
+            "ID",
+            "--text",
+            "x",
+        ],
+        &["edit", "ID", "--at", "1", "--text", "x"],
+        &["react", "ID", "+1", "--from", "owner"],
+        &["resolve", "ID", "--by", "owner"],
+        &["miss", "ID", "--kind", "context", "--why", "x"],
+        &["read", "--id", "ID"],
+        &["read", "--topic", "ID"],
+        &["read", "--for", "owner", "--after", "ID"],
+        &["export", "--topic", "ID"],
+        &["wait", "--for", "owner", "--after", "ID"],
+        &["topic", "list", "--between", "roles", "--before", "ID"],
+        &["topic", "place", "ID", "--work", "w"],
+        &["topic", "rename", "ID", "--title", "t"],
+        &["topic", "detach", "ID"],
+        &["topic", "pass", "ID", "--why", "x"],
+        &["topic", "subscribe", "ID"],
+        &["topic", "unsubscribe", "ID"],
+        &["alert", "hand", "ID", "--why", "x"],
+        &["card", "withdraw", "ID", "--why", "x"],
+    ];
+
+    #[test]
+    fn every_post_id_argument_takes_its_p_prefix_and_refuses_a_non_number() {
+        for template in POST_ID_COMMANDS {
+            assert!(
+                parses(&with_id(template, "P-5")),
+                "P-5 refused: {template:?}"
+            );
+            assert!(parses(&with_id(template, "5")), "5 refused: {template:?}");
+            assert!(
+                !parses(&with_id(template, "P-x")),
+                "P-x taken: {template:?}"
+            );
+        }
+    }
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlakeCommand {
@@ -77,7 +174,8 @@ pub enum CardCommand {
     /// (console-api.md, Kinds, `question`): it leaves Needs you, nothing is
     /// recorded as an answer, and an answer to it is refused 409.
     Withdraw {
-        /// The question, or any post in its thread.
+        /// The question, or any post in its thread, `P-<n>` or `<n>`.
+        #[arg(value_parser = super::lessons::parse_post)]
         id: i64,
         /// Who withdraws it: the role that asked. Checked against the
         /// caller's token: it must be the caller's own name. Default: the
@@ -237,7 +335,7 @@ pub enum DecisionCommand {
         #[arg(long, value_parser = parse_ticket, required_unless_present_any = ["topic", "title"])]
         ticket: Option<TicketId>,
         /// Any post in the topic it answers.
-        #[arg(long)]
+        #[arg(long, value_parser = super::lessons::parse_post)]
         topic: Option<i64>,
         /// The role recording it. Checked against the caller's token: it
         /// must be the caller's own name. Default: the caller.
@@ -518,6 +616,15 @@ pub enum ToolsCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BackupCommand {
+    /// Make a backup at once and push it to every `[service] backup_push`
+    /// destination, due or not; wait, and print each push's result. Exit 1
+    /// when the backup or a push fails, or one is already running.
+    Now,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
     /// Print the newest commit of main whose full run passed, or check that
     /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
@@ -604,7 +711,8 @@ pub enum AlertCommand {
     /// host, GitHub, queued-check, token-cap and failed-activation alerts,
     /// while the cause is open and the owner does not have it yet.
     Hand {
-        /// The alert yardd posted to a role.
+        /// The alert yardd posted to a role, `P-<n>` or `<n>`.
+        #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why the owner should have it, one line: what you need of them.
         #[arg(long)]
@@ -1004,8 +1112,8 @@ pub enum TopicCommand {
         /// Which threads: `roles`, the only value for now.
         #[arg(long, value_parser = ["roles"])]
         between: String,
-        /// The page below this post id: a page's `next_before`.
-        #[arg(long)]
+        /// The page below this post id, `P-<n>` or `<n>`: a page's `next_before`.
+        #[arg(long, value_parser = super::lessons::parse_post_cursor)]
         before: Option<i64>,
     },
     /// Set the channel of the topic a post is in, and write an event in it
@@ -1013,6 +1121,7 @@ pub enum TopicCommand {
     /// places one out of a channel with a keeper.
     Place {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The channel, by slug.
         #[arg(long, required_unless_present = "general", conflicts_with = "general")]
@@ -1031,6 +1140,7 @@ pub enum TopicCommand {
     /// subscribed to.
     Rename {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The new title: one line, 1 to 120 bytes after trimming.
         #[arg(long)]
@@ -1045,7 +1155,11 @@ pub enum TopicCommand {
     /// With `--new`, open the topic first.
     Attach {
         /// The topic's root, or any post in it.
-        #[arg(required_unless_present = "new", conflicts_with = "new")]
+        #[arg(
+            required_unless_present = "new",
+            conflicts_with = "new",
+            value_parser = super::lessons::parse_post
+        )]
         topic: Option<i64>,
         /// Open a topic with `--to`, `--kind` and `--text`, and attach to it.
         #[arg(long, requires_all = ["to", "text"])]
@@ -1068,6 +1182,7 @@ pub enum TopicCommand {
     /// activation again.
     Detach {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The role whose session detaches. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
@@ -1080,7 +1195,8 @@ pub enum TopicCommand {
     /// name, or wrote in your standing topic: those need a reply. Writes no
     /// post; `yard activation list` shows the pass and its reason.
     Pass {
-        /// The post: your activation's subject post, or a post in its topic.
+        /// The post: your activation's subject post, or a post in its topic, `P-<n>` or `<n>`.
+        #[arg(value_parser = super::lessons::parse_post)]
         post: i64,
         /// Why you have nothing to add, in one line.
         #[arg(long)]
@@ -1090,6 +1206,7 @@ pub enum TopicCommand {
     /// you through `yard wait` and starts your activation. Writes no post.
     Subscribe {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The role or owner subscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
@@ -1100,6 +1217,7 @@ pub enum TopicCommand {
     /// reach you, until you post or are tagged there again. Writes no post.
     Unsubscribe {
         /// The topic's root, or any post in it.
+        #[arg(value_parser = super::lessons::parse_post)]
         topic: i64,
         /// The role or owner unsubscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.

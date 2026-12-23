@@ -479,7 +479,7 @@ impl LiveJobRunner {
         {
             return self.phase_command(key, dir, cwd, split, phase, check);
         }
-        let split = split.filled(&self.config.check_tmp.join(key), cwd);
+        let split = split.filled(&temp_dir(&self.config.check_tmp, key), cwd);
         let shell = ["-c".to_string(), split.build];
         self.check_command_then(key, dir, cwd, &shell, Some((&split.test, total)), check)
     }
@@ -495,7 +495,7 @@ impl LiveJobRunner {
         then: Option<(&str, Option<Duration>)>,
         check: &CheckOrder,
     ) -> Result<Command, PortError> {
-        let tmp = self.config.check_tmp.join(key);
+        let tmp = temp_dir(&self.config.check_tmp, key);
         let mut command = self.supervisor(dir);
         // The supervisor ends the check once this process is not its parent.
         command.arg("--runner").arg(std::process::id().to_string());
@@ -634,7 +634,10 @@ impl LiveJobRunner {
         loop {
             let kept = if let Some(ended) = read(&exit)? {
                 match builtin::remove_token(&dir) {
-                    Ok(()) => return Ok(Some(ended)),
+                    Ok(()) => {
+                        self.remove_old_temp_dir(key);
+                        return Ok(Some(ended));
+                    }
                     Err(error) => io_failed(&token)(error),
                 }
             } else {
@@ -657,7 +660,10 @@ impl LiveJobRunner {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
                     match builtin::remove_token(&dir) {
-                        Ok(()) => return Ok(Some(ended)),
+                        Ok(()) => {
+                            self.remove_old_temp_dir(key);
+                            return Ok(Some(ended));
+                        }
                         Err(error) => io_failed(&token)(error),
                     }
                 } else {
@@ -677,6 +683,19 @@ impl LiveJobRunner {
                 return Ok(None);
             }
             thread::sleep(POLL.min(until - now));
+        }
+    }
+
+    /// Remove the old-named temp dir ([`old_temp_dir`]) of a check that ended
+    /// by itself: its supervisor removed only the dir it was given. One that
+    /// cannot be removed is logged and does not change how the check ended.
+    fn remove_old_temp_dir(&self, key: &str) {
+        if !matches!(self.kind(key), Ok(JobKind::Check)) {
+            return;
+        }
+        let old = old_temp_dir(&self.config.check_tmp, key);
+        if let Err(error) = supervise::remove_tree(&old) {
+            eprintln!("yard: {key}: could not remove {}: {error}", old.display());
         }
     }
 
@@ -771,8 +790,10 @@ impl LiveJobRunner {
                 .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
         }
         if !model {
-            let tmp = self.config.check_tmp.join(key);
-            supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+            let check_tmp = &self.config.check_tmp;
+            for tmp in [temp_dir(check_tmp, key), old_temp_dir(check_tmp, key)] {
+                supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+            }
         }
         // The supervisor may have written `exit` just before it was stopped.
         if read(&exit)?.is_some() {
