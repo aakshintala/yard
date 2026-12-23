@@ -319,10 +319,7 @@ fn a_url_freer_ends_when_its_tests_directory_is_gone() {
 #[test]
 fn a_url_freer_ends_when_its_test_run_is_killed() {
     let mut yard = Yard::new("freer-killed", 1, |text| text);
-    let mut owner = std::process::Command::new("sleep")
-        .arg("600")
-        .spawn()
-        .unwrap();
+    let mut owner = hermetic::command("sleep").arg("600").spawn().unwrap();
     yard.owner = owner.id();
     yard.start();
     let lane = yard.lane();
