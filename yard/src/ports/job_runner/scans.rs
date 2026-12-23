@@ -11,9 +11,6 @@
 /// What starts a failed scan's name.
 pub const SCAN: &str = "scan:";
 
-/// The most lines of one scan's output [`scan_output`] gives.
-const SCAN_LINES: usize = 100;
-
 /// Each `scan:<name>` on a `<script>: failed: scan:<name> ...` line of `log`,
 /// once. A line with anything else after `failed:` names none.
 pub fn failed_scans(log: &str) -> Vec<String> {
@@ -38,15 +35,17 @@ pub fn failed_scans(log: &str) -> Vec<String> {
 /// The lines of `log` the scan `scan` printed, its file and line findings
 /// among them. For a script that prints each scan's result after its output
 /// (`<script>.sh: <name>: FAILED ...`), the lines since the result before it,
-/// that result included; else the lines `<name>.sh: ...` starts.
+/// that result included; else the lines `<name>.sh: ...` starts. Every line is
+/// given, however many: a finding cut here may be in no other part of a brief.
 pub fn scan_output<'a>(log: &'a str, scan: &str) -> Vec<&'a str> {
     let name = scan.strip_prefix(SCAN).unwrap_or(scan);
     let lines: Vec<&str> = log.lines().collect();
     let failed = format!(".sh: {name}: FAILED");
-    let block = match lines.iter().position(|line| line.contains(&failed)) {
+    match lines.iter().position(|line| line.contains(&failed)) {
         Some(end) => {
             let boundary = |line: &&str| {
                 line.starts_with("local-check: ")
+                    || line.starts_with("check-tests.sh: ")
                     || line.contains(".sh: ")
                         && (line.contains(": ok, ") || line.contains(": FAILED (exit "))
             };
@@ -64,8 +63,7 @@ pub fn scan_output<'a>(log: &'a str, scan: &str) -> Vec<&'a str> {
                 .filter(|line| line.starts_with(&own) && !line.starts_with(&done))
                 .collect()
         }
-    };
-    block[block.len().saturating_sub(SCAN_LINES)..].to_vec()
+    }
 }
 
 #[cfg(test)]
@@ -112,6 +110,25 @@ mod tests {
         assert_eq!(
             scan_output(LOG, "scan:contract"),
             ["contract.sh: fixtures/tickets/t-49.json: missing park.unparks"]
+        );
+    }
+
+    /// As `check-tests.sh` prints a rerun: tests first, then each scan alone.
+    #[test]
+    fn a_rerun_scans_output_leaves_out_what_ran_before_it() {
+        let log = "test store::b ... FAILED\n\
+            check-tests.sh: scan:hermetic\n\
+            a.rs:1: finding\n\
+            repo-checks.sh: hermetic: FAILED (exit 1), 0.42 s\n\
+            repo-checks.sh: failed: scan:hermetic\n\
+            check-tests.sh: failed: scan:hermetic\n";
+        assert_eq!(failed_scans(log), ["scan:hermetic"]);
+        assert_eq!(
+            scan_output(log, "scan:hermetic"),
+            [
+                "a.rs:1: finding",
+                "repo-checks.sh: hermetic: FAILED (exit 1), 0.42 s",
+            ]
         );
     }
 }
