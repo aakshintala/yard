@@ -17,7 +17,8 @@
     "pruned_at": null,
     "host": "box",
     "cost_usd": null,
-    "outcome": null
+    "outcome": null,
+    "repo": "example/fiber"
   },
   "events": [
     {
