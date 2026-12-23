@@ -144,6 +144,38 @@ fn a_merge_repair_with_a_kept_save_keeps_its_merge_and_gets_the_save_beside_it()
     assert!(sandbox.git.pending_save(&worktree.path).unwrap().is_none());
 }
 
+/// t-1510: a merge repair stopped before its commit is saved with all that
+/// main changed. The merge made again in the new worktree brings main's
+/// files itself, so only the job's own text comes beside it.
+#[test]
+fn a_save_of_a_stopped_merge_comes_beside_the_same_merge_made_again() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "committed", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.push_to_main("other", "committed", "from main\n");
+    sandbox.push_to_main("another", "clean", "from main\n");
+    let merge = sandbox.git.merge_main(&worktree).unwrap();
+    assert!(matches!(merge, MergeMain::Conflict { .. }), "{merge:?}");
+    sandbox.write(&worktree.path, "committed", "half resolved\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+
+    let worktree = locate_wip(&sandbox);
+    assert!(!sandbox.git.changed(&worktree).unwrap());
+    assert_eq!(sandbox.git.merge_main(&worktree).unwrap(), merge);
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    let read = |name: &str| fs::read_to_string(worktree.path.join(name)).unwrap();
+    assert!(read("committed").contains("<<<<<<<"));
+    assert_eq!(read("committed.yard-saved"), "half resolved\n");
+    assert_eq!(read("clean"), "from main\n");
+    assert!(!worktree.path.join("clean.yard-saved").exists());
+}
+
 #[test]
 fn a_reroot_that_stopped_before_it_was_in_place_is_made_again_with_its_save() {
     let sandbox = Sandbox::new();

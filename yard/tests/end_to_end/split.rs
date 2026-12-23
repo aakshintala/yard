@@ -10,7 +10,7 @@ use yard::types::Priority;
 fn slice(title: &str) -> Slice {
     Slice {
         title: title.to_string(),
-        body: format!("Build {title}."),
+        body: format!("## Problem\n\n{title} is missing.\n\n## After this\n\n{title} is there."),
         leaves: "main green, the widget as before".to_string(),
     }
 }
@@ -314,8 +314,8 @@ fn a_hand_split_at_the_too_big_park_files_slices_that_stay_slices_and_keeps_depe
     );
 }
 
-/// t-1250: a slice a split filed carries the parent's problem under
-/// `## Problem`, the question pass on it is briefed with that text, and a
+/// t-1250: a slice a split filed opens with its own two parts and carries
+/// the parent's problem under its own heading, the question pass on it is briefed with that text, and a
 /// pass that finds the problem raises no note.
 #[test]
 fn a_slice_of_a_split_is_briefed_with_the_parents_problem_and_raises_no_note() {
@@ -357,6 +357,12 @@ fn a_slice_of_a_split_is_briefed_with_the_parents_problem_and_raises_no_note() {
         .unwrap();
     let slices: Vec<TicketId> = serde_json::from_value(split.payload["slices"].clone()).unwrap();
 
+    for (id, title) in slices.iter().zip(["the store", "the step"]) {
+        let body = world.store.ticket(*id).unwrap().body;
+        let opening =
+            format!("## Problem\n\n{title} is missing.\n\n## After this\n\n{title} is there.");
+        assert!(body.starts_with(&opening), "{body}");
+    }
     description_is(&world, yard::ports::job_runner::Description::Ok, None);
     world.run(slices[0]);
     let started = world.jobs.started();
@@ -365,7 +371,9 @@ fn a_slice_of_a_split_is_briefed_with_the_parents_problem_and_raises_no_note() {
         .rfind(|spec| spec.kind == JobKind::Questions && spec.ticket == slices[0])
         .unwrap();
     assert!(
-        spec.brief.contains(&format!("## Problem\n\n{problem}")),
+        spec.brief.contains(&format!(
+            "## The problem of the ticket this was split from\n\n{problem}"
+        )),
         "{}",
         spec.brief
     );
