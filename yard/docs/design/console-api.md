@@ -2264,6 +2264,7 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 |---|---|---|---|
 | `run` | object | The run, with the fields of `runs[]` above | session_runs |
 | `run.id`, `run.kind`, `run.started_at`, `run.events` | integer, string, ms, integer | As above | session_runs |
+| `run.repo` | string or null | `<owner>/<name>` of the run's ticket, which a bare `PR #<n>` in its messages is of; `null` for a run with no ticket. A job's token gets it too: a job knows its ticket's repo (D-1570-1) | tickets.repo |
 | `run.ended_at` | ms or null | `null` while it runs: the page reads again with `after` on each refresh | session_runs.ended_at |
 | `events[].run` | integer | The run's number | session_events.run |
 | `events[].n` | integer | Its number in the run, from 0 | session_events.n |
@@ -2272,18 +2273,26 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 | `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
 | `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `call1_usage`, nullable `input`, `cache_read` and `cache_write`; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
 
-The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket at its Runs tab, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; the count of events; and the count of secrets removed, when any were. Then its events in order, each with its time:
+The run's page has a header "Session <id>", then the totals, then one quiet line: its ticket's id as a link to the ticket at its Runs tab, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; the count of events; and the count of secrets removed, when any were.
 
-- Told: "Told", and the text whole, as plain text.
-- Said: "Said", and the text whole, as plain text.
+The totals come from the run and the events the page holds. A total that isn't known is left out, never shown as 0:
+
+- How it ended and how long it took: `run.outcome` as "Done", "Failed" or "Stopped", the Runs tab's words, or "Running" and the time so far, brought up to date by each refresh. A run that ended with no outcome (an activation) has its time alone. The end event's status and limit are on its own line, not here (D-1570-1).
+- Its cost, from `run.cost_usd`.
+- The commands and how many failed: "24 commands, 2 failed", or "none failed".
+- The tokens, all four kinds of every `usage` event added up, and the share read from cache: cache read over input, cache read and cache write. With no input side there is no share. `call1_usage` is the first call's part of `usage`, so it is not added.
+
+Then its events in order, each with its time. `usage` and `call1_usage` are not listed.
+
+- Told: folded to one line, "Instructions" and their first words, for the first instructions and later ones alike. The line is a button, named by those words, with an open or closed state, and works from the keyboard. Open, the text whole is under it, drawn as a message is.
+- Said: the message whole, with no name.
 - Tool: the tool's name, "failed" when it failed, its input in the fixed-width face, its result's first lines under it, and "<n> bytes left out" when the cut left any.
-- Compacted: "Context compacted", with the sizes before and after when the harness gave them.
-- Usage: one quiet line of the four token counts.
-- End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's message.
+- Compacted: one quiet line, "Context compacted", with the sizes before and after when the harness gave them.
+- End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's text, as plain text, when it isn't the last message again.
 
-Nothing in an event is drawn as Markdown or as a link: its text is what a session was given or wrote, and can be outside text. A run whose events were deleted by age says so in place of its events.
+A message and opened instructions are drawn exactly as a post on the board is, by the same code: Markdown, with links, and `#<n>`, `t-<n>` and the rest going where they go in a post of the run's ticket; HTML shows as text and no picture is loaded. The same agents write the posts, so a run's messages need no stricter rule. A command's input and output stay plain, because they are not Markdown. A run whose events were deleted by age says so in place of its events.
 
-While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes, as the ticket page reads its current phase. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move. Once `ended_at` is set the page stops asking. There is no Refresh control.
+While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes, as the ticket page reads its current phase. What was opened stays open. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move; the run's last events are no exception. Opening or folding instructions leaves their line where it is. A search hit in folded instructions opens them. Once `ended_at` is set the page stops asking. There is no Refresh control.
 
 ### GET /api/sessions/search
 
