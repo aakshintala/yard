@@ -242,12 +242,7 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    let (handle, fresh) = match self.start_or_resume(step, &started, &job) {
-                        Ok(started) => started,
-                        Err(halt) => {
-                            return Err(self.stopped_unstarted(step, spec, &job)?.unwrap_or(halt));
-                        }
-                    };
+                    let (handle, fresh) = self.start_or_park_stopped(step, &started, &job)?;
                     // The notes the brief carries are read once the job is
                     // launched on it; a lane's resume carries them in what
                     // is new. Another resume carries only its short ask, so
@@ -1102,6 +1097,21 @@ impl Conductor<'_> {
             eprintln!("yardd: stopping lost job {key}: {stop}");
         }
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
+    }
+
+    /// [`Self::start_or_resume`], parking when `yard job stop` stopped the job
+    /// while it waited. Its own frame: `run_job`'s is at the stack lint's limit.
+    #[inline(never)]
+    fn start_or_park_stopped(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
+        match self.start_or_resume(step, spec, job) {
+            Ok(started) => Ok(started),
+            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+        }
     }
 
     /// The park of a `job` whose start failed because `yard job stop` stopped
