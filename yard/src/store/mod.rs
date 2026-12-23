@@ -26,6 +26,7 @@ mod brief_facts;
 mod builds;
 pub mod cards;
 mod claims;
+mod close_note;
 mod close_now;
 pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
@@ -366,6 +367,9 @@ pub struct Store {
     /// The asker, while the reply being written is the owner's typed answer
     /// to its question ([`Store::before_answer`]).
     answer_follows: std::cell::RefCell<Option<String>>,
+    /// The asker, while the post being written is the note that closes its
+    /// question ([`Store::close_with_note`]).
+    closing_note: std::cell::RefCell<Option<String>>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -611,6 +615,7 @@ impl Store {
             keep_hosts: std::cell::Cell::new(false),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
+            closing_note: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),

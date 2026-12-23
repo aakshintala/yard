@@ -582,10 +582,15 @@ impl Store {
         }
         // A typed answer's reply is sent like any other post, but the answer
         // written next is what starts the thread's roles.
+        // A note that closes a question starts its asker alone.
         let asker = self.answer_follows.borrow().clone();
-        match asker {
-            Some(asker) => self.wake_on_post(post, Some(&asker))?,
-            None => self.activate_on_post(post)?,
+        let closing = self.closing_note.borrow().clone();
+        match (asker, closing) {
+            (Some(asker), _) => self.wake_on_post(post, Some(&asker))?,
+            (None, Some(asker)) if post.sender == OWNER && post.kind == PostKind::Post => {
+                self.start_for_close_note(post, &asker)?;
+            }
+            _ => self.activate_on_post(post)?,
         }
         for (send, activation, was) in sent {
             if was || !self.activation(activation)?.again {
