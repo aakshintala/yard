@@ -894,8 +894,8 @@ impl Store {
     /// `form`, checked against its node's form. `token_job` is the job the
     /// caller's token names. Refused, with one line per fault, for a token
     /// that names no job or another one, a job that is not `lane`'s, one
-    /// that has ended, one that already recorded a handoff, and a form that
-    /// does not pass. On
+    /// that has ended, one that already recorded a handoff, one whose verdict
+    /// [`Store::close_verdict`] closed, and a form that does not pass. On
     /// success the form, every string leak-scanned, is stored in `handoffs`
     /// and `job.ended` is appended, in one transaction.
     pub fn end_job_with_form(
@@ -957,6 +957,11 @@ impl Store {
         }
         if state.is_some() {
             return Err(refuse(format!("job {key} has ended")));
+        }
+        if self.verdict_closed(JobId(job))? {
+            return Err(refuse(format!(
+                "job {key} lost Fiber's hub: a verdict it gives now is not taken"
+            )));
         }
         let kind: JobKind = serde_json::from_value(Value::String(kind))?;
         // A check repair or a merge repair runs as a build or fix job: the
