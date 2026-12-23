@@ -8,6 +8,7 @@
     "The current match is scrolled into view on next and previous",
     "The match is never hidden under the search bar"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "box",
   "id": "t-47",

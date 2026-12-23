@@ -603,6 +603,9 @@ fn detail(
         "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
+        // Whether the heading is there: with no list under it, `done_when` is
+        // empty as it is with no heading.
+        "has_done_when": section(&ticket.body, "done when").is_some(),
         "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
         // When it closed: its last `after_merge.done` or `close.requested`.
         "closed_at": read.closed_at.map(|at| at.0),
@@ -794,7 +797,7 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
 
 /// The body's text before its `## Done when` heading, all of it without
 /// one; `None` when that is blank. The page shows it when the body has
-/// neither a Problem nor an After this.
+/// no Problem, After this or Done when heading.
 pub fn intro(body: &str) -> Option<String> {
     let text: Vec<&str> = body
         .lines()

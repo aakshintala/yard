@@ -42,23 +42,22 @@ fn filter(value: String, key: String, kind: Kind, k: &Kit) -> El {
 }
 
 /// The Overview: what changes, the problem, Done when, "For the builder" folded, then Details. A
-/// ticket whose text has none of the headings shows it whole, as written (D-1493-1).
+/// ticket whose text has none of the headings shows it whole, as written, and one with any of them
+/// leaves out what stands before the first (D-1493-1).
 pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     let known = known(t, d);
     let mut out = col().key("ticket-overview").w_full().gap(28.0);
     let said = |s: &Option<String>| s.clone().filter(|s| !s.trim().is_empty());
-    let (after, problem) = (said(&d.after), said(&d.problem));
-    if let Some(words) = after.clone().or_else(|| said(&d.summary)) {
+    // A heading with nothing under it is still there: its field is an empty string, not null.
+    let changes = if d.after.is_some() { &d.after } else { &d.summary };
+    if let Some(words) = said(changes) {
         out = out.child(section("ticket-after", "What changes", None, k).child(prose(&words, &known, k)));
     }
-    let plain = after.is_none() && problem.is_none();
-    if let Some(p) = &problem {
-        out = out.child(section("ticket-problem", "Problem", None, k).child(prose(p, &known, k)));
+    if let Some(p) = said(&d.problem) {
+        out = out.child(section("ticket-problem", "Problem", None, k).child(prose(&p, &known, k)));
     }
-    let headed = !plain || !d.done_when.is_empty();
-    // With only a Done when, what stands before the first heading is all that says what it is for.
-    let text = said(&d.intro).filter(|_| plain).map(|i| if headed { lead(&i).to_owned() } else { i });
-    if let Some(words) = text.filter(|w| !w.is_empty()) {
+    let headed = d.after.is_some() || d.problem.is_some() || d.has_done_when || !d.done_when.is_empty();
+    if let Some(words) = said(&d.intro).filter(|_| !headed) {
         out = out.child(col().key("ticket-text").w_full().child(prose(&words, &known, k)));
     }
     if !d.done_when.is_empty() {
@@ -68,12 +67,6 @@ pub(super) fn overview(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         out = out.child(builder(t, d, at, &known, k));
     }
     out.child(section("ticket-details", "Details", None, k).child(listed("ticket-facts", facts(t, d, k), k)))
-}
-
-/// What stands before the first `## ` heading of `body`.
-fn lead(body: &str) -> &str {
-    let end = if body.starts_with("## ") { Some(0) } else { body.find("\n## ") };
-    body[..end.unwrap_or(body.len())].trim()
 }
 
 fn done_when(d: &Detail, known: &links::Known, k: &Kit) -> El {

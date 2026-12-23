@@ -145,6 +145,9 @@ pub struct Detail {
     pub note: Option<String>,
     #[serde(default)]
     pub done_when: Vec<String>,
+    /// Whether the body has a Done when heading, with a list under it or not.
+    #[serde(default)]
+    pub has_done_when: bool,
     #[serde(default)]
     pub steps: Vec<Step>,
     #[serde(default)]

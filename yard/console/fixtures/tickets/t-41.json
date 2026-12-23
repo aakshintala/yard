@@ -25,6 +25,7 @@
   "fixes_main_by": null,
   "fixes_main_why": null,
   "group": "flight",
+  "has_done_when": true,
   "host": "box",
   "id": "t-41",
   "intro": "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.",

@@ -44,7 +44,7 @@ fn overview_of_a_ready_a_running_a_parked_a_merged_and_an_almost_empty_ticket() 
         ("t-55", "Ready", &["ticket-after", "ticket-problem", "ticket-details"]),
         ("t-44", "Running", &["ticket-after", "ticket-problem", "ticket-done-when", "ticket-builder", "ticket-details"]),
         ("t-38", "Parked", &["ticket-done-when", "ticket-builder", "ticket-details"]),
-        ("t-39", "Done", &["ticket-text", "ticket-done-when", "ticket-details"]),
+        ("t-39", "Done", &["ticket-done-when", "ticket-details"]),
         ("t-57", "Held", &["ticket-text", "ticket-details"]),
     ];
     let all = ["ticket-after", "ticket-problem", "ticket-text", "ticket-done-when", "ticket-builder", "ticket-details"];
@@ -324,7 +324,7 @@ fn the_summary_stands_under_what_changes_only_without_an_after_this() {
 }
 
 #[test]
-fn text_with_none_of_the_headings_shows_whole_and_with_only_done_when_its_lead_does() {
+fn text_with_none_of_the_headings_shows_whole_and_with_only_done_when_its_lead_is_left_out() {
     let fake = Arc::new(Fake::console());
     let body = |done: Value| {
         move |d: &mut Value| {
@@ -339,7 +339,29 @@ fn text_with_none_of_the_headings_shows_whole_and_with_only_done_when_its_lead_d
     assert!(!has(&rt, "ticket-builder") && !shows(&rt, "Problem"));
     served(&fake, "t-57", body(json!(["it works"])));
     let rt = opened(&fake, PHONE, "t-57");
-    assert!(shows(&rt, "Why it is.") && !shows(&rt, "A note.") && has(&rt, "ticket-builder"), "{:?}", texts(&rt));
+    assert!(shows(&rt, "it works") && has(&rt, "ticket-builder"), "{:?}", texts(&rt));
+    assert!(!shows(&rt, "Why it is.") && !shows(&rt, "A note."), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_named_heading_with_nothing_under_it_still_counts_as_there() {
+    let fake = Arc::new(Fake::console());
+    for (field, empty) in [("after", json!("")), ("problem", json!("")), ("has_done_when", json!(true))] {
+        served(&fake, "t-57", |d| {
+            d["summary"] = json!("The short of it.");
+            d["intro"] = json!("Why it is.\n\n## Notes\n\nA note.");
+            d["sections"] = json!([{"title": "Notes", "text": "A note."}]);
+            d[field] = empty;
+        });
+        let mut rt = opened(&fake, PHONE, "t-57");
+        assert!(!shows(&rt, "Why it is.") && !shows(&rt, "A note."), "{field}: {:?}", texts(&rt));
+        // Only an After this drops the summary, and nothing is drawn for an empty section.
+        assert_eq!(shows(&rt, "The short of it."), field != "after", "{field}");
+        assert_eq!(has(&rt, "ticket-after"), field != "after", "{field}");
+        assert!(!has(&rt, "ticket-problem") && !has(&rt, "ticket-done-when"), "{field}");
+        click(&mut rt, "ticket-builder");
+        assert!(shows(&rt, "Notes") && shows(&rt, "A note."), "{field}: {:?}", texts(&rt));
+    }
 }
 
 /// The words of the Priority row, and whether there is one.
