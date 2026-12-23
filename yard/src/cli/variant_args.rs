@@ -108,7 +108,8 @@ pub struct AdoptArgs {
 /// The flags of `yard resolve`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ResolveArgs {
-    /// The thread's root, or any post in it.
+    /// The thread's root, or any post in it: `P-<n>` or `<n>`.
+    #[arg(value_parser = lessons::parse_post)]
     pub id: i64,
     /// Who resolves it: the role an alert was sent to, or a stand-up's
     /// chair. Checked against the caller's token: it must be the caller's
