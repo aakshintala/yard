@@ -1425,6 +1425,22 @@ impl Server {
     }
 }
 
+/// The helper job `request` waits for, when `caller` is a role: an answer
+/// that says how it ended is that role's read of it, and admin's is nobody's.
+pub(super) fn waited_job(request: &Request, caller: &Caller) -> Option<JobId> {
+    let Command::Job {
+        command: JobCommand::Wait { job },
+    } = &request.command
+    else {
+        return None;
+    };
+    matches!(
+        helper_caller(caller),
+        HelperCaller::Activation(..) | HelperCaller::Named(_)
+    )
+    .then_some(JobId(*job))
+}
+
 /// Who a helper job command comes from (harness.md, section 1).
 enum HelperCaller {
     /// A running activation's token: its id and role.

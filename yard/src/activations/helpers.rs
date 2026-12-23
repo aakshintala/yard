@@ -741,8 +741,10 @@ fn stop_helper(
 /// Wait for helper job `id` of `role` (its activation's role, or the caller
 /// that ran it) to end, recording its end when this is the first to see it.
 /// `role` `None` is admin, who waits for any. Stops early, with an error,
-/// when `gone` says the waiter left. A role that sees its kept helper's end
-/// here has read it, so the end starts nothing.
+/// when `gone` says the waiter left. For a kept helper's own role it holds
+/// the wake, past the end too, until the answer is delivered and
+/// [`helper_read`] closes the commitment; a reader that never gets the
+/// answer lets the hold run out, and the end starts the role.
 pub fn wait_helper(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -760,26 +762,18 @@ pub fn wait_helper(
         ));
     }
     let own = helper.keep && role.is_some();
-    let read = |helper: Helper| -> Result<Helper, String> {
-        if own {
-            store
-                .settle_kept(id, CommitmentState::Done, "its role read it")
-                .map_err(|error| error.to_string())?;
-        }
-        Ok(helper)
-    };
     loop {
-        if helper.state.is_some() {
-            return read(helper);
-        }
         if own {
             store
                 .hold_kept(id, WAIT_HOLD_MS)
                 .map_err(|error| error.to_string())?;
         }
+        if helper.state.is_some() {
+            return Ok(helper);
+        }
         let polled = poll_helper(store, jobs, &helper, HELPER_SLICE)?;
         if polled.state.is_some() {
-            return read(polled);
+            return Ok(polled);
         }
         if gone() {
             return Err(format!("stopped waiting for helper job {}", id.0));
@@ -792,6 +786,16 @@ pub fn wait_helper(
         });
         helper = store.helper(id).map_err(|error| error.to_string())?;
     }
+}
+
+/// The role of helper `id` was given what `yard job wait` says of its end: a
+/// kept one's commitment is done, so the end starts nothing. Called only once
+/// the answer is written, so a result nobody got still starts the role.
+/// Nothing for a helper that is not kept.
+pub fn helper_read(store: &Store, id: JobId) -> Result<(), String> {
+    store
+        .settle_kept(id, CommitmentState::Done, "its role read it")
+        .map_err(|error| error.to_string())
 }
 
 /// How long a helper row may have no job at the runner before its start is

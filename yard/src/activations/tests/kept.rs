@@ -95,8 +95,7 @@ fn a_kept_helper_outlives_its_activation_and_its_end_starts_the_role_on_the_same
 
     // That activation reads it, and the commitment is done.
     let h = acting(h, woken);
-    let read = wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap();
-    assert_eq!(read.state, Some(JobState::Succeeded));
+    read(&h, &helper);
     assert_eq!(commitment(&h, &helper).state, CommitmentState::Done);
     let ask = h.fresh(woken).text();
     assert!(!section(&ask, "The ask").contains(&wait));
@@ -225,15 +224,15 @@ fn a_helper_that_ends_first_wakes_nothing_until_its_activation_ends() {
 #[test]
 fn a_kept_helper_its_own_activation_read_or_killed_wakes_nothing() {
     let (h, t, _) = on_park("");
-    let read = keep(&h);
-    let_end(&h, &read);
+    let seen = keep(&h);
+    let_end(&h, &seen);
     h.jobs.hold(false);
-    wait_helper(&h.store, &h.jobs, read.id, Some(ROLE), &mut || false).unwrap();
+    read(&h, &seen);
     h.jobs.hold(true);
     let killed = keep(&h);
     let ended = cancel_helper(&h.store, &h.jobs, killed.id, ROLE, false).unwrap();
     assert!(ended.cancelled());
-    for helper in [&read, &killed] {
+    for helper in [&seen, &killed] {
         assert_eq!(commitment(&h, helper).state, CommitmentState::Done);
     }
     h.store.append_event(t, "unparked", &json!({})).unwrap();
@@ -275,6 +274,24 @@ fn a_reader_holds_the_wake_and_one_that_left_loses_it() {
     assert_eq!(h.tick(), Vec::<i64>::new());
     h.clock.advance(Duration::from_secs(16));
     assert_eq!(h.tick().len(), 1);
+}
+
+/// A wait that saw the end but whose answer was never delivered is no read:
+/// the wake is held for the delivery, and then starts the role.
+#[test]
+fn an_end_waited_for_but_not_delivered_still_starts_the_role() {
+    let (h, _, id) = on_park("");
+    let helper = keep(&h);
+    end_activation(&h, id);
+    let_end(&h, &helper);
+    h.jobs.hold(false);
+    wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap();
+    h.jobs.hold(true);
+    assert_eq!(commitment(&h, &helper).state, CommitmentState::Open);
+    assert_eq!(h.tick(), Vec::<i64>::new());
+    h.clock.advance(Duration::from_secs(16));
+    assert_eq!(h.tick().len(), 1);
+    assert_eq!(commitment(&h, &helper).state, CommitmentState::Fired);
 }
 
 #[test]
@@ -397,8 +414,11 @@ fn named(h: &Harness, id: i64, helper: &Helper) -> bool {
     section(&brief, "The ask").contains(&format!("`yard job wait {}`", helper.id.0))
 }
 
+/// `yard job wait` by the role, its answer delivered.
 fn read(h: &Harness, helper: &Helper) {
-    wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap();
+    let ended = wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap();
+    assert!(ended.state.is_some());
+    helper_read(&h.store, helper.id).unwrap();
 }
 
 /// End `helpers` by themselves, as yardd's tick records it.
