@@ -578,12 +578,18 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(role, threads) => body(s, role, threads.as_ref(), now, k),
     };
     let role = s.role.clone();
-    // A display name can be long: the label wraps.
     let label = format!("Message {}", home::name(&s.role));
-    let message = super::wrapping(label, k, |b| {
+    let open = move |b: Button| {
+        let role = role.clone();
         b.variant(ButtonVariant::Outline)
             .on_press(move |st: &mut State| channel::open(st, Place::Role(role.clone())))
-    });
+    };
+    // A display name can be long, so its label wraps.
+    let message = if super::display_names::shown(&s.role).is_some() {
+        super::wrapping(label, k, open)
+    } else {
+        open(Button::new(label)).build(k)
+    };
     let foot = row()
         .w_full()
         .px(16.0)
