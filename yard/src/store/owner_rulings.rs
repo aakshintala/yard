@@ -8,7 +8,7 @@
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use super::{DECISION_ENDED, DecisionKind, LifeState, Post, Store, StoreError};
+use super::{DECISION_ENDED, DecisionKind, LifeState, Post, Store, StoreError, Withheld};
 use crate::types::{TicketId, Timestamp};
 
 /// One owner answer as the owner's rulings list it.
@@ -42,6 +42,13 @@ pub struct OwnerRuling {
     /// then its post or row id within its own table.
     #[serde(skip)]
     rank: (Timestamp, i64),
+    /// A keep-list record for its recorder only.
+    #[serde(skip)]
+    recorder_only: bool,
+    /// What the caller reads in place of all the rest, when the record is
+    /// for its recorder only and the caller is another role.
+    #[serde(skip)]
+    withheld: Option<Withheld>,
 }
 
 impl OwnerRuling {
@@ -57,7 +64,11 @@ impl OwnerRuling {
     /// One line: `- <id>, said <time>, <subject>, <source> (<state>): <words>`,
     /// the state naming what replaced or ended it, and a newline, carriage
     /// return or tab in the words shown as `\n`, `\r` or `\t`, never cut.
+    /// A withheld one gives [`Withheld::line`].
     pub fn line(&self) -> String {
+        if let Some(withheld) = &self.withheld {
+            return withheld.line();
+        }
         let source = match &self.recorded_by {
             Some(role) => format!("in session, recorded by {role}"),
             None => "on the console".to_string(),
@@ -81,6 +92,14 @@ impl OwnerRuling {
         )
     }
 
+    /// The `--json` form: the ruling, or what the caller reads in its place.
+    pub fn json(&self) -> serde_json::Value {
+        match &self.withheld {
+            Some(withheld) => serde_json::json!(withheld),
+            None => serde_json::json!(self),
+        }
+    }
+
     /// Whether `later` is on this one's subject and said after it.
     fn replaceable_by(&self, later: &Candidate) -> bool {
         let same = (self.ticket.is_some() && later.ticket == self.ticket)
@@ -96,7 +115,8 @@ struct Candidate {
     ticket: Option<TicketId>,
     topic: Option<i64>,
     holds: bool,
-    /// Not pending, used, expired, ended or retracted.
+    /// Not pending, used, expired, ended or retracted; a recorder-only
+    /// record until it is retracted.
     live: bool,
     /// An owner's note on a console unpark: it loses a tie to an answer,
     /// as in `console_answer_holds`, where only a later note replaces one.
@@ -143,10 +163,13 @@ impl Store {
                 ended_by: None,
                 ended_why: None,
                 rank: (post.at, post.id),
+                recorder_only: false,
+                withheld: None,
             });
         }
         for decision in self.select_decisions("WHERE kind = 'owner_session' ORDER BY id", [])? {
             let answer = self.session_answer(decision)?;
+            let withheld = self.withheld(&answer);
             let decision = answer.decision;
             let written_at = decision.at;
             let (ended_by, ended_why) = match answer.state {
@@ -175,6 +198,8 @@ impl Store {
                 ended_by,
                 ended_why,
                 rank: (written_at, answer.record.row),
+                recorder_only: answer.record.recorder_only,
+                withheld,
             });
         }
         if all {
@@ -198,7 +223,8 @@ impl Store {
                 ticket: ruling.ticket,
                 topic: ruling.topic,
                 holds: ruling.state == LifeState::Holds,
-                live: matches!(ruling.state, LifeState::Holds | LifeState::Replaced),
+                live: matches!(ruling.state, LifeState::Holds | LifeState::Replaced)
+                    || (ruling.recorder_only && ruling.state != LifeState::Retracted),
                 note: false,
             })
             .collect();
@@ -409,13 +435,14 @@ mod tests {
         };
         let keep = Terms {
             keep_list: Some(KeepItem::Permissions),
+            for_roles: vec!["flywheel".into()],
             ..Terms::default()
         };
         let holds = on(1, &Terms::default());
         let pending = on(2, &keep);
         let used = on(3, &keep);
         store.confirm_decision(&used, "owner").unwrap();
-        store.use_decision(&used, "surveyor", "pushed").unwrap();
+        store.use_decision(&used, "flywheel", "pushed").unwrap();
         let expired = on(
             4,
             &Terms {

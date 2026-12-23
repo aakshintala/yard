@@ -343,7 +343,9 @@ fn comment(
     let mut decisions: Vec<(String, Range<usize>)> = Vec::new();
     let mut shown = Vec::new();
     for decision in store.decisions(id)? {
-        if decision.retracted_at.is_some() {
+        // A record for its recorder only is left out: the file is for whoever
+        // works the ticket.
+        if decision.retracted_at.is_some() || store.recorder_only(&decision)? {
             continue;
         }
         let name = decision

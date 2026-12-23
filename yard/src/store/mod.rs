@@ -35,6 +35,7 @@ mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
     KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+    Withheld, recorder_only_note,
 };
 mod decisions;
 mod deploys;

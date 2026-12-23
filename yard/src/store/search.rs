@@ -333,6 +333,9 @@ impl Store {
                AND (?4 IS NULL OR ticket = ?4)
                AND (?5 IS NULL OR at >= ?5)
                AND (?6 IS NULL OR kind != 'journal' OR role = ?6)
+               AND (?6 IS NULL OR kind != 'decision' OR role IS ?6
+                    OR NOT EXISTS (SELECT 1 FROM decisions d
+                                   WHERE d.id * 8 + 2 = search_text.rowid AND d.recorder_only))
              ORDER BY at DESC, rowid DESC
              LIMIT ?7",
         )?;
@@ -740,6 +743,32 @@ mod tests {
             lane.search("plan", &SearchFilter::default()),
             Err(StoreError::Lookup(_))
         ));
+    }
+
+    /// A recorder-only record's words are found by its recorder and the
+    /// owner, and by no other role (D-1452-1).
+    #[test]
+    fn a_recorder_only_record_is_found_by_its_recorder_and_the_owner() {
+        let (store, _) = store();
+        let t = ticket(&store, "a", &[]);
+        let said = crate::store::OwnerSaid {
+            ticket: Some(t.id),
+            topic: None,
+            text: "Yes, rotate the zebra key.",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            keep_list: Some(crate::store::KeepItem::Credentials),
+            ..Default::default()
+        };
+        store.record_owner_said_with(&said, &terms).unwrap();
+        let mut store = store;
+        for (caller, hits) in [("surveyor", 1), ("flywheel", 0), ("owner", 1)] {
+            store = store.with_caller(caller);
+            let found = store.search("zebra", &SearchFilter::default()).unwrap();
+            assert_eq!(found.len(), hits, "{caller}");
+        }
     }
 
     #[test]

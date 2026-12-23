@@ -323,6 +323,7 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
             },
             &crate::store::Terms {
                 keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
                 title: Some("Spending"),
                 ..crate::store::Terms::default()
             },
@@ -589,6 +590,7 @@ fn a_notification_calls_a_role_by_its_display_name() {
             },
             &crate::store::Terms {
                 keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )
@@ -1272,6 +1274,7 @@ fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Dec
                 asked: Some("May I rotate the key?"),
                 covers: Some("rotating the deploy key"),
                 keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )
@@ -1321,6 +1324,7 @@ fn a_long_question_asked_is_cut_to_fit_the_push() {
             &crate::store::Terms {
                 asked: Some(&asked),
                 keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )
