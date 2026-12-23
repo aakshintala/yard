@@ -139,6 +139,17 @@ pub fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);
 }
 
+/// Lets go of the full-size image only when it is image `id` of `origin`: another image shown
+/// since, whose read is still in flight, keeps its handle.
+pub fn drop_full_of(origin: &str, id: u64) {
+    FULL.with(|f| {
+        let mut f = f.borrow_mut();
+        if matches!(&*f, Some((k, _, _)) if k.0 == origin && k.1 == id) {
+            *f = None;
+        }
+    });
+}
+
 /// The cache's key for image `id` of `origin`: the console's origin and the file's id, hashed,
 /// so two consoles' files never share an entry.
 fn image_id(at: &Key) -> ImageId {
@@ -196,6 +207,12 @@ pub fn loaded(origin: &str, id: u64) -> bool {
 /// Whether image `id` of `origin` is read and decoded at full size.
 pub fn full_loaded(origin: &str, id: u64) -> bool {
     full(origin, id).0.is_some()
+}
+
+/// Whether image `id` of `origin` is the full-size image held, read or not yet.
+#[cfg(test)]
+pub fn full_held(origin: &str, id: u64) -> bool {
+    FULL.with(|f| matches!(&*f.borrow(), Some((k, _, _)) if k.0 == origin && k.1 == id))
 }
 
 /// Whether reading image `id` of `origin` at full size failed.

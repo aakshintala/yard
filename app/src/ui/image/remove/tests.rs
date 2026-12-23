@@ -232,6 +232,51 @@ fn an_open_full_size_view_closes_when_its_file_is_removed() {
     assert!(shows(&rt, "wide.png was removed"), "{:?}", texts(&rt));
 }
 
+#[test]
+fn a_full_size_view_opened_while_a_removal_is_in_flight_keeps_its_image() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = post(&fake);
+    fake.answer_writes(200, r#"{"ok":true,"text":"wide.png was removed"}"#);
+    let origin = rt
+        .state
+        .screens
+        .iter()
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) => Some(t.origin.clone()),
+            _ => None,
+        })
+        .expect("thread 500 is open");
+    let file = rt
+        .state
+        .screens
+        .iter()
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) => match &t.read {
+                Read::Ready(th) => th
+                    .posts
+                    .iter()
+                    .flat_map(|p| p.files.iter())
+                    .find(|f| f.id == 11)
+                    .cloned(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("file 11 is on the post");
+    // File 7 is removed from the thread, with no full-size view of it open. Before any frame
+    // runs, the owner opens file 11 full size, so the delete is still in flight.
+    send(&mut rt.state, wide(&origin));
+    crate::ui::image::open(&mut rt.state, origin.clone(), &file);
+    assert!(matches!(rt.state.top(), Screen::Image(i) if i.id == 11), "file 11 is open");
+    until(&mut rt, |_| !deletes(&fake).is_empty());
+    frames(&mut rt, 2);
+    assert!(shows(&rt, "wide.png was removed"), "{:?}", texts(&rt));
+    assert!(
+        crate::ui::image::full_held(&origin, 11),
+        "the image shown since still holds its full-size handle"
+    );
+}
+
 /// The id the platform is given for the custom action `label` on the node keyed `key`.
 fn custom_action_id(rt: &Runtime<State>, key: &str, label: &str) -> i32 {
     fn node<'a>(v: &'a Value, key: &str) -> Option<&'a Value> {
