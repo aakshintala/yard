@@ -145,24 +145,26 @@ pub struct UntilArg<'a> {
     pub hosts: &'a [String],
 }
 
-/// What a stop's output says of the ticket's `--until`, once it has set
-/// `new`, or kept what was pending.
-fn until_line(
+/// Set `new` on `ticket`, and what the stop's output says of it. For the
+/// transaction that records the stop.
+fn set_until(
     store: &Store,
     ticket: TicketId,
     by: &str,
-    new: Option<&crate::store::Until>,
-) -> Result<Option<String>, StoreError> {
-    let Some(new) = new else {
-        return Ok(store
-            .pending_until(ticket)?
-            .map(|trigger| format!("{ticket} still unparks when {trigger}")));
-    };
+    new: &crate::store::Until,
+) -> Result<String, StoreError> {
     let line = format!("{ticket} unparks when {}", new.trigger);
-    Ok(Some(match store.set_until(ticket, by, new)? {
+    Ok(match store.set_until(ticket, by, new)? {
         Some(old) => format!("{line}, in place of {old}"),
         None => line,
-    }))
+    })
+}
+
+/// What a stop's output says of the pending `--until` it kept.
+fn kept_until(store: &Store, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    Ok(store
+        .pending_until(ticket)?
+        .map(|trigger| format!("{ticket} still unparks when {trigger}")))
 }
 
 /// How one job's stop went (`yard job stop`).
@@ -196,9 +198,10 @@ pub enum JobStop {
 /// the role the ticket parks `stopped` for (parks.md) gets a `report` from
 /// `by` with the reason, unless `by` is that role.
 ///
-/// `until` is checked before anything stops, and set once a stop is
-/// recorded, or on a ticket an earlier stop left stopped (parks.md section
-/// 2, "A stop can say when to unpark").
+/// `until` is checked and held before anything stops, and set in the
+/// transaction of the first `job.stopped`, or before the loop on a ticket an
+/// earlier stop left stopped: a process that dies leaves no recorded stop
+/// without it (parks.md section 2, "A stop can say when to unpark").
 pub fn stop_jobs(
     store: &Store,
     ticket: TicketId,
@@ -229,6 +232,14 @@ pub fn stop_jobs(
     let mut stopped = Vec::new();
     let mut failed = None;
     let mut ended = false;
+    // A job an earlier stop recorded and the store had not ended yet: that
+    // stop holds the ticket, so this one says when it unparks too.
+    let held = jobs.iter().any(|job| already.contains(&job.id));
+    let mut unset = new.as_ref();
+    let mut until_line = None;
+    if held && let Some(new) = unset.take() {
+        until_line = Some(set_until(store, ticket, by, new)?);
+    }
     for job in &jobs {
         let began = store.now();
         // A job an earlier stop recorded that the store never ended (its dir
@@ -259,6 +270,9 @@ pub fn stop_jobs(
             }
         };
         let recorded = store.append_unless_ended_before(ticket, job.id, began, || {
+            if let Some(new) = unset.take() {
+                until_line = Some(set_until(store, ticket, by, new)?);
+            }
             let event = Event::JobStopped {
                 job: job.id,
                 by: by.to_string(),
@@ -304,12 +318,12 @@ pub fn stop_jobs(
         }
     }
     let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
-
-    // A job an earlier stop recorded and the store had not ended yet: that
-    // stop holds the ticket, so this one says when it unparks too.
-    let held = jobs.iter().any(|job| already.contains(&job.id));
-    if !stopped_ids.is_empty() || held {
-        lines.extend(until_line(store, ticket, by, new.as_ref())?);
+    if let Some(new) = unset {
+        store.discard_until(new)?;
+    } else if until_line.is_some() {
+        lines.extend(until_line);
+    } else if !stopped_ids.is_empty() || held {
+        lines.extend(kept_until(store, ticket)?);
     }
     let warning = report_recorded_stop(store, ticket, by, why, &stopped_ids);
     if let Some(error) = failed {
@@ -347,7 +361,7 @@ fn already_stopped(
                 job.id
             );
             // A new `--until` is for a ticket that stop still holds.
-            if new.is_some() {
+            let line = if let Some(new) = new {
                 let rows = store.events(ticket)?;
                 let stopped = rows.iter().rposition(|row| row.name == "job.stopped");
                 if stopped.is_none_or(|at| {
@@ -355,12 +369,16 @@ fn already_stopped(
                         .iter()
                         .any(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
                 }) {
+                    store.discard_until(new)?;
                     return Err(CliError::Service(format!(
                         "{ticket} is not parked by a stop, so --until was not set"
                     )));
                 }
-            }
-            if let Some(line) = until_line(store, ticket, by, new)? {
+                Some(set_until(store, ticket, by, new)?)
+            } else {
+                kept_until(store, ticket)?
+            };
+            if let Some(line) = line {
                 text = format!("{text}\n{line}");
             }
             let mut output = Output::new(Vec::<crate::store::Job>::new(), text)?;
@@ -369,7 +387,12 @@ fn already_stopped(
                 .push(format!("{ticket}: job {} was stopped before", job.id));
             Ok(output)
         }
-        _ => Err(CliError::Service(format!("{ticket} has no job running"))),
+        _ => {
+            if let Some(new) = new {
+                store.discard_until(new)?;
+            }
+            Err(CliError::Service(format!("{ticket} has no job running")))
+        }
     }
 }
 

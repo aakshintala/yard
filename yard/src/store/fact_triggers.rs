@@ -182,6 +182,7 @@ impl Store {
             }
         }
         if let Some(ticket) = ticket {
+            self.meet_job_ended(ticket)?;
             for commitment in self.open_one_shot("ticket:%:job_ended")? {
                 if Trigger::parse(&commitment.trigger).ok() == Some(Trigger::TicketJobEnded(ticket))
                 {

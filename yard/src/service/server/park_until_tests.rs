@@ -7,6 +7,7 @@ use super::*;
 use crate::conductor::ParkReason;
 use crate::dispatcher::park_here;
 use crate::ports::job_runner::JobKind;
+use crate::store::{NewPost, PostKind};
 
 /// A world where `surveyor` takes a stopped park, with one claimed ticket
 /// running a build.
@@ -39,6 +40,25 @@ fn running(world: &deploy_tests::World, title: &str) -> TicketId {
         .claim(ticket, "lane", Duration::from_secs(60))
         .unwrap();
     ticket
+}
+
+/// A post by `surveyor`, or `yardd` for an alert: a question to the owner, a
+/// reply to its thread, any other to `designer`.
+fn post(store: &Store, kind: PostKind, on: Option<TicketId>, reply_to: Option<i64>) -> i64 {
+    let (sender, to) = match kind {
+        PostKind::Question => ("surveyor", "owner"),
+        PostKind::Alert => ("yardd", "designer"),
+        _ => ("surveyor", "designer"),
+    };
+    let new = NewPost {
+        sender: sender.to_string(),
+        addressee: reply_to.is_none().then(|| to.to_string()),
+        kind,
+        ticket: on,
+        reply_to,
+        body: "words".to_string(),
+    };
+    store.new_post(&new).unwrap().id
 }
 
 /// The store as yardd opens it: a new one is what a restart reads.
@@ -188,6 +208,10 @@ fn a_refused_until_stops_nothing() {
         .unwrap();
     let id = ticket.to_string();
     let job = world.store.unfinished_jobs(ticket).unwrap()[0].id.0;
+    let topic = post(&world.store, PostKind::Post, Some(ticket), None);
+    let reply = post(&world.store, PostKind::Post, Some(ticket), Some(topic));
+    let asked = post(&world.store, PostKind::Question, Some(ticket), None);
+    let elsewhere = post(&world.store, PostKind::Post, None, None);
     for (until, why) in [
         (format!("ticket:{id}:merged"), "the ticket stopped"),
         (format!("job:{job}:ended"), "stopped"),
@@ -199,6 +223,13 @@ fn a_refused_until_stops_nothing() {
         ("post:due".to_string(), "due"),
         ("host:nowhere:free".to_string(), "lane-b"),
         ("whenever".to_string(), "whenever"),
+        (format!("ticket:{id}:unparked"), "the ticket stopped"),
+        (format!("topic:{topic}:closed"), "the ticket stopped"),
+        (format!("topic:{reply}:closed"), "the ticket stopped"),
+        (format!("question:{asked}:answered"), "the ticket stopped"),
+        (format!("question:{elsewhere}:answered"), "not a question"),
+        (format!("alert:{elsewhere}:resolved"), "not an alert"),
+        (format!("ticket:{closed}:unparked"), "can no longer happen"),
     ] {
         let args = ["job", "stop", &id, "--why", "drain", "--until", &until];
         let error = world.send_as(surveyor(), &args).unwrap_err();
@@ -294,4 +325,64 @@ fn the_takers_action_first_drops_the_until() {
     assert_eq!(store.pending_until(ticket).unwrap(), None);
     let unparks = store.events(ticket).unwrap();
     assert_eq!(unparks.iter().filter(|e| e.name == "unparked").count(), 1);
+}
+
+#[test]
+fn an_answer_an_unpark_and_a_resolved_alert_each_unpark_the_stop() {
+    let (world, on_question) = stoppable("forms");
+    let on_unpark = running(&world, "two");
+    let on_alert = running(&world, "three");
+    let other = running(&world, "four");
+    let store = reopened(&world);
+    let question = post(&store, PostKind::Question, None, None);
+    let alert = post(&store, PostKind::Alert, None, None);
+    park_another(&store, other);
+
+    stop_until(
+        &world,
+        on_question,
+        &format!("question:{question}:answered"),
+    );
+    stop_until(&world, on_unpark, &format!("ticket:{other}:unparked"));
+    stop_until(&world, on_alert, &format!("alert:{alert}:resolved"));
+    settle(&store);
+    for ticket in [on_question, on_unpark, on_alert] {
+        assert!(store.pending_until(ticket).unwrap().is_some(), "{ticket}");
+    }
+
+    let answer = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Answer,
+        ticket: None,
+        reply_to: Some(question),
+        body: "Yes".to_string(),
+    };
+    store.new_post(&answer).unwrap();
+    store
+        .append_event(other, "unparked", &serde_json::json!({"by": "owner"}))
+        .unwrap();
+    store
+        .resolve_topic(alert, "yardd", Some("cleared"))
+        .unwrap();
+    settle(&store);
+    for ticket in [on_question, on_unpark, on_alert] {
+        let last = store.events(ticket).unwrap().pop().unwrap();
+        assert_eq!(last.name, "unparked", "{ticket}");
+        assert_eq!(runs_of_surveyor(&store, ticket), 0);
+    }
+}
+
+#[test]
+fn a_question_resolved_with_no_answer_starts_the_taker() {
+    let (world, ticket) = stoppable("withdrawn");
+    let store = reopened(&world);
+    let question = post(&store, PostKind::Question, None, None);
+    stop_until(&world, ticket, &format!("question:{question}:answered"));
+    store
+        .resolve_topic(question, "yardd", Some("moot"))
+        .unwrap();
+    settle(&store);
+    assert_eq!(store.pending_until(ticket).unwrap(), None);
+    assert_eq!(runs_of_surveyor(&store, ticket), 1);
 }
