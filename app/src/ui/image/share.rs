@@ -173,18 +173,28 @@ mod tests {
         read(rt, |st| st.notice.as_ref().map(|(line, _)| line.clone()))
     }
 
+    /// Takes the share sheet the runtime was asked to show, answers it with `result` as the
+    /// platform would, and runs the frame that delivers the answer to the sheet's callback. Returns
+    /// the files the sheet was given.
+    fn answer(rt: &mut Runtime<State>, result: ShareResult) -> Vec<PathBuf> {
+        let shown = rt.core_mut().take_share(Arc::new(|| {})).expect("a share sheet was asked for");
+        let files = shown.share.files.clone();
+        shown.reply.send(result);
+        rt.frame(1.0 / 60.0);
+        files
+    }
+
     #[test]
     fn a_loaded_picture_shares_a_file_with_its_name_and_its_bytes() {
         let mut rt = open_wide();
         tap(&mut rt, "image-share");
-        let shared = shared();
-        let [file] = shared.as_slice() else {
-            panic!("one file shared, got {shared:?}");
+        // A service chosen keeps the file, so the bytes can be read after the callback ran.
+        let files = answer(&mut rt, Ok(Some("Mail".into())));
+        let [file] = files.as_slice() else {
+            panic!("one file shared, got {files:?}");
         };
         assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("wide.png"));
         assert_eq!(fs::read(file).unwrap(), bytes());
-        rt.update(|st, tx| done(st, file.parent().unwrap(), "wide.png", Ok(None), tx));
-        assert!(!file.exists(), "closed with nothing chosen: the folder is gone");
     }
 
     #[test]
@@ -220,7 +230,7 @@ mod tests {
         rt.update(|st, tx| share(st, &dir, "wide.png", &bytes(), tx));
         let file = shared().pop().unwrap();
         assert!(file.exists());
-        rt.update(|st, tx| done(st, file.parent().unwrap(), "wide.png", Ok(None), tx));
+        answer(&mut rt, Ok(None));
         assert!(!file.exists());
     }
 
@@ -230,7 +240,7 @@ mod tests {
         let mut rt = open_wide();
         rt.update(|st, tx| share(st, &dir, "wide.png", &bytes(), tx));
         let file = shared().pop().unwrap();
-        rt.update(|st, tx| done(st, file.parent().unwrap(), "wide.png", Ok(Some("Mail".into())), tx));
+        answer(&mut rt, Ok(Some("Mail".into())));
         assert!(file.exists(), "a service may still read it");
     }
 
@@ -240,7 +250,7 @@ mod tests {
         let mut rt = open_wide();
         rt.update(|st, tx| share(st, &dir, "wide.png", &bytes(), tx));
         let file = shared().pop().unwrap();
-        rt.update(|st, tx| done(st, file.parent().unwrap(), "wide.png", Err(ShareError::Failed("no sheet".into())), tx));
+        answer(&mut rt, Err(ShareError::Failed("no sheet".into())));
         assert!(!file.exists());
         assert_eq!(notice(&mut rt).as_deref(), Some("Couldn't share wide.png"));
     }
