@@ -68,6 +68,7 @@ impl Conductor<'_> {
             .rev()
             .find(|job| job.kind == kind && job.id > checked);
         let running = newest.as_ref().is_some_and(|job| job.state.is_none());
+        let left_running = running && newest.as_ref().is_some_and(|job| job.id <= placed_after);
         let recovered = newest
             .filter(|job| job.id > placed_after && job.state == Some(JobState::Succeeded))
             .filter(|job| !self.asked_question(job.id));
@@ -141,6 +142,9 @@ impl Conductor<'_> {
             build_only: false,
             failed_first: Vec::new(),
         };
+        if left_running {
+            self.wait_out_earlier_repair(run, &spec)?;
+        }
         let job = match recovered {
             Some(done) => done.id,
             // A retry (the first job never reached a model) is judged as the
@@ -164,9 +168,6 @@ impl Conductor<'_> {
                     return Ok(self.append(ticket.id, &event)?);
                 }
                 match state {
-                    // Left running from before the placement: waited on, so
-                    // no job starts beside it, and the placed one follows.
-                    JobState::Succeeded if job <= placed_after => continue,
                     JobState::Succeeded => break job,
                     _ => return Err(self.job_failed(Step::Check, &spec, job, result)?),
                 }
@@ -193,6 +194,24 @@ impl Conductor<'_> {
             },
         };
         Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// Wait on the repair left running from before the placement, so no job
+    /// starts beside it. However it ends, a failure, a red main, a question
+    /// or a block included, its outcome is not the placed repair's: it parks
+    /// nothing and spends no retry, and the placed one starts next (t-1534).
+    /// Only `yard job stop` still parks, since a person stopped the ticket's
+    /// work; the placement is kept for the unpark.
+    #[inline(never)]
+    fn wait_out_earlier_repair(&self, run: RunId, spec: &JobSpec) -> Result<(), Halt> {
+        match self.run_job(Step::Check, run, spec, None, false) {
+            Ok(_) => {}
+            Err(Halt::Park(report)) if report.reason != ParkReason::Stopped => {}
+            Err(halt) => return Err(halt),
+        }
+        // Its end is written now: a job still unfinished would be taken up
+        // again in place of the placed one.
+        Ok(self.store.write_held(self.held(spec.ticket), || Ok(()))?)
     }
 
     /// Send the merge of main left in progress to a fix job with the merge

@@ -619,18 +619,57 @@ enum Interrupted {
     Unchanged,
     Committed,
     Running,
+    /// Still running, and it then fails.
+    RunningFails,
+    /// Still running, and it then ends blocked on a red main.
+    RunningMainRed,
+    /// Still running, and it then ends blocked on its host.
+    RunningBlocked,
+}
+
+impl Interrupted {
+    /// How the job left running ends, `None` for one that had ended.
+    fn ends(self) -> Option<(JobState, JobOutput)> {
+        match self {
+            Interrupted::Unchanged | Interrupted::Committed => None,
+            Interrupted::Running => Some((JobState::Succeeded, JobOutput::None)),
+            Interrupted::RunningFails => Some((JobState::Failed, JobOutput::None)),
+            Interrupted::RunningMainRed => Some((
+                JobState::Failed,
+                JobOutput::MainRed {
+                    what: "ci fails on main".to_string(),
+                },
+            )),
+            Interrupted::RunningBlocked => Some((
+                JobState::Failed,
+                JobOutput::Blocked(Blocked {
+                    kind: BlockedKind::Environment,
+                    text: "the disk is full".to_string(),
+                    command: None,
+                    cwd: None,
+                    refused: None,
+                    reading: None,
+                }),
+            )),
+        }
+    }
 }
 
 /// t-1534: the head's check failed and a pass died before it recorded the
 /// repair. A placement at `repair` or `build` after that still buys its own
 /// repair: the earlier job is not taken for it, whether it finished, left a
-/// commit or still runs, and the check waits for the placed one.
+/// commit or still runs, and the check waits for the placed one. One that
+/// still runs is waited on, and a failure of its own parks nothing.
 #[test]
 fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_one() {
     for (node, left) in [
         ("repair", Interrupted::Unchanged),
         ("repair", Interrupted::Committed),
         ("repair", Interrupted::Running),
+        ("repair", Interrupted::RunningFails),
+        ("repair", Interrupted::RunningMainRed),
+        ("repair", Interrupted::RunningBlocked),
+        ("build", Interrupted::RunningFails),
         ("build", Interrupted::Unchanged),
     ] {
         let world = World::new();
@@ -642,7 +681,7 @@ fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_o
             (JobKind::Check, Some(JobState::Failed)),
             (
                 JobKind::Build,
-                (left != Interrupted::Running).then_some(JobState::Succeeded),
+                left.ends().is_none().then_some(JobState::Succeeded),
             ),
         ] {
             let job = world.store.new_job(run, ticket, kind).unwrap();
@@ -686,6 +725,12 @@ fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_o
             Interrupted::Committed => sha("B"),
             _ => sha("A"),
         });
+        if let Some((state, output)) = left.ends() {
+            world.jobs.script(JobKind::Build, state, output);
+        }
+        if left == Interrupted::RunningMainRed {
+            world.github.set_main_red("m-red", &["ci"]);
+        }
 
         let started = run_from_here(&world, ticket);
 
@@ -696,7 +741,7 @@ fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_o
         let expected: &[JobKind] = match left {
             Interrupted::Unchanged => &[JobKind::Build, JobKind::Check],
             Interrupted::Committed => &[JobKind::Fix, JobKind::Check],
-            Interrupted::Running => &[JobKind::Build, JobKind::Build, JobKind::Check],
+            _ => &[JobKind::Build, JobKind::Build, JobKind::Check],
         };
         assert!(
             kinds.starts_with(expected),
@@ -712,6 +757,13 @@ fn an_interrupted_repair_from_before_the_placement_is_not_taken_for_the_placed_o
         let events = world.store.events(ticket).unwrap();
         let repaired = events.iter().find(|e| e.name == "check.repaired").unwrap();
         assert_eq!(repaired.payload["job"], 5, "{node} {left:?}: {record:?}");
+        // What the earlier job ended with is not recorded as the placed one's.
+        for event in ["check.main_red", "job.retried", "parked"] {
+            assert!(
+                !record.contains(&event.to_string()),
+                "{node} {left:?}: {record:?}"
+            );
+        }
     }
 }
 
