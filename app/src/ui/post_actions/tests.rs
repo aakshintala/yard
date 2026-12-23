@@ -1190,6 +1190,8 @@ fn copy_text_on_a_stand_ups_cut_entry_takes_its_summary_not_its_root() {
         "posts": [
             {"id": 75, "at": 1, "sender": "yardd", "kind": "post", "text": "The reports", "folded": true},
             {"id": 76, "at": 2, "sender": "flywheel", "kind": "reply", "text": whole},
+            // One role to another after it, the same as far as the list cuts.
+            {"id": 77, "at": 3, "sender": "design", "kind": "reply", "text": format!("{}ANOTHER END", "mid ".repeat(300))},
         ]})
         .to_string(),
     );
@@ -1197,6 +1199,7 @@ fn copy_text_on_a_stand_ups_cut_entry_takes_its_summary_not_its_root() {
     let mut rt = general_with(&fake, TALL, move |t| {
         t["root_text"] = json!(head);
         t["root_more"] = json!(true);
+        t["standup"] = json!({"post": 76});
     });
     hover(&mut rt, "acts-entry-75");
     crate::ui_tests::tap(&mut rt, "acts-entry-75-more");

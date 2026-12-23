@@ -1059,6 +1059,7 @@ A post in it is for the owner when it is the summary, is to `owner` (a reply's `
 |---|---|---|
 | `summary` | object or null | `{id, at, sender, text, unread}` of the summary; null until there is one. `unread` is true while it is newer than the thread's read mark (Unread) |
 | `line` | string | What the entry shows, below |
+| `post` | integer or null | The post `line` and the entry's `root_text` are from, for a client that reads the thread for the rest of a cut `root_text`; null while they are one of the fixed lines |
 | `folded` | integer | How many posts are folded (`posts[].folded`), the root counted as one |
 | `ended_without_summary` | bool | Closed with no summary. The app draws the line "This stand-up ended without a summary." where the summary would be; while open with no summary it draws the waiting line |
 
@@ -1069,7 +1070,7 @@ Where the app's thread opens is the one exception to "a thread opens at its newe
 - With no summary, open or closed, it opens at the line that stands for one, by the same rule; the folded row and the posts for the owner follow it.
 - A press that names a post (a notification, a search hit, a link, a quote) opens at that post. If the post is folded, the row unfolds first.
 
-Opening on the summary marks the thread read by the rule every thread follows. A summary that arrives while the thread is open does not move the reader's place.
+Opening on the summary marks the thread read by the rule every thread follows. However long the thread, the summary or the line stays where it is while posts load, and the oldest post after it that does not fold comes next. A summary that arrives while the thread is open does not move the reader's place.
 
 A stand-up's entry reads the same wherever the thread is listed: a channel, Home, Inbox and search results. `standup.line`, `headline`, `last`, `root_text` and `last_from` give the newest post for the owner written since the summary, the summary included (`last_from` its sender; `root_text` its whole text, cut as any root's). Before there is one it is "The roles are reading each other's reports. A summary follows.", and once closed without one "This stand-up ended without a summary.", with `last_from` the root's sender. With no summary, a post to the owner since the open, or since the close once closed, shows in place of the line. `last_id`, `last_at` and the list's order still follow the newest post. The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 

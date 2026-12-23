@@ -203,6 +203,45 @@ fn with_no_summary_a_long_stand_up_opens_at_its_line() {
     }
 }
 
+/// The head keyed `head` is at the top of the screen, and the first reply is right under the row.
+fn at_head(rt: &Runtime<State>, head: &str) {
+    let from = top(rt, head) - top(rt, "thread-posts");
+    assert!((-0.5..60.0).contains(&from), "{head} is at the top: {from}");
+    let [_, y, _, h] = rect(rt, ROW);
+    let gap = top(rt, "post-20") - (y + h);
+    assert!((0.0..60.0).contains(&gap), "the first reply follows the row: {gap}");
+}
+
+#[test]
+fn a_stand_up_longer_than_the_window_opens_on_its_head_and_stays_there() {
+    for size in [PHONE, MAC] {
+        // Past one window and past two.
+        for replies in [150, 250] {
+            let fake = served(standup(summarised(replies), Some((11, true)), false));
+            at_head(&open(&fake, size), "post-11");
+            for closed in [false, true] {
+                let mut posts = summarised(replies);
+                posts.remove(2);
+                let fake = served(standup(posts, None, closed));
+                at_head(&open(&fake, size), "standup-line");
+            }
+        }
+    }
+}
+
+#[test]
+fn scrolled_up_to_the_head_older_replies_show_under_it() {
+    for size in [PHONE, MAC] {
+        let fake = served(standup(summarised(250), Some((11, false)), false));
+        let mut rt = open(&fake, size);
+        assert!(at_bottom(&rt) && !has(&rt, "post-20"), "it opens on the last window");
+        let [x, y, w, h] = rect(&rt, "thread-posts");
+        rt.wheel(x + w / 2.0, y + h / 2.0, 100_000.0);
+        settle(&mut rt);
+        at_head(&rt, "post-11");
+    }
+}
+
 #[test]
 fn a_press_that_names_a_folded_post_unfolds_the_row_and_goes_to_it() {
     for size in [PHONE, MAC] {

@@ -17,8 +17,8 @@ const WAITING: &str = "The roles are reading each other's reports. A summary fol
 const NO_SUMMARY: &str = "This stand-up ended without a summary.";
 
 /// Just above the summary or its line: where the thread opens while there is something to read
-/// there.
-const TOP: &str = "standup-top";
+/// there, and what keeps its place as older posts show under it.
+pub(super) const TOP: &str = "standup-top";
 /// The row "What the roles wrote".
 const ROW: &str = "standup-roles";
 
@@ -109,13 +109,16 @@ pub(super) fn apart(thread: &client::Thread, post: u64) -> Option<bool> {
 
 /// Where a stand-up's thread opens when no press named a post (D-1513-1): at its head while the
 /// summary is unread or there is none. A read one opens at its newest post, as any thread does.
-pub(super) fn open_at_head(t: &Thread, tx: &mut Tx) {
+/// The window then starts at the first post, so what follows the head is the first reply and not
+/// the start of the last window.
+pub(super) fn open_at_head(t: &mut Thread, tx: &mut Tx) {
     let Read::Ready(thread) = &t.read else {
         return;
     };
     if let Some(standup) = &thread.standup
         && standup.summary.as_ref().is_none_or(|s| s.unread)
     {
+        t.first = thread.posts.first().map(|p| p.id);
         tx.scroll_into_view(TOP);
     }
 }

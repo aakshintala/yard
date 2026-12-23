@@ -221,6 +221,7 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         root_files: p.files.clone(),
         repliers: t.repliers.clone(),
         unread: t.unread > 0,
+        standup: None,
     }
 }
 

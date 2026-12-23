@@ -63,13 +63,15 @@ pub(super) fn json(thread: &Thread) -> Value {
                 "unread": post.sender != OWNER && post.id > read,
             })
         });
+    let (shown, line) = line(state, topic);
     let count = posts()
         .filter(|post| !post.turn && post.kind != PostKind::Event)
         .filter(|post| folded(state, topic, post))
         .count();
     json!({
         "summary": summary,
-        "line": line(state, topic).1,
+        "line": line,
+        "post": shown.map(|post| post.id),
         "folded": count,
         "ended_without_summary": state.closed && state.summary.is_none(),
     })

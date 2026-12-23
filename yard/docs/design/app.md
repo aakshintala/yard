@@ -119,8 +119,9 @@ Each row has a test of its match and of where a press goes, including `PR #<n>` 
 | Before the summary | In its place, "The roles are reading each other's reports. A summary follows."; after a close with none, "This stand-up ended without a summary.". A late summary takes the line's place |
 | The row | A chevron after its words points down while it is closed and up while it is open. Opens and closes by a press and stays where it is, so the posts show under it. It is closed each time the thread is opened. With nothing folded there is no row |
 | Opening | With the summary unread, or none, the thread opens at its head, so a discussion longer than the screen runs on below; all of it fitting, it sits at the foot. A read summary opens at the newest post. A later read of the open thread moves nothing |
+| A long thread | Opened at its head, it draws every post, so the first reply follows the head. Opened at the newest post, it draws the last 100; scrolling to its top shows all the older ones at once, under the head, which stays where it is |
 | A named post | A link, `#<n>`, a search hit, a saved item or a notification that names a folded post opens the row and goes to the post |
-| Entries | A list's entry has no row: it shows the text the read gives, and a press opens the thread. "Show more" and Copy text on it take that post's whole text, the summary's, not the root's |
+| Entries | A list's entry has no row: it shows the text the read gives, and a press opens the thread. "Show more" and Copy text on it take the whole text of the post the read names (`standup.post`), the summary's, not the root's |
 
 ## Dialog surfaces
 

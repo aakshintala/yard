@@ -787,7 +787,9 @@ fn drawn(t: &Thread) -> u64 {
 }
 
 /// Runs each frame: when the thread drawn is scrolled to its top and older posts are left,
-/// shows the next [`WINDOW`] above and keeps the post that was at the top where it is.
+/// shows the next [`WINDOW`] above and keeps the post that was at the top where it is. A
+/// stand-up's head is above its window, so there every older post shows, under the head, and the
+/// head is what keeps its place.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Screen::Thread(t) = st.top_mut() else {
         return false;
@@ -812,12 +814,13 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     if from == 0 {
         return false;
     }
-    let top = thread.posts.get(from).map(|p| p.id);
-    t.first = Some(thread.posts[from.saturating_sub(WINDOW)].id);
+    let (first, kept) = match &thread.standup {
+        Some(_) => (0, standup::TOP.to_owned()),
+        None => (from.saturating_sub(WINDOW), format!("post-{}", thread.posts[from].id)),
+    };
+    t.first = Some(thread.posts[first].id);
     t.armed = false;
-    if let Some(top) = top {
-        tx.keep_on_screen(format!("post-{top}"));
-    }
+    tx.keep_on_screen(kept);
     true
 }
 

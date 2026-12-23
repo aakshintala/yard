@@ -135,12 +135,14 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
     assert_eq!(waiting["root_text"], WAITING);
     assert_eq!(waiting["standup"]["folded"], 2);
     assert_eq!(waiting["standup"]["summary"], Value::Null);
+    assert_eq!(waiting["standup"]["post"], Value::Null, "a fixed line");
 
     // A post to owner before the summary, and a reply to the owner's post.
     let told = say(&h, OTHER, &["owner"], root.id, "The disk is full.").unwrap();
     assert!(unread(&h));
     assert!(why(&h, told).is_some());
     assert_eq!(entry(&h, root.id)["headline"], "The disk is full.");
+    assert_eq!(entry(&h, root.id)["standup"]["post"], told);
     let asked = say(&h, "owner", &[], root.id, "Which disk?").unwrap();
     let answered = say(&h, OTHER, &[], asked, "The box's.").unwrap();
     assert!(why(&h, answered).is_some());
@@ -176,6 +178,7 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
     assert_eq!(shown["root_text"], "All is well.");
     assert_eq!(shown["last_from"], ROLE);
     assert_eq!(shown["standup"]["summary"]["id"], summary);
+    assert_eq!(shown["standup"]["post"], summary);
     assert_eq!(shown["standup"]["ended_without_summary"], false);
     let shown = thread(&h, root.id);
     fixture(&shown);
@@ -190,6 +193,11 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
         false,
         "read by the thread's read mark"
     );
+
+    // One role to another after the summary, in the same words: the entry's
+    // text is still the summary's.
+    say(&h, OTHER, &[], summary, "All is well.").unwrap();
+    assert_eq!(entry(&h, root.id)["standup"]["post"], summary);
 }
 
 #[test]

@@ -243,18 +243,14 @@ pub struct Summary {
 }
 
 impl Thread {
-    /// The post a list entry's text is from, `excerpt` being that text as the list cut it: the
-    /// root; in a stand-up, the newest post for the owner that starts so (console-api.md,
-    /// Stand-ups).
-    pub fn entry_post(self, excerpt: &str) -> Option<Post> {
-        if self.standup.is_none() {
-            return self.posts.into_iter().next();
+    /// The post a list entry's text is from: the one the entry names (`Row::text_post`), as a
+    /// stand-up's does; else the thread's first. None for a stand-up's entry that names none.
+    pub fn entry_post(self, named: Option<u64>) -> Option<Post> {
+        match named {
+            Some(id) => self.posts.into_iter().find(|p| p.id == id),
+            None if self.standup.is_none() => self.posts.into_iter().next(),
+            None => None,
         }
-        let for_owner = |p: &Post| p.sender != "owner" && !p.folded;
-        self.posts
-            .into_iter()
-            .rev()
-            .find(|p| for_owner(p) && p.text.starts_with(excerpt))
     }
 
     /// Whether the summary has text and covers the newest post.
