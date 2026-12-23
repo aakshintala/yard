@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rune::{Cx, El, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, Sheet, SheetDetent, SheetState, TextField};
@@ -35,7 +36,13 @@ pub struct ThreadMenu {
     /// The owner's follow of each thread the menu read itself, for a menu opened where no thread
     /// screen holds its read (a row in a list). Absent until that read lands.
     follow: HashMap<u64, Follow>,
+    /// The token of the menu's latest read of each thread that is still in flight. A read whose
+    /// token is no longer here is stale and does not land (see [`read_follow`]).
+    asked: HashMap<u64, u64>,
 }
+
+/// Hands each read of the menu its own token, so the newest read of a thread is the one that lands.
+static READS: AtomicU64 = AtomicU64::new(0);
 
 /// What the menu knows of a thread from its read: whether the owner follows it (`owner` is among
 /// its subscribers) and whether it is a message's thread inside a Direct conversation.
@@ -86,14 +93,22 @@ fn open(st: &mut State, id: u64, title: String, point: Option<[f32; 2]>) {
     }
 }
 
-/// Reads thread `id` for the menu. A read that fails leaves the follow unknown.
+/// Reads thread `id` for the menu. A read that fails leaves the follow unknown. Each read takes a
+/// token, and only the latest one for the thread may land: an older read answered after a later
+/// open, or after an accepted follow write (`set_followed`), would undo what the menu now knows.
 fn read_follow(st: &mut State, id: u64) {
     st.acts.thread.follow.remove(&id);
     let Some(origin) = st.kept() else { return };
+    let token = READS.fetch_add(1, Ordering::Relaxed);
+    st.acts.thread.asked.insert(id, token);
     let _ = crate::ui::run(
         st,
         move |fetch| client::get(fetch, &origin, id),
         move |st, answer, _tx| {
+            if st.acts.thread.asked.get(&id) != Some(&token) {
+                return;
+            }
+            st.acts.thread.asked.remove(&id);
             if let Ok(th) = answer {
                 st.acts.thread.follow.insert(id, Follow::of(&th));
             }
@@ -444,6 +459,8 @@ fn set_followed(st: &mut State, id: u64, on: bool) {
             }
         }
     }
+    // A read still in flight was asked before this write and would say the old follow.
+    st.acts.thread.asked.remove(&id);
     st.acts.thread.follow.insert(id, Follow { subscribed: on, direct });
 }
 
@@ -819,7 +836,13 @@ mod tests {
         assert!(menu_texts(&mut rt).iter().any(|t| t == "Subscribe"));
         crate::ui_tests::tap(&mut rt, "thread-subscribe");
         assert_eq!(wrote(&mut rt, &fake, "subscribe"), json!({}));
+        until(&mut rt, |st| toast_is(st, "Subscribed"));
         assert!(menu_showing(&mut rt, "Unsubscribe").iter().any(|t| t == "Unsubscribe"));
+    }
+
+    /// Whether the toast shows `line`.
+    fn toast_is(st: &State, line: &str) -> bool {
+        st.notice.as_ref().is_some_and(|(shown, _)| shown == line)
     }
 
     #[test]
@@ -831,17 +854,14 @@ mod tests {
         assert!(menu_texts(&mut rt).iter().any(|t| t == "Subscribe"));
         crate::ui_tests::tap(&mut rt, "thread-subscribe");
         wrote(&mut rt, &fake, "subscribe");
-        for _ in 0..60 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        until(&mut rt, |st| toast_is(st, "Not sent: no"));
         let shown = menu_texts(&mut rt);
         assert!(shown.iter().any(|t| t == "Subscribe") && !shown.iter().any(|t| t == "Unsubscribe"), "{shown:?}");
     }
 
-    /// Home with no thread open: a menu opened from one of its rows reads the thread itself.
-    fn home_only(fake: &Arc<Fake>) -> Runtime<State> {
-        let mut rt = runtime(fake, kept(KEPT), WIDE);
+    /// Home at `size` with no thread open: a menu opened from one of its rows reads the thread itself.
+    fn home_only(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
         rt
@@ -852,14 +872,20 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_opened_from_a_row_reads_the_thread_and_offers_the_follow_it_shows() {
+    fn a_menu_opened_from_a_row_is_disabled_until_its_read_lands_then_offers_the_follow_it_shows() {
         for (followed, want) in [(true, "Unsubscribe"), (false, "Subscribe")] {
             let fake = Arc::new(Fake::console());
             if !followed {
                 unfollowed(&fake);
             }
-            let mut rt = home_only(&fake);
+            fake.hold_reads("/api/topics/90");
+            let mut rt = home_only(&fake, WIDE);
             open_from_a_row(&mut rt);
+            until(&mut rt, |_| fake.blocked() == 1);
+            let row = element(&rt, "thread-unsubscribe").expect("the disabled row is shown while the read is pending");
+            assert!(row.disabled, "enabled while the read is pending: {row:?}");
+            assert!(!has(&rt, "thread-subscribe"), "Subscribe while the read is pending");
+            fake.release_reads();
             until(&mut rt, |st| st.acts.thread.follow.contains_key(&90));
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
@@ -870,22 +896,58 @@ mod tests {
     }
 
     #[test]
-    fn a_menu_opened_from_a_row_whose_read_fails_disables_unsubscribe_and_keeps_the_rest() {
+    fn a_menu_opened_from_a_row_on_a_thread_inside_a_conversation_offers_neither_follow_row() {
         let fake = Arc::new(Fake::console());
-        fake.fail_reads("/api/topics/90", Some(500));
-        let mut rt = home_only(&fake);
+        let mut body: Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+        body["direct_in"] = json!(80);
+        fake.serve("/api/topics/90", body.to_string());
+        fake.hold_reads("/api/topics/90");
+        let mut rt = home_only(&fake, WIDE);
         open_from_a_row(&mut rt);
-        for _ in 0..60 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        until(&mut rt, |_| fake.blocked() == 1);
+        assert!(has(&rt, "thread-unsubscribe"), "the disabled row is shown while the read is pending");
+        fake.release_reads();
+        until(&mut rt, |st| st.acts.thread.follow.contains_key(&90));
+        rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
-        for item in ["Rename", "Move", "Summarise", "Unsubscribe"] {
-            assert!(shown.iter().any(|t| t == item), "no {item}: {shown:?}");
+        assert!(!shown.iter().any(|t| t == "Subscribe" || t == "Unsubscribe"), "{shown:?}");
+        assert!(!has(&rt, "thread-subscribe") && !has(&rt, "thread-unsubscribe"), "a row remains");
+    }
+
+    #[test]
+    fn a_menu_opened_from_a_row_whose_read_fails_disables_unsubscribe_and_keeps_the_rest() {
+        for size in [WIDE, PHONE] {
+            let fake = Arc::new(Fake::console());
+            fake.fail_reads("/api/topics/90", Some(500));
+            let mut rt = home_only(&fake, size);
+            open_from_a_row(&mut rt);
+            until(&mut rt, |st| !st.acts.thread.asked.contains_key(&90));
+            for key in ["thread-rename", "thread-move", "thread-summarise", "thread-unsubscribe"] {
+                assert!(has(&rt, key), "no {key} at {size:?}");
+            }
+            assert!(!has(&rt, "thread-subscribe"), "Subscribe after a failed read at {size:?}");
+            let row = element(&rt, "thread-unsubscribe").expect("the row is shown");
+            assert!(row.disabled, "the row is not disabled at {size:?}: {row:?}");
         }
-        assert!(!shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
-        let row = element(&rt, "thread-unsubscribe").expect("the row is shown");
-        assert!(row.disabled, "the row is not disabled: {row:?}");
+    }
+
+    #[test]
+    fn a_read_asked_before_an_accepted_follow_write_does_not_undo_it() {
+        let fake = Arc::new(Fake::console());
+        unfollowed(&fake);
+        fake.hold_reads("/api/topics/90");
+        let mut rt = home_only(&fake, WIDE);
+        open_from_a_row(&mut rt);
+        until(&mut rt, |_| fake.blocked() == 1);
+        // The owner's Subscribe is accepted while that read is still in flight.
+        rt.update(|st, _| super::set_followed(st, 90, true));
+        let landed = read(&mut rt, |st| st.ran);
+        fake.release_reads();
+        until(&mut rt, move |st| st.ran > landed);
+        let shown = texts(&rt);
+        assert!(shown.iter().any(|t| t == "Unsubscribe") && !shown.iter().any(|t| t == "Subscribe"), "{shown:?}");
+        assert!(!element(&rt, "thread-unsubscribe").is_some_and(|e| e.disabled), "disabled after the write");
     }
 
     #[test]
