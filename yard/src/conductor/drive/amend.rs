@@ -336,16 +336,63 @@ pub(super) fn answered_placement(
     ))
 }
 
-/// The failure a repair placed on a head whose check passed is sent back on:
-/// none of its own, so the job acts on the placement's decision (t-1037).
-pub(super) fn placed_repair(commit: &CommitSha) -> CheckFailed {
-    CheckFailed {
+/// The failure a placed repair is sent back on. It has no job of its own,
+/// and `commit` is the head it starts from. On a head with no check result it
+/// carries what the ticket's `last` failed check found, if one is on record,
+/// and is empty if none is (t-1534). On a head whose check passed it says that
+/// no check failed (t-1037).
+pub(super) fn placed_repair(
+    commit: &CommitSha,
+    checked: bool,
+    last: Option<&CheckFailed>,
+) -> CheckFailed {
+    let none = CheckFailed {
         job: JobId(0),
         commit: commit.clone(),
         tests: Vec::new(),
         running: None,
-        log: "No check failed: a role placed the ticket at the repair node. \
-              Act on the placement's decision in the brief."
-            .to_string(),
+        log: String::new(),
+    };
+    match (checked, last) {
+        (true, _) => CheckFailed {
+            log: "No check failed: a role placed the ticket at the repair node. \
+                  Act on the placement's decision in the brief."
+                .to_string(),
+            ..none
+        },
+        (false, Some(last)) => CheckFailed {
+            tests: last.tests.clone(),
+            running: last.running.clone(),
+            log: last.log.clone(),
+            ..none
+        },
+        (false, None) => none,
     }
+}
+
+/// `brief` with what a placed repair is told of a head with no check result:
+/// that it is not checked, and the commit the `last` failed check ran on
+/// (t-1534).
+pub(super) fn unchecked_head(
+    commit: &CommitSha,
+    last: Option<&CheckFailed>,
+    brief: String,
+) -> String {
+    let failed = last.map_or_else(
+        || {
+            "No failed check is on record for this ticket: act on the placement's decision."
+                .to_string()
+        },
+        |last| {
+            format!(
+                "The failed check given under \"The local check failed\" is the ticket's last \
+                 one: it ran on commit {}.",
+                last.commit
+            )
+        },
+    );
+    format!(
+        "{brief}\n\n## This head has not been checked\n\nThe local check has no result on \
+         {commit}, the head you start from. {failed}\n"
+    )
 }
