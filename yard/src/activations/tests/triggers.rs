@@ -275,6 +275,7 @@ fn an_every_fire_brief_does_not_ask_for_done() {
         .unwrap();
     h.clock.advance(Duration::from_secs(3_600));
     h.store.fire_due().unwrap();
+    h.clock.advance(Duration::from_secs(600));
     h.tick();
     let brief = &h.jobs.started()[0].brief;
     assert!(!brief.contains(&format!("yard commitment done C-{}", commitment.id)));

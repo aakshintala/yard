@@ -32,6 +32,7 @@ fn each_activation_gets_its_session_by_the_table_and_a_ticketless_fire_one_of_it
     for _ in 0..2 {
         h.clock.advance(Duration::from_secs(3_600));
         h.store.fire_due().unwrap();
+        h.clock.advance(Duration::from_secs(600));
         let [id] = h.tick().try_into().unwrap();
         h.tick();
         fires.push(h.row(id).session_id.unwrap());

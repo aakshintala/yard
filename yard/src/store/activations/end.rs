@@ -272,6 +272,21 @@ impl Store {
                 // A plain due subject is the commitment itself; a repeating
                 // trigger's fire is its due post, which opens with the
                 // commitment's name.
+                if subject.wake == Some(Wake::Reminders) {
+                    let open: Vec<String> = self
+                        .current_reminders(id)?
+                        .iter()
+                        .filter(|one| !one.repeat)
+                        .map(crate::store::Commitment::name)
+                        .collect();
+                    return Ok((!open.is_empty()).then(|| {
+                        format!(
+                            "reminders still open: {}: mark each done or drop it with yard \
+                             commitment",
+                            open.join(", ")
+                        )
+                    }));
+                }
                 let commitment = match subject.wake {
                     None => Some(self.commitment(id)?),
                     Some(Wake::Fire) => self.fire_commitment(id)?,
@@ -428,7 +443,10 @@ impl Store {
             }
             _ => None,
         };
-        if subject.kind == SubjectKind::Alerts {
+        // Alert and reminder runs are never restarted: what they leave
+        // returns to a later sweep.
+        let reminders = self.is_reminder_run(subject)?;
+        if subject.kind == SubjectKind::Alerts || reminders {
             if let Some(writes) = &writes {
                 let (card, more) = crate::store::alerts::writes_list::compacted_card(
                     &row.role,
@@ -439,7 +457,11 @@ impl Store {
                 let post = self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
                 self.continue_card(&post, &more)?;
             }
-            self.end_alert_batch(subject.id.unwrap_or_default())?;
+            if reminders {
+                self.end_reminder_run(subject, reason)?;
+            } else {
+                self.end_alert_batch(subject.id.unwrap_or_default())?;
+            }
             self.wake_ended_kept()?;
             let row = self.activation(id)?;
             tx.commit()?;
@@ -732,7 +754,8 @@ impl Store {
                 false => EndReason::Failed,
             });
         }
-        let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
+        let reminders = subject.wake == Some(Wake::Reminders);
+        let wake = subject.kind == SubjectKind::Due && subject.wake.is_some() && !reminders;
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
         // A self-improvement run settles by posting its report, the next
@@ -761,7 +784,7 @@ impl Store {
         let id = subject.id.unwrap_or_default();
         // A repeating commitment stays open through its fires: a clean exit
         // settles the fire (section 3).
-        if subject.kind == SubjectKind::Due && self.commitment(id)?.repeat {
+        if subject.kind == SubjectKind::Due && !reminders && self.commitment(id)?.repeat {
             return Ok(EndReason::Settled);
         }
         let settled = match subject.kind {
@@ -815,6 +838,9 @@ impl Store {
                     return Ok(EndReason::Waiting);
                 }
                 !parked
+            }
+            SubjectKind::Due if reminders => {
+                self.current_reminders(id)?.iter().all(|one| one.repeat)
             }
             SubjectKind::Due => matches!(
                 self.commitment(id)?.state,
@@ -908,6 +934,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Open | CommitmentState::Fired
             ),
+            SubjectKind::Due if subject.wake == Some(Wake::Reminders) => false,
             SubjectKind::Due => true,
             SubjectKind::Alerts | SubjectKind::Improve | SubjectKind::Status => false,
         })

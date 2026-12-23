@@ -89,7 +89,7 @@ impl WakeOn {
 }
 
 impl Store {
-    pub(super) fn activating(&self, role: &str) -> Option<&Activating> {
+    pub(in crate::store) fn activating(&self, role: &str) -> Option<&Activating> {
         self.routing.activating.get(role)
     }
 
@@ -576,6 +576,15 @@ impl Store {
                 let post = self.post(id)?;
                 Ok((post.ticket, post.body))
             }
+            // A sweep's batch is about no one ticket.
+            Some(Wake::Reminders) => Ok((
+                None,
+                self.current_reminders(id)?
+                    .iter()
+                    .map(|one| format!("{}\n{}", one.trigger, one.text))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )),
             None => Err(StoreError::BadSubject(subject.to_string())),
         }
     }

@@ -77,6 +77,7 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     }
     // Ended batches release unanswered members before this boundary's sweep.
     store.sweep_alerts()?;
+    store.sweep_reminders()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         // A previous launch in this same batch may have tripped the hold.
@@ -776,10 +777,9 @@ fn start(
     // The fixed part between its two lines, as after every compaction.
     let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
     let brief = activation_brief(store, config, row, charter_path, subject, carried, owners)?;
-    if subject.kind == SubjectKind::Alerts
-        && store
-            .skip_empty_alert_activation(row.id)
-            .map_err(|error| error.to_string())?
+    if store
+        .skip_empty_batch_activation(row.id)
+        .map_err(|error| error.to_string())?
     {
         return Ok(false);
     }

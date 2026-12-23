@@ -17,6 +17,7 @@ mod headlines;
 mod lessons;
 mod owner;
 mod prompts;
+mod reminders;
 
 use decisions::decisions;
 pub(crate) use decisions::repo_entry;
@@ -1164,6 +1165,11 @@ fn subject_part(
                 format!("events left out; `yard events {}`", ticket.id),
             )
         }
+        SubjectKind::Due if subject.wake == Some(Wake::Reminders) => (
+            format!("Timed reminders due, sweep batch {id}.\n\n"),
+            reminders::entries(store, id)?,
+            "reminders left out; `yard commitment list`".to_string(),
+        ),
         SubjectKind::Due if subject.wake.is_some() => {
             let (_, text) = store.woken_by(subject)?;
             let text = match (subject.wake, owners.stand_in(id)) {
@@ -1754,6 +1760,7 @@ fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
         ),
         // A repeating commitment stays open through its fires: `done` is
         // refused, and a clean exit settles the fire.
+        SubjectKind::Due if subject.wake == Some(Wake::Reminders) => reminders::ASK.to_string(),
         SubjectKind::Due if repeating => format!(
             "A repeating commitment of yours fired ({}){ticket}: do what its `due` post asks. \
              Stop once you have acted, or when it needs nothing: a clean exit settles this fire \
