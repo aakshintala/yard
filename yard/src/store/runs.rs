@@ -899,6 +899,23 @@ impl Store {
             .collect::<Result<_, _>>()?;
         Ok(jobs)
     }
+
+    /// How many of `ticket`'s jobs ran and ended with no session run stored:
+    /// its checks, and a model job from before the session log. One that
+    /// never started ran nothing and is not counted.
+    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<usize, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT job FROM session_runs WHERE ticket = ?1")?;
+        let logged = statement
+            .query_map([ticket.0], |row| row.get(0))?
+            .collect::<Result<std::collections::HashSet<String>, _>>()?;
+        Ok(self
+            .jobs(ticket)?
+            .iter()
+            .filter(|job| job.started() && !logged.contains(&job.key))
+            .count())
+    }
 }
 
 #[cfg(test)]
