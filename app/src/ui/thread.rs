@@ -581,6 +581,9 @@ fn landed(
     }
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
+    if let Some(f) = t.find.as_mut() {
+        finder::answered(f, landed_read);
+    }
     let (first, answered) = match answer {
         Some(thread) => {
             let (first, answered) = land(t, thread);

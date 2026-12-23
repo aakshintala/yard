@@ -96,7 +96,9 @@ mark-owner "" 648 90 28 28 bg=#e0e0e0 ink=#202020
 - "About two hours." 686 582 490 22 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-- "Rename" 1010 98 50 16 bg=#e0e0e0 ink=#202020
-- "Move" 1010 126 34 16 bg=#e0e0e0 ink=#202020
-- "Summarise" 1010 154 69 16 bg=#e0e0e0 ink=#202020
-- "Subscribe" 1010 182 62 16 bg=#e0e0e0 ink=#202020
+- "Find in thread" 1010 98 84 16 bg=#e0e0e0 ink=#202020
+- "⌘F" 1151 101 17 11 bg=#e0e0e0 ink=#808080
+- "Rename" 1010 126 50 16 bg=#e0e0e0 ink=#202020
+- "Move" 1010 154 34 16 bg=#e0e0e0 ink=#202020
+- "Summarise" 1010 182 69 16 bg=#e0e0e0 ink=#202020
+- "Subscribe" 1010 210 62 16 bg=#e0e0e0 ink=#202020

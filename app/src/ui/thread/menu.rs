@@ -273,7 +273,7 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
     if let Some((id, title, point)) = &m.open {
         let (id, title) = (*id, title.clone());
         if st.device.phone {
-            actions_sheet(st, id, title, k, cx, layer);
+            actions_sheet(st, id, title, point.is_none(), k, cx, layer);
         } else {
             let mut menu = Menu::new("thread-menu")
                 .open(true)
@@ -286,6 +286,15 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
                 menu = menu.item(details);
             }
             let movable = !ready(st, id).is_some_and(standing);
+            // The thread's own ⋯ only: a list row's menu opens with no thread open to search.
+            if point.is_none() && movable {
+                menu = menu.item(
+                    MenuItem::new("Find in thread")
+                        .key("thread-find")
+                        .shortcut("⌘F")
+                        .on_select_tx(|st: &mut State, tx: &mut Tx| find_in_thread(st, tx)),
+                );
+            }
             let whole = movable && !in_conversation(st, id);
             if whole {
                 menu = menu.item(MenuItem::new("Rename").key("thread-rename").on_select_tx(
@@ -319,8 +328,23 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
     }
 }
 
-/// The iPhone's sheet: "Thread details" when the rail holds something, then the actions.
-fn actions_sheet(st: &State, id: u64, title: String, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+/// Closes the menu and opens the find bar of the thread it was opened on.
+fn find_in_thread(st: &mut State, tx: &mut Tx) {
+    st.acts.thread.close();
+    super::find_in(st, tx);
+}
+
+/// The iPhone's sheet: "Thread details" when the rail holds something, then the actions. `from_bar`
+/// is whether it opened from the thread's own ⋯, which alone offers Find in thread.
+fn actions_sheet(
+    st: &State,
+    id: u64,
+    title: String,
+    from_bar: bool,
+    k: &Kit,
+    cx: &Cx<State>,
+    layer: &mut Vec<El>,
+) {
     let mut rows = col().w_full();
     if let Some(label) = super::rail::details_label(st, id) {
         rows = rows.child(sheet_row("thread-details", &label, k, move |st, _| {
@@ -328,6 +352,11 @@ fn actions_sheet(st: &State, id: u64, title: String, k: &Kit, cx: &Cx<State>, la
         }));
     }
     let movable = !ready(st, id).is_some_and(standing);
+    if from_bar && movable {
+        rows = rows.child(sheet_row("thread-find", "Find in thread", k, |st, tx| {
+            find_in_thread(st, tx)
+        }));
+    }
     let whole = movable && !in_conversation(st, id);
     if whole {
         rows = rows.child(sheet_row("thread-rename", "Rename", k, move |st, tx| {
@@ -930,6 +959,35 @@ mod tests {
 
     fn open_from_a_row(rt: &mut Runtime<State>) {
         rt.update(|st, _| super::open_at(st, 90, "Opened".into(), [200.0, 200.0]));
+    }
+
+    /// A list row's menu has the actions a thread's own ⋯ has, but no Find in thread: no thread
+    /// is open for it to search.
+    #[test]
+    fn a_list_rows_menu_has_no_find_in_thread_row() {
+        for size in [PHONE, WIDE] {
+            let fake = ordinary();
+            let mut rt = home_only(&fake, size);
+            open_from_a_row(&mut rt);
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(has(&rt, "thread-rename"), "the row's menu is open at {size:?}");
+            assert!(!has(&rt, "thread-find"), "no Find in thread on a list row at {size:?}");
+        }
+    }
+
+    /// The Mac's ⋯ holds Find in thread, and it opens the bar with the field focused.
+    #[test]
+    fn the_macs_thread_menu_offers_find_in_thread_and_it_opens_the_bar() {
+        let fake = ordinary();
+        let mut rt = opened(&fake, WIDE, 90);
+        crate::ui_tests::tap(&mut rt, "thread-more");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "thread-find"));
+        crate::ui_tests::tap(&mut rt, "thread-find");
+        assert!(has(&rt, "find-bar"));
+        assert!(!has(&rt, "thread-find"), "the menu closes");
     }
 
     #[test]

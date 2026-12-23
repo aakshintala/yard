@@ -5,9 +5,9 @@
 
 use rune::{El, LiveRegion, TextEdit, Tx, col, el, row, text};
 use crate::ui::icons::{CLOSE, DOWN, UP, glyph};
-use rune_kit::{Kit, TextInput};
+use rune_kit::{Button, Kit, TextInput};
 
-use super::{Read, Thread, find, refresh, show, title_hit};
+use super::{Thread, find, refresh, show, title_hit};
 use crate::client::search::LONGEST;
 use crate::ui::{Screen, State};
 
@@ -19,6 +19,12 @@ pub struct Find {
     pub(super) at: usize,
     /// Whether the first match has been scrolled to: once, when the first read lands.
     pub(super) placed: bool,
+    /// A search for `words` is on its way: the bar says "Finding" and no result, not even "No
+    /// matches" or the error, until its answer lands.
+    pub(super) pending: bool,
+    /// The last search for `words` failed: the bar says "Couldn't search" and offers Try again.
+    /// The posts stay on the screen, and no mark is left from an earlier search.
+    pub(super) failed: bool,
     /// The field, as typed: `words` is what it holds, trimmed.
     field: TextEdit,
     /// The field holds more than search takes: nothing was asked (console-api.md, What is
@@ -31,12 +37,30 @@ impl Find {
         let words = words.trim().to_owned();
         Find {
             field: TextEdit::new(words.clone()),
+            pending: !words.is_empty(),
             words,
             matches: Vec::new(),
             at: 0,
             placed: false,
+            failed: false,
             too_long: false,
         }
+    }
+}
+
+/// A search answer for the bar's words has landed (`ok`: it found the thread). Its answer, or
+/// its failure, is the bar's now: a failure clears the marks and the bar says why. Words the
+/// field no longer holds never reach here, since their answer is stale (see `landed`).
+pub(super) fn answered(f: &mut Find, ok: bool) {
+    if f.words.is_empty() {
+        return;
+    }
+    f.pending = false;
+    f.failed = !ok;
+    if !ok {
+        f.matches.clear();
+        f.at = 0;
+        f.placed = false;
     }
 }
 
@@ -60,7 +84,8 @@ pub(in crate::ui) fn open(st: &mut State, tx: &mut Tx) {
 }
 
 /// Return in the field: new words are found, each read once (console-api.md, What is searched
-/// and how) and the bar goes to their first match; the same words go to the next match.
+/// and how) and the bar goes to their first match; the same words go to the next match. The
+/// same words after a failed search are sent again (Return, or the keyboard's search key).
 fn submit(st: &mut State, id: u64, tx: &mut Tx) {
     let Some(f) = find(st, id).and_then(|t| t.find.as_mut()) else {
         return;
@@ -70,13 +95,25 @@ fn submit(st: &mut State, id: u64, tx: &mut Tx) {
     if f.too_long {
         return;
     }
-    if words == f.words {
+    if words == f.words && !f.failed {
         return step(st, id, 1, tx);
     }
-    f.words = words;
-    f.matches.clear();
-    f.at = 0;
-    f.placed = false;
+    if words != f.words {
+        f.words = words;
+        f.matches.clear();
+        f.at = 0;
+        f.placed = false;
+    }
+    search(st, id);
+}
+
+/// Sends the bar's words: the bar waits ("Finding") until the answer lands, with no error and
+/// no "No matches" meanwhile, and any earlier error goes.
+fn search(st: &mut State, id: u64) {
+    if let Some(f) = find(st, id).and_then(|t| t.find.as_mut()) {
+        f.pending = !f.words.is_empty();
+        f.failed = false;
+    }
     refresh(st, id);
 }
 
@@ -113,15 +150,22 @@ fn field(st: &mut State, id: u64) -> Option<&mut TextEdit> {
 pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
     let f = t.find.as_ref()?;
     let id = t.id;
-    let count = match f.matches.len() {
-        _ if f.too_long => "Find is limited to 200 bytes".to_owned(),
-        _ if f.words.is_empty() => String::new(),
-        0 if !f.placed && matches!(t.read, Read::Loading) => "Finding".to_owned(),
+    let count = if f.too_long {
+        "Find is limited to 200 bytes".to_owned()
+    } else if f.words.is_empty() {
+        String::new()
+    } else if f.pending {
+        "Finding".to_owned()
+    } else if f.failed {
+        "Couldn't search".to_owned()
+    } else if f.matches.is_empty() {
         // A hit on the title alone: no post to step to (D-317-3).
-        0 if title_hit(t) => "Matched the title".to_owned(),
-        0 => "No matches".to_owned(),
-        n => format!("{} of {n}", f.at + 1),
+        if title_hit(t) { "Matched the title".to_owned() } else { "No matches".to_owned() }
+    } else {
+        format!("{} of {}", f.at + 1, f.matches.len())
     };
+    // Previous and Next wait for a search that found posts: none while one is on its way or
+    // after one failed.
     let none = f.matches.is_empty();
     let button = |svg: &'static rune::Icon, label: &str, key: &str, by: isize| {
         glyph(svg, label)
@@ -153,6 +197,9 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
                     .py(4.0)
                     .gap(4.0)
                     .center_y()
+                    // At a large text size the count, Try again and the buttons do not fit a
+                    // line: they wrap by fit, not by a size threshold.
+                    .flex_wrap()
                     .child(
                         text(count)
                             .font(k.ty.small_medium)
@@ -161,6 +208,12 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
                             .live_region(LiveRegion::Polite)
                             .key("find-count"),
                     )
+                    .children(f.failed.then(|| {
+                        Button::new("Try again")
+                            .on_press(move |st: &mut State| search(st, id))
+                            .build(k)
+                            .key("find-retry")
+                    }))
                     .child(button(&UP, "Previous", "find-previous", -1))
                     .child(button(&DOWN, "Next", "find-next", 1))
                     .child(
@@ -181,6 +234,7 @@ mod tests {
 
     use super::*;
     use crate::fixtures::Fake;
+    use crate::ui::thread::Read;
     use crate::ui::{home, thread};
     use crate::ui_tests::{
         KEPT, PHONE, has, home_settled, kept, press, read, rect, runtime, until,
@@ -188,8 +242,11 @@ mod tests {
 
     /// Home, then thread 30 opened over it by `open`, and read.
     fn opened(open: impl FnOnce(&mut State) + 'static) -> Runtime<State> {
-        let fake = Arc::new(Fake::console());
-        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        opened_on(&Arc::new(Fake::console()), open)
+    }
+
+    fn opened_on(fake: &Arc<Fake>, open: impl FnOnce(&mut State) + 'static) -> Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
         rt.update(move |st, _| open(st));
@@ -292,5 +349,139 @@ mod tests {
         assert!(field(&mut rt.state, 30).is_none());
         let mut rt = opened(|st| thread::open(st, KEPT.into(), 30, "Title".into()));
         assert!(field(&mut rt.state, 30).is_none());
+    }
+
+    fn open_thread(st: &mut State) {
+        thread::open(st, KEPT.into(), 30, "Title".into());
+    }
+
+    /// Opens the bar, then types `words` over what its field holds, and Returns.
+    fn search(rt: &mut Runtime<State>, words: &str) {
+        command_f(rt);
+        for c in words.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+        press(rt, Key::Enter);
+    }
+
+    /// The bar's search has answered: its words' posts are found, or it failed.
+    fn answered(st: &State) -> bool {
+        settled(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.pending))
+    }
+
+    fn draft_text(rt: &mut Runtime<State>) -> String {
+        read(rt, |st| match st.top() {
+            Screen::Thread(t) => Some(t.draft.text.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+    }
+
+    #[test]
+    fn the_threads_menu_row_opens_the_bar_focused_and_close_brings_back_the_reply() {
+        let mut rt = opened(open_thread);
+        crate::ui_tests::tap(&mut rt, "reply");
+        for c in "half a reply".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        crate::ui_tests::tap(&mut rt, "thread-more");
+        crate::ui_tests::tap(&mut rt, "thread-find");
+        assert!(has(&rt, "find-bar"));
+        assert!(focused_in(&rt, "find-field"));
+        for c in "the box".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        press(&mut rt, Key::Enter);
+        until(&mut rt, |st| answered(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty())));
+        assert_eq!(count(&rt), "1 of 4");
+        press(&mut rt, Key::Enter);
+        assert_eq!(count(&rt), "2 of 4");
+        crate::ui_tests::tap(&mut rt, "find-close");
+        assert!(!has(&rt, "find-bar"));
+        assert!(has(&rt, "reply"), "the reply is back after Close");
+        assert_eq!(draft_text(&mut rt), "half a reply", "the unsent reply is kept");
+    }
+
+    #[test]
+    fn on_the_iphone_the_bar_stays_above_the_keyboard() {
+        let mut rt = opened(open_thread);
+        rt.set_keyboard_inset(300.0);
+        command_f(&mut rt);
+        let [_, y, _, h] = rect(&rt, "find-bar");
+        assert!(
+            y + h <= PHONE.1 - 300.0,
+            "the bar ends at {} with the keyboard up at {}",
+            y + h,
+            PHONE.1 - 300.0
+        );
+    }
+
+    #[test]
+    fn a_failed_search_says_so_and_try_again_finds_the_words() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_on(&fake, open_thread);
+        fake.fail_reads("/api/topics/30?q=", Some(500));
+        search(&mut rt, "the box");
+        until(&mut rt, answered);
+        assert_eq!(count(&rt), "Couldn't search");
+        assert!(has(&rt, "find-retry"));
+        assert!(has(&rt, "find-previous"), "the bar stays");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, Read::Ready(_)))));
+        fake.fail_reads("/api/topics/30?q=", None);
+        crate::ui_tests::tap(&mut rt, "find-retry");
+        until(&mut rt, |st| answered(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty())));
+        assert_eq!(count(&rt), "1 of 4");
+        assert!(!has(&rt, "find-retry"));
+    }
+
+    #[test]
+    fn a_late_failure_for_words_no_longer_in_the_field_is_ignored() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_on(&fake, open_thread);
+        fake.hold_reads("/api/topics/30?q=the");
+        fake.fail_reads("/api/topics/30?q=the", Some(500));
+        search(&mut rt, "the");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(count(&rt), "Finding", "neither an error nor No matches while it is on its way");
+        search(&mut rt, "box");
+        until(&mut rt, answered);
+        let before = count(&rt);
+        assert!(!before.is_empty() && before != "Couldn't search", "box finds: {before}");
+        fake.release_reads();
+        // The held read goes on to fail: the answer lands, and must be dropped by its sequence.
+        for _ in 0..200 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(fake.blocked(), 0);
+        assert_eq!(count(&rt), before, "the late failure for the old words changes nothing");
+        assert!(!has(&rt, "find-retry"));
+    }
+
+    #[test]
+    fn the_find_bar_at_390_is_drawn() {
+        let mut rt = opened(open_thread);
+        search(&mut rt, "the box");
+        until(&mut rt, answered);
+        crate::ui_tests::compare(&mut rt, "thread-find-390");
+    }
+
+    #[test]
+    fn the_find_bar_after_a_failed_search_at_390_is_drawn() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_on(&fake, open_thread);
+        fake.fail_reads("/api/topics/30?q=", Some(500));
+        search(&mut rt, "the box");
+        until(&mut rt, answered);
+        crate::ui_tests::compare(&mut rt, "thread-find-failed-390");
+    }
+
+    #[test]
+    fn a_search_with_no_matches_still_says_no_matches() {
+        let mut rt = opened(open_thread);
+        search(&mut rt, "zzzz");
+        until(&mut rt, answered);
+        assert_eq!(count(&rt), "No matches");
+        assert!(!has(&rt, "find-retry"));
     }
 }
