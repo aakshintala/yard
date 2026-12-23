@@ -195,6 +195,10 @@ fn a_channel_draws_one_entry_per_thread_in_started_order() {
         compare(&mut rt, "channel-phone");
     } else {
         crate::access_tests::check(&mut rt, "channel-phone");
+        // Linux compares no drawing here, but the render still goes out as a PNG with the others.
+        if let Some(dir) = crate::shots::dir() {
+            crate::shots::write(&mut rt, &dir, "channel-phone");
+        }
     }
 
     // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
