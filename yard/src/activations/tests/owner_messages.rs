@@ -501,6 +501,7 @@ fn a_typed_yes_to_a_confirm_card_says_the_record_is_not_confirmed() {
     };
     let terms = crate::store::Terms {
         keep_list: Some(crate::store::KeepItem::Deletion),
+        for_roles: vec!["coordinator".into()],
         title: Some("Old backups"),
         ..Default::default()
     };

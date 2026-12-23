@@ -302,6 +302,7 @@ pub fn resume_prompt_shown(
         .collect();
     let decided = hold(decisions(
         store,
+        name,
         role,
         &about,
         Some(&new_decisions),

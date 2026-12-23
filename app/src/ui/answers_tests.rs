@@ -375,7 +375,7 @@ fn confirm_and_not_what_i_said_ask_again_then_send_and_read_again() {
         if what == "confirm" {
             assert!(shows(
                 &rt,
-                "Once confirmed it counts as your answer, the keep-list item credentials included, and Coordinator can act on it."
+                "Once confirmed it counts as your answer, the keep-list item credentials included, and Flywheel can act on it."
             ));
         }
         assert!(sent(&fake, "/api/decisions/D-131-1/confirm").is_empty());

@@ -684,28 +684,32 @@ mod workflow_edit {
         world.git.set_workflow_files(&[file(&job, None)]);
         world.run(ticket);
         let question = held(&world, ticket)["question"].as_i64().unwrap();
-        let record = |on: Option<TicketId>, topic: Option<i64>, item: Option<KeepItem>| {
-            world.clock.advance(std::time::Duration::from_millis(5));
-            world
-                .store
-                .record_owner_said_with(
-                    &yard::store::OwnerSaid {
-                        ticket: on,
-                        topic,
-                        text: "A. Approve the push",
-                        recorded_by: "switchyard",
-                        said_at: world.store.now(),
-                    },
-                    &Terms {
-                        asked: Some("May the workflow change be pushed?"),
-                        covers: Some("the held push"),
-                        keep_list: item,
-                        ..Terms::default()
-                    },
-                )
-                .unwrap()
-                .name()
-        };
+        let record_for =
+            |on: Option<TicketId>, topic: Option<i64>, item: Option<KeepItem>, for_role: &str| {
+                world.clock.advance(std::time::Duration::from_millis(5));
+                world
+                    .store
+                    .record_owner_said_with(
+                        &yard::store::OwnerSaid {
+                            ticket: on,
+                            topic,
+                            text: "A. Approve the push",
+                            recorded_by: "switchyard",
+                            said_at: world.store.now(),
+                        },
+                        &Terms {
+                            asked: Some("May the workflow change be pushed?"),
+                            covers: Some("the held push"),
+                            keep_list: item,
+                            // Pending only when another role is to act on it.
+                            for_roles: item.map(|_| for_role.to_string()).into_iter().collect(),
+                            ..Terms::default()
+                        },
+                    )
+                    .unwrap()
+                    .name()
+            };
+        let record = |on, topic, item| record_for(on, topic, item, "flywheel");
         let confirm = |name: &str| world.store.confirm_decision(name, "owner").unwrap();
         let waits = |world: &World| refused(world, ticket).contains("owner's approving answer");
 
@@ -720,6 +724,14 @@ mod workflow_edit {
             confirm(&name);
             assert!(waits(&world), "{name}");
         }
+        // For its recorder only, it holds at once and yardd pushes nothing.
+        record_for(
+            Some(ticket),
+            None,
+            Some(KeepItem::Permissions),
+            "switchyard",
+        );
+        assert!(waits(&world), "a recorder-only record approves no push");
         let approval = record(Some(ticket), None, Some(KeepItem::Permissions));
         assert!(waits(&world), "pending approves nothing");
         confirm(&approval);

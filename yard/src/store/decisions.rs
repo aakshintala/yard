@@ -397,6 +397,7 @@ impl Store {
     ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
         let rows = self.events(ticket)?;
+        self.refuse_recorder_only(ticket, sentence)?;
         let refused = |reason| StoreError::Refused { ticket, reason };
         let mut before = before(&rows).map_err(refused)?;
         // A release of a `workflow_edit` park records the role's push
@@ -415,6 +416,27 @@ impl Store {
         Ok(decision)
     }
 
+    /// Refuse to move `ticket` on `text` when it cites a keep-list record
+    /// for its recorder only: a job's brief lacks it (D-1452-1). An id no
+    /// decision has is left to whoever reads the text.
+    fn refuse_recorder_only(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
+        for name in text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .map(|word| word.trim_matches('-'))
+            .filter(|word| word.starts_with("D-"))
+        {
+            let decision = match self.decision_named(name) {
+                Ok(decision) => decision,
+                Err(StoreError::OwnerSaid(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some(reason) = self.not_for_a_ticket(&decision)? {
+                return Err(StoreError::Refused { ticket, reason });
+            }
+        }
+        Ok(())
+    }
+
     /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
     /// `decision`, after `check` reads the record, in one transaction. When
     /// the open park is a `pipeline_changed` one, or a `plan_review` one a
@@ -431,6 +453,7 @@ impl Store {
         let tx = self.join()?;
         let rows = self.events(ticket)?;
         check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        self.refuse_recorder_only(ticket, decision)?;
         let placed = Event::TicketPlaced {
             node: node.to_string(),
             by: by.to_string(),
@@ -515,6 +538,7 @@ impl Store {
     ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        self.refuse_recorder_only(ticket, why.unwrap_or_default())?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
         refuse_questions_park(ticket, &rows)?;
@@ -545,13 +569,15 @@ impl Store {
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
                 // The newest that counts: an owner answer in session that a
-                // later owner answer replaced is no ruling.
+                // later owner answer replaced is no ruling, and neither is
+                // one for its recorder only.
                 let mut found = None;
                 for n in candidates {
                     let name = format!("D-{}-{n}", ticket.0);
                     let decision = self.decision_named(&name)?;
                     if decision.kind != DecisionKind::OwnerSession
-                        || self.owner_answer_holds(&decision)?
+                        || (self.owner_answer_holds(&decision)?
+                            && !self.recorder_only(&decision)?)
                     {
                         found = Some(name);
                         break;
@@ -678,6 +704,8 @@ impl Store {
         } = ruled;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        self.refuse_recorder_only(ticket, ruling)?;
+        self.refuse_recorder_only(ticket, body.unwrap_or_default())?;
         let rows = self.events(ticket)?;
         refuse_questions_park(ticket, &rows)?;
         refuse_past_max_round(self, ticket, &rows)?;

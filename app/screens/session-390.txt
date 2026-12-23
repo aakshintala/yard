@@ -13,17 +13,16 @@ session-ticket "t-49" 16 108 27 60 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "▸" 365 186 9 20 bg=#e0e0e0 ink=#808080
 - "10 Dec 15:20" 16 224 66 12 bg=#e0e0e0 ink=#808080
 - "I will read the parser first, then add the narrow fix." 16 240 358 22 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 16 274 66 20 bg=#e0e0e0 ink=#808080
-- "Bash" 90 274 31 20 bg=#e0e0e0 ink=#202020
-- "failed" 129 274 34 20 bg=#e0e0e0 ink=#a04040
-- "{\"command\":\"cargo test parser\"}" 16 298 358 18 bg=#e0e0e0 ink=#202020
-- "running 3 tests\ntest parser::empty ... FAILED" 16 320 358 36 bg=#e0e0e0 ink=#606060
-- "412 bytes left out" 16 360 358 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:23" 16 384 66 12 bg=#e0e0e0 ink=#808080
-- "Context compacted · 180,000 tokens before, 42,000 after" 16 404 299 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:29" 16 428 66 20 bg=#e0e0e0 ink=#808080
-- "Ended" 90 428 39 20 bg=#e0e0e0 ink=#202020
-- "DONE" 137 428 37 20 bg=#e0e0e0 ink=#606060
+command-2 "" 16 274 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
+- "10 Dec 15:20" 16 284 66 12 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 90 280 223 20 bg=#e0e0e0 ink=#202020
+- "Failed" 321 280 36 20 bg=#e0e0e0 ink=#a04040
+- "▸" 365 280 9 20 bg=#e0e0e0 ink=#808080
+- "10 Dec 15:23" 16 318 66 12 bg=#e0e0e0 ink=#808080
+- "Context compacted · 180,000 tokens before, 42,000 after" 16 338 299 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:29" 16 362 66 20 bg=#e0e0e0 ink=#808080
+- "Ended" 90 362 39 20 bg=#e0e0e0 ink=#202020
+- "DONE" 137 362 37 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

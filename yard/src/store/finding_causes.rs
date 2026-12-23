@@ -91,6 +91,9 @@ impl Store {
                         reason: format!("{name} is not a decision on {ticket}"),
                     });
                 }
+                if let Some(reason) = self.not_for_a_ticket(&decision)? {
+                    return Err(StoreError::Refused { ticket, reason });
+                }
                 decision
             }
             CauseReason::Text(words) if words.trim().is_empty() => {
@@ -417,5 +420,36 @@ mod tests {
             "coordinator",
         );
         assert!(matches!(closed, Err(StoreError::NotOpen { .. })));
+    }
+
+    /// A recorder-only record is no reason for a finding's cause: yardd acts
+    /// on it, and yardd is not its recorder (D-1452-1).
+    #[test]
+    fn a_recorder_only_record_is_no_reason_for_a_cause() {
+        let (store, _clock) = store();
+        let (id, findings) = environment_parked(&store);
+        let said = crate::store::OwnerSaid {
+            ticket: Some(id),
+            topic: None,
+            text: "Yes.",
+            recorded_by: "surveyor",
+            said_at: store.now(),
+        };
+        let terms = crate::store::Terms {
+            keep_list: Some(crate::store::KeepItem::Spend),
+            ..Default::default()
+        };
+        let name = store.record_owner_said_with(&said, &terms).unwrap().name();
+        let refused = store.set_finding_causes(
+            &findings[..1],
+            Cause::Implementation,
+            CauseReason::Decision(&name),
+            "surveyor",
+        );
+        assert!(
+            matches!(refused, Err(StoreError::Refused { ref reason, .. })
+                if reason.contains("for surveyor only")),
+            "{refused:?}"
+        );
     }
 }

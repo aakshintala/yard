@@ -156,15 +156,9 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// What a running ticket is doing and where: its step as the position
-    /// fold places it, with the kind of its unfinished job if it has one;
-    /// and the host in its claim holder's name, else the host of its latest
-    /// run.
-    pub(super) fn current_step(
-        &self,
-        ticket: TicketId,
-        holder: &str,
-    ) -> Result<(String, String), StoreError> {
+    /// The step the position fold places `ticket` at, with the kind of its
+    /// unfinished job if it has one.
+    pub fn step_words(&self, ticket: TicketId) -> Result<String, StoreError> {
         use crate::conductor::{Facts, Position, Shape, Step, place};
         use rusqlite::OptionalExtension;
         // An unreadable event is logged, counted and skipped, as a park
@@ -190,6 +184,20 @@ impl Store {
             Some(job) => format!("step {step}, {job} job running"),
             None => format!("step {step}"),
         };
+        Ok(step)
+    }
+
+    /// What a running ticket is doing and where: its step as the position
+    /// fold places it, with the kind of its unfinished job if it has one;
+    /// and the host in its claim holder's name, else the host of its latest
+    /// run.
+    pub(super) fn current_step(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+    ) -> Result<(String, String), StoreError> {
+        use rusqlite::OptionalExtension;
+        let step = self.step_words(ticket)?;
         // The claim holder is where the ticket is now: a run row of an
         // earlier host is stale until the new run's row is created.
         let host = match holder.strip_prefix("run@") {
