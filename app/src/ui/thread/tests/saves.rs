@@ -142,7 +142,7 @@ fn a_failed_write_of_the_pending_send_alone_shows_the_line_and_a_saved_write_cle
 fn a_failed_write_of_an_unsure_option_answer_alone_shows_the_line_and_a_saved_write_clears_it() {
     let (_fake, mut rt, file) = savable("answers");
     break_saves(&file);
-    let sent = cards::Submitted { draft: "Note".into(), note: "Note".into(), files: Vec::new(), at: 0 };
+    let sent = cards::Submitted { draft: "Note".into(), note: "Note".into(), files: Vec::new(), at: 0, close: false };
     rt.update(|st, _| cards::unsure(st, 10, 18, sent));
     assert!(unsaved(&mut rt), "the answer that got no reply could not be saved");
     mend_saves(&file);
