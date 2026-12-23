@@ -38,6 +38,9 @@ pub struct Resuming {
     /// The write sequence number the session's last prompt read the store
     /// at: everything after it is new to the session.
     pub shown_seq: i64,
+    /// The write sequence number this prompt reads the store at, which the
+    /// session's `shown_seq` becomes.
+    pub read_at: i64,
     /// The newest ticket event when the session's last prompt was built:
     /// events after it are new to the session. None for a session whose
     /// last prompt predates the cursor: it gets the whole subject part.
@@ -278,10 +281,18 @@ pub fn resume_prompt_shown(
         }
         text += "\n";
     }
+    let mut rendered: Vec<i64> = delivered_post_revisions(store, &text)?
+        .into_iter()
+        .map(|(post, _)| post)
+        .collect();
+    rendered.extend(owners.below.iter().map(|message| message.post));
+    let unstarted = unstarted::part(store, name, role, subject, &rendered, last.read_at)?;
+    let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
+    text.extend(unstarted.map(|part| part.text));
     text += &hold(headlines(
         store,
         name,
-        role,
+        room,
         &about,
         Some(last.session),
         Some(last.shown_seq),

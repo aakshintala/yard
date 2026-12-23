@@ -974,11 +974,11 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, is tagged in it (`--to` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
 
 ### Who gets a post
 
-Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3).
+Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3), or the post's `--fyi` names it (below).
 
 The bound is the role's `max_tokens_per_day`, past which `yardd` starts nothing for it and alerts the owner (roles.md section 1), and `activation_max_minutes`. There is no count or rate limit on roles starting each other, in a thread or across them, because any number guessed would stop real work.
 
@@ -1005,6 +1005,16 @@ One flag names a post's recipients: `yard post --to <name>`, repeatable.
 A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
 
 A role that wants the owner to see a thread names the owner in `--to`.
+
+### Informing a role
+
+`yard post --fyi <name>`, repeatable, on a thread's root or a reply, tells a role something without starting it (D-1462-1). The name is subscribed to the thread and gets the post as any subscriber does, and the post starts nothing for it: no activation for the thread, none for a parked ticket's taker replied to in the park's topic, and a queued or running activation is not marked to go again. The role's own `wake_on` match and `post:` commitments still fire. Its next run's brief lists the post, unless it is in a stand-up's topic (roles.md section 3, "For your information").
+
+- A root still needs `--to`.
+- A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
+- On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A status note refuses it, as it refuses tags.
+- A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
+- `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The console's responses and the app do not change.
 
 ### Needs you
 

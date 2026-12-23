@@ -1068,6 +1068,7 @@ impl Store {
             body: super::headed(&self.redacted(headline), body),
             topic,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail,
             card: None,
