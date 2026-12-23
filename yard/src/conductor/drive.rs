@@ -36,7 +36,8 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView, Usage,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView,
+    SessionStop, Usage,
 };
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
@@ -48,6 +49,7 @@ use crate::store::{
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
 };
+use context_full::{CONTEXT_FULL, READING_LIMITS, context_filled, park_logs};
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
@@ -91,6 +93,7 @@ mod ci_verdict;
 pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
 mod conditions;
+mod context_full;
 mod diagnosis_test;
 mod dispatch;
 mod filing;
@@ -99,6 +102,7 @@ mod fix_ci;
 mod forms;
 mod generated;
 mod host_checks;
+mod lost_hub;
 mod mac_only;
 mod merging;
 mod pick;
@@ -1327,6 +1331,7 @@ fn why_said(why: &str) -> &'static str {
         "harness" => "this job runs in another harness",
         "reset" => "a role reset it",
         "cut" => "its last job was cut short",
+        "context" => "its last job filled its context",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

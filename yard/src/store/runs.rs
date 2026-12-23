@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -103,6 +103,9 @@ pub struct Spent {
     pub cost_usd: f64,
     /// How many of `jobs` gave a cost.
     pub cost_jobs: usize,
+    /// How many of `jobs` ran and ended with no cost given. One that still
+    /// runs, or never started, is not missing its cost.
+    pub no_cost_jobs: usize,
     /// How much of `cost_usd` is the runner's estimate; a cost whose record
     /// lacks the flag counts as estimated.
     pub estimated_usd: f64,
@@ -141,6 +144,11 @@ impl Spent {
             jobs: ended.len(),
             cost_usd: costs.clone().fold(0.0, |sum, (cost, _)| sum + cost),
             cost_jobs: costs.clone().count(),
+            no_cost_jobs: jobs
+                .iter()
+                .filter(|job| job.kind != JobKind::Check)
+                .filter(|job| job.started() && job.usage.cost_usd.is_none())
+                .count(),
             estimated_usd: costs
                 .filter(|(_, estimated)| *estimated != Some(false))
                 .fold(0.0, |sum, (cost, _)| sum + cost),
@@ -476,6 +484,45 @@ impl Store {
             params![job.0, host],
         )?;
         Ok(())
+    }
+
+    /// Record the findings a verify job is started with, before the runner
+    /// is asked to start it (t-1529).
+    pub fn set_job_sent(&self, job: JobId, findings: &[FindingId]) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET sent_findings = ?2 WHERE id = ?1",
+            params![job.0, serde_json::to_string(findings)?],
+        )?;
+        Ok(())
+    }
+
+    /// The findings recorded by [`Store::set_job_sent`]; none for a job that
+    /// is no verify, or from before they were recorded.
+    pub fn job_sent(&self, job: JobId) -> Result<Option<Vec<FindingId>>, StoreError> {
+        let sent: Option<String> = self.conn.query_row(
+            "SELECT sent_findings FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?;
+        Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
+    }
+
+    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// refuses one, across a restart too. One it already recorded stands
+    /// (t-1537).
+    pub fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE jobs SET verdict_closed = 1 WHERE id = ?1", [job.0])?;
+        Ok(())
+    }
+
+    /// Whether [`Store::close_verdict`] was called for `job`.
+    pub(super) fn verdict_closed(&self, job: JobId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT verdict_closed FROM jobs WHERE id = ?1",
+            [job.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Record the runner's name for a job it has started.
@@ -900,10 +947,10 @@ impl Store {
         Ok(jobs)
     }
 
-    /// How many of `ticket`'s jobs ran and ended with no session run stored:
-    /// its checks, and a model job from before the session log. One that
-    /// never started ran nothing and is not counted.
-    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<usize, StoreError> {
+    /// `ticket`'s jobs that ran and ended with no session run stored: its
+    /// checks, and a model job from before the session log. One that never
+    /// started ran nothing and is left out.
+    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self
             .conn
             .prepare("SELECT job FROM session_runs WHERE ticket = ?1")?;
@@ -912,9 +959,9 @@ impl Store {
             .collect::<Result<std::collections::HashSet<String>, _>>()?;
         Ok(self
             .jobs(ticket)?
-            .iter()
+            .into_iter()
             .filter(|job| job.started() && !logged.contains(&job.key))
-            .count())
+            .collect())
     }
 }
 
@@ -1183,6 +1230,8 @@ mod tests {
 
         let spent = Spent::of(&store.jobs(id).unwrap());
         assert_eq!(spent.jobs, 3);
+        // The review with no cost is missing it; the running fix is not.
+        assert_eq!(spent.no_cost_jobs, 1);
         assert_eq!((spent.cost_usd, spent.cost_jobs), (4.0, 1));
         assert_eq!(spent.estimated_usd, 4.0);
         let sums: Vec<_> = spent

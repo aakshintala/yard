@@ -81,11 +81,13 @@ impl Store {
             body: new.body.clone(),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })?;
@@ -235,6 +237,26 @@ impl Store {
         seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
+        self.write_post_fyi(new, tags, &[], (work, key), asked, seen, files)
+    }
+
+    /// [`Store::write_post_seen`] marking the roles `fyi` names (`yard post
+    /// --fyi`, contracts.md, Board): each is subscribed to the thread and
+    /// sent the post, and the post starts no run of them. Refused, writing
+    /// nothing, on a name that is no configured role, one the post is also
+    /// to, and on a post that is neither a topic root nor a reply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_post_fyi(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        fyi: &[String],
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::super::reach::NewReach>,
+        seen: Option<i64>,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
+        let fyi = self.check_fyi(new, tags, fyi)?;
         check_sender(&new.sender)?;
         // Leading blank lines carry nothing: dropped, so the first
         // non-blank line is the headline (D-996-1, 2; t-1489).
@@ -275,7 +297,13 @@ impl Store {
         }
         // The owner's plain note to a role is a reply in its standing topic
         // (roles.md section 10, D-208-1).
-        let standing = self.standing_post(new, tags, work)?;
+        // A note that marks a name `fyi` opens its own topic, as one with a
+        // second `--to` does: the standing topic is the owner's and the
+        // role's alone.
+        let standing = match fyi.is_empty() {
+            true => self.standing_post(new, tags, work)?,
+            false => None,
+        };
         let standing_role = self.standing_owed(new, tags, standing.is_some())?;
         let new = standing.as_ref().unwrap_or(new);
         // A decision's `Read at` line, whether it is major and who ratifies
@@ -288,6 +316,16 @@ impl Store {
             _ => (None, false),
         };
         let new = decided.as_ref().unwrap_or(new);
+        // A major decision with no `--to` goes to its default ratifier,
+        // which `check_fyi` above could not see: it has to be started.
+        if let Some(ratifier) = &new.addressee
+            && fyi.contains(ratifier)
+        {
+            return Err(StoreError::Board(format!(
+                "{ratifier} ratifies this decision, so the post is to it, and --fyi would keep \
+                 it from starting: drop --fyi {ratifier}, or name another ratifier with --to"
+            )));
+        }
         let mut verdict = None;
         let mut tagged = tags.to_vec();
         // The owner's line in a standing topic tags its role: it is sent
@@ -492,6 +530,7 @@ impl Store {
             }
         };
         let tags = tagged.as_slice();
+        let fyi = fyi.as_slice();
         let reach = match new.kind {
             PostKind::Decision => Some(super::super::reach::Reach {
                 major,
@@ -525,11 +564,13 @@ impl Store {
             body: new.body.clone(),
             topic,
             tags: tags.to_vec(),
+            fyi: fyi.to_vec(),
             decision: reach,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })?;
@@ -574,6 +615,11 @@ impl Store {
                 }
                 false => {}
             }
+        }
+        if !fyi.is_empty() && post.topic.is_none() && !self.is_root(&post)? {
+            return Err(StoreError::Board(
+                "--fyi is valid only on a topic root or a reply".into(),
+            ));
         }
         // The names this write brought in are among the post's recipients
         // (D-891-1, 2).
@@ -707,12 +753,16 @@ impl Store {
 
     /// The role that reads the owner's reply in a thread `yardd` started:
     /// the role that handed the card on when one did (console-api.md
-    /// Amendment 15); else the taker of the open park of the thread's
+    /// Amendment 15); else, for the app's report, the role it was posted
+    /// to; else the taker of the open park of the thread's
     /// ticket when that is a role; else `[console] yardd_replies_to`, else
     /// `unknown_filer`.
     fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
         if let Some(role) = self.handed_by(root.id)? {
             return Ok(role);
+        }
+        if self.is_app_report(root.id)? {
+            return Ok(root.addressee.clone());
         }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?

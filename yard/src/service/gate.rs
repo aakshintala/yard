@@ -6,7 +6,7 @@
 //! and so is a stop of the ticket, under the fence the owner's Stop takes
 //! ([`Starts`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use crate::dispatcher::{Medians, brake, stopped};
 use crate::gauges::{Gauges, Limit, START_SPACING};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, SessionStop,
 };
 use crate::ports::{HeldBy, PortError};
 use crate::service::actor;
@@ -384,6 +384,9 @@ pub enum HeldBack {
     /// is unread, past its CPU ceiling, or short of the repo's
     /// `test_mem_gb` or `test_free_gb`.
     Test { why: Box<HeldBack> },
+    /// `yard job stop` stopped the job that asked: it waits no longer and
+    /// is never given a slot ([`BuildSlots::withdraw`]).
+    Stopped,
 }
 
 impl HeldBack {
@@ -413,6 +416,7 @@ impl HeldBack {
             HeldBack::Queued { .. } => "queued",
             HeldBack::Spacing { .. } => "spacing",
             HeldBack::Restoring => "restoring",
+            HeldBack::Stopped => "stopped",
             HeldBack::TestsFull { .. } => "test_full",
             HeldBack::Test { why } => match why.as_ref() {
                 HeldBack::Unread => "test_unread",
@@ -485,6 +489,7 @@ impl std::fmt::Display for HeldBack {
             ),
             HeldBack::TestsFull { cap } => write!(f, "all {cap} test slots are taken"),
             HeldBack::Test { why } => write!(f, "for a test slot: {why}"),
+            HeldBack::Stopped => write!(f, "the job was stopped"),
         }
     }
 }

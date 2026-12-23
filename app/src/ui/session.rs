@@ -191,7 +191,7 @@ pub fn view(s: &Session, k: &Kit, back: bool, _: &Device) -> El {
 }
 
 /// The line under the header: the ticket as a link or the role, the kind, the model and harness,
-/// when it started and ended, and the secrets removed.
+/// when it started and ended, how many events it holds, and the secrets removed.
 fn facts(log: &Log, k: &Kit) -> El {
     let r = &log.run;
     let mut out = row().key("session-facts").w_full().flex_wrap().gap(6.0).pt(4.0);
@@ -203,7 +203,7 @@ fn facts(log: &Log, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .role("link")
                 .label(format!("Ticket {t}"))
-                .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
+                .on_press(move |st: &mut State| super::ticket::open_runs(st, id.clone()))
                 .key("session-ticket"),
         );
     } else if let Some(role) = &r.role {
@@ -223,6 +223,7 @@ fn facts(log: &Log, k: &Kit) -> El {
         words.push(format!("started {}", super::when(at)));
     }
     words.push(r.ended_at.map_or("running".into(), |at| format!("ended {}", super::when(at))));
+    words.push(format!("{} event{}", r.events, if r.events == 1 { "" } else { "s" }));
     if r.removed > 0 {
         let plural = if r.removed == 1 { "" } else { "s" };
         words.push(format!("{} secret{plural} removed", r.removed));

@@ -113,7 +113,7 @@ impl Rig {
     pub fn new(name: &str) -> Rig {
         let listen = free_address();
         let address = listen.clone();
-        let yard = Yard::new(name, 2, move |text| {
+        let mut yard = Yard::new(name, 2, move |text| {
             text.replacen(
                 "[hosts.lane-host]\n",
                 "[hosts.lane-host]\nworker_token = \"keys/lane-host.token\"\n",
@@ -156,6 +156,7 @@ impl Rig {
             dir.join("bare"),
         );
         fs::write(&config, text).unwrap();
+        yard.worker_at(listen, config.clone());
         Rig {
             yard,
             dir,

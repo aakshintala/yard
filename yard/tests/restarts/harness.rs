@@ -33,10 +33,18 @@ pub struct Yard {
     /// Every address a start tried, in order.
     pub tried: Vec<String>,
     url: String,
+    /// The worker listener's address and the worker's config, which names it:
+    /// set by [`Yard::worker_at`].
+    worker: Option<(String, PathBuf)>,
+    /// Whether any start of this yardd came up.
+    came_up: bool,
     daemon: Option<Child>,
     /// Where the log of the current start begins, in bytes.
     started_at: u64,
     lanes: std::cell::Cell<u32>,
+    /// The process whose run the builds are for. A freer whose owner is gone
+    /// ends, as a run killed part way leaves none to drop its freer.
+    pub owner: u32,
 }
 
 /// One lane: a claimed ticket with a running build job, the lane's token
@@ -148,8 +156,9 @@ impl Yard {
         hermetic::no_rustc_wrapper(&root);
         let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
         // One host that runs in yardd: no worker, so no worker token and no
-        // listener for one, as yardd_start.rs. A tick a second, so a case
-        // sees each restart's first passes; its lanes disk is not guarded.
+        // listener for one, as yardd_start.rs. A tick a second, and a second
+        // before a pass that waited runs again (a minute in production), so
+        // a case sees each restart's passes; its lanes disk is not guarded.
         // No repo is configured, so yardd syncs none from GitHub: each
         // lane's repo is one yardd knows only from its tickets, and its
         // builds take the defaults' check settings.
@@ -161,6 +170,7 @@ impl Yard {
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "")
             .replace("tick_secs = 30", "tick_secs = 1")
+            .replace("wait_secs = 60", "wait_secs = 1")
             .replace("builds = 1\n", &format!("builds = {builds}\n"))
             .replace(
                 "# [[hosts.lane-host.disks]]\n# path = \"/var\"\n# min_free_gb = 10\n",
@@ -180,9 +190,12 @@ impl Yard {
             tried: vec![listen.clone()],
             listen,
             url,
+            worker: None,
+            came_up: false,
             daemon: None,
             started_at: 0,
             lanes: std::cell::Cell::new(0),
+            owner: std::process::id(),
         }
     }
 
@@ -206,6 +219,31 @@ impl Yard {
         (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
     }
 
+    /// Say that the config text's `worker_listen` is `address`, and that the
+    /// worker's `config` names it as `yardd`: a first start that fails moves
+    /// both.
+    pub fn worker_at(&mut self, address: String, config: PathBuf) {
+        self.worker = Some((address, config));
+    }
+
+    /// Move the worker listener to a new address, in yardd's config text and
+    /// in the worker's config. The caller writes `yard.toml` after.
+    fn move_worker(&mut self) {
+        let Some((address, config)) = &mut self.worker else {
+            return;
+        };
+        let new = free_address();
+        let (from, to) = (format!("{address:?}"), format!("{new:?}"));
+        self.text = self.text.replace(
+            &format!("worker_listen = {from}"),
+            &format!("worker_listen = {to}"),
+        );
+        let worker = fs::read_to_string(&*config).unwrap();
+        let worker = worker.replace(&format!("yardd = {from}"), &format!("yardd = {to}"));
+        fs::write(&*config, worker).unwrap();
+        *address = new;
+    }
+
     /// yardd's log: its stderr, across every start.
     pub fn log_path(&self) -> PathBuf {
         self.root.join("yardd.log")
@@ -222,6 +260,9 @@ impl Yard {
     /// before yardd binds it. A start whose yardd exits, or whose yardd does
     /// not log that it listens on the address, picks a new address and
     /// starts again, up to 5 tries; then it fails naming the addresses tried.
+    /// Until a start has come up, each new try also moves the worker listener
+    /// ([`Yard::worker_at`]). After that it stays: a running worker knows it.
+    /// So a case starts its worker only after yardd's first start.
     pub fn start_with(&mut self, env: &[(&str, &std::path::Path)]) {
         assert!(self.daemon.is_none(), "yardd already runs");
         let mut last = String::new();
@@ -229,10 +270,16 @@ impl Yard {
             if attempt > 0 {
                 self.listen = free_address();
                 self.tried.push(self.listen.clone());
+                if !self.came_up {
+                    self.move_worker();
+                }
                 (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
             }
             match self.try_start(env) {
-                Ok(()) => return,
+                Ok(()) => {
+                    self.came_up = true;
+                    return;
+                }
                 Err(why) => last = why,
             }
         }
@@ -252,6 +299,10 @@ impl Yard {
             .unwrap();
         self.started_at = log.metadata().unwrap().len();
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
+        command.env(
+            "YARD_TEST_START_SPACING_MS",
+            crate::START_SPACING.as_millis().to_string(),
+        );
         for (name, value) in env {
             command.env(name, value);
         }
@@ -387,9 +438,10 @@ impl Yard {
         let freer_file = marks.join(format!("{}-{n}.freer", lane.job));
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yard"));
         command.env("YARD_TEST_FREER_PID", &freer_file);
-        if socket {
-            command.env("YARD_CONFIG", self.root.join("yard.toml"));
-        } else {
+        command.env("YARD_TEST_OWNER_PID", self.owner.to_string());
+        // The config names the root, so the freer can see the root's removal.
+        command.env("YARD_CONFIG", self.root.join("yard.toml"));
+        if !socket {
             command.env("YARD_URL", &self.url);
         }
         let child = command

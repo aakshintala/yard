@@ -2,6 +2,9 @@
 //! parts assembled from the store, each cut to its budget when rendered,
 //! so nothing the store holds can push a brief past `brief_max_bytes`.
 //!
+//! Between parts 6 and 7a, when there is one, the list of the posts that
+//! did not start the role takes its room out of 7a's.
+//!
 //! Parts 1 to 3 are the stable part: the same bytes for every activation
 //! of a role until the preamble, the charter or an `always` lesson changes.
 //!
@@ -17,6 +20,7 @@ mod headlines;
 mod lessons;
 mod owner;
 mod prompts;
+mod unstarted;
 
 use decisions::decisions;
 pub(crate) use decisions::repo_entry;
@@ -32,6 +36,7 @@ use lessons::{always, commitments, matched};
 pub use owner::{OwnerMessage, Owners};
 pub(crate) use prompts::met_part;
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
+pub(crate) use unstarted::UNSTARTED_PART;
 
 use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
@@ -460,6 +465,7 @@ pub fn build(
         triage,
         None,
         Owners::fresh(store, name, subject)?,
+        store.write_seq()?,
         // A preview on a stand-up's topic is of the role's turn there.
         true,
     )
@@ -470,6 +476,9 @@ pub fn build(
 /// activation's final text out, so it is not sent twice. `None` leaves
 /// nothing out. `owners` says which owner posts are given as messages of
 /// their own; the default gives none, each whole in the subject part.
+/// `read_at` is the write sequence number the prompt will record as its
+/// session's `shown_seq`, taken before anything was read: no "For your
+/// information" post after it is listed, since the next prompt lists it.
 /// `turn` is whether it is for a stand-up's run, whose session on the topic
 /// is not an ordinary run's.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
@@ -484,6 +493,7 @@ pub fn build_carrying(
     triage: &Triage,
     carried: Option<i64>,
     owners: Owners,
+    read_at: i64,
     turn: bool,
 ) -> Result<Brief, BriefError> {
     if subject.kind.own_brief() {
@@ -548,10 +558,17 @@ pub fn build_carrying(
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket, turn)?;
     let none = std::collections::BTreeSet::new();
+    // The posts that did not start the role take their room out of the
+    // headlines' (D-1464-1), and are not listed beside themselves.
+    let mut rendered = posts.clone();
+    rendered.extend(owners.texts().iter().flat_map(|text| shown_posts(text)));
+    let unstarted = unstarted::part(store, name, role, subject, &rendered, read_at)?;
+    let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
+    parts.extend(unstarted);
     parts.push(hold(headlines(
         store,
         name,
-        role,
+        room,
         &about,
         session.as_ref().map(|session| session.id),
         None,

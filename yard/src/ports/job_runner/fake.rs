@@ -6,10 +6,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use super::live;
 use super::{
-    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+    SessionStop, Usage,
 };
 use crate::ports::PortError;
 use crate::types::Tier;
@@ -48,6 +50,10 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    /// The session id of every `stop_session`, oldest first, and what each
+    /// answers when set.
+    session_stops: RefCell<Vec<String>>,
+    session_stop: RefCell<Option<SessionStop>>,
     fail_result: std::cell::Cell<bool>,
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
@@ -93,6 +99,12 @@ pub struct FakeJobRunner {
     /// What the jobs report once a stop is confirmed, when set.
     tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
     confirmed: std::cell::Cell<Option<u32>>,
+    /// How many more asks of the hub say it does not answer.
+    hub_down: std::cell::Cell<u32>,
+    /// How long each ask of the hub gave it to answer, in order.
+    hub_bounds: RefCell<Vec<Duration>>,
+    /// What each ask of the hub takes, and the clock it passes on.
+    hub_ask_takes: RefCell<Option<(std::sync::Arc<dyn crate::ports::clock::Clock>, Duration)>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
     /// The jobs held whatever `held` says, by handle.
@@ -171,6 +183,8 @@ impl FakeJobRunner {
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
+            session_stops: RefCell::default(),
+            session_stop: RefCell::default(),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
@@ -196,6 +210,9 @@ impl FakeJobRunner {
             tokens: std::cell::Cell::new(Some(100)),
             tokens_after_stop: std::cell::Cell::new(None),
             confirmed: std::cell::Cell::new(None),
+            hub_down: std::cell::Cell::new(0),
+            hub_bounds: RefCell::default(),
+            hub_ask_takes: RefCell::default(),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
             held_jobs: RefCell::default(),
@@ -297,6 +314,32 @@ impl FakeJobRunner {
     /// followed: counted once the job has ended, not while it runs.
     pub fn use_compactions_pending(&self, count: u32) {
         self.pending.set(count);
+    }
+
+    /// Say the hub does not answer the next `asks` times it is asked;
+    /// `u32::MAX` for one that stays down. It answers by default.
+    pub fn use_hub_down(&self, asks: u32) {
+        self.hub_down.set(asks);
+    }
+
+    /// Let each ask of the hub take `takes` on `clock`, whatever bound it is
+    /// given, as a worker slow to reply does. An ask takes no time by default.
+    pub fn use_hub_ask_takes(
+        &self,
+        clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
+        takes: Duration,
+    ) {
+        *self.hub_ask_takes.borrow_mut() = Some((clock, takes));
+    }
+
+    /// How long each ask of the hub gave it to answer, in order.
+    pub fn hub_bounds(&self) -> Vec<Duration> {
+        self.hub_bounds.borrow().clone()
+    }
+
+    /// How many times the hub was asked whether it answers.
+    pub fn hub_asked(&self) -> usize {
+        self.hub_bounds.borrow().len()
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -426,6 +469,17 @@ impl FakeJobRunner {
     /// The key of every job stopped so far, oldest first.
     pub fn stopped(&self) -> Vec<String> {
         self.stopped.borrow().clone()
+    }
+
+    /// The session id of every session asked to stop, oldest first.
+    pub fn stopped_sessions(&self) -> Vec<String> {
+        self.session_stops.borrow().clone()
+    }
+
+    /// Say what every stop of a session answers from now on; by default it
+    /// stops and reports no tokens.
+    pub fn use_session_stop(&self, stop: SessionStop) {
+        *self.session_stop.borrow_mut() = Some(stop);
     }
 
     /// Say that every ended job can be resumed from now on.
@@ -868,15 +922,30 @@ impl JobRunner for FakeJobRunner {
         Ok(())
     }
 
+    /// The job's key is kept with those `stop` stopped, and
+    /// the hook of a `stop` runs.
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        _: Duration,
+    ) -> Result<SessionStop, PortError> {
+        if let Some(hook) = self.on_stop.borrow().as_ref() {
+            hook();
+        }
+        self.stopped.borrow_mut().push(job.0.clone());
+        self.session_stops.borrow_mut().push(session.to_string());
+        Ok(self.session_stop.borrow().clone().unwrap_or(SessionStop {
+            stopped: true,
+            ..SessionStop::default()
+        }))
+    }
+
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         Ok(self.job(job)?.0)
     }
 
-    fn wait_for(
-        &self,
-        job: &JobHandle,
-        _: std::time::Duration,
-    ) -> Result<Option<JobState>, PortError> {
+    fn wait_for(&self, job: &JobHandle, _: Duration) -> Result<Option<JobState>, PortError> {
         match self.host_drop.take() {
             Some(0) => {
                 return Err(PortError::HostDown {
@@ -916,6 +985,17 @@ impl JobRunner for FakeJobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(self.tokens.get())
+    }
+
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let _ = job;
+        self.hub_bounds.borrow_mut().push(within);
+        if let Some((clock, takes)) = self.hub_ask_takes.borrow().as_ref() {
+            clock.sleep(*takes);
+        }
+        let down = self.hub_down.get();
+        self.hub_down.set(down.saturating_sub(1));
+        Ok(down == 0)
     }
 
     fn compactions_confirmed(

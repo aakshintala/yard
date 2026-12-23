@@ -255,33 +255,10 @@ impl Conductor<'_> {
                 }));
             }
         }
-        // A placement at a repair node on a head whose check passed: a
-        // repair on the placement's decision alone; a head with no check
-        // result is checked first (t-1037).
-        let shape = self.shape(ticket);
-        let placed = (facts.check_failed.is_none()
-            && facts.checked.as_ref() == Some(commit)
-            && shape
-                .pipeline
-                .placed_job_decision(shape, facts, step)
-                .is_some())
-        .then(|| placed_repair(commit));
-        // The head's job is sent back to repair a failed check.
-        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
-            let authors = authors.to_vec();
-            return self.repair(
-                ticket,
-                run,
-                facts,
-                worktree,
-                failure,
-                brief,
-                authors.to_vec(),
-            );
-        }
         // The repair ended blocked on a red main: wait for main, then
-        // merge it in, which the check runs on.
-        if facts.check_main_red.as_ref() == Some(commit) {
+        // merge it in, which the check runs on, or first the repair a
+        // placement still asks for (t-1534).
+        if facts.check_failed.is_none() && facts.check_main_red.as_ref() == Some(commit) {
             // Only a main that is not red ends the wait: one still
             // running its checks has not shown the failure gone, and
             // one whose failed checks are all outside `main_checks`
@@ -304,6 +281,35 @@ impl Conductor<'_> {
             )? {
                 return Ok(());
             }
+        }
+        // A placement at a repair node: its repair runs next, whether the
+        // head's check passed (t-1037) or has no result (t-1534).
+        let shape = self.shape(ticket);
+        let placed = (facts.check_failed.is_none()
+            && shape
+                .pipeline
+                .placed_job_decision(shape, facts, step)
+                .is_some())
+        .then(|| {
+            let checked = facts.checked.as_ref() == Some(commit);
+            placed_repair(commit, checked, facts.last_check_failed.as_ref())
+        });
+        let brief = match placed.is_some() && facts.checked.as_ref() != Some(commit) {
+            true => unchecked_head(commit, facts.last_check_failed.as_ref(), brief),
+            false => brief,
+        };
+        // The head's job is sent back to repair a failed check.
+        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
+            let authors = authors.to_vec();
+            return self.repair(
+                ticket,
+                run,
+                facts,
+                worktree,
+                failure,
+                brief,
+                authors.to_vec(),
+            );
         }
         // A merge of main a pass made and died before recording is
         // recorded as such, so it keeps its repair grant.
@@ -1527,7 +1533,12 @@ impl Conductor<'_> {
                 unquoted.push(*id);
             }
         }
-        let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+        // A job taken up from a dead pass was sent what it was started with,
+        // not what this pass read.
+        let sent: Vec<FindingId> = match self.store.job_sent(job)? {
+            Some(sent) => sent,
+            None => findings.iter().map(|finding| finding.id).collect(),
+        };
         // A title key that names no pre-existing finding and no
         // `elsewhere` string is ignored, and the verify's event
         // records it (descriptions.md, section 7).

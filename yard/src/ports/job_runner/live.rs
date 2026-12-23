@@ -57,11 +57,12 @@ use serde_json::Value;
 use super::builtin;
 use super::compactions;
 use super::reading::host_reading;
+use super::scans::{failed_scans, scan_output};
 use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Regenerate, Usage,
+    JobState, LaneToken, Pick, QuotaView, Regenerate, SessionStop, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;

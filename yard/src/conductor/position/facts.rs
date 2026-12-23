@@ -10,6 +10,9 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
+/// What failed in a local check that names nothing.
+pub const UNNAMED_CHECK: &str = "check";
+
 /// A run `ci.cancelled_for_fix` records. The cancel endpoint takes only the
 /// run, so GitHub may have cancelled a later attempt than `attempt`: a
 /// later attempt that ended `cancelled` is that cancel too (t-913).
@@ -146,6 +149,10 @@ pub struct Facts {
     /// merge of main before a rerun; it names the merge, so it is read only
     /// while that merge is the checked head.
     pub check_merged_failure: Option<(CommitSha, Vec<String>)>,
+    /// How many local check failures in a row named nothing (t-1531): each
+    /// that a merge of main was made for. A pass, a repair or a named
+    /// failure starts the count again; a timeout leaves it.
+    pub unnamed_checks: u32,
     /// The failed checks that rerun was asked for.
     pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
@@ -406,6 +413,12 @@ pub struct Facts {
     /// A fix ended since the last placement: a walk placed at a fix node
     /// finds it done (t-898).
     pub placed_fixed: bool,
+    /// The ticket's newest job at the last placement
+    /// (`ticket.placed`, `after_job`).
+    pub placed_after: Option<JobId>,
+    /// The last failed check on record, on whatever head: a repair placed on
+    /// an unchecked head is told of it. A failed command is not one (t-1534).
+    pub last_check_failed: Option<CheckFailed>,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:

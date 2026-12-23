@@ -17,7 +17,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
 use super::live::{LiveJobRunner, Order, ReviewOrder, check_key};
-use super::{JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick};
+use super::{
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop,
+};
 use crate::ports::PortError;
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, Store};
 use crate::types::{CommitSha, TicketId};
@@ -1100,6 +1102,19 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).reported_tokens(job)
     }
 
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.by_key(&job.0).hub_answers(job, within)
+    }
+
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.by_key(&job.0).stop_session(job, session, within)
+    }
+
     fn compactions_confirmed(
         &self,
         job: &JobHandle,
@@ -1534,6 +1549,51 @@ impl JobRunner for RemoteJobRunner {
         match connection.call(|id| Message::Tokens { id, key })? {
             Message::Reply { ok, .. } => Ok(ok.as_u64()),
             other => Err(failed(format!("unexpected reply to tokens: {other:?}"))),
+        }
+    }
+
+    /// Asked of the job's worker, whose runner connects as the job did.
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let connection = self.connection()?;
+        let key = key.to_string();
+        let within_ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+        let ask = |id| Message::HubAnswers { id, key, within_ms };
+        match connection.call(ask)? {
+            Message::Reply { ok, .. } => ok
+                .as_bool()
+                .ok_or_else(|| failed(format!("unexpected reply to hub_answers: {ok}"))),
+            other => Err(failed(format!(
+                "unexpected reply to hub_answers: {other:?}"
+            ))),
+        }
+    }
+
+    /// Done by the job's worker, on the hub the job connected to.
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let connection = self.connection()?;
+        let (key, session) = (key.to_string(), session.to_string());
+        let within_ms = u64::try_from(within.as_millis()).unwrap_or(u64::MAX);
+        let ask = |id| Message::StopSession {
+            id,
+            key,
+            session,
+            within_ms,
+        };
+        match connection.call(ask)? {
+            Message::Reply { ok, .. } => serde_json::from_value(ok)
+                .map_err(|e| failed(format!("unexpected reply to stop_session: {e}"))),
+            other => Err(failed(format!(
+                "unexpected reply to stop_session: {other:?}"
+            ))),
         }
     }
 

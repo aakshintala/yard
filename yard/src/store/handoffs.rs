@@ -894,8 +894,8 @@ impl Store {
     /// `form`, checked against its node's form. `token_job` is the job the
     /// caller's token names. Refused, with one line per fault, for a token
     /// that names no job or another one, a job that is not `lane`'s, one
-    /// that has ended, one that already recorded a handoff, and a form that
-    /// does not pass. On
+    /// that has ended, one that already recorded a handoff, one whose verdict
+    /// [`Store::close_verdict`] closed, and a form that does not pass. On
     /// success the form, every string leak-scanned, is stored in `handoffs`
     /// and `job.ended` is appended, in one transaction.
     pub fn end_job_with_form(
@@ -958,6 +958,11 @@ impl Store {
         if state.is_some() {
             return Err(refuse(format!("job {key} has ended")));
         }
+        if self.verdict_closed(JobId(job))? {
+            return Err(refuse(format!(
+                "job {key} lost Fiber's hub: a verdict it gives now is not taken"
+            )));
+        }
         let kind: JobKind = serde_json::from_value(Value::String(kind))?;
         // A check repair or a merge repair runs as a build or fix job: the
         // conductor records its node when it starts it.
@@ -983,14 +988,19 @@ impl Store {
             Ok(form) => form,
             Err(faults) => return self.refused_form(tx, lane, job, node, faults),
         };
-        // A reviewer's findings, and its outcome against them. A verify was
-        // sent every open finding of the ticket.
+        // A reviewer's findings, and its outcome against them. A verify names
+        // the findings it was started with, one settled since included: its
+        // start records them, and the column's migration did for one then in
+        // flight. One with none recorded is read against those open now.
         let sent: Vec<_> = match node {
-            "verify" => self
-                .open_findings(ticket)?
-                .into_iter()
-                .map(|finding| finding.id)
-                .collect(),
+            "verify" => match self.job_sent(JobId(job))? {
+                Some(sent) => sent,
+                None => self
+                    .open_findings(ticket)?
+                    .into_iter()
+                    .map(|finding| finding.id)
+                    .collect(),
+            },
             _ => Vec::new(),
         };
         let mut faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
@@ -1240,6 +1250,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod sent_migration_tests;
 #[cfg(test)]
 mod tests {
     use super::*;

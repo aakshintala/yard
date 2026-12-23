@@ -90,6 +90,10 @@ pub struct Post {
     /// The names the post tagged: each is subscribed to its thread.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The roles `--fyi` named: each is subscribed and sent the post, and
+    /// the post starts no run of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fyi: Vec<String>,
     /// A decision's reach, document and what it replaces; none on posts of
     /// other kinds. In JSON its fields sit beside the post's.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -107,6 +111,12 @@ pub struct Post {
     /// On the owner's answer by a card's button: `source`, `values`,
     /// `changed` and `signed`. None on every other post.
     pub card_answer: Option<serde_json::Value>,
+    /// A post from `yardd` to one role that only tells it to take a turn:
+    /// a stand-up's ask of its chair, a due promise, a reaction's notice.
+    /// Its writer sets it; the owner's reads count it nowhere and `yard
+    /// read` still gives it (console-api.md, Turn messages).
+    #[serde(skip)]
+    pub turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -316,6 +326,25 @@ impl Topic {
             return title.clone();
         }
         self.root.headline()
+    }
+
+    /// The post the owner reads the thread as starting with: its root, or,
+    /// when that is a turn message, the first reply that is neither one nor
+    /// an `event` (console-api.md, Turn messages). With none, the root.
+    pub fn shown_root(&self) -> &Post {
+        std::iter::once(&self.root)
+            .chain(&self.replies)
+            .find(|post| !post.turn && post.kind != PostKind::Event)
+            .unwrap_or(&self.root)
+    }
+
+    /// The title the owner reads: [`Topic::title`], from
+    /// [`Topic::shown_root`] when no rename stored one.
+    pub fn shown_title(&self) -> String {
+        match &self.stored_title {
+            Some(title) => title.clone(),
+            None => self.shown_root().headline(),
+        }
     }
 
     /// The topic as it stood when its post `id` was written: the root and the
@@ -776,10 +805,10 @@ pub fn check_question_title(body: &str) -> Result<(), String> {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision, turn, fyi";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 23;
+pub(super) const COLUMN_COUNT: usize = 25;
 
 /// A column holding JSON text, or NULL.
 fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
@@ -836,11 +865,13 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         body: row.get(7)?,
         topic: row.get(8)?,
         tags: names(9)?,
+        fyi: names(24)?,
         decision: super::reach::row_reach(row, 11, kind == PostKind::Decision)?,
         detail: row.get(17)?,
         card: json_column(row, 18)?,
         card_text: row.get(19)?,
         card_answer: json_column(row, 20)?,
+        turn: row.get(23)?,
     })
 }
 
@@ -858,8 +889,8 @@ pub enum PostActivation {
 
 /// The one place that decides which activations `post` starts: one for
 /// its addressee, each name it tags, and each of `subscribers`, the
-/// thread's subscribers once it is written, other than its writer, among
-/// the roles `yardd` activates (console-api.md, The board, "Who gets a
+/// thread's subscribers once it is written, other than its writer and the
+/// names its `--fyi` marks, among the roles `yardd` activates (console-api.md, The board, "Who gets a
 /// post"). A report, a close and `yardd`'s own `due`, `park`, `event` and
 /// `action` posts start none here (a park and a fired commitment start
 /// theirs from the record, not the post). A role with no daily budget is
@@ -885,7 +916,11 @@ pub fn post_activations(
         .chain(&post.tags)
         .chain(subscribers)
     {
-        if *name != post.sender && routing.starting.contains(name) && !names.contains(&name) {
+        if *name != post.sender
+            && !post.fyi.contains(name)
+            && routing.starting.contains(name)
+            && !names.contains(&name)
+        {
             names.push(name);
         }
     }
@@ -987,6 +1022,7 @@ mod pages;
 pub(crate) use pages::TopicPage;
 mod rows;
 mod topics;
+mod unstarted;
 mod write;
 
 #[cfg(test)]

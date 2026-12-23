@@ -39,6 +39,7 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
         };
         listed
             && state
+            && !thread.empty()
             && (!query.general || thread.general(roles))
             && (!query.needs || thread.owed())
             && query

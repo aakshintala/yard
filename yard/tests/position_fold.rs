@@ -884,6 +884,7 @@ impl World {
                 kind: JobKind::Build,
                 rule: "harness refused".to_string(),
                 commit: facts.head.clone(),
+                may_still_run: None,
             }),
             _ => {}
         }
@@ -973,6 +974,7 @@ impl World {
                         tests: vec!["store::reads".to_string()],
                         log: "logs/check.log".to_string(),
                         running: None,
+                        named: false,
                     },
                 }
             }
@@ -1282,6 +1284,7 @@ fn any_event(rng: &mut Rng) -> Event {
             tests: vec!["a".to_string()],
             log: "logs/c.log".to_string(),
             running: None,
+            named: false,
         },
         7 => Event::CheckRepaired {
             job,
@@ -1393,6 +1396,7 @@ fn any_event(rng: &mut Rng) -> Event {
             kind: JobKind::Fix,
             rule: "refused".to_string(),
             commit: rng.chance(50).then_some(commit),
+            may_still_run: None,
         },
         32 => park(
             rng.pick(&[Step::WaitCi, Step::Merge, Step::Fix]),

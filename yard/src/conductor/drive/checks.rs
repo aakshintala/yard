@@ -804,7 +804,9 @@ impl Conductor<'_> {
         // so it goes on to the repair with none (t-1226).
         let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
         let no_merge = check_repeat::no_merge_fixes(&failures)
-            || !check_repeat::repeated(facts, &commit, &failures).is_empty();
+            || !check_repeat::repeated(facts, &commit, &failures).is_empty()
+            || check_repeat::unnamed_too_often(facts, &failures);
+        let named = check_repeat::is_named(&failures);
         let recorded = {
             let (tests, running) = failure_of(&result.output);
             Event::CheckFailed {
@@ -813,6 +815,7 @@ impl Conductor<'_> {
                 tests,
                 running,
                 log: result.log.clone(),
+                named,
             }
         };
         if !no_merge
@@ -830,8 +833,10 @@ impl Conductor<'_> {
         // A merge of main (clean or repaired) that fails the check sends the
         // lane's last build or fix back once, whatever the failed tests do on the
         // base: the merge's own grant (D-241-1). With that spent it is the
-        // repair failing: no second repair and no host ticket.
-        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
+        // repair failing: no second repair and no host ticket. Not for a scan
+        // main fails too, unless the ticket is to fix main (t-1531).
+        let mains_scan = check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main;
+        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired && !mains_scan {
             let (tests, running) = failure_of(&result.output);
             let log = result.log;
             let event = Event::CheckFailed {
@@ -840,6 +845,7 @@ impl Conductor<'_> {
                 tests,
                 running,
                 log,
+                named,
             };
             return Ok(self.append(ticket.id, &event)?);
         }
@@ -949,6 +955,7 @@ impl Conductor<'_> {
                     tests,
                     running,
                     log,
+                    named,
                 };
                 Ok(self.append(ticket.id, &event)?)
             }
@@ -965,6 +972,7 @@ impl Conductor<'_> {
                     tests,
                     running,
                     log: log.clone(),
+                    named,
                 };
                 self.append(ticket.id, &event)?;
                 Err(Halt::Park(ParkReport {

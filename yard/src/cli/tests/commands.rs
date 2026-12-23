@@ -708,10 +708,12 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         topic: Some(3),
         decision: None,
         tags: Vec::new(),
+        fyi: Vec::new(),
         detail: None,
         card: None,
         card_text: None,
         card_answer: None,
+        turn: false,
         revision: 1,
         edited: false,
     };

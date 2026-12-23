@@ -9,38 +9,27 @@ ticket-block "" 16 89 358 146 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:40." 50 157 312 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 181 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 181 47 20 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 251 358 100 bg=#e0e0e0 ink=#202020
-- "State" 28 263 96 20 bg=#e0e0e0 ink=#606060
-- "●" 136 263 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 154 263 43 20 bg=#e0e0e0 ink=#202020
-- "Filed" 28 291 96 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 136 291 226 20 bg=#e0e0e0 ink=#202020
-- "Issue #5290" 28 319 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
-- "Activity" 16 379 51 21 bg=#e0e0e0 ink=#202020
-- "4 steps, 0 failures" 75 383 299 12 bg=#e0e0e0 ink=#606060
-- "Expand all" 28 410 64 20 bg=#e0e0e0 ink=#202020
-- "✓" 16 444 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Filed" 36 444 30 20 bg=#e0e0e0 ink=#202020
-- "Filed" 73 448 138 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40 – 2 Dec 10:40" 219 448 138 12 bg=#e0e0e0 ink=#808080
-- "▸" 365 444 9 20 bg=#e0e0e0 ink=#808080
-- "●" 16 482 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Build" 36 482 31 20 bg=#e0e0e0 ink=#202020
-- "Parked: waiting on answers to its questions" 75 480 212 24 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 295 486 62 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 482 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 10:40" 40 516 62 20 bg=#e0e0e0 ink=#808080
-- "Claimed on box" 110 516 264 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 40 540 62 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1 found" 110 540 264 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 40 564 62 40 bg=#e0e0e0 ink=#808080
-- "Parked: waiting on answers to its questions" 110 564 264 40 bg=#e0e0e0 ink=#202020
-- "Sessions" 16 632 60 21 bg=#e0e0e0 ink=#202020
-- "2" 84 636 290 12 bg=#e0e0e0 ink=#606060
-- "Review review" 16 667 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 671 234 12 bg=#e0e0e0 ink=#606060
-- "Build" 16 707 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 711 292 12 bg=#e0e0e0 ink=#606060
+ticket-tabs "" 16 235 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 243 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 253 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 90 243 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
+- "Activity" 100 253 39 12 bg=#e0e0e0 ink=#202020
+- "2" 145 253 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 166 243 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 176 253 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 240 243 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
+- "Runs" 250 253 26 12 bg=#e0e0e0 ink=#202020
+- "2" 282 253 7 12 bg=#e0e0e0 ink=#606060
+ticket-main "" 0 283 390 495 bg=#e0e0e0 ink=#202020
+- "Details" 16 303 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 334 358 122 bg=#e0e0e0 ink=#202020
+- "State" 16 343 112 22 bg=#e0e0e0 ink=#606060
+- "●" 140 344 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked" 158 343 50 22 bg=#e0e0e0 ink=#202020
+- "Issue" 16 384 112 22 bg=#e0e0e0 ink=#606060
+- "#5290" 140 384 234 22 bg=#e0e0e0 ink=#202020 label="#5290"
+- "Filed" 16 425 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 140 425 234 22 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

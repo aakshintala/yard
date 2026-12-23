@@ -11,6 +11,7 @@ fn failed(commit: &str, tests: &[&str], running: Option<&[&str]>) -> Event {
         tests: names(tests),
         running: running.map(names),
         log: "log-2".to_string(),
+        named: false,
     }
 }
 
