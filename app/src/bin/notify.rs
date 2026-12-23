@@ -1,7 +1,8 @@
 //! `yard-notify`: the notification service extension, the Mac's and the iPhone's (app.md, Encrypted
 //! notifications). The system runs it for each notification sent with `mutable-content`; it opens the `ct` and `enc`
-//! `yardd` sealed to this device's key (`push_key::open`), shows the thread's title as the body
-//! and adds the card's id and the console's origin to the user info as `card_id` and `origin`.
+//! `yardd` sealed to this device's key (`push_key::open`), shows the thread's title as the
+//! subtitle and the start of the message as the body (with nothing to start from, as
+//! `push_key::present` says) and adds the card's id and the console's origin to the user info as `card_id` and `origin`.
 //! When nothing opens (no key kept, an old subscription, a failed decryption) the notification is
 //! shown as it came, the role-only line.
 //!
@@ -129,6 +130,14 @@ mod extension {
             Some(value?.downcast::<NSString>().ok()?.to_string())
         }
 
+        fn set_subtitle(&mut self, subtitle: &str) {
+            let subtitle = NSString::from_str(subtitle);
+            // SAFETY: `setSubtitle:` takes an NSString.
+            unsafe {
+                let _: () = msg_send![&*self.0, setSubtitle: &*subtitle];
+            }
+        }
+
         fn set_body(&mut self, body: &str) {
             let body = NSString::from_str(body);
             // SAFETY: `setBody:` takes an NSString.
@@ -196,8 +205,8 @@ mod extension {
             }
         }
 
-        /// What the content handler was given: the body, the user info's strings and the category.
-        fn delivered(request: &AnyObject) -> (String, Vec<(String, String)>, String) {
+        /// The content the content handler was given.
+        fn handled(request: &AnyObject) -> Retained<AnyObject> {
             register();
             let class = AnyClass::get(PRINCIPAL).expect("the principal class is registered");
             let got: Rc<RefCell<Option<Retained<AnyObject>>>> = Rc::default();
@@ -211,11 +220,14 @@ mod extension {
                 let this: Retained<AnyObject> = msg_send![class, new];
                 let _: () = msg_send![&*this, didReceiveNotificationRequest: request, withContentHandler: &*handler];
             }
-            let content = got
-                .borrow()
+            got.borrow()
                 .clone()
-                .expect("the content handler was called");
-            let shown = Mutable(content);
+                .expect("the content handler was called")
+        }
+
+        /// What the content handler was given: the body, the user info's strings and the category.
+        fn delivered(request: &AnyObject) -> (String, Vec<(String, String)>, String) {
+            let shown = Mutable(handled(request));
             let body: Retained<NSString> = unsafe { msg_send![&*shown.0, body] };
             let info = shown.user_info().expect("the user info stays");
             let keys: Retained<AnyObject> = unsafe { msg_send![&*info, allKeys] };
@@ -269,6 +281,36 @@ mod extension {
                 "{info:?}"
             );
             assert!(info.contains(&("thread", "9")), "the rest stays: {info:?}");
+        }
+
+        #[test]
+        fn a_notification_with_text_is_delivered_with_a_subtitle_and_the_message() {
+            let store = Memory::default();
+            let key = push_key::public(&store).unwrap();
+            let pk = <hpke::kem::DhP256HkdfSha256 as hpke::Kem>::PublicKey::from_bytes(
+                &STANDARD.decode(key).unwrap(),
+            )
+            .unwrap();
+            let (enc, ct) = hpke::single_shot_seal::<
+                hpke::aead::AesGcm128,
+                hpke::kdf::HkdfSha256,
+                hpke::kem::DhP256HkdfSha256,
+            >(
+                &hpke::OpModeS::Base,
+                &pk,
+                push_key::INFO,
+                br#"{"title":"Docs","card_id":"42","subtitle":"Docs","text":"Ready to ship."}"#,
+                b"",
+            )
+            .unwrap();
+            keep(store);
+            let (ct, enc) = (STANDARD.encode(ct), STANDARD.encode(enc.to_bytes()));
+            let req = request(&[("ct", &ct), ("enc", &enc)]);
+            let content = handled(&req);
+            let subtitle: Retained<NSString> = unsafe { msg_send![&*content, subtitle] };
+            let body: Retained<NSString> = unsafe { msg_send![&*content, body] };
+            assert_eq!(subtitle.to_string(), "Docs");
+            assert_eq!(body.to_string(), "Ready to ship.");
         }
 
         #[test]

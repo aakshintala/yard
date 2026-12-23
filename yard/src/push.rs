@@ -18,10 +18,13 @@
 //! encrypted to the device's key (RFC 8291) by `web-push-native`. The Yard
 //! app is sent through Apple's push service instead, with fixed words in
 //! place of the title ([`apns`]); for a record to confirm it is also given
-//! the record's name, so a press opens its card.
+//! the record's name, so a press opens its card. An app device with a key is
+//! also sealed the title, the thread's title and the start of the message
+//! ([`text`]).
 
 pub mod apns;
 mod h2;
+pub mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -295,6 +298,11 @@ pub struct Notice {
     /// The name of the pending record this asks the owner to confirm: the
     /// app opens a press of it on that card.
     pub confirm: Option<String>,
+    /// The thread's title as plain words, for the app; none outside a thread.
+    pub subtitle: Option<String>,
+    /// The start of the message ([`text`]), for the app: empty when the post
+    /// holds nothing to say, none for the test. Never in the clear.
+    pub text: Option<String>,
 }
 
 impl Notice {
@@ -306,6 +314,8 @@ impl Notice {
             title: TEST_TITLE.to_string(),
             thread: None,
             confirm: None,
+            subtitle: None,
+            text: None,
         }
     }
 
@@ -316,10 +326,19 @@ impl Notice {
             title: cut(title, TITLE_MAX_BYTES).to_string(),
             thread,
             confirm: None,
+            subtitle: None,
+            text: None,
         }
     }
 
-    /// The bytes encrypted to a device: the role, the title and the
+    /// The thread's title, `title`, as the app shows it under the role.
+    fn under(mut self, title: &str) -> Notice {
+        let title = text::plain(title);
+        self.subtitle = Some(cut(&title, TITLE_MAX_BYTES).to_string()).filter(|t| !t.is_empty());
+        self
+    }
+
+    /// The bytes encrypted to a browser: the role, the title and the
     /// thread's id, and nothing else.
     pub fn payload(&self) -> Vec<u8> {
         json!({ "role": self.role, "title": self.title, "thread": self.thread })
@@ -352,7 +371,13 @@ fn cut(text: &str, max: usize) -> &str {
 /// What post `post` sends, by the rules, before the switches; `None` when
 /// it sends nothing.
 pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
-    named(store, notice_by_id(store, post)?)
+    let Some(mut notice) = named(store, notice_by_id(store, post)?)? else {
+        return Ok(None);
+    };
+    let files = store.post_files(&[post.id])?;
+    let files = files.get(&post.id).map_or(&[][..], Vec::as_slice);
+    notice.text = Some(text::of(post, files));
+    Ok(Some(notice))
 }
 
 /// `notice` with its sender called by its label (console-api.md, "Display
@@ -435,7 +460,12 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
         }
         _ => (labelled_title(store, root, topic.shown_title())?, root),
     };
-    let title = if reminder { post.body.clone() } else { title };
+    let thread_title = title;
+    let title = if reminder {
+        post.body.clone()
+    } else {
+        thread_title.clone()
+    };
     let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
         Why::Alert
     } else if summary
@@ -452,12 +482,9 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     } else {
         Why::Reply
     };
-    Ok(Some(Notice::in_thread(
-        why,
-        &post.sender,
-        &title,
-        Some(root),
-    )))
+    Ok(Some(
+        Notice::in_thread(why, &post.sender, &title, Some(root)).under(&thread_title),
+    ))
 }
 
 /// Check a subscription's endpoint: `https`, on port 443, with no user
@@ -1049,16 +1076,23 @@ impl Pusher {
 /// thread when the record is in one.
 fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>, StoreError> {
     let role = answer.decision.recorded_by.as_deref().unwrap_or(YARDD);
-    let thread = match answer.decision.topic {
-        Some(topic) => Some(store.topic(topic)?.root.id),
+    let topic = match answer.decision.topic {
+        Some(topic) => Some(store.topic(topic)?),
         None => None,
     };
+    let thread = topic.as_ref().map(|topic| topic.root.id);
     let mut title = "Needs you to confirm an answer".to_string();
     if let Some(asked) = &answer.record.asked {
         let asked: Vec<&str> = asked.split_whitespace().collect();
         title = format!("{title}: {}", asked.join(" "));
     }
     let mut notice = Notice::in_thread(Why::NeedsYou, role, &title, thread);
+    if let Some(topic) = &topic {
+        let title = labelled_title(store, topic.root.id, topic.title())?;
+        notice = notice.under(&title);
+    }
+    let asked = text::plain(answer.record.asked.as_deref().unwrap_or(""));
+    notice.text = Some(text::cut_words(&asked, text::TEXT_MAX_BYTES));
     notice.confirm = Some(answer.decision.name());
     Ok(Some(notice))
 }

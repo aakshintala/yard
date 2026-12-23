@@ -135,12 +135,14 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
     assert_eq!(waiting["root_text"], WAITING);
     assert_eq!(waiting["standup"]["folded"], 2);
     assert_eq!(waiting["standup"]["summary"], Value::Null);
+    assert_eq!(waiting["standup"]["post"], Value::Null, "a fixed line");
 
     // A post to owner before the summary, and a reply to the owner's post.
     let told = say(&h, OTHER, &["owner"], root.id, "The disk is full.").unwrap();
     assert!(unread(&h));
     assert!(why(&h, told).is_some());
     assert_eq!(entry(&h, root.id)["headline"], "The disk is full.");
+    assert_eq!(entry(&h, root.id)["standup"]["post"], told);
     let asked = say(&h, "owner", &[], root.id, "Which disk?").unwrap();
     let answered = say(&h, OTHER, &[], asked, "The box's.").unwrap();
     assert!(why(&h, answered).is_some());
@@ -176,13 +178,26 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
     assert_eq!(shown["root_text"], "All is well.");
     assert_eq!(shown["last_from"], ROLE);
     assert_eq!(shown["standup"]["summary"]["id"], summary);
+    assert_eq!(shown["standup"]["post"], summary);
     assert_eq!(shown["standup"]["ended_without_summary"], false);
-    let thread = thread(&h, root.id);
-    fixture(&thread);
-    assert!(folded(&thread, root.id) && folded(&thread, report));
+    let shown = thread(&h, root.id);
+    fixture(&shown);
+    assert!(folded(&shown, root.id) && folded(&shown, report));
     for post in [told, asked, answered, summary] {
-        assert!(!folded(&thread, post), "{post}: {thread}");
+        assert!(!folded(&shown, post), "{post}: {shown}");
     }
+    assert_eq!(shown["standup"]["summary"]["unread"], true);
+    h.store.mark_read(root.id, summary).unwrap();
+    assert_eq!(
+        thread(&h, root.id)["standup"]["summary"]["unread"],
+        false,
+        "read by the thread's read mark"
+    );
+
+    // One role to another after the summary, in the same words: the entry's
+    // text is still the summary's.
+    say(&h, OTHER, &[], summary, "All is well.").unwrap();
+    assert_eq!(entry(&h, root.id)["standup"]["post"], summary);
 }
 
 #[test]
@@ -194,6 +209,8 @@ fn a_close_with_no_summary_tells_nothing_and_a_late_summary_notifies() {
     let closed = entry(&h, root.id);
     assert_eq!(closed["headline"], NO_SUMMARY);
     assert_eq!(closed["standup"]["ended_without_summary"], true);
+    // The root and the report: the line that closed it is no post to unfold.
+    assert_eq!(closed["standup"]["folded"], 2);
     assert_eq!(closed["unread"], false);
     let topic = h.store.topic(root.id).unwrap();
     for post in topic.replies {
