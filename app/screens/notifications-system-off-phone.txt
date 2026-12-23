@@ -11,7 +11,7 @@ notifications-switch-needs_you "" 338 170 36 16 bg=#e0e0e0 ink=#4080c0 label="A 
 - "An alert" 16 210 310 20 bg=#e0e0e0 ink=#202020
 notifications-switch-alerts "" 338 212 36 16 bg=#e0e0e0 ink=#4080c0 label="An alert"
 - "Every reply in my threads" 16 242 310 20 bg=#e0e0e0 ink=#202020
-notifications-switch-replies "" 338 244 36 16 bg=#e0e0e0 ink=#e0e0e0 label="Every reply in my threads"
+notifications-switch-replies "" 338 244 36 16 bg=#e0e0e0 ink=#c0c0c0 label="Every reply in my threads"
 - "Devices" 0 268 390 32 bg=#e0e0e0 ink=#808080
 notifications-none "No device has notifications on." 0 300 390 36 bg=#e0e0e0 ink=#606060
 notifications-test "" 16 348 94 24 bg=#e0e0e0 ink=#a0a0a0 label="Send a test"

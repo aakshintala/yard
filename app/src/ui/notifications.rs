@@ -390,6 +390,28 @@ mod tests {
     }
 
     #[test]
+    fn a_switch_that_is_off_shows_against_the_page() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet(&fake, &push_on());
+        for dark in [false, true] {
+            rt.set_system_dark(dark);
+            // Let what fades in finish, so the colours are the ones the screen settles on.
+            for _ in 0..60 {
+                if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+                    break;
+                }
+            }
+            let drawing = crate::ui_tests::drawing(&mut rt);
+            let off = drawing
+                .lines()
+                .find(|l| l.starts_with("notifications-switch-replies "))
+                .expect("the off switch is drawn");
+            let colour = |name: &str| off.split_whitespace().find_map(|w| w.strip_prefix(name));
+            assert_ne!(colour("ink="), colour("bg="), "dark={dark}: {off}");
+        }
+    }
+
+    #[test]
     fn a_toggle_saves_all_three_switches() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
