@@ -25,9 +25,17 @@ pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) 
 /// place alone in the main column, to the place left before it (`places`). Does nothing at the
 /// bottom.
 pub fn back(st: &mut State) {
+    // A Stop the console refused leaves its page to read again once its form is closed (D-1518-1).
+    let watch = match st.top() {
+        Screen::Act(a) if a.reread => a.page.map(|page| (*st.nav.top(), page)),
+        _ => None,
+    };
     if !places::back(st) {
         drop(st.nav.pop_at(st.clock));
         places::returned(st);
+    }
+    if let Some((_, page)) = watch.filter(|(form, _)| st.screens.iter().all(|(i, _)| i != form)) {
+        super::ticket::refresh(st, page);
     }
 }
 

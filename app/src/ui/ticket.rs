@@ -45,6 +45,12 @@ pub struct Ticket {
     more: bool,
     /// What the last write from the page's sheets said.
     pub line: Option<String>,
+    /// A Stop was accepted and the read still shows the ticket running: "Stopping…" until a read
+    /// shows it parked (D-1518-1).
+    stopping: bool,
+    /// The console's warning on an accepted Stop, a line under the head until it is closed, a read
+    /// shows the ticket parked, or the page is left.
+    warning: Option<String>,
     /// The roles' marks and pictures, from Home's nav when the page opened and each read since.
     nav: Option<Nav>,
     /// The decision a `D-<t>-<n>` link opened the page at, until the first read lands.
@@ -123,6 +129,8 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         taker: String::new(),
         more: false,
         line: None,
+        stopping: false,
+        warning: None,
         nav,
         goto: decision,
         sought: None,
@@ -165,6 +173,34 @@ pub(super) fn refresh(st: &mut State, at: u64) {
     }
 }
 
+/// A Stop the console accepted (D-1518-1): "Stopping…" until a read shows the ticket parked, the
+/// console's warning under the head, and the page reads again.
+pub(super) fn stopped(st: &mut State, at: u64, warning: Option<String>) {
+    let Some(t) = find(st, at) else { return };
+    t.stopping = true;
+    t.warning = warning;
+    refresh(st, at);
+}
+
+/// Stop (D-1518-1): the stop-a-lane form with this ticket picked, over the page at `at`.
+fn stop(at: u64) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        let Some(t) = find(st, at) else { return };
+        let Read::Ready(d) = &t.read else { return };
+        let (id, label) = (t.id.clone(), format!("{} {}", t.id, d.title));
+        super::act::open_for_ticket(st, at, id, label);
+    }
+}
+
+/// Closes the warning line under the head.
+fn dismiss_warning(at: u64) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        if let Some(t) = find(st, at) {
+            t.warning = None;
+        }
+    }
+}
+
 /// Reads the page on top again on the page's schedule, as a channel does.
 pub(super) fn tick(st: &mut State) -> bool {
     match st.screens.last() {
@@ -196,6 +232,13 @@ fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<
             if let Some(g) = t.goto.take().filter(|g| d.decisions.iter().any(|dec| &dec.id == g)) {
                 tx.scroll_into_view(format!("decision-{g}"));
                 t.sought = Some(g);
+            }
+            let kind = Kind::of(&d);
+            if kind != Kind::Running {
+                t.stopping = false;
+            }
+            if kind == Kind::Parked {
+                t.warning = None;
             }
             t.read = Read::Ready(Box::new(d));
         }
