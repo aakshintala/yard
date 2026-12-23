@@ -152,6 +152,7 @@ pub(super) fn thread_summary_with(
         "root_edited": first.edited && !thread.hides(first),
         "repliers": repliers,
         "unread": thread.unread(),
+        "marked": thread.marked(),
         "reactions": reactions_of(store, first.id)?,
         "root_files": store.post_files(&[first.id])?.remove(&first.id).unwrap_or_default(),
     });

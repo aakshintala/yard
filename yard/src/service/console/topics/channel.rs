@@ -110,9 +110,10 @@ impl Unread {
 }
 
 /// `POST /api/seen?in=`: move the `reads` row of every thread on the page
-/// the owner is subscribed to to its newest post. The number marked is the
-/// threads whose row moved: those unread, or whose row was behind their
-/// newest post; so a repeat marks none. `None` for no such channel or role.
+/// the owner is subscribed to, or marked unread, to its newest post,
+/// clearing its mark. The number marked is the threads whose row moved or
+/// that were marked: those unread, or whose row was behind their newest
+/// post; so a repeat marks none. `None` for no such channel or role.
 pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
     store.joined(|| {
         let Some(on) = On::of(store, roles, channel)? else {
@@ -129,7 +130,7 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
         }
         let mut marked = 0;
         for thread in threads.into_values() {
-            if !on.holds(&thread) || !thread.subscribed(OWNER) {
+            if !on.holds(&thread) || !(thread.subscribed(OWNER) || thread.marked()) {
                 continue;
             }
             let newest = thread.last().id;
@@ -139,9 +140,9 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
                 marked += 1;
             }
             // Each thread inside a standing topic is read too (D-998-1).
-            let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
-            for top in std::collections::BTreeSet::from_iter(tops) {
-                store.mark_read(*top, newest)?;
+            let tops = thread.threads_inside();
+            for top in tops {
+                store.mark_read(top, newest)?;
             }
         }
         Ok(Some(marked))
@@ -160,7 +161,7 @@ pub fn mark_legacy(
     store.joined(|| {
         let mut marked = 0;
         visit_threads(store, |thread| {
-            if !on.holds(&thread) || !thread.subscribed(OWNER) {
+            if !on.holds(&thread) || !(thread.subscribed(OWNER) || thread.marked()) {
                 return Ok(());
             }
             let newest = thread.last().id;
@@ -170,9 +171,9 @@ pub fn mark_legacy(
                 marked += 1;
             }
             // Each thread inside a standing topic is read too (D-998-1).
-            let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
-            for top in std::collections::BTreeSet::from_iter(tops) {
-                store.mark_read(*top, newest)?;
+            let tops = thread.threads_inside();
+            for top in tops {
+                store.mark_read(top, newest)?;
             }
             Ok(())
         })?;

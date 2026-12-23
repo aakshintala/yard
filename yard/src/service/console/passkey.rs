@@ -363,7 +363,7 @@ impl Console {
                 | Target::ShelfItem(_)
                 | Target::Unshelve(_)
                 | Target::Summary(_)
-                | Target::Seen(_)
+                | Target::Seen(_) | Target::Unread(_)
                 // Mark all read: many `seen` writes at once.
                 | Target::SeenIn(_)
                 | Target::Title(_)

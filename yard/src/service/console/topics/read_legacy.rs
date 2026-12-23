@@ -176,6 +176,7 @@ pub fn direct(
         "standing": standing,
         // Each of its top-level messages that has a thread (D-998-1).
         "threads": dm::standing_threads(store, standing)?,
+        "marked": dm::marked_messages(store, standing)?,
         "topics": topics,
         "next_before": next_before,
         "activity": activity,

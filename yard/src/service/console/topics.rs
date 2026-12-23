@@ -94,6 +94,7 @@ pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, Strin
         standup: None,
         topic,
         dm: None,
+        marks: BTreeMap::new(),
     };
     Ok((thread.topic.shown_title(), thread.place()))
 }
@@ -437,6 +438,9 @@ struct Thread {
     triage_note: bool,
     /// The owner's seen marks of a standing topic's threads (D-998-1).
     dm: Option<DmMarks>,
+    /// The threads of it the owner marked unread, by root, with each mark's
+    /// number (console-api.md, Unread).
+    marks: BTreeMap<i64, i64>,
     /// The role it is Direct with by what it is, not by who subscribes
     /// (t-1257): the role of the standing topic it is, or a thread inside.
     standing: Option<String>,
@@ -458,6 +462,7 @@ impl Thread {
         let split_role = store.split_direct_role(root)?;
         let topic = without_events(topic);
         Ok(Thread {
+            marks: store.unread_marks_in(root)?,
             standing,
             split_role,
             inside: inside.is_some(),
@@ -612,17 +617,33 @@ impl Thread {
         !self.unread_roots().is_empty()
     }
 
+    /// The threads inside a standing topic that have a mark of their own to
+    /// move with it: those with replies, and those marked unread.
+    fn threads_inside(&self) -> std::collections::BTreeSet<i64> {
+        let tops = self.dm.iter().flat_map(|dm| dm.tops.values());
+        tops.chain(self.marks.keys())
+            .copied()
+            .filter(|top| *top != self.topic.root.id)
+            .collect()
+    }
+
+    /// Whether the owner marked it, or a thread inside it, unread.
+    fn marked(&self) -> bool {
+        !self.marks.is_empty()
+    }
+
     /// The roots of what is unread in it, by [`Thread::unread`]'s rule: its own root, or for a
     /// standing topic each thread inside it with an unread post, by its top-level message, and
     /// the conversation itself (its root) when a message outside any thread is unread (D-998-1).
     fn unread_roots(&self) -> Vec<i64> {
+        // A marked thread is unread whether the owner follows it or not.
+        let mut roots: std::collections::BTreeSet<i64> = self.marks.keys().copied().collect();
         if !self.subscribed(OWNER) {
-            return Vec::new();
+            return roots.into_iter().collect();
         }
         let read = self.read.map_or(0, |(post, _)| post);
         // Nothing before a settling counts: only what came after it.
         let after = self.unread_after();
-        let mut roots = std::collections::BTreeSet::new();
         for post in std::iter::once(&self.topic.root).chain(&self.topic.replies) {
             if !self.hides(post)
                 && self.tells_owner(post)
@@ -630,7 +651,8 @@ impl Thread {
                 && post.id > after
             {
                 let thread = self.dm.as_ref().and_then(|dm| dm.tops.get(&post.id));
-                roots.insert(thread.copied().unwrap_or(self.topic.root.id));
+                let own = self.marks.contains_key(&post.id).then_some(post.id);
+                roots.insert(thread.copied().or(own).unwrap_or(self.topic.root.id));
             }
         }
         if self.reaction_unread() {
@@ -667,6 +689,21 @@ impl Thread {
                     && post.id > after
             })
             .max_by_key(|post| post.id)
+    }
+
+    /// The latest post among the threads marked unread inside it, and that
+    /// thread's top-level message.
+    fn newest_marked(&self) -> Option<(i64, &Post)> {
+        std::iter::once(&self.topic.root)
+            .chain(&self.topic.replies)
+            .filter(|post| !self.hides(post))
+            .filter_map(|post| {
+                let tops = self.dm.as_ref().map(|dm| &dm.tops);
+                let top = tops.and_then(|tops| tops.get(&post.id)).copied();
+                let top = top.unwrap_or(post.id);
+                self.marks.contains_key(&top).then_some((top, post))
+            })
+            .max_by_key(|(_, post)| post.id)
     }
 
     /// A post that can be unread: not the owner's, and in a stand-up one
@@ -823,6 +860,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .map(|root| pointer(store, root))
         .collect::<Result<Vec<_>, _>>()?;
     let fields = json!({
+        // The number of its newest mark, for the view's `/seen`; 0 unmarked.
+        "mark": thread.marks.values().max().copied().unwrap_or(0),
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
         // The summary is the conversation's, not a message thread's: a thread has none.

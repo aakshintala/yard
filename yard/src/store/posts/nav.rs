@@ -18,6 +18,8 @@ pub(crate) struct TopicNav {
     pub open: bool,
     pub owed: bool,
     pub unread: bool,
+    /// The owner marked it, or a thread inside it, unread.
+    pub marked: bool,
     pub waiting: bool,
     pub only_yardd: bool,
     pub open_alert: bool,
@@ -58,7 +60,9 @@ impl Store {
              EXISTS (SELECT 1 FROM triage_notes WHERE post = r.id),
              NOT EXISTS ({closed}),
              NOT EXISTS ({closed}) AND {OWED},
-             EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner')
+             EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+                     WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
+             OR EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner')
                AND (EXISTS (
                  SELECT 1 FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
                  AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'owner'
@@ -97,7 +101,9 @@ impl Store {
              (SELECT p.at FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
               AND p.kind NOT IN ('event', 'closed') AND p.turn = 0 ORDER BY p.id DESC LIMIT 1),
              COALESCE((SELECT role FROM standing_topics WHERE topic = r.id),
-                      (SELECT role FROM direct_splits WHERE root = r.id AND r.work IS NULL))
+                      (SELECT role FROM direct_splits WHERE root = r.id AND r.work IS NULL)),
+             EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+                     WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
              FROM live_roots t CROSS JOIN posts r ON r.id = t.root
              WHERE r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
                AND p.kind NOT IN ('event', 'closed') AND p.turn = 0)
@@ -126,6 +132,7 @@ impl Store {
                 open_alert: row.get(12)?,
                 last_at: row.get(13)?,
                 standing: row.get(14)?,
+                marked: row.get(15)?,
             })
         })?;
         for row in rows {

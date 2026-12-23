@@ -19,6 +19,8 @@
   "last_at": 1796190000000,
   "last_from": "switchyard",
   "last_id": 2,
+  "mark": 0,
+  "marked": false,
   "owes": [
     "owner"
   ],

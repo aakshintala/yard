@@ -72,19 +72,24 @@ pub fn nav(
             && !topic.open_alert
             && !topic.owed
             && !(topic.open && matches!(topic.kind, PostKind::Question | PostKind::Park));
-        if mine
+        if (mine || topic.marked)
             && topic.work.is_none()
             && topic.standing.is_none()
             && direct_role.is_none()
             && !ended_notice
         {
-            general.add(
-                topic.open,
-                topic.owed,
-                topic.unread,
-                topic.waiting,
-                topic.last_at,
-            );
+            if mine {
+                general.add(
+                    topic.open,
+                    topic.owed,
+                    topic.unread,
+                    topic.waiting,
+                    topic.last_at,
+                );
+            } else {
+                // Marked unread and not followed: it counts as unread alone.
+                general.unread += usize::from(topic.open);
+            }
         }
         if let Some(index) = works.iter().position(|work| Some(work.id) == topic.work) {
             channels[index].add(

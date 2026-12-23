@@ -7,7 +7,7 @@ use super::tickets::json_of;
 use super::*;
 use crate::store::{NewPost, NewWork, PostKind};
 
-fn open_work(world: &World, slug: &str) {
+pub(super) fn open_work(world: &World, slug: &str) {
     world
         .store
         .open_work(&NewWork {
@@ -21,7 +21,7 @@ fn open_work(world: &World, slug: &str) {
 }
 
 /// A role's post to the owner: placed in `work`, or Direct when `None`.
-fn post(world: &World, work: Option<&str>, body: &str) -> i64 {
+pub(super) fn post(world: &World, work: Option<&str>, body: &str) -> i64 {
     world
         .store
         .new_post_placed(
@@ -41,7 +41,7 @@ fn post(world: &World, work: Option<&str>, body: &str) -> i64 {
         .id
 }
 
-fn reply(world: &World, root: i64, body: &str) {
+pub(super) fn reply(world: &World, root: i64, body: &str) {
     world
         .store
         .new_post(&NewPost {
@@ -55,7 +55,12 @@ fn reply(world: &World, root: i64, body: &str) {
         .unwrap();
 }
 
-fn seen(world: &World, session: Option<&str>, channel: &str, body: &str) -> (String, Value) {
+pub(super) fn seen(
+    world: &World,
+    session: Option<&str>,
+    channel: &str,
+    body: &str,
+) -> (String, Value) {
     let path = format!("/api/seen?in={channel}");
     let answer = request(world.addr, session, "POST", &path, body, None);
     let value = serde_json::from_str(self::body(&answer)).unwrap_or(Value::Null);
@@ -126,7 +131,7 @@ fn a_channel_read_counts_every_unread_thread_and_mark_all_read_clears_them() {
 }
 
 /// `POST` with no body and no content type, as the app sends Mark all read.
-fn send_with_no_body(world: &World, session: &str, path: &str) -> String {
+pub(super) fn send_with_no_body(world: &World, session: &str, path: &str) -> String {
     let text = format!(
         "POST {path} HTTP/1.1\r\nOrigin: {}\r\nCookie: yard_session={session}\r\n\
          Content-Length: 0\r\n\r\n",
@@ -176,7 +181,7 @@ fn mark_all_read_refuses_without_a_session_and_marks_nothing() {
 
 /// A thread in `work` (or General when `None`) that the owner is not
 /// subscribed to: a role to another role, no tag for the owner.
-fn between_roles(world: &World, work: Option<&str>) -> i64 {
+pub(super) fn between_roles(world: &World, work: Option<&str>) -> i64 {
     world
         .store
         .new_post_placed(
@@ -235,7 +240,7 @@ fn general_thread(world: &World, body: &str) -> i64 {
 }
 
 /// The owner's own post in `work`, so it is not unread.
-fn owners_post(world: &World, work: &str, body: &str) -> i64 {
+pub(super) fn owners_post(world: &World, work: &str, body: &str) -> i64 {
     world
         .store
         .new_post_placed(
@@ -450,7 +455,7 @@ fn a_reaction_alone_makes_a_thread_unread_and_mark_all_read_clears_it() {
 }
 
 /// The ids Inbox's Unread lists.
-fn inbox_unread(world: &World) -> Vec<i64> {
+pub(super) fn inbox_unread(world: &World) -> Vec<i64> {
     let mut ids: Vec<i64> = json_of(world, "/api/inbox")["unread"]
         .as_array()
         .unwrap()
@@ -461,14 +466,14 @@ fn inbox_unread(world: &World) -> Vec<i64> {
     ids
 }
 
-fn mark_inbox(world: &World, session: &str, through: i64) -> (String, Value) {
+pub(super) fn mark_inbox(world: &World, session: &str, through: i64) -> (String, Value) {
     let body = json!({ "through": through }).to_string();
     seen(world, Some(session), "inbox", &body)
 }
 
 /// A role's message in its standing topic: top-level when it answers the topic's root, else in
 /// the thread of the message it answers.
-fn message(world: &World, to: i64, body: &str) -> i64 {
+pub(super) fn message(world: &World, to: i64, body: &str) -> i64 {
     world
         .store
         .new_post(&NewPost {

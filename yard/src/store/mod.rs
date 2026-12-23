@@ -98,6 +98,8 @@ mod migration_checks;
 mod overrides;
 mod owner;
 mod owner_rulings;
+#[cfg(test)]
+mod unread_marks_tests;
 pub use owner_rulings::OwnerRuling;
 #[cfg(test)]
 mod board_memory_tests;

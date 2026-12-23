@@ -610,7 +610,7 @@ impl Store {
     /// every open topic, whoever its subscribers are; every standing topic;
     /// a closed one the owner is subscribed to that holds a post not the
     /// owner's, or a reaction to the owner's post, after its settling and
-    /// after the owner's mark. A superset of what those reads
+    /// after the owner's mark; and every thread marked unread. A superset of what those reads
     /// list, for the console to apply its exact rules to: their cost is set
     /// by what they show, not by how many topics have closed (t-1189).
     /// Oldest first.
@@ -639,6 +639,8 @@ impl Store {
         let listable = format!(
             "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                      OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
+                     OR EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+                          WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
                      OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
                        AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
                               AND p.sender <> ?1 AND p.kind NOT IN ('event', 'closed')
