@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::super::{Check, Read, Screen, State, home, now_ms, tick};
 use crate::fixtures::Fake;
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, until,
+    KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, tap, until,
 };
 
 /// The root of standing topic 90.
@@ -1166,4 +1166,98 @@ fn opening_at_a_message_scrolls_the_conversation_to_it_not_to_its_foot() {
         rt.frame(1.0 / 60.0);
     }
     assert!(on_screen(&rt, 205), "{:?}", rect(&rt, "message-205"));
+}
+
+/// A Direct message with a picture (t-1519): its menu offers Remove file… for the picture pressed.
+#[test]
+fn on_the_mac_a_file_on_a_direct_message_offers_its_removal() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut posts: Value = serde_json::from_str(&standing(THREE)).unwrap();
+    posts["posts"][1]["files"] = json!([{
+        "id": 21, "name": "wide.png", "kind": "png", "size": 3000, "width": 1600,
+        "height": 800, "removed": false, "missing": false,
+    }]);
+    fake.serve("/api/topics/90", posts.to_string());
+    let mut rt = opened(&fake, WIDE);
+    right_click(&mut rt, "file-21");
+    assert!(has(&rt, "menu-remove-file"), "a Direct message's picture offers removal");
+}
+
+#[test]
+fn a_role_renamed_while_its_page_is_open_renames_what_it_already_said() {
+    let fake = Arc::new(Fake::console());
+    let nav = |name: &str, design: &str| {
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["coordinator"]["name"] = json!(name);
+        nav["roles"]["design"]["name"] = json!(design);
+        nav.to_string()
+    };
+    fake.serve("/api/nav", nav("Lantern", "Night Owl"));
+    serve(&fake, &[(91, 1, "coordinator", "Ask @design about it.")]);
+    let mut rt = opened(&fake, PHONE);
+    let said = |rt: &mut Runtime<State>, word: &str| {
+        crate::ui_tests::texts(rt).iter().any(|t| t.contains(word))
+    };
+    until(&mut rt, home_settled);
+    rt.frame(1.0 / 60.0);
+    assert!(said(&mut rt, "Lantern") && said(&mut rt, "@Night Owl"), "{:?}", crate::ui_tests::texts(&rt));
+    fake.serve("/api/nav", nav("Beacon", "Heron"));
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    let seen = crate::ui_tests::texts(&rt);
+    assert!(said(&mut rt, "Beacon") && said(&mut rt, "@Heron"), "{seen:?}");
+    assert!(!said(&mut rt, "Lantern") && !said(&mut rt, "Night Owl"), "{seen:?}");
+    // What is stored is the id, and nothing is written but that it was seen.
+    let stored = read(&mut rt, |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Channel(c) => Some(c.messages.iter().map(|p| p.text.clone()).collect::<Vec<_>>()),
+            _ => None,
+        })
+    });
+    assert_eq!(stored, Some(vec!["Ask @design about it.".to_owned()]));
+    assert!(fake.written().iter().all(|(_, url, _)| url.ends_with("/seen")));
+}
+
+/// A right press on the centre of `key`, then two frames for its menu.
+fn secondary_at(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+/// Only the coordinator's Direct page is open, and a message's file was removed elsewhere: the
+/// console's 404 for it shows the file as removed in the message, with no removal offered.
+#[test]
+fn a_direct_message_file_removed_elsewhere_shows_as_removed_with_only_the_page_open() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut t: Value = serde_json::from_str(&standing(THREE)).unwrap();
+    t["posts"][3]["files"] = json!([{"id": 8, "name": "plan.pdf", "kind": "pdf",
+        "size": 182_044, "removed": false, "missing": false}]);
+    fake.serve("/api/topics/90", t.to_string());
+    let mut rt = opened(&fake, PHONE);
+    secondary_at(&mut rt, "file-8");
+    assert!(has(&rt, "menu-remove-file"));
+    fake.answer_writes(404, r#"{"ok":false,"error":"missing","detail":"no file 8"}"#);
+    tap(&mut rt, "menu-remove-file");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "file-remove-confirm");
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(m, _, _)| matches!(m, crate::client::Method::Delete))
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    secondary_at(&mut rt, "file-8");
+    assert!(has(&rt, "menu-share"));
+    assert!(!has(&rt, "menu-remove-file"), "the message shows the file as removed");
 }

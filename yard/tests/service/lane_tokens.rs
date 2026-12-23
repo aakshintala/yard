@@ -136,6 +136,57 @@ fn a_lane_token_ends_only_the_job_it_was_minted_for() {
     assert!(world.store.handoff(later.id).unwrap().is_some());
 }
 
+/// A questions job's split: `yard job end` refuses a slice that does not
+/// open with its two parts, and records one whose parts hold code with a
+/// warning for it.
+#[test]
+fn job_end_refuses_a_slice_without_its_parts_and_warns_about_code_in_them() {
+    let world = enforcing("job-end-split", "on");
+    let a = world.ticket("a", TicketKind::Task);
+    let holder = "run@lane-host";
+    world
+        .store
+        .claim(a, holder, Duration::from_secs(3600))
+        .unwrap();
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world
+        .store
+        .new_job(run, a, yard::ports::job_runner::JobKind::Questions)
+        .unwrap();
+    let hash = yard::service::actor::hash("yard_lane_split");
+    world
+        .store
+        .issue_job_token(a, holder, &hash, &job.key)
+        .unwrap();
+    let end = |second: &str| {
+        let slice = |body: &str| serde_json::json!({"title": "s", "body": body, "leaves": "green"});
+        let plain = "## Problem\n\nIt breaks.\n\n## After this\n\nIt works.";
+        let form = serde_json::json!({
+            "questions": [], "description": "ok", "estimate": 1200,
+            "split": [slice(plain), slice(second)],
+        });
+        let args = ["job", "end", "done", "--form", "-", "--job", &job.key];
+        let cli = Cli::try_parse_from(["yard", "--config", "c"].iter().chain(&args)).unwrap();
+        let request = Request {
+            command: cli.command,
+            stdin: form.to_string(),
+            token: Some("yard_lane_split".to_string()),
+        };
+        world.server().answer_from(&request, own() + 3)
+    };
+
+    let error = refusal(end("## Problem\n\nIt breaks."));
+    assert!(error.contains("slice 2"), "{error}");
+    assert!(error.contains("`## After this`"), "{error}");
+    assert_eq!(world.store.handoff(job.id).unwrap(), None);
+    let Response::Ok(recorded) = end("## Problem\n\nSee src/a.rs.\n\n## After this\n\nOk.") else {
+        panic!("not recorded");
+    };
+    assert_eq!(recorded.notes.len(), 1, "{:?}", recorded.notes);
+    assert!(recorded.notes[0].contains("slice 2: `## Problem` holds code"));
+    assert!(world.store.handoff(job.id).unwrap().is_some());
+}
+
 /// D-159-1 under the migration modes: a revoked lane token is refused as
 /// `unauthorized` under `off` and `warn` too, not run as an unknown caller.
 #[test]

@@ -9,6 +9,7 @@
     "A torn copy is impossible: the copy uses VACUUM INTO",
     "The last backup time shows in the console"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "box",
   "id": "t-52",
@@ -33,6 +34,7 @@
     "jobs": 0,
     "cost_usd": 0.0,
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -58,6 +60,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Back up the store with VACUUM INTO every hour",
   "summary": null,
   "visible": false,

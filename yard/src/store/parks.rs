@@ -196,6 +196,9 @@ pub struct ParkRouting {
     /// role takes the ticket's open park: `[console] yardd_replies_to`, and
     /// when that is not set `unknown_filer` (console-api.md Amendment 14).
     pub yardd_replies_to: Option<String>,
+    /// The role the app's reports go to: `[console] app_reports`. With
+    /// none, `yardd` refuses them.
+    pub app_reports: Option<String>,
     /// `[alerts]`: the role each alert a role acts on goes to, and when the
     /// owner gets it instead (console-api.md Amendment 15).
     pub alerts: crate::config::Alerts,
@@ -251,6 +254,7 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             yardd_replies_to: None,
+            app_reports: None,
             alerts: crate::config::Alerts::default(),
             questions: crate::config::Questions::default(),
             ratifiers: crate::config::DEFAULT_ROLES
@@ -1069,6 +1073,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })?;
@@ -1230,6 +1235,10 @@ impl Store {
         });
         if let Some(ruling) = ruling {
             payload["ruling"] = serde_json::Value::String(ruling.to_string());
+        }
+        // The new taker decides: a stop's `--until` goes with the old one.
+        if let Some(trigger) = self.drop_until(ticket)? {
+            payload["dropped_until"] = serde_json::Value::String(trigger);
         }
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}{said}");

@@ -108,7 +108,7 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
     };
     let row = press_row(format!("owed-{id}"), shown, open).center_y();
     // The thread's ⋯ on a long press or a right click; rows in lists have no swipe (console-api.md,
-    // app.md). A conversation's own row has none (D-1517-1).
+    // app.md). A conversation's own row has none (D-1480-1, D-1517-1).
     let row = match owed_menu(t) {
         Some((tid, title, in_conversation)) => {
             with_thread_menu(row, tid, title, in_conversation)

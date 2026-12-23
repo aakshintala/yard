@@ -279,8 +279,13 @@ pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     }
 }
 
-/// A role's name as the page writes it.
+/// A role's name as the page writes it: its display name, else its id capitalised.
 pub fn name(role: &str) -> String {
+    super::display_names::shown(role).unwrap_or_else(|| id_name(role))
+}
+
+/// [`name`] with no display name: for text that is stored, which a later name must not be left in.
+pub fn id_name(role: &str) -> String {
     match role {
         "owner" => "You".into(),
         "yardd" => "Yard".into(),

@@ -37,6 +37,65 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(!prompt.contains("{{"));
 }
 
+/// t-1534: a repair with no failed check to show keeps the repair's rules
+/// and has no failure section.
+#[test]
+fn a_repair_brief_with_no_failed_check_has_no_failure_section() {
+    let setup = Setup::new("repair-none");
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        repair: Some(CheckFailure {
+            tests: Vec::new(),
+            log: String::new(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let runner = setup.runner();
+    runner.start("t-3-build-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
+    assert!(prompt.contains("## Repairing the local check"), "{prompt}");
+    assert!(!prompt.contains("## The local check failed"), "{prompt}");
+}
+
+/// A failed scan's own lines are all in the brief, however many it printed
+/// and however much other output follows them (t-1531).
+#[test]
+fn a_repair_brief_carries_every_line_a_failed_scan_printed() {
+    let setup = Setup::new("repair-scan");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let findings: String = (1..=300)
+        .map(|n| format!("tests/widget.rs:{n}: finding\n"))
+        .collect();
+    let after: String = (1..=250).map(|n| format!("later {n}\n")).collect();
+    fs::write(
+        &log,
+        format!(
+            "local-check: repo-checks: sh yard/scripts/repo-checks.sh\n{findings}\
+             repo-checks.sh: hermetic: FAILED (exit 1), 0.42 s\n\
+             repo-checks.sh: failed: scan:hermetic\n{after}"
+        ),
+    )
+    .unwrap();
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        repair: Some(CheckFailure {
+            tests: vec!["scan:hermetic".to_string()],
+            log: log.display().to_string(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    setup.runner().start("t-3-build-1-1", &spec).unwrap();
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
+    assert!(prompt.contains(&findings));
+}
 /// The brief of a check killed at its timeout names the failed tests and
 /// the ones still running at the kill; one that names neither says it was
 /// killed, with the log's tail.

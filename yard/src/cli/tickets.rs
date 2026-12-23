@@ -17,6 +17,7 @@ pub(super) fn commitment_command(
             when,
             then,
             repeat,
+            even_if_closed,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
@@ -28,6 +29,9 @@ pub(super) fn commitment_command(
                     cap,
                     role_config.max_tokens_per_day,
                 )?,
+                false if *even_if_closed => {
+                    store.add_commitment_even_if_closed(role, when, then, cap)?
+                }
                 false => store.add_commitment(role, when, then, cap)?,
             }
         }
@@ -40,6 +44,7 @@ pub(super) fn commitment_command(
                     CommitmentState::Fired,
                     CommitmentState::Done,
                     CommitmentState::Dropped,
+                    CommitmentState::Met,
                 ],
                 None => &[CommitmentState::Open, CommitmentState::Fired],
                 Some(other) => {
@@ -82,6 +87,15 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
         commitment.trigger,
         escape(&commitment.text)
     )
+}
+
+/// The warnings on a body just written to `ticket`; none for one filed from
+/// a failure, which opens with the failure itself.
+fn opening_warnings(ticket: &Ticket, body: &str) -> Vec<String> {
+    match ticket.filed_by == crate::store::YARDD {
+        true => Vec::new(),
+        false => crate::ticket_body::warnings(&ticket.id.to_string(), body),
+    }
 }
 
 /// A title `yard ticket create` or `yard ticket edit --title` takes: at most
@@ -166,8 +180,12 @@ pub(super) fn ticket_command(
                 }
                 store.ticket(ticket.id)
             })?;
+            let notes = opening_warnings(&ticket, &fields.body);
             let text = ticket_line(&ticket);
-            Output::new(ticket, text)
+            Ok(Output {
+                notes,
+                ..Output::new(ticket, text)?
+            })
         }
         TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
         TicketCommand::Template(TicketTemplateArgs { repo }) => {
@@ -344,7 +362,19 @@ pub(super) fn ticket_command(
                 let filed = store.split_by_hand(*ticket, named(by)?, &slices)?;
                 let names: Vec<String> = filed.iter().map(ToString::to_string).collect();
                 let text = format!("{ticket} split into {}", names.join(", "));
-                return Output::new(json!({"ticket": ticket, "slices": filed}), text);
+                let written = slices.as_array().into_iter().flatten();
+                let notes = filed
+                    .iter()
+                    .zip(written)
+                    .flat_map(|(id, slice)| {
+                        let body = slice["body"].as_str().unwrap_or_default();
+                        crate::ticket_body::warnings(&id.to_string(), body)
+                    })
+                    .collect();
+                return Ok(Output {
+                    notes,
+                    ..Output::new(json!({"ticket": ticket, "slices": filed}), text)?
+                });
             }
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -447,7 +477,14 @@ pub(super) fn ticket_command(
                 named(by)?,
                 edited.revision
             );
-            Output::new(row, text)
+            let notes = body
+                .as_deref()
+                .map(|body| opening_warnings(&edited, body))
+                .unwrap_or_default();
+            Ok(Output {
+                notes,
+                ..Output::new(row, text)?
+            })
         }
         TicketCommand::Priority(TicketPriorityArgs {
             ticket,
@@ -867,8 +904,12 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    let unparks = store.pending_until(id)?;
     if let Some(park) = store.open_park(id)? {
         text += &format!("\n\n{}", post_text(&park));
+    }
+    if let Some(trigger) = &unparks {
+        text += &format!("\nunparks when {trigger}");
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -879,6 +920,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     let mut value = serde_json::to_value(ticket)?;
     value["note"] = serde_json::to_value(&note)?;
+    value["unparks"] = json!(unparks);
     value["saved_work"] = match saved {
         Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
         None => Value::Null,

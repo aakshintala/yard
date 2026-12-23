@@ -409,6 +409,11 @@ pub enum JobCommand {
         /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
+        /// Unpark the ticket, with no run, when this one-shot trigger fires:
+        /// any form of `yard commit`'s. Not the owner's.
+        #[arg(long, value_name = "TRIGGER")]
+        #[serde(default)]
+        until: Option<String>,
     },
     /// Move a running job to another tools version: the host's current one,
     /// or `--to`. Appends `tools.changed` and reports to flywheel.
@@ -587,6 +592,10 @@ pub enum SlotCommand {
         #[arg(long)]
         #[serde(default)]
         wait_ms: Option<u64>,
+        /// Names one `slot run`: all its asks keep one place in the order.
+        #[arg(long)]
+        #[serde(default)]
+        run: Option<String>,
     },
     /// Record why this job exhausted its slot-run wait. yardd only.
     #[command(hide = true)]
@@ -879,6 +888,11 @@ pub enum CommitmentCommand {
         /// 10 per role.
         #[arg(long)]
         repeat: bool,
+        /// Fire when its ticket closes first. Without it, the close ends
+        /// one waiting for anything but closed, merged or live as met, and
+        /// starts no run.
+        #[arg(long, conflicts_with = "repeat")]
+        even_if_closed: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

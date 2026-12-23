@@ -19,6 +19,7 @@
     "A ticket with an expired lease is back on the ready list within one minute",
     "The old lane's events stay in the log"
   ],
+  "has_done_when": true,
   "group": "parked",
   "host": "box",
   "id": "t-38",
@@ -38,7 +39,8 @@
     "step": "merge",
     "reason": "Merge conflict in 2 files, second time on the same step.",
     "seen": "src/store/claims.rs and src/dispatch.rs conflict with t-42 (PR #50). The one mechanical try did not apply cleanly.",
-    "who": "flywheel"
+    "who": "flywheel",
+    "unparks": null
   },
   "position": "parked: merge conflict in 2 files",
   "pr": 45,
@@ -53,6 +55,7 @@
     "jobs": 0,
     "cost_usd": 0.0,
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -78,6 +81,7 @@
     ]
   },
   "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Ready list skips tickets whose claim lease expired",
   "summary": null,
   "visible": false,

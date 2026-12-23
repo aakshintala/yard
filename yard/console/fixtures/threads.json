@@ -41,7 +41,8 @@
       "repliers": [],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -92,7 +93,8 @@
       ],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -155,7 +157,8 @@
           "state": "has_it",
           "since": 1796208900000
         }
-      ]
+      ],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -199,7 +202,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -239,7 +243,8 @@
       "repliers": [],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -279,7 +284,8 @@
       "repliers": [],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -325,7 +331,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -371,7 +378,8 @@
       ],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -413,7 +421,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -456,7 +465,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "direct_role": null,
@@ -505,7 +515,8 @@
           "state": "has_it",
           "since": 1796215260000
         }
-      ]
+      ],
+      "standup": null
     },
     {
       "direct_role": "coordinator",
@@ -572,7 +583,8 @@
           "state": "working",
           "since": 1796214240000
         }
-      ]
+      ],
+      "standup": null
     }
   ],
   "next_before": null,

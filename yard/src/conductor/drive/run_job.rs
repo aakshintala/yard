@@ -51,6 +51,16 @@ impl Conductor<'_> {
         Ok(filled)
     }
 
+    /// Add the reading limits to the brief of the retry of a job whose
+    /// context filled up.
+    #[inline(never)]
+    fn limit_reads(&self, filled: &mut JobSpec) -> Result<(), Halt> {
+        if self.context_retry(filled.ticket, filled.kind)?.is_some() {
+            filled.brief.push_str(READING_LIMITS);
+        }
+        Ok(())
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -120,6 +130,7 @@ impl Conductor<'_> {
                  {why}. What it left uncommitted:\n\n{left}\n\nCarry on from there{ending}.\n"
             ));
         }
+        self.limit_reads(&mut filled)?;
         let spec = filled.as_ref();
         // Write before reserving the first job: an unfinished job without an
         // event belongs to a legacy build and must keep its old recovery rule.
@@ -231,7 +242,7 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    let (handle, fresh) = self.start_or_resume(step, &started, &job)?;
+                    let (handle, fresh) = self.start_or_park_stopped(step, &started, &job)?;
                     // The notes the brief carries are read once the job is
                     // launched on it; a lane's resume carries them in what
                     // is new. Another resume carries only its short ask, so
@@ -455,6 +466,15 @@ impl Conductor<'_> {
             true => self.retried(spec, job, state, &result, no_result, cut)?,
             false => None,
         };
+        // A job that lost Fiber's hub is retried only once the hub answers.
+        // A hub that stays down parks the ticket with no `job.retried`, so
+        // the retry is not spent.
+        if matches!(&retried, Some(Event::JobRetried { rule, .. }) if rule == NO_VERDICT)
+            && lost_hub::lost_hub(&result)
+            && !self.wait_for_hub(step, spec, job, &handle, &key)?
+        {
+            return Err(self.park_hub_down(step, spec, job, state, result));
+        }
         match &retried {
             Some(event) => {
                 let (name, payload) = event.to_row().map_err(StoreError::Json)?;
@@ -701,7 +721,12 @@ impl Conductor<'_> {
                 JobOutput::Reading { reading } => Some(reading.clone()),
                 _ => None,
             };
-            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            // What the job was started with: a pass that takes it up after a
+            // settle builds a spec without the settled ones.
+            let sent = match self.store.job_sent(job)? {
+                Some(sent) => sent,
+                None => spec.findings.iter().map(|finding| finding.id).collect(),
+            };
             let output = match kind {
                 JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
                 _ => reviewer_forms::review_output(&handoff.form),
@@ -741,8 +766,7 @@ impl Conductor<'_> {
                     failed,
                 },
                 Ok(output) => output,
-                // Checked when the job ended: a form that no longer reads,
-                // such as one sent findings closed since, is no output.
+                // Checked when the job ended, against the same findings.
                 Err(_) => JobOutput::None,
             };
             return Ok((state, result, None));
@@ -858,10 +882,11 @@ impl Conductor<'_> {
     /// `None` unless it failed without reaching a model, or ended its turn
     /// with no result recorded (`no_result`), or was cut
     /// short with no end recorded (`cut`), or is a reviewer or verify job
-    /// whose turn the harness ended failed with no verdict (`no_verdict`),
-    /// and its kind has had no retry under that rule on this head. Each rule
+    /// whose turn the harness ended failed with no verdict, or that lost
+    /// Fiber's hub (`no_verdict`), and its kind has had no retry under that rule on this head. Each rule
     /// counts its own retry, but `no_result`, `cut` and `no_verdict` share
-    /// one: any of them spends it.
+    /// one: any of them spends it. A code-writing job whose context filled up
+    /// is retried once under `context_full`, and that retry gets no other.
     pub(super) fn retried(
         &self,
         spec: &JobSpec,
@@ -875,7 +900,10 @@ impl Conductor<'_> {
             return Ok(None);
         }
         let facts = Facts::fold(&self.events(spec.ticket)?);
-        if self.hit_limit(spec, job, result)? {
+        // The limit is marked whether or not the job is retried.
+        let limited = self.hit_limit(spec, job, result)?;
+        let limits_retry = self.context_retry(spec.ticket, spec.kind)?.is_some();
+        if limited && !limits_retry {
             return Ok(Some(Event::JobRetried {
                 job,
                 kind: spec.kind,
@@ -884,6 +912,8 @@ impl Conductor<'_> {
             }));
         }
         let rule = match (no_result, cut) {
+            // Named before the rules below: its retry differs from theirs.
+            _ if context_filled(spec.kind, result) => CONTEXT_FULL,
             // A build whose turn ended well with no result recorded gets one
             // more turn (`docs/design/pipeline.md`). A harness failure or a
             // timeout is no ended turn: it follows the rules below.
@@ -912,9 +942,11 @@ impl Conductor<'_> {
                         // A reviewer or verify job whose turn the harness
                         // ended failed with no verdict gets one more turn on
                         // the same commit (`docs/design/parks.md`, section 1).
+                        // One that lost the hub says so in its error output,
+                        // with its text empty.
                         None if is_reviewer(spec.kind)
                             && matches!(result.output, JobOutput::None)
-                            && ended_without_verdict(&text)
+                            && (ended_without_verdict(&text) || lost_hub::lost_hub(result))
                             && self.store.handoff(job)?.is_none() =>
                         {
                             NO_VERDICT
@@ -926,11 +958,15 @@ impl Conductor<'_> {
         };
         let kind = spec.kind;
         let spent_by = |r: &str| r == rule || (unfinished(rule) && unfinished(r));
-        if facts
-            .retried
-            .iter()
-            .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r))
-        {
+        // `context_full` is counted per step since the last unpark, not per
+        // commit.
+        let spent = limits_retry
+            || rule != CONTEXT_FULL
+                && facts
+                    .retried
+                    .iter()
+                    .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r));
+        if spent {
             // The retry is spent, but the session is still dead: give it up
             // so the next author job starts new and does not resume it again.
             if rule == SESSION_REFUSED && spec.kind != JobKind::Verify {
@@ -989,7 +1025,7 @@ impl Conductor<'_> {
     /// What a failed wait on `job` halts with: a wait for a host that
     /// registered again without the job (D-857-1), else [`Self::lost_or`].
     #[inline(never)]
-    fn wait_failed(
+    pub(super) fn wait_failed(
         &self,
         step: Step,
         spec: &JobSpec,
@@ -1063,6 +1099,53 @@ impl Conductor<'_> {
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
     }
 
+    /// [`Self::start_or_resume`], parking when `yard job stop` stopped the job
+    /// while it waited. Its own frame: `run_job`'s is at the stack lint's limit.
+    #[inline(never)]
+    fn start_or_park_stopped(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
+        match self.start_or_resume(step, spec, job) {
+            Ok(started) => Ok(started),
+            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+        }
+    }
+
+    /// The park of a `job` whose start failed because `yard job stop` stopped
+    /// it while it waited, ending it if the stop did not; `None` when nothing
+    /// stopped it.
+    fn stopped_unstarted(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<Option<Halt>, Halt> {
+        let stopped = self.stopped_jobs(spec.ticket)?;
+        let Some((_, by)) = stopped.into_iter().find(|(id, _)| *id == job.id) else {
+            return Ok(None);
+        };
+        let log = format!("stopped by {by} before it started");
+        let unfinished = self.store.jobs(spec.ticket)?;
+        if unfinished
+            .iter()
+            .any(|row| row.id == job.id && row.state.is_none())
+        {
+            self.finish_stopped(job.id, &job.key, &log)?;
+        }
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
+        Ok(Some(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::Stopped,
+            seen: format!("the {} job was stopped by {by}", spec.kind),
+            logs: vec![log],
+        })))
+    }
+
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,
     /// with the tokens and cost its runner kept: a stopped job still ran its
     /// turns, and its row names its runner.
@@ -1097,6 +1180,10 @@ impl Conductor<'_> {
         // verify that resumes its reviewer starts fresh in the same case,
         // and records nothing of the lane's session.
         let lane = spec.kind != JobKind::Verify;
+        if spec.kind == JobKind::Verify {
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            self.store.set_job_sent(job.id, &sent)?;
+        }
         if let Some(from) = &spec.lane.resume {
             let news = spec.lane.news.clone().unwrap_or_default();
             match self
@@ -1142,7 +1229,7 @@ impl Conductor<'_> {
         }
         let handle = self.start_fresh(step, spec, job)?;
         // The first job of a lane's session, or one that replaces it.
-        if spec.lane.restore.is_some() {
+        if spec.lane.restore.is_some() && !spec.lane.fresh {
             self.lane_prompted(spec, &job.key, &handle, true)?;
         }
         Ok((handle, true))

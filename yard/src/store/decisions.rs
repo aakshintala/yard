@@ -435,6 +435,7 @@ impl Store {
             node: node.to_string(),
             by: by.to_string(),
             decision: decision.to_string(),
+            after_job: self.jobs(ticket)?.last().map(|job| job.id),
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
@@ -1201,6 +1202,7 @@ mod tests {
                 tests: Vec::new(),
                 running: None,
                 log: "missing target".to_string(),
+                named: false,
             },
             Event::Parked(ParkReport {
                 step: Step::Check,
@@ -1253,6 +1255,7 @@ mod tests {
             tests: vec![],
             running: None,
             log: "failed".into(),
+            named: false,
         });
         append(park(Step::Check));
         assert!(
@@ -1266,6 +1269,7 @@ mod tests {
             tests: vec![],
             running: None,
             log: "failed".into(),
+            named: false,
         });
         append(park(Step::Build));
         assert!(

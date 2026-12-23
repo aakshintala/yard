@@ -12,8 +12,8 @@ use crate::client::picture::WriteError;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
-use crate::ui::compose::{Draft, Saved};
-use crate::ui::{State, signin};
+use crate::ui::compose::{Draft, Names, Saved};
+use crate::ui::{State, home, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -122,15 +122,17 @@ fn send_as(st: &mut State, again: bool) {
     };
     let wake = attach::waker(Some(handle.clone()));
     let dir = st.attached.clone();
+    super::rename(st);
     let Some(c) = find(st) else {
         return;
     };
+    c.draft.finish(&c.names);
     // With nothing written but the names picked, there is no message; after a send with no
     // answer, Send waits for a read to say whether it went through.
     if c.sending || c.draft.blank() || c.checking() {
         return;
     }
-    let mut new = c.draft.new_thread();
+    let mut new = c.draft.sending(&c.names);
     c.sending = true;
     c.line = None;
     c.unsure = None;
@@ -154,7 +156,7 @@ fn send_as(st: &mut State, again: bool) {
     });
     if spawned.is_err() {
         // The box is read-only while it sends, so it still holds what was to be sent.
-        let held = find(st).map(|c| (c.place.clone(), c.draft.new_thread().text));
+        let held = find(st).map(|c| (c.place.clone(), c.draft.sending(&c.names).text));
         if let Some((place, text)) = held {
             let none = attach::Uploads {
                 at: since,
@@ -245,8 +247,9 @@ fn left(
         None => {}
         Some(Ok(())) => {
             // The draft is done with, unless it was edited since.
+            let names = home::nav_now(st).map(Names::of).unwrap_or_default();
             let same = crate::prefs::get::<Saved>(&st.prefs, &draft)
-                .is_none_or(|saved| Draft::restored(saved).new_thread().text == text);
+                .is_none_or(|saved| Draft::restored(saved).sending(&names).text == text);
             if same {
                 let _ = st.prefs.remove(&draft);
             }

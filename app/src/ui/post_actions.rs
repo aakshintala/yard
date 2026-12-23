@@ -22,7 +22,7 @@ use rune_kit::{
 use super::channel::Place;
 use super::destination_picker::{self, Choice, Picker, Sign};
 use super::thread::Read;
-use super::{Screen, State, attach, home};
+use super::{Screen, State, attach, home, image};
 use crate::client::picture::WriteError;
 use crate::client::reactions::{self, Reaction};
 use crate::client::topics;
@@ -76,6 +76,10 @@ pub struct Acts {
     more_at: [f32; 2],
     /// A thread's ⋯ menu and its dialogs.
     pub(super) thread: super::thread::menu::ThreadMenu,
+    /// The file the owner asked to remove, until its question is answered (`image/remove.rs`).
+    pub(crate) removing: Option<crate::ui::image::remove::Removing>,
+    /// The file whose press opened the menu now open, if any (`image/remove.rs`).
+    pub(crate) file_press: Option<crate::ui::image::remove::Pressed>,
     /// What was shared and copied, for tests: Rune keeps its own records to itself.
     #[cfg(test)]
     pub shared: Vec<String>,
@@ -97,6 +101,8 @@ impl Acts {
             forwarding: None,
             more_at: [0.0, 0.0],
             thread: Default::default(),
+            removing: None,
+            file_press: None,
             #[cfg(test)]
             shared: Vec::new(),
             #[cfg(test)]
@@ -490,12 +496,25 @@ struct Said {
     words: String,
     name: String,
     place: String,
+    /// The writer and the place as stored text names them: by id, so that a later change of a
+    /// display name leaves no old name in it (console-api.md, Role names).
+    forwarded: [String; 2],
     title: String,
     reactions: Vec<Reaction>,
     /// `words` is the start of a longer post: the topics read cuts an entry's root at 600 bytes.
     cut: bool,
     /// Edit is offered: the owner's post, not one the app can tell is protected.
     editable: bool,
+    /// The post's files, which its menu may remove one of (`image/remove.rs`).
+    files: Vec<crate::client::files::File>,
+}
+
+/// A place's title as stored text writes it: a role by its id.
+fn stored_title(place: &Place) -> String {
+    match place {
+        Place::Role(role) => home::id_name(role),
+        p => p.title(),
+    }
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
@@ -511,10 +530,18 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: super::thread::place_of(t, thread),
+                    forwarded: [
+                        home::id_name(&p.sender),
+                        match thread.direct_role().filter(|_| thread.work.is_none()) {
+                            Some(role) => home::id_name(role),
+                            None => super::thread::place_of(t, thread),
+                        },
+                    ],
                     title: t.title.clone(),
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             Screen::Channel(c) if at.direct && c.standing == Some(at.thread) => {
@@ -526,10 +553,12 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
+                    forwarded: [home::id_name(&p.sender), stored_title(&c.place)],
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             // A message of a standing topic that has a thread is drawn as an entry (D-998-1).
@@ -544,10 +573,12 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
+                    forwarded: [home::id_name(&p.sender), stored_title(&c.place)],
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
                     editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             Screen::Channel(c) if at.entry => {
@@ -558,6 +589,13 @@ fn said(st: &State, at: At) -> Option<Said> {
                     origin: st.kept()?,
                     words: r.root_text.clone(),
                     name: home::name(r.from.as_deref().unwrap_or("owner")),
+                    forwarded: [
+                        home::id_name(r.from.as_deref().unwrap_or("owner")),
+                        match &c.place {
+                            Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
+                            p => stored_title(p),
+                        },
+                    ],
                     place: match &c.place {
                         Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
                         p => p.title(),
@@ -568,6 +606,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     // An entry's read has no more of its root than who wrote it and its text.
                     editable: r.from.as_deref().unwrap_or("owner") == "owner"
                         && !super::thread::edit::ratified(&r.root_text),
+                    files: r.root_files.clone(),
                 });
             }
             _ => {}
@@ -783,6 +822,7 @@ fn share(st: &mut State, at: At, tx: &mut Tx) {
 /// Closes the menu.
 fn close(st: &mut State) {
     drop(st.acts.swipe.close_context_menu());
+    st.acts.file_press = None;
 }
 
 fn open_picker(st: &mut State, at: At) {
@@ -798,19 +838,38 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     }
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
+        let pressed = pressed_file(st, open.id, open.point);
         match st.device.phone {
-            true => lifted(st, open.id, k, cx, layer),
-            false => menu(st, open.id, open.point, k, layer),
+            true => lifted(st, open.id, pressed, k, cx, layer),
+            false => menu(st, open.id, open.point, pressed, k, layer),
         }
     }
     if let Some(at) = st.acts.picking {
         picker(st, at, k, layer);
     }
+    image::remove::dialog(st, k, layer);
+}
+
+/// The file the menu at `point` was opened for, when a press on it (or the menu key with it
+/// focused) opened the menu. The menu of the More tool (at `more_at`) names no file.
+fn pressed_file(st: &State, at: At, point: [f32; 2]) -> Option<image::remove::Removing> {
+    if point == st.acts.more_at {
+        return None;
+    }
+    let s = said(st, at)?;
+    image::remove::pressed(st, at, point, &s.files)
 }
 
 /// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
 /// offers it), Copy text, Copy link, Put on shelf and Share….
-fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
+fn menu(
+    st: &State,
+    at: At,
+    [x, y]: [f32; 2],
+    pressed: Option<image::remove::Removing>,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let mut m = Menu::new("post-menu")
         .open(true)
         .at(x, y)
@@ -864,13 +923,15 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| put_on_shelf(st, at, tx)),
         );
     }
-    m.separator()
-        .item(
-            MenuItem::new("Share…")
-                .key("menu-share")
-                .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
-        )
-        .build_overlay(k, layer);
+    m = m.separator().item(
+        MenuItem::new("Share…")
+            .key("menu-share")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
+    );
+    if let Some(r) = pressed {
+        m = m.separator().item(image::remove::item(r));
+    }
+    m.build_overlay(k, layer);
 }
 
 /// Whether the post offers "Put on shelf": it has a web link, or it is an entry's root cut short
@@ -921,7 +982,14 @@ pub(super) fn sheet_row(
 /// stays lit while the window around it dims, the reaction pill sits just above it and Rune's
 /// menu just under it, with Reply, Forward, Copy text, Select text, Copy link and Share…. A tap
 /// outside closes both.
-fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+fn lifted(
+    st: &State,
+    at: At,
+    pressed: Option<image::remove::Removing>,
+    k: &Kit,
+    cx: &Cx<State>,
+    layer: &mut Vec<El>,
+) {
     let Some([x, y, w, h]) = cx.window_layout(&format!("{}-row", at.key())) else {
         return;
     };
@@ -944,7 +1012,12 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     // to sit just above it so the menu never covers the pill. Its height is last frame's, or its
     // rows' on the frame it opens. The anchor is always a place the menu fits under, so Rune
     // never flips it onto the pill.
-    let (menu, rows) = menu_items(st, at, Menu::new("post-menu").standard().padding(MENU_PAD));
+    let (menu, rows) = menu_items(
+        st,
+        at,
+        pressed,
+        Menu::new("post-menu").standard().padding(MENU_PAD),
+    );
     let menu_h = cx
         .window_layout("post-menu-menu")
         .map_or(rows as f32 * PILL_H + 2.0 * MENU_PAD, |r| r[3]);
@@ -996,7 +1069,12 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
 
 /// The iPhone menu's items: Quote (with a selection in the post), Reply, Edit, Forward, Copy text,
 /// Select text (on a Direct message), Copy link, Put on shelf and Share…, and how many rows that is.
-fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
+fn menu_items(
+    st: &State,
+    at: At,
+    pressed: Option<image::remove::Removing>,
+    m: Menu,
+) -> (Menu, usize) {
     let mut rows = 0;
     let mut m = m;
     let mut add = |m: Menu, i: MenuItem| {
@@ -1073,6 +1151,10 @@ fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
             .key("menu-share")
             .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
     );
+    if let Some(r) = pressed {
+        rows += 1;
+        m = m.separator().item(image::remove::item(r));
+    }
     (m, rows)
 }
 
@@ -1192,9 +1274,13 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
     let nav = home::nav_now(st);
     // A row's key names its destination, not its place in the list: the nav is read again while
     // the picker is open, and the marked row is kept by key.
+    // A role is found by its display name or its id.
     let choice = |key: String, name: String, sign: Sign, place: Place| Choice {
         key,
-        finds: vec![name.clone()],
+        finds: match &place {
+            Place::Role(role) => vec![name.clone(), role.clone()],
+            _ => vec![name.clone()],
+        },
         name,
         sign,
         pick: Rc::new(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx)),
@@ -1247,8 +1333,8 @@ fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
     with_words(st, at, tx, move |st, s, words, _| {
         let line = forwarded(
             &quote(&words),
-            &s.name,
-            &s.place,
+            &s.forwarded[0],
+            &s.forwarded[1],
             &link(&s.origin, at.thread, at.post),
         );
         if st.width.get() < super::WIDE && matches!(st.top(), Screen::Thread(_)) {

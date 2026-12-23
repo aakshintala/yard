@@ -827,6 +827,46 @@ fn forward_opens_a_thread_there_with_the_post_quoted_and_linked_unsent() {
 }
 
 #[test]
+fn forward_finds_a_named_role_by_name_or_id_and_the_line_keeps_ids() {
+    for search in ["night o", "des"] {
+        let fake = Arc::new(Fake::console());
+        let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        for (role, shown) in [("design", "Night Owl"), ("coordinator", "Lantern")] {
+            if nav["roles"][role].is_null() {
+                nav["roles"][role] = json!({"mark": {"glyph": "key", "colour": "green"}});
+            }
+            nav["roles"][role]["name"] = json!(shown);
+        }
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = opened(&fake, WIDE, 90);
+        hover(&mut rt, "acts-91");
+        crate::ui_tests::tap(&mut rt, "acts-91-forward");
+        frames(&mut rt, 2);
+        for c in search.chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        frames(&mut rt, 2);
+        assert!(has(&rt, "forward-r-design"), "{search}: {:?}", keys(&rt));
+        assert!(!has(&rt, "forward-general"), "{search}");
+        crate::ui_tests::tap(&mut rt, "forward-r-design");
+        frames(&mut rt, 4);
+        let text = read(&mut rt, |st| {
+            st.screens.iter().rev().find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c.draft.edit.text.clone()),
+                _ => None,
+            })
+        })
+        .expect("a role's page is open");
+        assert!(
+            text.ends_with(&format!(
+                "[Forwarded from Coordinator in Coordinator]({KEPT}/#inbox/topic/90/post/91)"
+            )),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn add_reaction_opens_a_picker_of_every_emoji_with_a_search_field() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
@@ -1316,6 +1356,19 @@ fn owed_entry(id: u64, role: &str, thread: &str) -> String {
     )
 }
 
+/// Waits until the open row menu's own read of its thread has landed: its follow row, which is
+/// disabled until then, is `key` and takes a press.
+fn follow_read(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..2_000 {
+        if crate::ui_tests::element(rt, key).is_some_and(|e| !e.disabled) {
+            return;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("no enabled {key}: {:?}", keys(rt));
+}
+
 const THREAD_IN_DIRECT: &str = r#"{"id": 420, "title": "A thread in Direct"}"#;
 
 #[test]
@@ -1325,7 +1378,7 @@ fn on_the_mac_a_right_click_on_an_unread_channel_row_opens_its_full_menu() {
     let [x, y, w, h] = rect(&rt, "unread-40");
     rt.secondary_down(x + w / 2.0, y + h / 2.0);
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
-    frames(&mut rt, 2);
+    follow_read(&mut rt, "thread-unsubscribe");
     for k in [
         "thread-rename",
         "thread-move",
@@ -1460,13 +1513,10 @@ fn needs_you_right_click(topics: &str, key: &str) -> Runtime<State> {
 
 #[test]
 fn on_the_mac_a_right_click_on_a_needs_you_channel_row_opens_its_full_menu() {
-    let rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
-    for k in [
-        "thread-rename",
-        "thread-move",
-        "thread-summarise",
-        "thread-unsubscribe",
-    ] {
+    let mut rt = needs_you_right_click(&format!("[{}]", owed_entry(50, "", "null")), "owed-50");
+    // The owner does not follow thread 50, so its follow row is Subscribe.
+    follow_read(&mut rt, "thread-subscribe");
+    for k in ["thread-rename", "thread-move", "thread-summarise"] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
 }

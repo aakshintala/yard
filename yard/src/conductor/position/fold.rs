@@ -258,8 +258,12 @@ impl Facts {
                 facts.sent_back = None;
             }
             match event {
-                Event::Claimed { worktree, .. } | Event::WorktreeRerooted { worktree, .. } => {
-                    facts.worktree = Some(worktree.clone())
+                Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
+                Event::WorktreeRerooted { worktree, .. } => {
+                    facts.worktree = Some(worktree.clone());
+                    if let Some(repair) = &mut facts.merge_repair {
+                        repair.rerooted = true;
+                    }
                 }
                 Event::QuestionsAsked { questions, .. } => {
                     facts.questions_asked = true;
@@ -439,6 +443,7 @@ impl Facts {
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
                     facts.failed_last.clear();
+                    facts.unnamed_checks = 0;
                 }
                 Event::CheckFailed {
                     job,
@@ -446,7 +451,11 @@ impl Facts {
                     tests,
                     running,
                     log,
+                    named,
                 } => {
+                    if *named {
+                        facts.unnamed_checks = 0;
+                    }
                     // A ruled check that failed goes to the repair the
                     // ruling asked for: `answering` stays until it ends.
                     // A failure on a head an earlier check passed on (a
@@ -472,6 +481,7 @@ impl Facts {
                         running: running.clone(),
                         log: log.clone(),
                     });
+                    facts.last_check_failed = facts.check_failed.clone();
                 }
                 Event::CommandPassed { commit, node, .. } => {
                     facts.commands.push((node.clone(), commit.clone()));
@@ -508,7 +518,13 @@ impl Facts {
                         log,
                     });
                 }
-                Event::TicketPlaced { node, decision, .. } => {
+                Event::TicketPlaced {
+                    node,
+                    decision,
+                    after_job,
+                    ..
+                } => {
+                    facts.placed_after = *after_job;
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
                     facts.placed_built = false;
@@ -557,6 +573,8 @@ impl Facts {
                 Event::CheckMainRed { commit, .. } => {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
+                    // What main is red on is named.
+                    facts.unnamed_checks = 0;
                 }
                 // A repair that left the head as it was: the check runs
                 // again on it, and a failure parks with no second repair.
@@ -681,6 +699,7 @@ impl Facts {
                         job: None,
                         after_job: *after_job,
                         failed: failed.clone(),
+                        rerooted: false,
                     });
                 }
                 // A model wrote this merge: its `merge.resolved` sends the
@@ -717,6 +736,7 @@ impl Facts {
                         job: Some(*job),
                         after_job: None,
                         failed: Vec::new(),
+                        rerooted: false,
                     });
                     facts.repairs.push(Repaired {
                         main: main.clone(),
@@ -775,6 +795,15 @@ impl Facts {
                     // same failure on the merge is a repeat (t-1226).
                     facts.check_merged_failure = (!check_failed.is_empty())
                         .then(|| (commit.clone(), check_failed.clone()));
+                    match check_failed.as_slice() {
+                        [only] if only == UNNAMED_CHECK => facts.unnamed_checks += 1,
+                        [only] if only == "timeout" => {}
+                        [] => {}
+                        _ => facts.unnamed_checks = 0,
+                    }
+                    // A pending repair whose merge, made again in a new
+                    // worktree, no longer conflicts is over.
+                    facts.merge_repair = None;
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;

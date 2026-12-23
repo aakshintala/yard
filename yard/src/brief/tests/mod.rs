@@ -483,6 +483,27 @@ fn part<'a>(brief: &'a Brief, name: &str) -> &'a str {
         .text
 }
 
+/// The app's report is told as `yardd`'s automatic report, never as the
+/// owner's words (console-api.md, "The app's reports").
+#[test]
+fn an_app_report_is_briefed_as_an_automatic_report_and_not_the_owners() {
+    let (store, _) = store();
+    let topic = store
+        .post_app_report("r1", "The app panicked.", ROLE)
+        .unwrap();
+    let brief = brief(&store, &format!("topic:{topic}"));
+    let subject = part(&brief, "Subject");
+    assert!(
+        subject.contains("post from yardd to coordinator"),
+        "{subject}"
+    );
+    assert!(
+        subject.contains("Automatic report from the app\n\nThe app panicked."),
+        "{subject}"
+    );
+    assert!(!brief.framed().contains("from owner"), "{}", brief.framed());
+}
+
 /// The headline the tests' role posts carry: their bodies run past one
 /// line.
 const HEADLINE: &str = "Settle the subject";
@@ -2669,6 +2690,7 @@ fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {
             &triage,
             carried,
             Owners::default(),
+            false,
         )
         .unwrap();
         part(&built, "Subject").to_string()
