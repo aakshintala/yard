@@ -296,7 +296,10 @@ fn a_thread_lists_its_part_of_the_shelf_and_a_ticket_its_shelves() {
     let read = json_of(&world, &format!("/api/tickets/{filed}"));
     assert_eq!(
         read["shelves"],
-        json!([{"work": "kiln", "title": "The kiln"}, {"work": null, "title": "General"}])
+        json!([
+            {"work": "kiln", "direct": null, "title": "The kiln"},
+            {"work": null, "direct": null, "title": "General"},
+        ])
     );
     let unshelved = ticket(&world, "example/yard", "Nowhere", "", None);
     assert_eq!(
@@ -590,4 +593,86 @@ fn pin_and_unpin_are_idempotent_and_a_removal_takes_the_item_off() {
         refused(&world, &phone, "DELETE", "/api/shelf/nope", &json!({})),
         ("404".to_string(), json!("missing"))
     );
+}
+
+#[test]
+fn a_direct_shelf_reads_and_writes_as_a_channels_does() {
+    let (world, phone) = enrolled_with("shelf-direct", true);
+    let filed = ticket(&world, "example/yard", "Fire it", "", None).to_string();
+    let path = "/api/direct/flywheel/shelf";
+    let empty = json!({"pinned": [], "tickets": [], "items": []});
+    assert_eq!(json_of(&world, path), empty);
+
+    let (code, reply) = sent(&world, &phone, "POST", path, &json!({"ticket": filed}));
+    assert_eq!(code, "200", "{reply}");
+    let id = reply["item"]["id"].as_i64().unwrap();
+    let link = json!({"url": "https://example.com/mock", "title": "Mock"});
+    let (code, reply) = sent(&world, &phone, "POST", path, &link);
+    assert_eq!(code, "200", "{reply}");
+    assert_eq!(
+        refused(&world, &phone, "POST", path, &link),
+        ("409".to_string(), json!("duplicate"))
+    );
+    let read = json_of(&world, path);
+    assert_eq!(refs(&read["tickets"]), [filed.as_str()]);
+    assert_eq!(refs(&read["items"]), ["https://example.com/mock"]);
+    assert_eq!(json_of(&world, "/api/general/shelf"), empty);
+    assert_eq!(
+        json_of(&world, &format!("/api/tickets/{filed}"))["shelves"],
+        json!([{"work": null, "direct": "flywheel", "title": "Direct · flywheel"}])
+    );
+
+    let pin = format!("/api/shelf/{id}/pin");
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": true}));
+    assert_eq!(code, "200", "{reply}");
+    assert_eq!(refs(&json_of(&world, path)["pinned"]), [filed.as_str()]);
+    let item = format!("/api/shelf/{id}");
+    let (code, reply) = sent(&world, &phone, "DELETE", &item, &json!({}));
+    assert_eq!(code, "200", "{reply}");
+    assert_eq!(json_of(&world, path)["pinned"], json!([]));
+}
+
+#[test]
+fn a_retired_roles_direct_shelf_is_read_only_and_an_unknown_names_is_404() {
+    let (world, phone) = enrolled_with("shelf-direct-retired", false);
+    let filed = ticket(&world, "example/yard", "Fire it", "", None).to_string();
+    // Retired with a standing conversation, and retired with a row only.
+    world.store.open_standing_topic("glazer").unwrap();
+    let row = (ShelfKind::Link, "https://example.com/old", "Old");
+    let old = world
+        .store
+        .put_on_shelf(
+            crate::store::ShelfPlace::Direct("packer"),
+            &crate::store::ShelfPut::Link {
+                url: row.1.to_string(),
+                title: row.2.to_string(),
+            },
+            "owner",
+        )
+        .unwrap()
+        .id;
+    assert_eq!(
+        json_of(&world, "/api/direct/glazer/shelf"),
+        json!({"pinned": [], "tickets": [], "items": []})
+    );
+    let read = json_of(&world, "/api/direct/packer/shelf");
+    assert_eq!(refs(&read["items"]), [row.1]);
+    for role in ["glazer", "packer", "nobody"] {
+        let path = format!("/api/direct/{role}/shelf");
+        assert_eq!(
+            refused(&world, &phone, "POST", &path, &json!({"ticket": filed})),
+            ("404".to_string(), json!("role")),
+            "{role}"
+        );
+    }
+    for path in ["/api/direct/nobody/shelf", "/api/direct//shelf"] {
+        assert_eq!(status(&owner_get(&world, path)), "404", "{path}");
+    }
+    // Pin and remove go by id, and still work.
+    let pin = format!("/api/shelf/{old}/pin");
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": true}));
+    assert_eq!(code, "200", "{reply}");
+    let item = format!("/api/shelf/{old}");
+    let (code, reply) = sent(&world, &phone, "DELETE", &item, &json!({}));
+    assert_eq!(code, "200", "{reply}");
 }

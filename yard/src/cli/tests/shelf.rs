@@ -116,6 +116,7 @@ fn a_shelf_command_names_one_channel_and_one_kind_of_item() {
             command: ShelfCommand::Put {
                 work: work.map(str::to_string),
                 general,
+                direct: Default::default(),
                 ticket: ticket.map(str::to_string),
                 url: url.map(str::to_string),
                 title: title.map(str::to_string),
@@ -134,12 +135,14 @@ fn a_shelf_command_names_one_channel_and_one_kind_of_item() {
         command: ShelfCommand::Ls {
             work: Some("kiln".to_string()),
             general: true,
+            direct: Default::default(),
         },
     });
     usage(&Command::Shelf {
         command: ShelfCommand::Ls {
             work: None,
             general: false,
+            direct: Default::default(),
         },
     });
     // Clap refuses the same from the command line.
@@ -200,4 +203,79 @@ fn a_shelf_command_names_one_channel_and_one_kind_of_item() {
         world.yard(&["shelf", "ls", "kiln"]).unwrap().text,
         "the shelf is empty"
     );
+}
+
+#[test]
+fn ls_and_put_take_a_roles_direct_shelf() {
+    let world = World::new("shelf-direct");
+    let ticket = world.new_ticket("Fire it", &[])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let yard = |args: &[&str]| world.yard(args).map(|out| out.text);
+    let by = ["--by", "flywheel"];
+
+    let put = world
+        .yard(
+            &[
+                &["shelf", "put", "--direct", "flywheel", "--ticket", &ticket][..],
+                &by,
+            ]
+            .concat(),
+        )
+        .unwrap();
+    let id = put.value["id"].as_i64().unwrap();
+    assert_eq!(
+        put.text,
+        format!("{id} {ticket} is on the Direct shelf of flywheel")
+    );
+    let listed = format!("Tickets\n  {id} ticket {ticket} Fire it (by flywheel) [ready]");
+    assert_eq!(
+        yard(&["shelf", "ls", "--direct", "flywheel"]).unwrap(),
+        listed
+    );
+    assert_eq!(
+        yard(&["shelf", "ls", "--general"]).unwrap(),
+        "the shelf is empty"
+    );
+    // `--direct` before the subcommand is still the database flag.
+    let cli = Cli::try_parse_from(["yard", "--direct", "shelf", "ls", "--direct", "lead"]).unwrap();
+    assert!(cli.direct);
+    let cli = Cli::try_parse_from(["yard", "shelf", "ls", "--direct", "lead"]).unwrap();
+    assert!(!cli.direct);
+    for args in [
+        &["shelf", "ls", "kiln", "--direct", "lead"][..],
+        &["shelf", "ls", "--general", "--direct", "lead"],
+    ] {
+        let line = [&["yard", "--config", "c"][..], args].concat();
+        assert!(Cli::try_parse_from(line).is_err(), "{args:?}");
+    }
+    // What yardd reads from the socket keeps the role.
+    let cli = Cli::try_parse_from(["yard", "shelf", "ls", "--direct", "lead"]).unwrap();
+    let sent = serde_json::to_string(&cli.command).unwrap();
+    let Command::Shelf {
+        command: ShelfCommand::Ls { direct, .. },
+    } = serde_json::from_str(&sent).unwrap()
+    else {
+        panic!("{sent}");
+    };
+    assert_eq!(direct.role.as_deref(), Some("lead"));
+
+    // A retired role's shelf is read and unpinned, never put on.
+    world.store.open_standing_topic("glazer").unwrap();
+    assert_eq!(
+        yard(&["shelf", "ls", "--direct", "glazer"]).unwrap(),
+        "the shelf is empty"
+    );
+    for args in [
+        [
+            &["shelf", "put", "--direct", "glazer", "--ticket", &ticket][..],
+            &by,
+        ]
+        .concat(),
+        vec!["shelf", "ls", "--direct", "nobody"],
+    ] {
+        let error = yard(&args).unwrap_err().to_string();
+        assert!(error.contains("role is named"), "{args:?}: {error}");
+    }
 }

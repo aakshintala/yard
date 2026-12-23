@@ -260,6 +260,8 @@ A conflict returns the current revision and current text, writing nothing.
 The store checks and writes under one immediate transaction, so concurrent edits at the same revision have only one winner.
 An edit changes no subscriptions, deliveries, activations, reads, unread state or thread ordering.
 
+The shelf (migrations `202612181858_shelf_items` and `202612231900_shelf_direct`) is the table `shelf_items`: a row has a `work` (a channel's shelf), a `direct` (a role's Direct shelf) or neither (General), never both, with one row per shelf and `ref`. A read names its shelf as `ShelfPlace`, so a Direct shelf never reads as General. Whether a Direct shelf's role is configured is judged above the store, by the console and the CLI: a put needs a configured role; a read also takes any name with a standing conversation or a shelf row. `yardd` writes no Direct row on its own. The routes, `shelves[]` and `yard shelf` are `docs/design/console-api.md`, The channel's shelf.
+
 Each successful edit atomically appends `post.edited {post, revision, replaced_text, by, at}` to `post_events`, then exposes the new revision.
 Here `post` is the post id, `revision` is the new revision, `replaced_text` is its old stored body, `by` is the author, and `at` is milliseconds.
 `post_events` has `seq`, `post` (foreign key), `name`, `payload` (JSON) and `at`; updates and deletes are refused.
