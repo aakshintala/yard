@@ -14,6 +14,7 @@ fn press_card(rt: &mut Runtime<State>) {
         let press = Press {
             thread: None,
             confirm: Some("D-132-1".into()),
+            device: None,
         };
         super::super::super::notify::pressed(st, press);
     });

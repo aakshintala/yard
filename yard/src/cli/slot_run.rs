@@ -356,7 +356,7 @@ fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
 
 /// Before the command, when `env` names a cargo target directory in the
 /// slot's: clean the workspace's crates there if it last built another tree
-/// than the worktree `top` holds (repos.md section 3, D-1171-1). `build_dir`
+/// than the worktree `top` holds, or at another path than `build_dir` (repos.md section 3, D-1171-1). `build_dir`
 /// is where the command builds: the worktree, or the slot's copy of it.
 fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliError> {
     let Some(target) = build_tree::target_of(&build_tree::pairs(env)) else {
