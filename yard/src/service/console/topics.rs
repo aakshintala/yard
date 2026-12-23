@@ -162,6 +162,7 @@ fn summary_with(
         "from": first.sender,
         "to": first.addressee,
         "ticket": root.ticket.map(|ticket| ticket.to_string()),
+        "ticket_title": topic.ticket_title,
         "label": label,
         "keep_list": question.as_ref().is_some_and(|question| question.keep_list),
         "title": title,
@@ -1185,6 +1186,11 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .collect();
     let files = store.post_files(&ids)?;
     let reactions = store.reactions_on(&ids)?;
+    let named: Vec<i64> = std::iter::once(&topic.root)
+        .chain(&topic.replies)
+        .filter_map(|post| post.ticket.map(|ticket| ticket.0))
+        .collect();
+    let ticket_titles = store.ticket_titles(&named)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .filter(|post| !post.turn)
@@ -1206,6 +1212,9 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             value["card_answer"] = json!(post.card_answer);
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             value["thread"] = json!(tops.and_then(|tops| tops.get(&post.id)));
+            // The ticket the post itself names: a message of a Direct conversation shows it.
+            value["ticket"] = json!(post.ticket.map(|ticket| ticket.to_string()));
+            value["ticket_title"] = json!(post.ticket.and_then(|t| ticket_titles.get(&t.0)));
             value["folded"] = json!(thread.standup.is_some_and(|state| {
                 post.kind != PostKind::Event && standup::folded(state, &topic, post)
             }));

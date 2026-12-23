@@ -87,6 +87,9 @@ screens! {
     Tickets: tickets,
 }
 
+mod about;
+#[cfg(test)]
+mod about_tests;
 pub mod answers;
 pub mod attach;
 pub mod bar;

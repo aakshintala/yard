@@ -84,11 +84,11 @@ impl Store {
         let mut root = self.post(top)?;
         root.reply_to = None;
         let replies = self.thread_replies(standing, top)?;
-        Ok(Some(Topic::new(
-            root,
-            replies,
-            self.subscriptions(standing)?,
-        )))
+        let titles = self.ticket_titles(root.ticket.map(|t| t.0).as_slice())?;
+        let ticket_title = root.ticket.and_then(|t| titles.get(&t.0).cloned());
+        let mut topic = Topic::new(root, replies, self.subscriptions(standing)?);
+        topic.ticket_title = ticket_title;
+        Ok(Some(topic))
     }
 
     /// Keep of `posts`, the posts of topic `root` with its root, only those

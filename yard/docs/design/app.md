@@ -436,6 +436,16 @@ The Unread heading has "Mark all read" at its right, the words a channel uses, a
 - The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
 - A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
 
+## The ticket a thread is about
+
+A thread whose root names a ticket says which, as "About t-1484: <title>". The title is the ticket's current one, `ticket_title` beside `ticket` in the reads (console-api.md); the app reads nothing more for it. With no ticket the line is not drawn. With a ticket whose title the console cannot read, the open thread reads "About t-1484.", not a link, and entries show no line.
+
+- In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
+- A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket, and pressing elsewhere on the entry opens the thread. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
+- An Inbox row, in Needs you and in Unread, draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
+
+At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).
