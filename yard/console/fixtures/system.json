@@ -344,7 +344,7 @@
       "keep_list": "credentials",
       "state": "pending",
       "for": [
-        "coordinator"
+        "flywheel"
       ]
     },
     {

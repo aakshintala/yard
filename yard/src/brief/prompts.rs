@@ -309,6 +309,7 @@ pub fn resume_prompt_shown(
         .collect();
     text += &hold(decisions(
         store,
+        name,
         role,
         &about,
         Some(&new_decisions),

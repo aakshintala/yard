@@ -555,7 +555,7 @@ pub fn build_carrying(
     let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
     parts.push(hold(lessons));
     parts.push(subject_part);
-    parts.push(hold(decisions(store, role, &about, None, &owners)?));
+    parts.push(hold(decisions(store, name, role, &about, None, &owners)?));
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket, turn)?;

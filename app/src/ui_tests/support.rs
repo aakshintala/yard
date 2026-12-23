@@ -573,6 +573,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-facts",
         "ticket-builder",
         "session",
+        "session-totals",
         "session-facts",
         "session-ticket",
         "session-events",

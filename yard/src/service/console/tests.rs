@@ -820,6 +820,7 @@ fn api_system_lists_what_holds_whatever_its_age_and_the_rest_for_30_days() {
             asked: Some("May I rotate the deploy key?"),
             covers: Some("rotating the deploy key"),
             keep_list: Some(KeepItem::Credentials),
+            for_roles: vec!["coordinator".into()],
             ..Terms::default()
         },
     );
@@ -847,7 +848,7 @@ fn api_system_lists_what_holds_whatever_its_age_and_the_rest_for_30_days() {
                 "ends_when": null,
                 "keep_list": "credentials",
                 "state": "pending",
-                "for": [],
+                "for": ["coordinator"],
             },
             {
                 "decision": standing.name(),
@@ -923,6 +924,7 @@ fn a_pending_record_counts_in_what_needs_the_owner() {
                 asked: Some("May I rotate the key?"),
                 covers: Some("rotating the deploy key"),
                 keep_list: Some(KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..Terms::default()
             },
         )
