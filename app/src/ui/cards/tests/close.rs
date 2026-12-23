@@ -151,6 +151,66 @@ fn a_close_with_no_reply_holds_the_button_until_a_read_says_whether_it_went() {
 }
 
 #[test]
+fn a_lost_close_on_a_question_settled_elsewhere_keeps_the_note_and_says_so() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL, 10);
+    click(&mut rt, "add-note-18");
+    typed(&mut rt, "note-18", "Not needed");
+    fake.lose_writes(false);
+    // Another client answered while the close was out.
+    fake.serve("/api/topics/10", edited(10, answered_elsewhere));
+    click(&mut rt, "close-note-18");
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
+    });
+    let kept = |rt: &mut Runtime<State>| {
+        assert!(shows(rt, "This may not have sent."));
+        assert!(has(rt, "note-18") && !has(rt, "close-note-18"));
+        assert_eq!(
+            read(rt, |st| shown(st).unwrap().cards.note(18)),
+            "Not needed"
+        );
+    };
+    kept(&mut rt);
+    rt.update(|st, _| refresh(st, 10));
+    until(&mut rt, settled);
+    kept(&mut rt);
+}
+
+/// Home's way to thread 10: Inbox, from the phone's tab bar or the Mac's left column, and its row.
+#[test]
+fn a_card_reached_from_home_closes_with_a_note() {
+    for size in SIZES {
+        let fake = Arc::new(Fake::console());
+        let mut needs: Value = serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        needs["topics"][0]["id"] = json!(10);
+        fake.serve("/api/needs-you", needs.to_string());
+        let mut rt = runtime(&fake, kept(KEPT), size);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        let inbox = if size == TALL {
+            "bar-inbox"
+        } else {
+            "needs-you"
+        };
+        click_on_home(&mut rt, inbox);
+        click_on_home(&mut rt, "owed-10");
+        until(&mut rt, settled);
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Not needed");
+        click(&mut rt, "close-note-18");
+        assert_eq!(sent(&fake, CLOSE), [json!({"text": "Not needed"})]);
+    }
+}
+
+/// A press where no thread is open yet, so there is none to wait for.
+fn click_on_home(rt: &mut Runtime<State>, key: &str) {
+    until(rt, home_settled);
+    assert!(has(rt, key), "no {key}");
+    crate::ui_tests::click(rt, key);
+}
+
+#[test]
 fn the_button_stays_off_while_a_lost_close_cannot_be_checked() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL, 10);

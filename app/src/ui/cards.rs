@@ -40,9 +40,10 @@ pub struct Cards {
     /// The form cards whose note field is open in place of their buttons. Never kept: a screen
     /// opens it again from a kept note that is not blank (D-1576-1).
     noting: HashSet<u64>,
-    /// Cards whose close `yardd` refused: each keeps its note and its line while this screen is
-    /// open, even once a read shows the question settled.
-    turned_down: HashSet<u64>,
+    /// Cards whose close `yardd` refused, or whose lost close a read did not find: each keeps
+    /// its note and its line while this screen is open, even once a read shows the question
+    /// settled.
+    held: HashSet<u64>,
     /// An answer of a card is out.
     pub sending: bool,
     /// Why a card's answer was not taken, by its post.
@@ -152,15 +153,15 @@ impl Cards {
     pub fn begin(&mut self, post: u64) {
         self.errors.remove(&post);
         self.unsure.remove(&post);
-        self.turned_down.remove(&post);
+        self.held.remove(&post);
     }
 
     /// A read landed: what the thread now says settles what the owner had open. A card that is
     /// no longer waiting for the owner (answered here or by another client, expired, or its
-    /// thread closed) loses its pick, its note and its error, but one whose close was refused keeps
-    /// its note and its error. An answer or close that got no reply is known not to have been
-    /// taken when its card still waits. Gives what those the read shows taken had sent besides an
-    /// option: the reply box is done with it.
+    /// thread closed) loses its pick, its note and its error, but one whose close was refused,
+    /// or got no reply and is not in the thread, keeps its note and its error. An answer that
+    /// got no reply is known not to have been taken when its card still waits. Gives what those
+    /// the read shows taken had sent besides an option: the reply box is done with it.
     pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
         let waits = |post: u64| {
             thread.state == "open"
@@ -172,35 +173,37 @@ impl Cards {
         if self.pick.as_ref().is_some_and(|(post, _)| !waits(*post)) {
             self.pick = None;
         }
-        let kept = &self.turned_down;
-        self.errors
-            .retain(|post, _| waits(*post) || kept.contains(post));
-        self.notes
-            .retain(|post, _| waits(*post) || kept.contains(post));
         let mut taken = Vec::new();
         for (post, sent) in std::mem::take(&mut self.unsure) {
-            if waits(post) {
-                let line = match sent.close {
-                    true => "This may not have sent.".into(),
-                    false => WriteError::NoAnswer.line(),
-                };
-                self.errors.insert(post, line);
+            // A close is in the thread as the owner's post, wherever the question stands now.
+            if sent.close && !thread.posts.iter().any(|p| sent.closed(p)) {
+                self.held.insert(post);
+                self.errors.insert(post, "This may not have sent.".into());
                 continue;
             }
-            let made = match sent.close {
-                true => thread.posts.iter().any(|p| sent.closed(p)),
-                false => thread
+            if waits(post) {
+                if !sent.close {
+                    self.errors.insert(post, WriteError::NoAnswer.line());
+                }
+                continue;
+            }
+            let made = sent.close
+                || thread
                     .posts
                     .iter()
                     .find(|p| p.id == post)
                     .and_then(|p| p.answered)
                     .and_then(|a| thread.posts.iter().find(|p| p.id == a))
-                    .is_some_and(|a| sent.made(a)),
-            };
+                    .is_some_and(|a| sent.made(a));
             if sent.carries() && made {
                 taken.push(sent);
             }
         }
+        let held = &self.held;
+        self.errors
+            .retain(|post, _| waits(*post) || held.contains(post));
+        self.notes
+            .retain(|post, _| waits(*post) || held.contains(post));
         taken
     }
 }
@@ -242,7 +245,7 @@ pub fn closed(st: &mut State, id: u64, post: u64) {
 /// note, and the thread is read again.
 pub fn close_refused(st: &mut State, id: u64, post: u64, line: String) {
     if let Some(c) = cards(st, id) {
-        c.turned_down.insert(post);
+        c.held.insert(post);
         c.errors.insert(post, line);
     }
     refresh(st, id);

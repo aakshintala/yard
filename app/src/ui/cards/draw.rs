@@ -173,7 +173,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         .as_ref()
         .filter(|a| !a.note.is_empty())
         .map(|a| md(&a.note, format!("qnote-{}", p.id), k));
-    let folded = !t.cards.unfolded.contains(&p.id) && !t.cards.turned_down.contains(&p.id);
+    let folded = !t.cards.unfolded.contains(&p.id) && !t.cards.held.contains(&p.id);
     if answered && form.is_none() && folded {
         // The owner's own answer is folded into the card, so its receipt tick stands here in
         // place of the plain check (app.md, How the app draws cards).
@@ -391,7 +391,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
     }
     // A close `yardd` refused on a question already settled: the note stays to be read, with no
     // controls.
-    if t.cards.turned_down.contains(&p.id) && (answered || thread.state != "open") {
+    if t.cards.held.contains(&p.id) && (answered || thread.state != "open") {
         out = out.children(note_field(t, p, false, k));
     }
     if let Some(e) = error_line(t, p.id, k) {
