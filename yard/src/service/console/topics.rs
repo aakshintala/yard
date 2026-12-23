@@ -70,9 +70,12 @@ fn shown(topics: Vec<Topic>) -> Vec<Topic> {
 }
 
 /// The title and place (see `Thread::place`) of the topic of root `root`,
-/// reading none of its replies.
+/// reading its replies only when its root is a turn message.
 pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, String), StoreError> {
-    let topic = store.topic_head(root)?;
+    let mut topic = store.topic_head(root)?;
+    if topic.root.turn {
+        topic = store.topic(root)?;
+    }
     // `Thread::read` also reads its marks and reactions, which cost its
     // replies and place nothing.
     let thread = Thread {
@@ -88,7 +91,7 @@ pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, Strin
         topic,
         dm: None,
     };
-    Ok((thread.topic.title(), thread.place()))
+    Ok((thread.topic.shown_title(), thread.place()))
 }
 
 /// The topic's replies as the owner's lists count them: no `event` and no
@@ -119,6 +122,11 @@ fn last_at(topic: &Topic) -> Timestamp {
     topic.replies.last().unwrap_or(&topic.root).at
 }
 
+/// How many posts follow the one it is shown as starting with.
+fn replies_shown(topic: &Topic) -> usize {
+    topic.replies.len() - usize::from(topic.shown_root().id != topic.root.id)
+}
+
 /// The topic summary: the shape needs-you and the lists share.
 fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     summary_with(store, topic, None)
@@ -137,7 +145,10 @@ fn summary_with(
         (Some(_), None) => "question".to_string(),
         (None, None) => "note".to_string(),
     };
-    let title = topic.title();
+    // `id`, `ticket` and `label` are the thread's own; the rest is read off
+    // the post it is shown as starting with (Turn messages).
+    let first = topic.shown_root();
+    let title = topic.shown_title();
     let last = match topic.replies.last() {
         Some(post) => post.headline(),
         None => title.clone(),
@@ -145,18 +156,18 @@ fn summary_with(
     let closing = closing(topic);
     Ok(json!({
         "id": root.id,
-        "kind": root.kind.word(),
-        "at": root.at.0,
+        "kind": first.kind.word(),
+        "at": first.at.0,
         "last_at": last_at(topic).0,
-        "from": root.sender,
-        "to": root.addressee,
+        "from": first.sender,
+        "to": first.addressee,
         "ticket": root.ticket.map(|ticket| ticket.to_string()),
         "label": label,
         "keep_list": question.as_ref().is_some_and(|question| question.keep_list),
         "title": title,
         "state": if topic.open { "open" } else { "closed" },
         "owes": topic.needs(OWNER).map(|_| OWNER),
-        "replies": topic.replies.len(),
+        "replies": replies_shown(topic),
         "last": last,
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
@@ -210,7 +221,8 @@ pub fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
         };
         let topic = match root {
             Some(id) => match store.topic(id) {
-                Ok(topic) => Some(topic),
+                // A thread with nothing to show reads as none.
+                Ok(topic) => Some(topic).filter(|topic| !topic.shown_root().turn),
                 Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => None,
                 Err(error) => return Err(error),
             },
@@ -223,7 +235,7 @@ pub fn roles_running(store: &Store) -> Result<Vec<Value>, StoreError> {
             json!({
                 "role": job.role,
                 "topic": topic.as_ref().map(|topic| topic.root.id),
-                "title": topic.as_ref().map(Topic::title),
+                "title": topic.as_ref().map(Topic::shown_title),
                 "since": since,
             }),
         ));
@@ -708,7 +720,7 @@ impl Thread {
     /// as the topic's title, its role.
     fn line_of(&self, post: &Post) -> String {
         match self.hides(post) {
-            true => self.topic.title(),
+            true => self.topic.shown_title(),
             false => post.headline(),
         }
     }
@@ -971,19 +983,20 @@ fn thread_summary_with(
             .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
             .count()
     });
+    let first = topic.shown_root();
     // A stand-up's entry reads as its summary, or the line in its place.
     let shown = thread.standup.map(|state| standup::line(state, topic));
     // A standing topic's root is `yardd`'s note, never shown (t-1257).
     let full = match &shown {
         Some((Some(post), _)) => post.body.clone(),
         Some((None, line)) => line.clone(),
-        None if thread.hides(&topic.root) => String::new(),
-        None => text_of(&topic.root),
+        None if thread.hides(first) => String::new(),
+        None => text_of(first),
     };
     let (headline, last_from) = match &shown {
         Some((post, line)) => (
             line.clone(),
-            post.map_or_else(|| topic.root.sender.clone(), |post| post.sender.clone()),
+            post.map_or_else(|| first.sender.clone(), |post| post.sender.clone()),
         ),
         None => (thread.line_of(last), last.sender.clone()),
     };
@@ -999,7 +1012,7 @@ fn thread_summary_with(
     let fields = json!({
         "last_at": last.at.0,
         "owes": owes,
-        "replies": topic.replies.len(),
+        "replies": replies_shown(topic),
         "last": headline,
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
@@ -1008,18 +1021,18 @@ fn thread_summary_with(
         "headline": headline,
         "standup": standup::json(thread),
         "subscribers": topic.subscribers,
-        "root_tags": topic.root.tags,
+        "root_tags": first.tags,
         "triage_note": thread.triage_note,
         "sightings_7d": sightings,
         "last_id": last.id,
         "last_from": last_from,
         "root_text": root_text,
         "root_more": root_more,
-        "root_edited": topic.root.edited && !thread.hides(&topic.root),
+        "root_edited": first.edited && !thread.hides(first),
         "repliers": repliers,
         "unread": thread.unread(),
-        "reactions": reactions_of(store, topic.root.id)?,
-        "root_files": store.post_files(&[topic.root.id])?.remove(&topic.root.id).unwrap_or_default(),
+        "reactions": reactions_of(store, first.id)?,
+        "root_files": store.post_files(&[first.id])?.remove(&first.id).unwrap_or_default(),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
         value.extend(fields);
@@ -1133,7 +1146,7 @@ fn answers(topic: &Topic) -> Vec<(i64, i64)> {
 /// `{id, title}` of the topic of root `root`.
 fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
     let topic = store.topic(root)?;
-    Ok(json!({ "id": topic.root.id, "title": topic.title() }))
+    Ok(json!({ "id": topic.root.id, "title": topic.shown_title() }))
 }
 
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is

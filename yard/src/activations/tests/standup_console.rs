@@ -29,8 +29,8 @@ fn thread(h: &Harness, root: i64) -> Value {
     one(&h.store, &[ROLE, OTHER], root).unwrap().unwrap()
 }
 
-/// The stand-up's entry in the list of every thread.
-fn entry(h: &Harness, root: i64) -> Value {
+/// The list of every thread.
+fn entries(h: &Harness) -> Value {
     let query = Query {
         state: State::Any,
         role: None,
@@ -43,7 +43,12 @@ fn entry(h: &Harness, root: i64) -> Value {
         started: false,
         between: false,
     };
-    let listed = list(&h.store, &[ROLE, OTHER], &query).unwrap();
+    list(&h.store, &[ROLE, OTHER], &query).unwrap()
+}
+
+/// The stand-up's entry in it.
+fn entry(h: &Harness, root: i64) -> Value {
+    let listed = entries(h);
     let topics = listed["topics"].as_array().unwrap();
     let found = topics.iter().find(|topic| topic["id"] == root);
     found
@@ -110,7 +115,10 @@ fn the_chairs_turn_message_is_in_no_console_read_and_yard_read_gives_it() {
     let entry = entry(&h, root.id);
     assert_eq!(entry["replies"], 0);
     assert_eq!(entry["last_id"], root.id);
+    assert_eq!(entry["last_at"], root.at.0);
     assert_eq!(entry["unread"], false);
+    // The whole first line; the root holds "chair" alone.
+    assert_eq!(found(&h, "your turn as chair"), 0);
     assert_eq!(why(&h, ask.id), None);
 }
 
@@ -198,4 +206,160 @@ fn a_close_with_no_summary_tells_nothing_and_a_late_summary_notifies() {
     assert_eq!(late["standup"]["ended_without_summary"], false);
     assert_eq!(late["unread"], true);
     assert_eq!(why(&h, summary), Some(Why::NeedsYou));
+}
+
+/// Every console read of thread `root` and of the lists it could be in.
+fn reads(h: &Harness, root: i64) -> Value {
+    let roles = [ROLE, OTHER];
+    let nav = crate::service::console::topics::nav(&h.store, &roles, &roles, false).unwrap();
+    let inbox = crate::service::console::topics::inbox::inbox(&h.store, &roles).unwrap();
+    json!([thread(h, root), entries(h), nav, inbox])
+}
+
+/// How many threads a search for the words of `word` finds.
+fn found(h: &Harness, word: &str) -> usize {
+    let words: Vec<String> = word.split(' ').map(str::to_string).collect();
+    let query = crate::store::BoardQuery {
+        words: &words,
+        topics: true,
+        tickets: false,
+        from: None,
+        place: None,
+        before: None,
+        limit: 20,
+    };
+    h.store.search_page(&query).unwrap().len()
+}
+
+/// The posts from yardd to `role` after post `after`.
+fn told(h: &Harness, role: &str, after: i64) -> Vec<Post> {
+    let filter = PostFilter {
+        addressee: role,
+        after,
+        kind: None,
+        open_questions: false,
+    };
+    let mut posts = h.store.read_posts(&filter).unwrap();
+    posts.retain(|post| post.sender == "yardd");
+    posts
+}
+
+/// `post` is in no console read, moves nothing in them, and `yard read`
+/// gives it.
+fn check_hidden(h: &Harness, post: &Post, word: &str, before: &Value, after: &Value) {
+    assert!(post.turn, "{post:?}");
+    assert!(post.body.contains(word), "{}", post.body);
+    for (was, is) in before
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after.as_array().unwrap())
+    {
+        for (name, value) in was.as_object().unwrap() {
+            assert_eq!(*value, is[name], "{name}");
+        }
+    }
+    assert!(!after.to_string().contains(word), "{after}");
+    assert_eq!(found(h, word), 0);
+    assert_eq!(why(h, post.id), None);
+    let read = yard(h, &["read", "--id", &post.id.to_string()]);
+    assert!(read.text.contains(word), "{}", read.text);
+}
+
+/// A thread between the two roles, a minute before now.
+fn between(h: &Harness) -> i64 {
+    let new = NewPost {
+        sender: OTHER.to_string(),
+        addressee: Some(ROLE.to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "Merge is safe".to_string(),
+    };
+    let root = h.store.new_post(&new).unwrap().id;
+    h.clock.advance(Duration::from_secs(60));
+    root
+}
+
+#[test]
+fn a_delivered_reaction_notice_moves_no_console_read_and_yard_read_gives_it() {
+    let h = two("");
+    let root = between(&h);
+    h.store.react(root, ROLE, "+1").unwrap();
+    let before = reads(&h, root);
+    h.clock.advance(Duration::from_secs(5));
+    let items = h.store.send_reactions().unwrap();
+    let [item] = items.as_slice() else {
+        panic!("one notice: {items:?}")
+    };
+    check_hidden(&h, item, "reacted", &before, &reads(&h, root));
+    // A link to it opens nothing: it is in no thread.
+    assert_eq!(one(&h.store, &[ROLE, OTHER], item.id).unwrap(), None);
+}
+
+#[test]
+fn a_fired_due_promise_moves_no_console_read_and_yard_read_gives_it() {
+    let h = two("");
+    let root = between(&h);
+    h.store
+        .add_commitment(OTHER, "at:1970-01-01T00:05Z", "count walnuts", 4000)
+        .unwrap();
+    let before = reads(&h, root);
+    h.clock.advance(Duration::from_secs(5 * 60));
+    h.store.fire_due().unwrap();
+    let due = told(&h, OTHER, root);
+    let [due] = due.as_slice() else {
+        panic!("one due promise: {due:?}")
+    };
+    assert_eq!(due.kind, PostKind::Due);
+    check_hidden(&h, due, "walnuts", &before, &reads(&h, root));
+    assert_eq!(one(&h.store, &[ROLE, OTHER], due.id).unwrap(), None);
+}
+
+/// A role's stand-up turn is an activation, which writes no post: nothing
+/// in the thread, and nothing to the role, for the owner to see.
+#[test]
+fn a_roles_standup_turn_shows_no_post_in_the_console() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let turn = super::standup::turn(&h, OTHER, root.id);
+    assert!(turn.standup.is_some());
+    assert_eq!(told(&h, OTHER, root.id), Vec::new());
+    let entry = entry(&h, root.id);
+    assert_eq!(entry["replies"], 0);
+    assert_eq!(entry["last_id"], root.id);
+    assert_eq!(entry["last_at"], root.at.0);
+    assert_eq!(entry["headline"], WAITING);
+    let posts = thread(&h, root.id)["posts"].clone();
+    assert_eq!(posts.as_array().unwrap().len(), 1, "{posts}");
+}
+
+#[test]
+fn a_ledger_outcome_to_a_role_is_news_and_stays_visible() {
+    let mut h = two("");
+    let (_, theirs, root) = opened(&mut h);
+    let ledger = h.store.ledger(false, None).unwrap();
+    let change = ledger
+        .iter()
+        .find(|entry| entry.lesson_change == Some(theirs))
+        .unwrap()
+        .id;
+    let of = crate::store::FigureOf::default();
+    h.store
+        .ledger_measure(change, ROLE, "activations", &of, Some(1))
+        .unwrap();
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
+    h.clock.advance(DAY);
+    h.store
+        .ledger_outcome(change, ROLE, crate::store::Outcome::NoChange, "no walnuts")
+        .unwrap();
+    let put = told(&h, OTHER, root.id);
+    let put = put
+        .iter()
+        .find(|post| post.body.contains("walnuts"))
+        .unwrap();
+    assert!(!put.turn);
+    assert!(thread(&h, put.id).to_string().contains("walnuts"));
+    assert_eq!(entry(&h, put.id)["last_id"], put.id);
+    assert_eq!(found(&h, "walnuts"), 1);
 }

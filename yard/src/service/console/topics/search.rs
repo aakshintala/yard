@@ -280,11 +280,11 @@ fn topic_json(
     let best = hit
         .best
         .and_then(|id| topic.replies.iter().find(|post| post.id == id))
-        .unwrap_or(&topic.root);
+        .unwrap_or(topic.shown_root());
     // A standing topic's root is `yardd`'s note: it reads as the title,
     // matched or not (t-1257).
     let text = match hit.best {
-        _ if thread.hides(best) => topic.title(),
+        _ if thread.hides(best) => topic.shown_title(),
         Some(id) if id == best.id => store
             .match_line(id, words)?
             .unwrap_or_else(|| thread.line_of(best)),
@@ -294,7 +294,7 @@ fn topic_json(
     let (best, text) = match thread.standup {
         Some(state) => {
             let (shown, line) = standup::line(state, topic);
-            (shown.unwrap_or(&topic.root), line)
+            (shown.unwrap_or(topic.shown_root()), line)
         }
         None => (best, text),
     };
@@ -302,7 +302,7 @@ fn topic_json(
     Ok(json!({
         "kind": "topic",
         "id": topic.root.id,
-        "title": topic.title(),
+        "title": topic.shown_title(),
         "place": place,
         "matches": hit.posts.len(),
         "line": {"post": best.id, "sender": best.sender, "text": text, "at": best.at.0},

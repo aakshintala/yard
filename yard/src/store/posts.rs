@@ -324,6 +324,25 @@ impl Topic {
         self.root.headline()
     }
 
+    /// The post the owner reads the thread as starting with: its root, or,
+    /// when that is a turn message, the first reply that is neither one nor
+    /// an `event` (console-api.md, Turn messages). With none, the root.
+    pub fn shown_root(&self) -> &Post {
+        std::iter::once(&self.root)
+            .chain(&self.replies)
+            .find(|post| !post.turn && post.kind != PostKind::Event)
+            .unwrap_or(&self.root)
+    }
+
+    /// The title the owner reads: [`Topic::title`], from
+    /// [`Topic::shown_root`] when no rename stored one.
+    pub fn shown_title(&self) -> String {
+        match &self.stored_title {
+            Some(title) => title.clone(),
+            None => self.shown_root().headline(),
+        }
+    }
+
     /// The topic as it stood when its post `id` was written: the root and the
     /// replies before `id`, without subscribers or a stored title.
     pub(super) fn before(&self, id: i64) -> Topic {

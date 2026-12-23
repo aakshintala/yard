@@ -430,8 +430,10 @@ fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError
     // A standing topic is titled by its role (t-1257). A post in a thread
     // inside one is sent with that thread's headline and opens it.
     let (title, root) = match store.dm_thread(post.id)? {
-        Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
-        _ => (labelled_title(store, root, topic.title())?, root),
+        Some(thread) if thread.root.id != post.id => {
+            (thread.shown_root().headline(), thread.root.id)
+        }
+        _ => (labelled_title(store, root, topic.shown_title())?, root),
     };
     let title = if reminder { post.body.clone() } else { title };
     let why = if reminder || (post.kind == PostKind::Alert && to_owner) {

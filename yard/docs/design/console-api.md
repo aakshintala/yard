@@ -1041,7 +1041,7 @@ A turn message is a post from `yardd` to one role that only tells it to take a t
 
 Everything that carries news is not one: a ledger outcome, a triage notice, a repeated-conflict report, alerts, parks and stopped jobs. A new template is visible unless its author marks it. Posts stored before the mark existed stay as they are.
 
-A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification. A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread. A visible post that quotes one has a null `quote`. Roles' inboxes, activations and `yard read` give it as any post.
+A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification. A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread. A visible post that quotes one has a null `quote`. A thread whose root is a turn message reads as starting with its first post that is neither one nor an `event`: `kind`, `at`, `from`, `to`, `title` and every `root_*` field, its `reactions` and its search line are that post's, and `replies` counts the posts after it. `id`, `ticket` and `label` stay the thread's own, and a title set by a rename still titles it and is found by search. Roles' inboxes, activations and `yard read` give it as any post.
 
 ### Stand-ups
 

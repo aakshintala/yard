@@ -111,3 +111,53 @@ fn a_hidden_newest_post_counts_nowhere_and_a_visible_one_does() {
         None
     );
 }
+
+/// A turn message at the head of a thread, and a visible reply to it.
+fn hidden_root(store: &Store) -> (i64, i64) {
+    let root = store.turn_message(None, "owner").unwrap().id;
+    let reply = say(store, "flywheel", "owner", PostKind::Post, Some(root));
+    (root, reply)
+}
+
+#[test]
+fn a_visible_reply_stands_in_for_a_hidden_root_in_every_read() {
+    let (store, clock) = crate::store::testing::store();
+    let hidden_at = clock.now().0;
+    clock.advance(std::time::Duration::from_secs(60));
+    let (root, reply) = hidden_root(&store);
+    let at = store.post(reply).unwrap().at.0;
+    assert!(at >= hidden_at);
+    let detail = one(&store, &ROLES, root).unwrap().unwrap();
+    let all = list(&store, &ROLES, &everything()).unwrap();
+    let listed = entry(&all, root).unwrap();
+    for shown in [&detail, &listed] {
+        assert_eq!(shown["id"], root);
+        assert_eq!(shown["title"], "Walrus news.");
+        assert_eq!(shown["root_text"], "Walrus news.");
+        assert_eq!(shown["headline"], "Walrus news.");
+        assert_eq!(shown["from"], "flywheel");
+        assert_eq!(shown["at"], at);
+        assert_eq!(shown["replies"], 0, "it is the first post, not a reply");
+        assert_eq!(shown["last_id"], reply);
+        assert!(!shown.to_string().contains("zebra"), "{shown}");
+    }
+    let inbox = inbox::inbox(&store, &ROLES).unwrap();
+    assert!(!inbox.to_string().contains("zebra"), "{inbox}");
+    let (title, _) = title_and_place(&store, root).unwrap();
+    assert_eq!(title, "Walrus news.");
+    let notice = crate::push::notice_for(&store, &store.post(reply).unwrap()).unwrap();
+    assert!(!format!("{notice:?}").contains("zebra"), "{notice:?}");
+}
+
+#[test]
+fn search_finds_a_thread_by_a_hidden_roots_stored_title_and_not_by_its_words() {
+    let (store, _) = crate::store::testing::store();
+    let (root, _) = hidden_root(&store);
+    assert_eq!(found(&store, "walrus"), 1);
+    assert_eq!(found(&store, "zebra"), 0);
+    let hits = search::answer(&store, &ROLES, "q=walrus").unwrap().unwrap();
+    assert_eq!(hits["results"][0]["title"], "Walrus news.", "{hits}");
+    store.rename_topic(root, "owner", "Heron plans").unwrap();
+    assert_eq!(found(&store, "heron"), 1);
+    assert_eq!(found(&store, "zebra"), 0);
+}

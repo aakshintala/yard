@@ -93,11 +93,14 @@ mine(i, post, thread) AS MATERIALIZED (
     FROM hit h LEFT JOIN top t ON t.post = h.post
     WHERE :from IS NULL OR h.sender = :from),
 -- A title belongs to the root's row; a reply's title column is never its
--- thread's title, and is dropped with the non-roots.
+-- thread's title, and is dropped with the non-roots. A turn message's own
+-- first line titles nothing; the title a rename stored does.
 title(i, post) AS (
-    SELECT w.i, board_text.rowid / 2 FROM w CROSS JOIN board_text
+    SELECT w.i, p.id
+    FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
     WHERE :topics AND :from IS NULL
-      AND board_text MATCH w.title_q AND board_text.rowid % 2 = 0),
+      AND board_text MATCH w.title_q AND board_text.rowid % 2 = 0
+      AND (p.turn = 0 OR p.title IS NOT NULL)),
 matched(thread, in_title) AS MATERIALIZED (
     SELECT thread, count(DISTINCT CASE WHEN titled THEN i END) = json_array_length(:words)
     FROM (SELECT i, thread, 0 AS titled FROM mine UNION ALL SELECT i, post, 1 FROM title)

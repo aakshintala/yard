@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use super::*;
+use crate::store::NewPost;
 use crate::store::testing::store;
 
 fn note(sender: &str, to: &str, body: &str) -> NewPost {
@@ -490,4 +491,49 @@ fn a_post_in_no_thread_takes_no_reaction() {
     // A press of a button is a post in no thread.
     let press = store.action_post("surveyor", None, "done").unwrap();
     assert!(store.react(press.id, "flywheel", "+1").is_err());
+}
+
+#[test]
+fn the_item_is_stored_hidden_and_the_threads_place_stays_at_its_last_visible_post() {
+    let (store, clock) = store();
+    let root = thread(&store);
+    later(&clock, 1_000);
+    let last = store.new_post(&reply("surveyor", root.id, "also")).unwrap();
+    // It is hidden from its first write: no read ever finds it visible.
+    store
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER visible_item BEFORE INSERT ON main.posts
+             WHEN NEW.sender = 'yardd' AND NEW.turn = 0
+             BEGIN SELECT RAISE(ABORT, 'stored visible'); END;",
+        )
+        .unwrap();
+    let place = || {
+        let last: (i64, i64) = store
+            .conn
+            .query_row(
+                "SELECT last_at, last_id FROM topic_last WHERE root = ?1",
+                [root.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        let keys: Vec<i64> = store
+            .conn
+            .prepare("SELECT last_id FROM topic_page_keys ORDER BY member, place, root")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (last, keys)
+    };
+    let before = place();
+    assert_eq!(before.0, (last.at.0, last.id));
+    assert!(!before.1.is_empty() && before.1.iter().all(|key| *key == last.id));
+    store.react(last.id, "flywheel", "+1").unwrap();
+    later(&clock, WINDOW_MS as u64);
+    let items = store.send_reactions().unwrap();
+    assert_eq!(items.len(), 1);
+    assert!(store.post(items[0].id).unwrap().turn);
+    assert_eq!(place(), before);
 }
