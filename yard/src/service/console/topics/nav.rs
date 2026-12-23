@@ -99,12 +99,13 @@ pub fn nav(
     })?;
     let marks = store.marks(roles)?;
     let pictures = store.picture_hashes()?;
+    let names = store.role_names()?;
     let role_marks: serde_json::Map<String, Value> = marks
         .iter()
         .map(|(role, mark)| {
             (
                 role.clone(),
-                json!({"mark": mark.mark, "picture": pictures.get(role)}),
+                json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role)}),
             )
         })
         .collect();

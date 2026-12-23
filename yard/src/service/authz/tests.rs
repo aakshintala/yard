@@ -880,6 +880,24 @@ fn a_role_sets_only_its_own_picture() {
     assert!(always_applied(&set("flywheel")));
 }
 
+/// A role sets its own display name and no one else's, as its picture.
+#[test]
+fn a_role_sets_only_its_own_name() {
+    let facts = holding();
+    let flywheel = Actor::Identity("role:flywheel".to_string());
+    let set = |by: &str| command(&["role", "name", "Lantern", "--by", by]);
+    assert_eq!(
+        authorize(&flywheel, &set("flywheel"), &facts, config()),
+        Ok(())
+    );
+    let refused = authorize(&flywheel, &set("surveyor"), &facts, config()).unwrap_err();
+    assert!(refused.0.contains("another role's name"), "{refused}");
+    for actor in [Actor::Owner, Actor::Admin] {
+        assert!(authorize(&actor, &set("surveyor"), &facts, config()).is_err());
+    }
+    assert!(always_applied(&set("flywheel")));
+}
+
 /// `own role`: a role is refused another role's `lesson add` and
 /// `commitment drop`, and admin is not.
 #[test]

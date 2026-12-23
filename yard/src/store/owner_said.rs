@@ -535,8 +535,13 @@ impl Store {
             reference: None,
             url: None,
         };
-        let mut card =
-            super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
+        let mut card = super::cards::recorded_answer_card(
+            said.recorded_by,
+            text,
+            said.said_at,
+            now,
+            &self.labels()?,
+        );
         card.detail = Some(decision.name());
         self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
         if let Some(root) = &root {

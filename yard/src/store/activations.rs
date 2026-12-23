@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use super::commitments::{YARDD, format_at};
+use super::commitments::format_at;
 use super::lessons::{Subject, SubjectKind};
 use super::posts::OWNER;
 use super::{PostKind, Store, StoreError, parsed};
@@ -572,25 +572,22 @@ impl Store {
         )? == 1;
         if first {
             let day_start = now.0 - now.0.rem_euclid(DAY_MS);
-            let mut card = super::cards::token_cap_card(
-                &row.role,
-                used,
-                cap,
-                Timestamp(day_start + DAY_MS),
-                now,
-            );
+            let turns = Timestamp(day_start + DAY_MS);
+            let labels = super::Labels::marks();
+            let mut card = super::cards::token_cap_card(&row.role, used, cap, turns, now, &labels);
             card.detail = Some(format!(
                 "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
-                row.role
+                labels.label(&row.role)
             ));
-            self.raise_alert(super::alerts::Raise {
+            let raise = super::alerts::Raise {
                 kind: super::alerts::AlertKind::TokenCap,
                 key: token_cap_key(&row.role, day),
                 card,
                 ticket: None,
                 subject: Some(row.role.clone()),
                 away: None,
-            })?;
+            };
+            self.raise_alert(raise)?;
         }
         Ok(Verdict::Capped)
     }
@@ -624,6 +621,7 @@ impl Store {
     pub fn close_token_caps(&self) -> Result<(), StoreError> {
         let now = self.now();
         let today = format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
+        let marks = super::Labels::marks();
         for (key, root) in self.open_cards(TOKEN_CAP)? {
             let Some((role, day)) = key[TOKEN_CAP.len()..].rsplit_once(' ') else {
                 continue;
@@ -631,8 +629,8 @@ impl Store {
             if day == &today[..10] {
                 continue;
             }
-            let back = super::cards::tokens_back(role);
-            self.resolve_topic(root, YARDD, Some(&back))?;
+            let back = super::cards::tokens_back(role, &marks);
+            self.close_if_open(root, &back)?;
         }
         for key in self.open_alert_keys(super::alerts::AlertKind::TokenCap)? {
             let Some((role, day)) = key
@@ -644,7 +642,7 @@ impl Store {
             if day == &today[..10] {
                 continue;
             }
-            self.end_alerts(&key, &super::cards::tokens_back(role))?;
+            self.end_alerts(&key, &super::cards::tokens_back(role, &marks))?;
         }
         Ok(())
     }

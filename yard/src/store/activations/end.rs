@@ -582,10 +582,12 @@ impl Store {
             .yardd_replies_to
             .clone()
             .unwrap_or_else(|| self.routing.unknown_filer.clone());
-        let mut card = crate::store::cards::failed_twice_card(&row.role, doing, &reason, &looker);
+        let labels = crate::store::Labels::marks();
+        let mut card =
+            crate::store::cards::failed_twice_card(&row.role, doing, &reason, &looker, &labels);
         card.detail = Some(format!(
             "activation A-{id} of {} on {subject} ended {reason} twice in a row",
-            row.role
+            labels.label(&row.role)
         ));
         // The last stop of a compacted chain: one alert carries both the
         // failure and the writes (D-207-1).
@@ -606,14 +608,15 @@ impl Store {
             }
         }
         let key = failed_key(&row.role, subject, row.ticket);
-        let post = self.raise_alert(crate::store::alerts::Raise {
+        let raise = crate::store::alerts::Raise {
             kind: crate::store::alerts::AlertKind::ActivationFailed,
             key: key.clone(),
             card,
             ticket: row.ticket,
             subject: Some(row.role.clone()),
             away: None,
-        })?;
+        };
+        let post = self.raise_alert(raise)?;
         // A list too long for the detail goes on in the alert's topic, and
         // in each copy's (D-527-1).
         if let Some(post) = post {

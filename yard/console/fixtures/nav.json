@@ -146,6 +146,7 @@
         "glyph": "key",
         "colour": "green"
       },
+      "name": null,
       "picture": null
     },
     "flywheel": {
@@ -153,6 +154,7 @@
         "glyph": "crown",
         "colour": "rose"
       },
+      "name": null,
       "picture": null
     },
     "switchyard": {
@@ -160,6 +162,7 @@
         "glyph": "pill",
         "colour": "teal"
       },
+      "name": null,
       "picture": null
     },
     "coordinator": {
@@ -167,6 +170,7 @@
         "glyph": "flag",
         "colour": "rose"
       },
+      "name": null,
       "picture": null
     },
     "design": {
@@ -174,6 +178,7 @@
         "glyph": "arrow",
         "colour": "slate"
       },
+      "name": null,
       "picture": null
     }
   },

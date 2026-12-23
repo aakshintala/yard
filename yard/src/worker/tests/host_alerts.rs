@@ -390,6 +390,55 @@ fn a_host_alert_after_a_restart_does_not_count_a_waiter_from_an_address() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A host's alert calls the role that forgets the host by its display name
+/// only on the owner's card: the taking role's alert and each copy leave out
+/// the lines written to the owner, where the name is.
+#[test]
+fn a_host_alert_names_the_role_by_its_display_name_only_to_the_owner() {
+    use crate::service::hosts::alert_down;
+    let dir = temp_dir("host-alert-display-name");
+    let shared = Shared::new(1);
+    let mut config = yard_config(&dir, "127.0.0.1:1");
+    config.alerts.host = crate::config::RoleList::of(&["switchyard", "surveyor"]);
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(config.park_routing());
+    store
+        .set_role_name("switchyard", "Lantern", &["switchyard", "surveyor"])
+        .unwrap();
+    place_ticket_on(&store, "lane-host");
+    store.waiter_opened("switchyard", None).unwrap();
+    let down = shared.workers.started() + config.service.host_alert_secs as i64 * 1000;
+    alert_down(&store, &config, &shared, down);
+    for role in ["switchyard", "surveyor"] {
+        let posts = store
+            .read_posts(&crate::store::PostFilter {
+                addressee: role,
+                after: 0,
+                kind: Some(crate::store::PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap();
+        let [alert] = posts.try_into().unwrap();
+        assert_eq!(alert.addressee, role);
+        let all = format!("{}\n{}", alert.body, alert.detail.unwrap_or_default());
+        assert!(all.contains("Lane-host has been unreachable"), "{all}");
+        assert!(!all.contains("Lantern"), "{role}: {all}");
+        assert!(!all.contains("forgets it"), "{role}: {all}");
+    }
+    // Renamed before the owner's card is written, which has the new name.
+    store
+        .set_role_name("switchyard", "Beacon", &["switchyard", "surveyor"])
+        .unwrap();
+    clock.advance(Duration::from_secs(60 * 60));
+    let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    assert_eq!(card.addressee, "owner");
+    let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
+    assert!(all.contains("Beacon forgets it."), "{all}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A wait the last `yardd` left open is not connected after a restart, not
 /// even for the grace a returned wait has.
 #[test]
@@ -444,6 +493,7 @@ fn the_host_card_stands_after_a_restart_while_no_worker_has_registered() {
         crate::types::Timestamp(2),
         1,
         "switchyard",
+        &Default::default(),
     )
     .keyed("host lane-host");
     let root = store

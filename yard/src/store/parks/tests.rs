@@ -123,6 +123,36 @@ fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
 }
 
 #[test]
+fn a_park_calls_its_mover_by_name_for_the_owner_and_by_id_for_a_role() {
+    let (store, _) = store();
+    store
+        .set_role_name("flywheel", "Lantern", &["flywheel"])
+        .unwrap();
+    for (to, mover, noted) in [
+        (OWNER, "Lantern handed it to you", "moved by Lantern"),
+        (
+            "switchyard",
+            "Flywheel handed it to role at",
+            "moved by flywheel",
+        ),
+    ] {
+        let id = ticket(&store, "Fix the socket path", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        store
+            .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.clone().unwrap_or_default();
+        assert!(detail.contains(noted), "{detail}");
+        if to == OWNER {
+            assert!(root.body.contains(mover), "{}", root.body);
+        } else {
+            assert!(!root.body.contains("Lantern"), "{}", root.body);
+        }
+    }
+}
+
+#[test]
 fn a_workflow_edit_park_whose_push_is_not_done_offers_no_bare_continue() {
     let (store, _) = store();
     let id = ticket(&store, "Fix it", &[]).id;

@@ -8,9 +8,9 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{AlertKind, ROW, RoleAlert, row_alert};
 use crate::store::activations::failed_prefix;
-use crate::store::cards::{BODY_MAX_BYTES, Card, cap};
+use crate::store::cards::{BODY_MAX_BYTES, Card};
 use crate::store::posts::Post;
-use crate::store::{Store, StoreError, Subject, SubjectKind};
+use crate::store::{Labels, Store, StoreError, Subject, SubjectKind};
 use crate::types::TicketId;
 
 /// What the reminder on the owner's card starts with: `yardd`'s one `event`
@@ -203,7 +203,7 @@ impl Store {
 
     /// An activation of `role` ended well: each open failed-twice alert
     /// about it ends, and one it closed no longer blocks it.
-    pub(in crate::store) fn end_failing(&self, role: &str) -> Result<(), StoreError> {
+    pub(crate) fn end_failing(&self, role: &str) -> Result<(), StoreError> {
         let prefix = failed_prefix(role);
         let keys: Vec<String> = self
             .conn
@@ -215,8 +215,9 @@ impl Store {
                 row.get(0)
             })?
             .collect::<Result<_, _>>()?;
+        let line = format!("{} ran well again", Labels::marks().start(role));
         for key in keys {
-            self.end_alerts(&key, &format!("{} ran well again", cap(role)))?;
+            self.end_alerts(&key, &line)?;
         }
         self.conn.execute(
             "UPDATE role_alerts SET closed_by = NULL

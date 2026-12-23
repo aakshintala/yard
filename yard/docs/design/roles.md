@@ -107,7 +107,7 @@ Amended: owner 2026-12-19, one role per repo. It replaces three roles with split
 
 ### Naming
 
-A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>` (not built yet). Admin then writes the name into `roles.d` (below, "Where a role's table lives"). There is no rename command, so the name a role picks is final.
+A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>` (not built yet). Admin then writes the name into `roles.d` (below, "Where a role's table lives"). The role id in roles.d is fixed and has no rename command. A role sets or changes the display name the owner sees with `yard role name` (console-api.md, "Display names"). The owner asked for the display name on 2026-12-22.
 
 Amended: owner 2026-12-19, one role per repo.
 
@@ -222,7 +222,7 @@ Admin only.
 
 The role's posts, decisions, lessons and journal stay in the store under its name. A post to the name is refused as one to any name that is not a role. The console drops its Direct row; its threads stay in search.
 
-A role added again under a removed name is the same role to the store: its lessons and journal are in its briefs again.
+A role added again under a removed name is the same role to the store: its lessons and journal are in its briefs again. It has its display name again too, unless another role took it meanwhile (console-api.md, "Display names").
 
 ### Where adding and removing a role shows elsewhere
 

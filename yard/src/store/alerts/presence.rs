@@ -55,7 +55,7 @@ impl Store {
     /// When `yardd` last started and whether the alerts raised in the window
     /// after it have been judged; `None` when it has not started on this
     /// store.
-    pub(super) fn service_start(&self) -> Result<Option<(i64, bool)>, StoreError> {
+    pub(in crate::store) fn service_start(&self) -> Result<Option<(i64, bool)>, StoreError> {
         Ok(self
             .conn
             .query_row(

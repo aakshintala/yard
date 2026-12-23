@@ -6,7 +6,7 @@
 use rusqlite::params;
 
 use super::{ROW, row_alert};
-use crate::store::cards::{BODY_MAX_BYTES, Card, cap, cut};
+use crate::store::cards::{BODY_MAX_BYTES, Card, cut};
 use crate::store::posts::{OWNER, Post, PostKind};
 use crate::store::{Store, StoreError};
 
@@ -77,7 +77,10 @@ impl Store {
             if !self.reachable(&role, away.as_deref())? && !self.backup_alert_over(id)? {
                 due.push((
                     id,
-                    format!("{} would have had this and is not running.", cap(&role)),
+                    format!(
+                        "{} would have had this and is not running.",
+                        self.labels()?.start(&role)
+                    ),
                 ));
             }
         }
@@ -138,7 +141,7 @@ impl Store {
                     .query_row("SELECT card FROM role_alerts WHERE id = ?1", [id], |row| {
                         row.get(0)
                     })?;
-            let card: Card = serde_json::from_str(&card)?;
+            let card = serde_json::from_str::<Card>(&card)?.worded(&self.labels()?);
             let link = alert.post.map_or(String::new(), |post| format!(" #{post}"));
             // The link first: a line cut to the template's width keeps it.
             let text = format!("{}: {}", cut(&card.first, 600), cut(opening, 300));

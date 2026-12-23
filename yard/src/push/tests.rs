@@ -457,6 +457,59 @@ fn a_standing_topic_is_sent_by_its_role_and_a_thread_inside_it_by_its_headline()
     );
 }
 
+/// A notification is titled by the role's display name where it has one.
+#[test]
+fn a_notification_calls_a_role_by_its_display_name() {
+    let mut bench = bench("standing-named");
+    let phone = bench.device(1);
+    bench.switches(|s| s.replies = true);
+    bench.store.open_standing_topics(&["flywheel"]).unwrap();
+    bench.tick();
+    bench.pass(Duration::from_secs(60));
+    bench
+        .store
+        .set_role_name("flywheel", "Lantern", &["flywheel"])
+        .unwrap();
+    let standing = bench.store.standing_topic("flywheel").unwrap().unwrap();
+    bench.post(
+        "flywheel",
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "Filed t-9.",
+    );
+    let got = bench.tick();
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "Lantern", "title": "Lantern", "thread": standing })
+    );
+    // So is a record to confirm there.
+    bench.switches(|s| s.replies = false);
+    bench.pass(Duration::from_secs(60));
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: None,
+                topic: Some(standing),
+                text: "Spend up to the plan.",
+                recorded_by: "flywheel",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                keep_list: Some(crate::store::KeepItem::Spend),
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "Lantern", "title": "Lantern", "thread": standing })
+    );
+}
+
 /// One notification per thread in 60 seconds.
 #[test]
 fn a_thread_is_sent_at_most_once_a_minute() {
