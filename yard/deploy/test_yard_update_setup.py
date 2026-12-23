@@ -29,6 +29,7 @@ UNITS = ("yard-update-boot.service", "yard-update.service", "yard-update.path")
 SERVICES = {"yardd": ["yardd.service", "yard-runner.service", "yard-worker.service"],
             "lane": ["yard-runner.service", "yard-worker.service"],
             "mac": ["dev.yard.runner", "dev.yard.worker"]}
+REVIEW = ["yard-review-runner.service", "yard-review-worker.service"]
 FAKES = {
     "id": """[ $# = 1 ] && { echo "${FAKE_UID:-0}"; exit; }
 case $2 in yard) echo 1001 ;; yard-worker) echo 1002 ;; *) exit 1 ;; esac""",
@@ -227,6 +228,57 @@ class InstallerTests(unittest.TestCase):
         self.config.write_text(json.dumps(value))
         self.run_script()
         self.assertTrue((self.units / "other.service.d/yard-update.conf").is_file())
+
+    def add_review_units(self):
+        for name in REVIEW:
+            (self.units / name).write_bytes(b"")
+
+    def gated(self, names):
+        for name in names:
+            self.assertEqual((self.units / f"{name}.d/yard-update.conf").read_bytes(),
+                             (HERE / "systemd/yard-update-gate.conf").read_bytes())
+
+    def test_review_services_that_are_installed_are_listed_and_gated(self):
+        for kind in ("yardd", "lane"):
+            with self.subTest(kind=kind):
+                self.host(kind).add_review_units()
+                self.assertIn("would accept", self.run_script())
+                self.assertEqual(json.loads(self.config.read_text())["services"],
+                                 SERVICES[kind] + REVIEW)
+                self.gated(SERVICES[kind] + REVIEW)
+
+    def test_a_second_run_adds_the_review_services_and_keeps_the_rest(self):
+        for kind in ("yardd", "lane"):
+            with self.subTest(kind=kind):
+                self.host(kind).run_script()
+                # Without them, none is listed or gated.
+                for name in REVIEW:
+                    self.assertFalse((self.units / f"{name}.d").exists())
+                value = json.loads(self.config.read_text())
+                self.assertEqual(value["services"], SERVICES[kind])
+                # An order and keys that are the owner's own.
+                value["services"] = value["services"][::-1] + ["other.service"]
+                value = dict({"migrate_minutes": 40}, **value)
+                self.config.write_text(json.dumps(value))
+                self.add_review_units()
+                output = self.run_script()
+                self.assertIn("added to the services in ", output)
+                self.assertIn(" ".join(REVIEW), output)
+                value["services"] += REVIEW
+                written = json.loads(self.config.read_text())
+                self.assertEqual(list(written.items()), list(value.items()))
+                self.assertEqual(stat.S_IMODE(self.config.stat().st_mode), 0o600)
+                self.assertEqual(list(self.root.rglob("*.new")), [])
+                self.gated(REVIEW)
+                before = self.tree()
+                self.assertNotIn("added to the services", self.run_script())
+                self.assertEqual(self.tree(), before)
+                # One that is gone is not removed.
+                for name in REVIEW:
+                    (self.units / name).unlink()
+                kept = self.config.read_text()
+                self.run_script()
+                self.assertEqual(self.config.read_text(), kept)
 
     def test_it_says_when_the_helper_would_not_accept_the_host(self):
         self.host("lane")

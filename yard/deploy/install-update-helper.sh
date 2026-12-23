@@ -9,9 +9,10 @@
 # builds come from. The host's users, binaries and services must be there
 # already (deploy/INSTALL.md): this makes no user, and restarts no service.
 #
-# It can be run again. It replaces the program and the units, and never an
-# existing config: it prints how that one differs from the one it would write.
-# It checks what it can before the first change. It ends by
+# It can be run again. It replaces the program and the units, and never
+# replaces an existing config: it only adds to its `services` each review
+# service installed here and missing there, then prints how that one differs
+# from the one it would write. It checks what it can before the first change. It ends by
 # saying whether the helper accepts this host, and exits 1 if not.
 set -eu
 umask 022
@@ -138,6 +139,7 @@ for name in "$state/builds" "$state/request"; do
   [ ! -e "$R$name" ] || [ -d "$R$name" ] || die "$name is not a folder"
 done
 
+review=""
 if [ "$platform" = linux ]; then
   services=""
   for name in yardd.service yard-runner.service yard-worker.service; do
@@ -152,6 +154,13 @@ if [ "$platform" = linux ]; then
     "lane  yard-runner.service yard-worker.service") ;;
     *) die "yard-runner.service or yard-worker.service is not installed (deploy/INSTALL.md, section 9)" ;;
   esac
+  # On either kind of host, and neither needs them.
+  for name in yard-review-runner.service yard-review-worker.service; do
+    if [ -e "$R$units/$name" ]; then
+      review="$review $name"
+    fi
+  done
+  services="$services$review"
   for name in $services; do
     root_dir "$units/$name.d" later
     plain "$units/$name.d/yard-update.conf"
@@ -204,6 +213,29 @@ if [ ! -e "$R$config" ]; then
   put "$wanted/new" "$config" 600
   echo "wrote $config"
 else
+  # A deploy stops and starts only the services the config names.
+  if [ -n "$review" ]; then
+    # shellcheck disable=SC2086 # One argument for each service.
+    added=$(/usr/bin/python3 -I - "$R$config" "$wanted/added" $review 2>/dev/null <<'PY'
+import json
+import sys
+path, output, *installed = sys.argv[1:]
+with open(path) as opened:
+    value = json.load(opened)
+names = value["services"]
+added = [name for name in installed if name not in names]
+if isinstance(names, list) and added:
+    value["services"] = names + added
+    with open(output, "w") as written:
+        written.write(json.dumps(value, indent=2) + "\n")
+    print(*added)
+PY
+    ) || added=""
+    if [ -n "$added" ]; then
+      put "$wanted/added" "$config" 600
+      echo "added to the services in $config: $added"
+    fi
+  fi
   # Compared as values, so that layout and order of keys do not show.
   if /usr/bin/python3 -I - "$R$config" "$wanted" <<'PY'
 import json

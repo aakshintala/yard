@@ -492,9 +492,15 @@ fn in_deploy(config: &Config, deploy: &Deploy) -> Vec<String> {
 /// on its own build, and its helper says the install ended well: the helper
 /// puts the old build back when the worker or the runner does not stay up.
 /// yardd's own host has only its worker to wait for here, since its helper's
-/// answer is what began the step.
+/// answer is what began the step. The review worker has no helper to ask:
+/// its services are those of the host it runs on, so only its worker is
+/// waited for.
 pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec<String> {
     let request = deploy.request_id();
+    let review = (deploy.caps.contains_key(REVIEW_WORKER)
+        && !deploy.without.iter().any(|left| left == REVIEW_WORKER)
+        && shared.workers.get(REVIEW_WORKER).is_none())
+    .then(|| format!("{REVIEW_WORKER} to come back on the new build"));
     in_deploy(config, deploy)
         .into_iter()
         .filter_map(|host| {
@@ -516,13 +522,15 @@ pub(super) fn not_back(config: &Config, shared: &Shared, deploy: &Deploy) -> Vec
                 )),
             }
         })
+        .chain(review)
         .collect()
 }
 
 /// The jobs the drain waits on, each with its host: those started and not
 /// ended. A job counts from when it holds its slot, because its handle is
-/// recorded only some time after its start; a queued one has neither. One on
-/// a host left out that is not connected cannot be waited on.
+/// recorded only some time after its start; a queued one has neither. One
+/// whose worker, its host's or the review worker, is left out and not
+/// connected cannot be waited on.
 pub(super) fn running_jobs(
     store: &Store,
     config: &Config,
@@ -538,14 +546,20 @@ pub(super) fn running_jobs(
         .map(|host| shared.slots(host))
         .collect();
     let mut jobs = Vec::new();
+    let gone =
+        |at: &str| deploy.without.iter().any(|left| left == at) && shared.workers.get(at).is_none();
     for host in config.hosts.keys() {
-        if deploy.without.contains(host) && shared.workers.get(host).is_none() {
-            continue;
-        }
         let running = store.unfinished_jobs_on(host)?;
         jobs.extend(
             running
                 .into_iter()
+                .filter(|job| {
+                    !gone(if job.to_review_worker {
+                        REVIEW_WORKER
+                    } else {
+                        host
+                    })
+                })
                 .filter(|job| {
                     job.handle.is_some() || slots.iter().any(|slots| slots.holds(&job.key))
                 })

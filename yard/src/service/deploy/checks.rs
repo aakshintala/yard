@@ -1,8 +1,9 @@
 //! What `yard deploy start` and `rollback` both refuse (docs/design/worker.md,
 //! section 9a), and the record both begin with.
 //!
-//! Holds: a deploy that already runs, a review worker, the hosts left out and
-//! those not connected, more than one served repo, and changed units.
+//! Holds: a deploy that already runs, the hosts left out and those not
+//! connected, when the review worker is one of those hosts, more than one
+//! served repo, and changed units.
 //!
 //! Edit it for: A refusal that holds for a deploy and for a rollback.
 
@@ -10,7 +11,7 @@ use crate::cli::CliError;
 use crate::config::Config;
 use crate::service::deploy_pick::repo_of;
 use crate::service::{Lanes, Shared};
-use crate::store::{Deploy, Store, StoreError};
+use crate::store::{Deploy, REVIEW_WORKER, Store, StoreError};
 
 /// What a deploy does not install, so a hand step does when one differs: the
 /// units, the plists, and the helper with the installer that writes its
@@ -21,6 +22,18 @@ const BY_HAND: [&str; 4] = [
     "yard/deploy/yard-update.py",
     "yard/deploy/install-update-helper.sh",
 ];
+
+/// Whether `worker:review` is one of a deploy's hosts: it has a live token
+/// and review trust is on. With trust off yardd refuses its registration, so
+/// it could never come back.
+pub(super) fn review_worker_counts(store: &Store) -> Result<bool, StoreError> {
+    let now = store.now();
+    Ok(store.review_trusted()?
+        && store
+            .tokens_of(REVIEW_WORKER)?
+            .iter()
+            .any(|token| token.live(now)))
+}
 
 /// One command's checks, with what it was given.
 pub(super) struct Checks<'a> {
@@ -56,16 +69,10 @@ impl Checks<'_> {
         ))
     }
 
-    /// Refuse while a deploy runs, with a review worker, and for the hosts.
+    /// Refuse while a deploy runs, and for the hosts.
     pub(super) fn ready(&self) -> Result<(), CliError> {
         if let Some(deploy) = self.store.deploy()? {
             return Err(self.runs_already(&deploy));
-        }
-        if let Some(trace) = self.store.review_worker_traces()? {
-            return Err(self.refused(format!(
-                "deploys do not cover the review worker yet, and this yardd has one ({trace}): \
-                 use the hand steps of deploy/INSTALL.md, Upgrade"
-            )));
         }
         self.hosts()
     }
@@ -82,7 +89,10 @@ impl Checks<'_> {
 
     /// Record the deploy of `sha` at its first step.
     pub(super) fn begin(&self, sha: &str, begin: Begin) -> Result<Deploy, CliError> {
-        let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
+        let mut hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
+        if review_worker_counts(self.store)? {
+            hosts.push(REVIEW_WORKER.to_string());
+        }
         if let Some(deploy) = begin(self.store, sha, &hosts, self.without)? {
             return Ok(deploy);
         }
@@ -97,7 +107,17 @@ impl Checks<'_> {
     fn hosts(&self) -> Result<(), CliError> {
         let (config, shared, without) = (self.config, self.shared, self.without);
         let own = &config.service.host;
+        let review = review_worker_counts(self.store)?;
         for host in without {
+            if host == REVIEW_WORKER {
+                if !review {
+                    return Err(self.refused(format!(
+                        "{host} is not one of the deploy's hosts: that takes a live token and \
+                         review trust on"
+                    )));
+                }
+                continue;
+            }
             if !config.hosts.contains_key(host) {
                 return Err(self.refused(format!("{host} is not in yardd's [hosts]")));
             }
@@ -111,7 +131,13 @@ impl Checks<'_> {
             }
         }
         let (_, down) = crate::service::daemon::workers_up(config, shared);
-        if let Some(host) = down.iter().find(|host| !without.contains(host)) {
+        let review_down = (review && shared.workers.get(REVIEW_WORKER).is_none())
+            .then(|| REVIEW_WORKER.to_string());
+        if let Some(host) = down
+            .iter()
+            .chain(&review_down)
+            .find(|host| !without.contains(host))
+        {
             return Err(self.refused(format!(
                 "the worker on {host} is not connected: `--without {host}` leaves it out"
             )));

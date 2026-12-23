@@ -668,6 +668,8 @@ pub enum DeployCommand {
         sha: Option<String>,
         /// Leave this host out: it takes no jobs until it has the new build,
         /// which it gets when it next connects. May be given again.
+        /// `worker:review` can be named; where it runs on the machine left
+        /// out, name both.
         #[arg(long, value_name = "HOST")]
         without: Vec<String>,
         /// The changed units, plists, update helper or its config are
@@ -686,6 +688,8 @@ pub enum DeployCommand {
     Rollback {
         /// Leave this host out: it takes no jobs until it has the older
         /// build, which it gets when it next connects. May be given again.
+        /// `worker:review` can be named; where it runs on the machine left
+        /// out, name both.
         #[arg(long, value_name = "HOST")]
         without: Vec<String>,
         /// The older build's units, plists, update helper or its config are

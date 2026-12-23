@@ -12,7 +12,7 @@ use crate::ports::github::{CommitCi, fake::FakeGitHub};
 use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::remote::Connection;
 use crate::service::MovePorts;
-use crate::store::{Caps, DeployStep, NewToken};
+use crate::store::{Caps, DeployStep, NewToken, REVIEW_WORKER, Revoke};
 use crate::types::{CommitSha, Timestamp};
 use crate::update_helper::Helper;
 use std::net::{TcpListener, TcpStream};
@@ -242,37 +242,97 @@ fn start_refuses_changed_units_unless_the_hand_step_is_done() {
     assert_eq!(world.store.deploy().unwrap().unwrap().commit, GREEN);
 }
 
-#[test]
-fn start_refuses_while_the_store_holds_a_review_worker_token_or_record() {
-    let said = [
-        "do not cover the review worker yet",
-        "deploy/INSTALL.md, Upgrade",
-    ];
-    let token = world("review-token");
+/// A token of the review worker's, as the store holds it.
+fn review_token(store: &Store) {
     let issued = NewToken {
-        identity: crate::store::REVIEW_WORKER.into(),
+        identity: REVIEW_WORKER.into(),
         hash: "hash".into(),
-        scope: serde_json::json!({}),
+        scope: serde_json::json!({"review": true}),
         bind_uid: None,
         ticket: None,
         claim_gen: None,
         expires_at: None,
     };
-    token.store.issue_token(&issued, "admin").unwrap();
-    token.refuses(&["start"], &said);
-    token.refuses(&["start", "--units-by-hand"], &said);
+    store.issue_token(&issued, "admin").unwrap();
+}
 
-    // A record it wrote counts with no token left.
+#[test]
+fn a_review_worker_is_a_deploys_host_only_with_trust_on_and_a_live_token() {
+    // A token with trust off, a record it wrote, a revoked token: none counts.
+    let token = world("review-token");
+    review_token(&token.store);
     let record = world("review-record");
     let ticket = crate::store::testing::ticket(&record.store, "one", &[]).id;
-    let payload = serde_json::json!({"by": crate::store::REVIEW_WORKER}).to_string();
+    let payload = serde_json::json!({"by": REVIEW_WORKER}).to_string();
     let conn = rusqlite::Connection::open(record.dir.path().join("yard.db")).unwrap();
     conn.execute(
         "INSERT INTO events (ticket_id, name, payload, at) VALUES (?1, 'review.done', ?2, 1)",
         rusqlite::params![ticket.0, payload],
     )
     .unwrap();
-    record.refuses(&["start"], &said);
+    let revoked = world("review-revoked");
+    revoked.store.trust_reviews("admin").unwrap();
+    review_token(&revoked.store);
+    let which = Revoke::Identity(REVIEW_WORKER);
+    revoked.store.revoke_tokens(&which, "admin").unwrap();
+    for world in [token, record, revoked] {
+        let said = ["not one of the deploy's hosts", "review trust"];
+        world.refuses(&["start", "--without", REVIEW_WORKER], &said);
+        world.deploy(&["start"]).unwrap();
+        let status = world.deploy(&["status"]).unwrap();
+        assert!(status.value["hosts"].get(REVIEW_WORKER).is_none());
+    }
+}
+
+#[test]
+fn start_refuses_a_review_worker_that_is_down_unless_it_is_left_out() {
+    let mut up = world("review-up");
+    let mut down = world("review-down");
+    for world in [&up, &down] {
+        world.store.trust_reviews("admin").unwrap();
+        review_token(&world.store);
+    }
+    let said = ["worker:review is not connected", "--without worker:review"];
+    down.refuses(&["start"], &said);
+    // Leaving out a lane host does not leave out the review worker.
+    down.refuses(&["start", "--without", "lane-b"], &said);
+    let status = down.deploy(&["status"]).unwrap();
+    assert_eq!(status.value["hosts"][REVIEW_WORKER], "not connected");
+    let started = down.deploy(&["start", "--without", REVIEW_WORKER]).unwrap();
+    assert_eq!(started.value["without"], serde_json::json!([REVIEW_WORKER]));
+    down.links.clear();
+
+    up.connect(REVIEW_WORKER);
+    let status = up.deploy(&["status"]).unwrap();
+    assert_eq!(status.value["hosts"][REVIEW_WORKER], RUNNING[..12]);
+    let line = format!("worker:review: build {}", &RUNNING[..12]);
+    assert!(status.text.contains(&line), "{}", status.text);
+    up.deploy(&["start"]).unwrap();
+}
+
+#[test]
+fn a_drain_waits_for_the_review_workers_job_of_a_lane_host_left_out() {
+    let mut world = unconnected("review-job");
+    world.store.trust_reviews("admin").unwrap();
+    review_token(&world.store);
+    world.connect(REVIEW_WORKER);
+    world.deploy(&["start", "--without", "lane-b"]).unwrap();
+    let deploy = world.store.deploy().unwrap().unwrap();
+    let ticket = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let run = world.store.start_run(ticket, "lane-b").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.store.set_job_handle(job.id, "1").unwrap();
+    let conn = rusqlite::Connection::open(world.dir.path().join("yard.db")).unwrap();
+    conn.execute(
+        "UPDATE jobs SET review_nonce = 'n', review_head = 'h' WHERE id = ?1",
+        [job.id.0],
+    )
+    .unwrap();
+    let own = world.server.config.get().service.host.clone();
+    assert!(world.store.begin_drain(deploy.id, &[(own, CAPS)]).unwrap());
+    let status = world.deploy(&["status"]).unwrap();
+    let waits = status.value["waits_on"].to_string();
+    assert!(waits.contains(&format!("{ticket} on lane-b")), "{waits}");
 }
 
 #[test]
