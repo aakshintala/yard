@@ -26,6 +26,7 @@ mod owner_messages;
 mod pass;
 mod post_edits;
 mod prompt_cache;
+mod reminders;
 mod resume;
 mod role_alerts;
 mod sessions;
