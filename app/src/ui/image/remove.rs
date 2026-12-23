@@ -6,7 +6,7 @@
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, MenuItem};
 
-use crate::client::files::{self, File};
+use crate::client::files::{self, File, RemoveError};
 use crate::client::picture::WriteError;
 use crate::ui::post_actions::At;
 use crate::ui::thread::Read;
@@ -150,7 +150,13 @@ fn send(st: &mut State, r: Removing) {
                 mark(st, &r);
                 attach::notice(st, done.text, tx);
             }
-            Err(WriteError::SignIn) => crate::ui::signin::refused(
+            // Removed elsewhere: it is gone, so it shows as removed wherever it is drawn, as on
+            // success. The console's reason stays in the notice.
+            Err(RemoveError::Gone(why)) => {
+                mark(st, &r);
+                attach::notice(st, WriteError::Refused(why).line(), tx);
+            }
+            Err(RemoveError::Failed(WriteError::SignIn)) => crate::ui::signin::refused(
                 st,
                 Box::new(move |st, ok| {
                     if ok {
@@ -158,9 +164,7 @@ fn send(st: &mut State, r: Removing) {
                     }
                 }),
             ),
-            Err(e) => {
-                // A file already removed elsewhere is refused as gone: the post is read again,
-                // so it shows as removed.
+            Err(RemoveError::Failed(e)) => {
                 if matches!(e, WriteError::Refused(_)) {
                     crate::ui::thread::refresh(st, r.thread);
                 }

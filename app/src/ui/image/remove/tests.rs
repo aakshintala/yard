@@ -173,7 +173,7 @@ fn a_file_removed_elsewhere_is_read_again_and_offers_no_removal() {
                      "height": 100, "removed": false, "missing": false}]}]})
         .to_string(),
     );
-    fake.answer_writes(404, r#"{"ok":false,"error":"not_found"}"#);
+    fake.answer_writes(404, r#"{"ok":false,"error":"missing","detail":"no file 7"}"#);
     remove_through_menu(&mut rt, "file-7");
     until(&mut rt, |_| !deletes(&fake).is_empty());
     // The refused delete reads the post again: the file shows as removed, and its menu has no row.
@@ -186,6 +186,29 @@ fn a_file_removed_elsewhere_is_read_again_and_offers_no_removal() {
     frames(&mut rt, 2);
     right_click(&mut rt, "file-7");
     assert!(!has(&rt, "menu-remove-file"), "the post was read again: the file is removed");
+}
+
+/// Only a channel is open, and the file is on an entry's root: the console's 404 for the removed
+/// file shows it removed in the entry, where the channel is the only screen that holds it.
+#[test]
+fn a_file_removed_elsewhere_on_an_entry_shows_as_removed_with_only_the_channel_open() {
+    let fake = Arc::new(Fake::console());
+    crate::ui::channel::files_tests::serve_root_files(&fake, |_| {});
+    fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+    let mut rt = crate::ui::channel::files_tests::coordinator(&fake, PHONE);
+    assert!(has(&rt, "file-5"), "{:?}", texts(&rt));
+    right_click(&mut rt, "file-5");
+    assert!(has(&rt, "menu-remove-file"), "{:?}", texts(&rt));
+    fake.answer_writes(404, r#"{"ok":false,"error":"missing","detail":"no file 5"}"#);
+    tap(&mut rt, "menu-remove-file");
+    frames(&mut rt, 2);
+    tap(&mut rt, "file-remove-confirm");
+    until(&mut rt, |_| !deletes(&fake).is_empty());
+    frames(&mut rt, 2);
+    assert!(shows(&rt, "Not sent: no file 5"), "{:?}", texts(&rt));
+    right_click(&mut rt, "file-5");
+    assert!(has(&rt, "menu-share"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "menu-remove-file"), "the entry shows the file as removed");
 }
 
 #[test]

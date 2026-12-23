@@ -132,15 +132,35 @@ pub fn upload(
     }))
 }
 
+/// Why a file was not taken off its post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoveError {
+    /// The console answered 404: the file is already gone. Its reason, as the console gave it.
+    Gone(String),
+    /// Any other refusal, or no answer: the file stays.
+    Failed(WriteError),
+}
+
 /// `DELETE <origin>/api/files/<id>`: the owner removes the file from its post. The console
-/// answers `{"ok":true,"text":"<name> was removed"}`; the row stays, with `removed` set.
-pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, WriteError> {
-    picture::write(
-        fetch,
-        Method::Delete,
-        &format!("{origin}/api/files/{id}"),
-        &[],
-    )
+/// answers `{"ok":true,"text":"<name> was removed"}`; the row stays, with `removed` set. A file
+/// removed elsewhere answers 404 `{"ok":false,"error":"missing","detail":"no file <id>"}`.
+pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, RemoveError> {
+    let answer = fetch
+        .send_with(
+            Method::Delete,
+            &format!("{origin}/api/files/{id}"),
+            &[],
+            &[],
+        )
+        .map_err(|NoAnswer| RemoveError::Failed(WriteError::NoAnswer))?;
+    if answer.status == 404 {
+        let body: Option<Refused> = serde_json::from_str(&answer.body).ok();
+        let why = body.and_then(|r| r.detail.or(r.error));
+        return Err(RemoveError::Gone(
+            why.unwrap_or_else(|| "Yard answered 404".into()),
+        ));
+    }
+    picture::read_reply(answer).map_err(RemoveError::Failed)
 }
 
 #[cfg(test)]
@@ -163,12 +183,25 @@ mod tests {
     }
 
     #[test]
-    fn a_file_already_gone_is_refused_with_the_console_s_reason() {
+    fn a_file_already_gone_is_told_apart_by_its_404() {
         let fake = Fake::console();
-        fake.answer_writes(404, r#"{"ok":false,"error":"not_found"}"#);
+        fake.answer_writes(
+            404,
+            r#"{"ok":false,"error":"missing","detail":"no file 7"}"#,
+        );
         assert_eq!(
             remove(&fake, ORIGIN, 7),
-            Err(WriteError::Refused("not_found".into()))
+            Err(RemoveError::Gone("no file 7".into()))
+        );
+        fake.answer_writes(
+            500,
+            r#"{"ok":false,"error":"nope","detail":"the console would not"}"#,
+        );
+        assert_eq!(
+            remove(&fake, ORIGIN, 7),
+            Err(RemoveError::Failed(WriteError::Refused(
+                "the console would not".into()
+            )))
         );
     }
 

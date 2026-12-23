@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::super::{Check, Read, Screen, State, home, now_ms, tick};
 use crate::fixtures::Fake;
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, until,
+    KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, tap, until,
 };
 
 /// The root of standing topic 90.
@@ -1220,4 +1220,44 @@ fn a_role_renamed_while_its_page_is_open_renames_what_it_already_said() {
     });
     assert_eq!(stored, Some(vec!["Ask @design about it.".to_owned()]));
     assert!(fake.written().iter().all(|(_, url, _)| url.ends_with("/seen")));
+}
+
+/// A right press on the centre of `key`, then two frames for its menu.
+fn secondary_at(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.secondary_down(x, y);
+    rt.secondary_up(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+}
+
+/// Only the coordinator's Direct page is open, and a message's file was removed elsewhere: the
+/// console's 404 for it shows the file as removed in the message, with no removal offered.
+#[test]
+fn a_direct_message_file_removed_elsewhere_shows_as_removed_with_only_the_page_open() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut t: Value = serde_json::from_str(&standing(THREE)).unwrap();
+    t["posts"][3]["files"] = json!([{"id": 8, "name": "plan.pdf", "kind": "pdf",
+        "size": 182_044, "removed": false, "missing": false}]);
+    fake.serve("/api/topics/90", t.to_string());
+    let mut rt = opened(&fake, PHONE);
+    secondary_at(&mut rt, "file-8");
+    assert!(has(&rt, "menu-remove-file"));
+    fake.answer_writes(404, r#"{"ok":false,"error":"missing","detail":"no file 8"}"#);
+    tap(&mut rt, "menu-remove-file");
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    tap(&mut rt, "file-remove-confirm");
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(m, _, _)| matches!(m, crate::client::Method::Delete))
+    });
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    secondary_at(&mut rt, "file-8");
+    assert!(has(&rt, "menu-share"));
+    assert!(!has(&rt, "menu-remove-file"), "the message shows the file as removed");
 }
