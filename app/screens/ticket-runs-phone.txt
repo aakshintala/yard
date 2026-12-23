@@ -17,14 +17,27 @@ ticket-tab-activity "" 89 243 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
 - "2" 144 253 7 12 bg=#e0e0e0 ink=#606060
 ticket-tab-decisions "" 165 243 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
 - "Decisions" 175 253 51 12 bg=#e0e0e0 ink=#202020
-ticket-tab-runs "" 240 243 59 32 bg=#e0e0e0 ink=#202020 label="Runs 2"
+ticket-tab-runs "" 240 243 59 32 bg=#e0e0e0 ink=#202020 label="Runs 4"
 - "Runs" 250 253 26 12 bg=#e0e0e0 ink=#202020
-- "2" 282 253 7 12 bg=#e0e0e0 ink=#606060
+- "4" 282 253 7 12 bg=#e0e0e0 ink=#606060
 ticket-main "" 0 283 390 495 bg=#e0e0e0 ink=#202020
-- "Review review" 16 311 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 315 234 12 bg=#e0e0e0 ink=#606060
-- "Build" 16 348 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 352 292 12 bg=#e0e0e0 ink=#606060
+- "At least $1.84 so far" 16 303 358 22 bg=#e0e0e0 ink=#202020
+- "1 job recorded no cost" 16 327 358 12 bg=#e0e0e0 ink=#606060
+- "Review" 16 371 222 20 bg=#e0e0e0 ink=#202020
+- "Running · 12 min" 246 371 100 20 bg=#e0e0e0 ink=#202020
+- "box · claude-opus-5-5 · 2 Dec 11:48" 16 393 330 12 bg=#e0e0e0 ink=#606060
+- "Repair" 16 422 288 20 bg=#e0e0e0 ink=#202020
+- "9 min" 312 422 34 20 bg=#e0e0e0 ink=#202020
+- "Failed · box · claude-opus-5-5 · 2 Dec 11:00" 16 444 330 12 bg=#e0e0e0 ink=#606060
+- "Verify review" 16 473 288 20 bg=#e0e0e0 ink=#202020
+- "9 min" 312 473 34 20 bg=#e0e0e0 ink=#202020
+- "Stopped · $0.00 · 2 Dec 11:00" 16 495 330 12 bg=#e0e0e0 ink=#606060
+- "Build" 16 524 288 20 bg=#e0e0e0 ink=#202020
+- "9 min" 312 524 34 20 bg=#e0e0e0 ink=#202020
+- "box · claude-opus-5-5 · $1.84 · 2 Dec 11:00" 16 546 330 12 bg=#e0e0e0 ink=#606060
+- "7 checks ran without a session" 16 574 358 12 bg=#e0e0e0 ink=#606060
+- "Spend" 16 610 53 23 bg=#e0e0e0 ink=#202020
+- "3 jobs ended." 16 641 358 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

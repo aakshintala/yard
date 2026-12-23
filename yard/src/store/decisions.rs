@@ -435,6 +435,7 @@ impl Store {
             node: node.to_string(),
             by: by.to_string(),
             decision: decision.to_string(),
+            after_job: self.jobs(ticket)?.last().map(|job| job.id),
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];

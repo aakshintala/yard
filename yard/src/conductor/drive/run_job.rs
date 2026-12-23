@@ -242,7 +242,7 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    let (handle, fresh) = self.start_or_resume(step, &started, &job)?;
+                    let (handle, fresh) = self.start_or_park_stopped(step, &started, &job)?;
                     // The notes the brief carries are read once the job is
                     // launched on it; a lane's resume carries them in what
                     // is new. Another resume carries only its short ask, so
@@ -1114,6 +1114,53 @@ impl Conductor<'_> {
             eprintln!("yardd: stopping lost job {key}: {stop}");
         }
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
+    }
+
+    /// [`Self::start_or_resume`], parking when `yard job stop` stopped the job
+    /// while it waited. Its own frame: `run_job`'s is at the stack lint's limit.
+    #[inline(never)]
+    fn start_or_park_stopped(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
+        match self.start_or_resume(step, spec, job) {
+            Ok(started) => Ok(started),
+            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+        }
+    }
+
+    /// The park of a `job` whose start failed because `yard job stop` stopped
+    /// it while it waited, ending it if the stop did not; `None` when nothing
+    /// stopped it.
+    fn stopped_unstarted(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<Option<Halt>, Halt> {
+        let stopped = self.stopped_jobs(spec.ticket)?;
+        let Some((_, by)) = stopped.into_iter().find(|(id, _)| *id == job.id) else {
+            return Ok(None);
+        };
+        let log = format!("stopped by {by} before it started");
+        let unfinished = self.store.jobs(spec.ticket)?;
+        if unfinished
+            .iter()
+            .any(|row| row.id == job.id && row.state.is_none())
+        {
+            self.finish_stopped(job.id, &job.key, &log)?;
+        }
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
+        Ok(Some(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::Stopped,
+            seen: format!("the {} job was stopped by {by}", spec.kind),
+            logs: vec![log],
+        })))
     }
 
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,

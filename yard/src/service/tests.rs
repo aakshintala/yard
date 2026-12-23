@@ -346,7 +346,7 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
                 host: host.to_string(),
             }))
         };
-        let stopped = stop_jobs(&store, id, &by, "stuck", None, &|_| {
+        let stopped = stop_jobs(&store, id, &by, "stuck", Default::default(), None, &|_| {
             stop_or_lease(down(), &config, &shared, now)
         });
         let state = store

@@ -794,6 +794,37 @@ pub(super) fn spent_by(
 /// The log of a job yardd stopped because its ticket was stopped.
 pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark lets it run";
 
+/// The log of a check `yard job stop` ended while it waited for a slot.
+const STOPPED_QUEUED: &str = "stopped: `yard job stop` stopped it before it had a build slot";
+
+/// Take each of `ticket`'s jobs `yard job stop` recorded stopped out of the
+/// build queue, and end a check that never started: it has no handle and no
+/// slot, so no runner will end it. Called under the ticket's stop fence
+/// ([`gate::Starts::stop`]), so no start of one is under way.
+pub(super) fn dequeue_stopped(
+    store: &Store,
+    shared: &Shared,
+    ticket: TicketId,
+) -> Result<(), StoreError> {
+    let stopped = store.stopped_job_ids(ticket)?;
+    for job in store.unfinished_jobs(ticket)? {
+        if !stopped.contains(&job.id) {
+            continue;
+        }
+        let held = shared.withdraw_build(&job.key);
+        if job.kind == JobKind::Check && job.handle.is_none() && !held {
+            let none = (None, crate::ports::job_runner::Usage::default());
+            store.end_job_unfenced(&job.key, STOPPED_QUEUED, none)?;
+        }
+    }
+    Ok(())
+}
+
+/// The line logged when a job's stop fails.
+pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
+    format!("yardd: stopping {ticket}'s job {key}: {error}")
+}
+
 /// Stop and end every unfinished job of `ticket` on `host`, or only those
 /// under `keys`, freeing each one's build slot. yardd calls this once it has
 /// stopped the ticket itself (a `pass_failed` park or a spend stop): no pass
@@ -808,11 +839,6 @@ pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark
 /// `unstopped` and its slot freed. A job a `job.stopped` already names was
 /// stopped by `yard job stop`: one whose stop fails now ends lost at once
 /// and leaves `unstopped`, and is never tried again (t-888).
-/// The line logged when a job's stop fails.
-pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
-    format!("yardd: stopping {ticket}'s job {key}: {error}")
-}
-
 pub fn stop_jobs(
     store: &Store,
     host: &str,
