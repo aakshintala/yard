@@ -95,6 +95,8 @@
       "tags": [],
       "text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "thread": null,
+      "ticket": "t-49",
+      "ticket_title": "Renamed panes",
       "to": "owner"
     },
     {
@@ -122,6 +124,8 @@
       "tags": [],
       "text": "With A, does the tooltip still show the command while it runs, or only once it exits?",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -149,6 +153,8 @@
       "tags": [],
       "text": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     }
   ],

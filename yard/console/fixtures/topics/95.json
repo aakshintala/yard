@@ -78,6 +78,8 @@
       "tags": [],
       "text": "Should lanes on the Mac pause while it runs on battery?",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": "owner"
     },
     {
@@ -105,6 +107,8 @@
       "tags": [],
       "text": "A. Pause on battery",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     }
   ],

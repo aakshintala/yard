@@ -346,6 +346,12 @@ pub struct Post {
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
     pub thread: Option<u64>,
+    /// The ticket the post itself names, and that ticket's current title (app.md, The ticket a
+    /// thread is about).
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// Which text of the post this is: 1, and one more for each edit.
     #[serde(default)]
     pub revision: u64,

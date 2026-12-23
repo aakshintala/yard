@@ -29,6 +29,24 @@ pub(crate) struct DirectTopic {
 }
 
 impl Store {
+    /// The current title of each of `tickets`, by its number, in one
+    /// statement; none is run when it names none.
+    pub(crate) fn ticket_titles(
+        &self,
+        tickets: &[i64],
+    ) -> Result<HashMap<i64, String>, StoreError> {
+        if tickets.is_empty() {
+            return Ok(HashMap::new());
+        }
+        self.conn
+            .prepare("SELECT id, title FROM tickets WHERE id IN (SELECT value FROM json_each(?1))")?
+            .query_map([serde_json::to_string(tickets)?], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()
+            .map_err(StoreError::from)
+    }
+
     /// Load a keyed Direct page in five indexed statements, rather than a
     /// separate set of lookups for every row. A page whose roots name a
     /// ticket takes one more, for the titles. Standing topics use their
@@ -77,21 +95,7 @@ impl Store {
             .iter()
             .filter_map(|root| root.ticket.map(|ticket| ticket.0))
             .collect();
-        let mut ticket_titles: HashMap<i64, String> = HashMap::new();
-        if !named.is_empty() {
-            for row in self
-                .conn
-                .prepare(&format!(
-                    "SELECT id, title FROM tickets WHERE id IN ({select})"
-                ))?
-                .query_map([serde_json::to_string(&named)?], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
-            {
-                let (ticket, title) = row?;
-                ticket_titles.insert(ticket, title);
-            }
-        }
+        let ticket_titles = self.ticket_titles(&named)?;
         let mut reacted = HashMap::new();
         for row in self
             .conn

@@ -47,6 +47,8 @@
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,

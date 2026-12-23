@@ -435,7 +435,7 @@ The standing topic opened or acted on from anywhere else is the Direct conversat
 A thread whose root names a ticket says which, as "About t-1484: <title>". The title is the ticket's current one, `ticket_title` beside `ticket` in the reads (console-api.md); the app reads nothing more for it. With no ticket the line is not drawn. With a ticket whose title the console cannot read, the open thread reads "About t-1484.", not a link, and entries show no line.
 
 - In an open thread it is the first line of the first block, wraps, and the whole of it is a link that opens the ticket's page.
-- A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket, and pressing elsewhere on the entry opens the thread. A reply drawn under its root does not repeat it.
+- A channel's entry, and every entry of a role's Direct conversation whose root names a ticket, draws it on one quiet line under the starter's name, cut at the end with "…"; pressing it opens the ticket, and pressing elsewhere on the entry opens the thread. A message of the conversation whose own post names a ticket draws the line too, with a thread or without one. A reply drawn under its root does not repeat it.
 - An Inbox row, in Needs you and in Unread, draws the same quiet line, which is no link of its own: the row opens the thread. Home's Needs you rows and Search do not draw it.
 
 At a text size over the plain one the quiet line wraps, as other cut lines do. Ticket ids inside a message stay links of their own.

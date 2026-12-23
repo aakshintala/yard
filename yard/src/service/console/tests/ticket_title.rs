@@ -70,3 +70,64 @@ fn a_thread_read_names_its_tickets_current_title_or_null() {
     world.store.edit_ticket(filed, &edit).unwrap();
     titles("Panes keep their names");
 }
+
+/// A message of a Direct conversation may name a ticket: the store kept such
+/// replies before it refused a reply whose ticket is not its root's.
+#[test]
+fn a_direct_message_names_its_own_tickets_current_title() {
+    let world = world("ticket-title-direct", Duration::from_secs(2));
+    let filed = ticket(&world, "o/yard", "Renamed panes", "Body.", None);
+    let standing = world.store.open_standing_topic("flywheel").unwrap();
+    let say = |reply_to: i64| {
+        let new = NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(reply_to),
+            body: "A screenshot.".to_string(),
+        };
+        world.store.new_post(&new).unwrap().id
+    };
+    let (about, plain) = (say(standing), say(standing));
+    let reply = say(about);
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute(
+            "UPDATE posts SET ticket = ?1 WHERE id = ?2",
+            [filed.0, about],
+        )
+        .unwrap();
+
+    let titles = |title: &str| {
+        let name = filed.to_string();
+        let conversation = json_of(&world, &format!("/api/topics/{standing}"));
+        let thread = json_of(&world, &format!("/api/topics/{about}"));
+        assert_eq!(thread["ticket"], name, "{thread}");
+        assert_eq!(thread["ticket_title"], title, "{thread}");
+        for (read, id, named) in [
+            (&conversation, about, true),
+            (&conversation, plain, false),
+            (&thread, about, true),
+            (&thread, reply, false),
+        ] {
+            let post = entry(&read["posts"], id);
+            let want = |value: &str| if named { json!(value) } else { Value::Null };
+            assert_eq!(post.get("ticket"), Some(&want(&name)), "{post}");
+            assert_eq!(post.get("ticket_title"), Some(&want(title)), "{post}");
+        }
+        let none = json_of(&world, &format!("/api/topics/{plain}"));
+        assert_eq!(none.get("ticket_title"), Some(&Value::Null), "{none}");
+    };
+    titles("Renamed panes");
+
+    let edit = TicketEdit {
+        at: Some(1),
+        title: Some("Panes keep their names"),
+        body: None,
+        by: "owner",
+        running: false,
+    };
+    world.store.edit_ticket(filed, &edit).unwrap();
+    titles("Panes keep their names");
+}

@@ -48,6 +48,8 @@
       "tags": [],
       "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "thread": null,
+      "ticket": "t-58",
+      "ticket_title": "Tab order",
       "to": null
     }
   ],
