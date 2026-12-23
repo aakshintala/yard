@@ -283,7 +283,8 @@ pub enum Event {
     /// guard still reads the head, so it makes no unreviewed head merge. When
     /// the open park is `pipeline_changed` the same transaction appends
     /// `unparked` by `by` (`docs/design/pipeline.md`, "How the position is
-    /// derived").
+    /// derived"). At the node `check` it also drops the failed check standing
+    /// before it, so the check runs next (t-1463).
     #[serde(rename = "ticket.placed")]
     TicketPlaced {
         node: String,
