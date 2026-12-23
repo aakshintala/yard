@@ -36,6 +36,7 @@ impl Store {
                 edited: false,
                 topic: None,
                 tags: Vec::new(),
+                fyi: Vec::new(),
                 decision: None,
                 detail: None,
                 card: None,
@@ -73,6 +74,7 @@ impl Store {
                 edited: false,
                 topic,
                 tags: Vec::new(),
+                fyi: Vec::new(),
                 decision: None,
                 detail: None,
                 card: None,
@@ -250,9 +252,9 @@ impl Store {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
                                 reach, repo, doc, doc_ticket, replaces, quiet, activation,
-                                detail, lane, major)
+                                detail, lane, major, fyi)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19, ?20)
+                     ?19, ?20, ?21)
              RETURNING id",
             params![
                 post.at.0,
@@ -283,6 +285,7 @@ impl Store {
                     .as_deref()
                     .is_some_and(|caller| caller.starts_with("lane:")),
                 decision.map(|reach| reach.major),
+                serde_json::to_string(&post.fyi)?,
             ],
             |row| row.get(0),
         )?;
@@ -321,8 +324,8 @@ impl Store {
             if writes {
                 self.subscribe(thread, &post.sender)?;
             }
-            for tag in &post.tags {
-                self.subscribe(thread, tag)?;
+            for name in post.tags.iter().chain(&post.fyi) {
+                self.subscribe(thread, name)?;
             }
         }
         self.record_recipients(&post)?;
@@ -340,7 +343,7 @@ impl Store {
     }
 
     /// Record who `post` is for (t-891): in a thread, or a root, the
-    /// thread's subscribers now and the names it tags; if it is to `all` in
+    /// thread's subscribers now and the names it tags or marks `fyi`; if it is to `all` in
     /// no thread, a root too, the configured roles and the owner. Run again
     /// once a write's own subscriptions are made, so a post that brings a
     /// name in is for it; a name that subscribes or unsubscribes later
@@ -360,9 +363,9 @@ impl Store {
                  SELECT ?1, name FROM subscriptions WHERE topic = ?2",
                 params![post.id, thread],
             )?;
-            for name in &post.tags {
+            for name in post.tags.iter().chain(&post.fyi) {
                 insert.execute(params![post.id, name])?;
-                // A reply that tags a name brings it into the thread: the
+                // A reply that names a new name brings it into the thread: the
                 // root is the context it needs, so the root is its too.
                 if post.topic.is_some() {
                     insert.execute(params![thread, name])?;
@@ -432,7 +435,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision, p.fyi
              FROM posts p
              WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
                     WHEN p.sender = ?1 THEN 0
@@ -591,7 +594,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision, p.fyi
              FROM posts p
              WHERE ((?1 IS NOT NULL AND (p.ticket = ?1
                     OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))

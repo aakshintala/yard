@@ -278,10 +278,18 @@ pub fn resume_prompt_shown(
         }
         text += "\n";
     }
+    let mut rendered: Vec<i64> = delivered_post_revisions(store, &text)?
+        .into_iter()
+        .map(|(post, _)| post)
+        .collect();
+    rendered.extend(owners.below.iter().map(|message| message.post));
+    let unstarted = unstarted::part(store, name, role, &rendered)?;
+    let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
+    text.extend(unstarted.map(|part| part.text));
     text += &hold(headlines(
         store,
         name,
-        role,
+        room,
         &about,
         Some(last.session),
         Some(last.shown_seq),

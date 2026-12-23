@@ -81,6 +81,7 @@ impl Store {
             body: new.body.clone(),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
@@ -234,6 +235,26 @@ impl Store {
         seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
+        self.write_post_fyi(new, tags, &[], (work, key), asked, seen, files)
+    }
+
+    /// [`Store::write_post_seen`] marking the roles `fyi` names (`yard post
+    /// --fyi`, contracts.md, Board): each is subscribed to the thread and
+    /// sent the post, and the post starts no run of them. Refused, writing
+    /// nothing, on a name that is no configured role, one the post is also
+    /// to, and on a post that is neither a topic root nor a reply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_post_fyi(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        fyi: &[String],
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::super::reach::NewReach>,
+        seen: Option<i64>,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
+        let fyi = self.check_fyi(new, tags, fyi)?;
         check_sender(&new.sender)?;
         // The owner's leading blank lines carry nothing: dropped, so the
         // first non-blank line is the headline (D-996-1, 2).
@@ -273,7 +294,13 @@ impl Store {
         }
         // The owner's plain note to a role is a reply in its standing topic
         // (roles.md section 10, D-208-1).
-        let standing = self.standing_post(new, tags, work)?;
+        // A note that marks a name `fyi` opens its own topic, as one with a
+        // second `--to` does: the standing topic is the owner's and the
+        // role's alone.
+        let standing = match fyi.is_empty() {
+            true => self.standing_post(new, tags, work)?,
+            false => None,
+        };
         let standing_role = self.standing_owed(new, tags, standing.is_some())?;
         let new = standing.as_ref().unwrap_or(new);
         // A decision's `Read at` line, whether it is major and who ratifies
@@ -472,6 +499,7 @@ impl Store {
             }
         };
         let tags = tagged.as_slice();
+        let fyi = fyi.as_slice();
         let reach = match new.kind {
             PostKind::Decision => Some(super::super::reach::Reach {
                 major,
@@ -512,6 +540,7 @@ impl Store {
                 body: new.body.clone(),
                 topic,
                 tags: tags.to_vec(),
+                fyi: fyi.to_vec(),
                 decision: reach,
                 detail: None,
                 card: None,
@@ -562,6 +591,11 @@ impl Store {
                 }
                 false => {}
             }
+        }
+        if !fyi.is_empty() && post.topic.is_none() && !self.is_root(&post)? {
+            return Err(StoreError::Board(
+                "--fyi is valid only on a topic root or a reply".into(),
+            ));
         }
         // The names this write brought in are among the post's recipients
         // (D-891-1, 2).

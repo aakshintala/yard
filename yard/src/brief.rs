@@ -2,6 +2,9 @@
 //! parts assembled from the store, each cut to its budget when rendered,
 //! so nothing the store holds can push a brief past `brief_max_bytes`.
 //!
+//! Between parts 6 and 7a, when there is one, the list of the posts that
+//! did not start the role takes its room out of 7a's.
+//!
 //! Parts 1 to 3 are the stable part: the same bytes for every activation
 //! of a role until the preamble, the charter or an `always` lesson changes.
 //!
@@ -17,6 +20,7 @@ mod headlines;
 mod lessons;
 mod owner;
 mod prompts;
+mod unstarted;
 
 use decisions::decisions;
 pub(crate) use decisions::repo_entry;
@@ -30,6 +34,7 @@ pub use lessons::matched_lessons;
 use lessons::{always, commitments, matched};
 pub use owner::{OwnerMessage, Owners};
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
+pub(crate) use unstarted::UNSTARTED_PART;
 
 use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
@@ -541,10 +546,17 @@ pub fn build_carrying(
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket)?;
     let none = std::collections::BTreeSet::new();
+    // The posts that did not start the role take their room out of the
+    // headlines' (D-1464-1), and are not listed beside themselves.
+    let mut rendered = posts.clone();
+    rendered.extend(owners.texts().iter().flat_map(|text| shown_posts(text)));
+    let unstarted = unstarted::part(store, name, role, &rendered)?;
+    let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
+    parts.extend(unstarted);
     parts.push(hold(headlines(
         store,
         name,
-        role,
+        room,
         &about,
         session.as_ref().map(|session| session.id),
         None,

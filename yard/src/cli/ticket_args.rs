@@ -149,6 +149,13 @@ pub struct PostArgs {
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub to: Vec<String>,
+    /// A configured role to inform without starting it: it is subscribed to
+    /// the thread and sent the post, and its next run's brief lists it.
+    /// Repeat for each. Not a name `--to` gives, and not `owner`. On a topic
+    /// root or a reply; a root still needs `--to`.
+    #[arg(long)]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub fyi: Vec<String>,
     /// question, answer, decision, alert or post, the kinds a role or the
     /// owner writes. A reply is a post with `--reply-to`; the kinds
     /// `report`, `note` and `reply` are gone. Only yardd writes due, park

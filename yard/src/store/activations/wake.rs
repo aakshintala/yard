@@ -327,6 +327,10 @@ impl Store {
             (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
         for role in topic.subscribers.iter().chain(extra) {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
+                if post.fyi.contains(role) {
+                    self.record_fyi_unstarted(post.id, role)?;
+                    continue;
+                }
                 self.queue_activation(
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
@@ -363,6 +367,9 @@ impl Store {
         if let Some(seq) = parked
             && self.parked(ticket)?
         {
+            if post.fyi.contains(taker) {
+                return self.record_fyi_unstarted(post.id, taker);
+            }
             self.queue_activation(
                 taker,
                 Subject::of(SubjectKind::Park, Some(seq)),

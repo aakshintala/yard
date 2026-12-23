@@ -58,6 +58,7 @@ impl Store {
             body: root_body(role),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,

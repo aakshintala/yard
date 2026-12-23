@@ -1,0 +1,92 @@
+//! `--fyi` and the posts it kept from starting a role (roles.md section 3,
+//! t-1464): the names it takes, each post recorded as the post is written, and listed until a run of the role
+//! has been shown it. What was shown is the sessions' own `shown_seq`
+//! (section 10).
+//!
+//! Edit it for: who `--fyi` may name, what counts as a post that reached a role without starting
+//! it, and which of those a brief still has to list.
+
+use rusqlite::params;
+
+use super::{NewPost, Post, Store, StoreError};
+use crate::store::{LANE, OWNER};
+
+impl Store {
+    /// The names of `--fyi`, each once: configured roles only, none that
+    /// `--to` names too, and none on a note to `lane`.
+    pub(super) fn check_fyi(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        fyi: &[String],
+    ) -> Result<Vec<String>, StoreError> {
+        let mut names: Vec<String> = Vec::new();
+        for name in fyi {
+            let refused = if name == OWNER {
+                Some("--fyi takes configured roles only: write --to owner".to_string())
+            } else if !self.routing.roles.contains(name) {
+                Some(format!(
+                    "{name} is not a configured role: --fyi takes configured roles only"
+                ))
+            } else if tags.contains(name) || new.addressee.as_ref() == Some(name) {
+                Some(format!(
+                    "{name} is named by both --to and --fyi: --to starts it and --fyi does not, \
+                     so give one"
+                ))
+            } else if new.addressee.as_deref() == Some(LANE) {
+                Some("a post to lane takes no --fyi".to_string())
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                return Err(StoreError::Board(why));
+            }
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        Ok(names)
+    }
+
+    /// `post`'s `--fyi` mark kept `role` from being started. For the
+    /// caller's transaction.
+    pub(in crate::store) fn record_fyi_unstarted(
+        &self,
+        post: i64,
+        role: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR IGNORE INTO fyi_unstarted (post, role) VALUES (?1, ?2)",
+            params![post, role],
+        )?;
+        Ok(())
+    }
+
+    /// The posts that did not start `role` and that no run of it has been
+    /// shown, newest first: written after every prompt its sessions were
+    /// given, and given to none while it ran. A status note's and a
+    /// self-improvement run's sessions carry no such list, so their cursors
+    /// say nothing about it (D-1464-1).
+    pub fn unshown_fyi(&self, role: &str) -> Result<Vec<Post>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT u.post FROM fyi_unstarted u
+             WHERE u.role = ?1
+               AND (SELECT MIN(w.seq) FROM writes w WHERE w.kind = 'post' AND w.ref = u.post)
+                   > (SELECT COALESCE(MAX(s.shown_seq), 0) FROM sessions s
+                      WHERE s.role = ?1 AND s.kind <> 'improve'
+                        AND NOT EXISTS (SELECT 1 FROM activations a
+                                        WHERE a.session_id = s.id
+                                          AND a.subject_kind = 'status'))
+             ORDER BY u.post DESC",
+        )?;
+        let ids = statement.query_map([role], |row| row.get::<_, i64>(0))?;
+        let mut posts = Vec::new();
+        for id in ids {
+            let id = id?;
+            if !self.post_given_to_role(role, id)? {
+                posts.push(self.post(id)?);
+            }
+        }
+        Ok(posts)
+    }
+}

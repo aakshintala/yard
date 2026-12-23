@@ -41,9 +41,9 @@ fn migrate(store: &Store) {
             .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
             .unwrap();
     }
-    // The historical table rebuild predates revisions. Restore the column
-    // current Store readers need, without rerunning unrelated migrations.
-    store.conn.execute_batch("ALTER TABLE posts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1);").unwrap();
+    // The historical table rebuild predates revisions and `--fyi`. Restore the
+    // columns current Store readers need, without rerunning unrelated migrations.
+    store.conn.execute_batch("ALTER TABLE posts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1); ALTER TABLE posts ADD COLUMN fyi TEXT NOT NULL DEFAULT '[]';").unwrap();
 }
 
 fn kind(store: &Store, id: i64) -> String {

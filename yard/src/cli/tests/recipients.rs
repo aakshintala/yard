@@ -405,3 +405,63 @@ fn an_alert_with_no_recipient_is_refused_not_a_panic() {
     );
     assert!(refused.is_err());
 }
+
+#[test]
+fn fyi_subscribes_without_tagging_and_read_prints_it() {
+    let world = World::new("fyi");
+    let root = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--to",
+            "switchyard",
+            "--fyi",
+            "flywheel",
+            "--fyi",
+            "flywheel",
+            "--kind",
+            "post",
+            "--text",
+            "hi",
+        ],
+    )
+    .unwrap()
+    .text;
+    let stored = world.store.post(root.parse().unwrap()).unwrap();
+    assert_eq!(stored.fyi, ["flywheel"]);
+    assert_eq!(stored.tags, ["switchyard"]);
+    assert!(subscribers(&world, &root).contains(&"flywheel".to_string()));
+    let shown = world.yard(&["read", "--id", &root]).unwrap().text;
+    assert!(shown.contains("fyi: flywheel"), "{shown}");
+    let value = world.yard(&["read", "--id", &root]).unwrap().value;
+    assert_eq!(value["fyi"], serde_json::json!(["flywheel"]), "{value}");
+    let delivered = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(delivered.starts_with(&root), "{delivered}");
+}
+
+#[test]
+fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
+    let world = World::new("fyi-refused");
+    let refused = |args: &[&str]| {
+        let base: &[&str] = &["--from", "surveyor", "--text", "hi"];
+        post(&world, &[base, args].concat())
+            .unwrap_err()
+            .to_string()
+    };
+    let both = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "flywheel"]);
+    assert!(both.contains("both --to and --fyi"), "{both}");
+    let owner = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "owner"]);
+    assert!(owner.contains("--to owner"), "{owner}");
+    let unknown = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "nobody"]);
+    assert!(unknown.contains("not a configured role"), "{unknown}");
+    // A root still needs a `--to`.
+    refused(&["--kind", "post", "--fyi", "flywheel"]);
+    assert!(
+        world
+            .yard(&["read", "--for", "flywheel"])
+            .unwrap()
+            .text
+            .is_empty()
+    );
+}
