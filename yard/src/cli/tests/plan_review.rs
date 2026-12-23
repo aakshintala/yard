@@ -196,6 +196,47 @@ fn a_split_at_plan_review_files_the_slices() {
     );
 }
 
+/// A split by hand files every slice as written and warns, by slice, about
+/// the opening parts; a plain slice gets no warning.
+#[test]
+fn a_split_by_hand_warns_about_each_slices_opening_parts() {
+    let world = parked_for_review("plan-review-split-warns", &["PLAN-ONE"]);
+    let by = taker(&world);
+    let plain = "## Problem\n\nIt breaks.\n\n## After this\n\nIt works.";
+    let coded = plain.replace("It breaks.", "See src/main.c.");
+    let bodies = ["Do part.", plain, &coded];
+    let slices = bodies.map(|body| json!({"title": "a", "body": body, "leaves": "main green"}));
+    let slices = json!(slices).to_string();
+    let filed = world
+        .yard_as(
+            &by,
+            &[
+                "ticket", "close", "t-1", "--note", "split", "--split", &slices, "--by", &by,
+            ],
+        )
+        .unwrap();
+    let ids: Vec<&str> = filed.value["slices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), bodies.len());
+    for (id, body) in ids.iter().zip(bodies) {
+        let stored = world.store.ticket(id.parse().unwrap()).unwrap().body;
+        assert!(stored.starts_with(body), "{id}: {stored}");
+    }
+    let expected = [
+        format!("{}: `## Problem` is missing", ids[0]),
+        format!("{}: `## After this` is missing", ids[0]),
+        format!("{}: `## Problem` holds code (src/main.c)", ids[2]),
+    ];
+    assert_eq!(filed.notes.len(), expected.len(), "{:?}", filed.notes);
+    for (note, text) in filed.notes.iter().zip(expected) {
+        assert!(note.contains(&text), "{note}");
+    }
+}
+
 /// A placement at `plan` under a decision releases the review park and
 /// reruns the planner with the decision in its brief; the new plan comes
 /// back to the review.

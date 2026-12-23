@@ -490,12 +490,23 @@ struct Said {
     words: String,
     name: String,
     place: String,
+    /// The writer and the place as stored text names them: by id, so that a later change of a
+    /// display name leaves no old name in it (console-api.md, Role names).
+    forwarded: [String; 2],
     title: String,
     reactions: Vec<Reaction>,
     /// `words` is the start of a longer post: the topics read cuts an entry's root at 600 bytes.
     cut: bool,
     /// Edit is offered: the owner's post, not one the app can tell is protected.
     editable: bool,
+}
+
+/// A place's title as stored text writes it: a role by its id.
+fn stored_title(place: &Place) -> String {
+    match place {
+        Place::Role(role) => home::id_name(role),
+        p => p.title(),
+    }
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
@@ -511,6 +522,13 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: super::thread::place_of(t, thread),
+                    forwarded: [
+                        home::id_name(&p.sender),
+                        match thread.direct_role().filter(|_| thread.work.is_none()) {
+                            Some(role) => home::id_name(role),
+                            None => super::thread::place_of(t, thread),
+                        },
+                    ],
                     title: t.title.clone(),
                     reactions: p.reactions.clone(),
                     cut: false,
@@ -526,6 +544,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
+                    forwarded: [home::id_name(&p.sender), stored_title(&c.place)],
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
@@ -544,6 +563,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
+                    forwarded: [home::id_name(&p.sender), stored_title(&c.place)],
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
@@ -558,6 +578,13 @@ fn said(st: &State, at: At) -> Option<Said> {
                     origin: st.kept()?,
                     words: r.root_text.clone(),
                     name: home::name(r.from.as_deref().unwrap_or("owner")),
+                    forwarded: [
+                        home::id_name(r.from.as_deref().unwrap_or("owner")),
+                        match &c.place {
+                            Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
+                            p => stored_title(p),
+                        },
+                    ],
                     place: match &c.place {
                         Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
                         p => p.title(),
@@ -1186,9 +1213,13 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
     let nav = home::nav_now(st);
     // A row's key names its destination, not its place in the list: the nav is read again while
     // the picker is open, and the marked row is kept by key.
+    // A role is found by its display name or its id.
     let choice = |key: String, name: String, sign: Sign, place: Place| Choice {
         key,
-        finds: vec![name.clone()],
+        finds: match &place {
+            Place::Role(role) => vec![name.clone(), role.clone()],
+            _ => vec![name.clone()],
+        },
         name,
         sign,
         pick: Rc::new(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx)),
@@ -1241,8 +1272,8 @@ fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
     with_words(st, at, tx, move |st, s, words, _| {
         let line = forwarded(
             &quote(&words),
-            &s.name,
-            &s.place,
+            &s.forwarded[0],
+            &s.forwarded[1],
             &link(&s.origin, at.thread, at.post),
         );
         if st.width.get() < super::WIDE && matches!(st.top(), Screen::Thread(_)) {

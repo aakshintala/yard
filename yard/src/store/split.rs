@@ -14,12 +14,15 @@ use crate::types::TicketId;
 pub const TICKET_SPLIT: &str = "ticket.split";
 /// The event a ruling at a `too_big` park records: the ticket stays whole.
 pub const TICKET_WHOLE: &str = "ticket.whole";
+/// The heading a slice keeps its parent's problem under.
+const PARENT_PROBLEM: &str = "The problem of the ticket this was split from";
 /// How many slices a split may have.
 pub const SLICES: std::ops::RangeInclusive<usize> = 2..=3;
 
 /// What is wrong with a questions form's `estimate` and `split`, against the
 /// repo's `split_lines`: a split needs 2 or 3 slices, each a non-blank
-/// `title`, `body` and `leaves`, and only an estimate over `split_lines`
+/// `title`, `body` and `leaves`, a body that opens with `## Problem` and
+/// `## After this`, and only an estimate over `split_lines`
 /// has one. Questions asked park first and split once answered; a completed
 /// form (no questions) on a ticket no split filed must carry an `estimate`,
 /// and over `split_lines` it must have a split.
@@ -39,6 +42,7 @@ pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> 
     }
     if given {
         faults.extend(slice_faults(split));
+        faults.extend(opening_faults(split));
         if asking {
             faults.push(
                 "`split`: not with `questions`: ask them, and split once they are answered"
@@ -101,6 +105,25 @@ fn slice_faults(split: &Value) -> Vec<String> {
         }
     }
     faults
+}
+
+/// The slices of a job's `split` whose body does not open with its two
+/// parts. A split by hand is not asked: its filer is warned instead.
+fn opening_faults(split: &Value) -> Vec<String> {
+    let slices = split.as_array().into_iter().flatten().enumerate();
+    slices
+        .filter_map(|(n, slice)| {
+            let body = slice["body"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())?;
+            let fault = crate::ticket_body::opening_fault(body)?;
+            Some(format!(
+                "`split` slice {}: `body` must open with `## Problem` then `## After this`, \
+                 each with text: {fault}",
+                n + 1
+            ))
+        })
+        .collect()
 }
 
 impl Store {
@@ -260,28 +283,24 @@ impl Store {
             let problem = parent_problem(&parent.body);
             let mut filed: Vec<TicketId> = Vec::new();
             for (n, slice) in slices.iter().enumerate() {
-                // A slice states its parent's problem (t-1250), so the
-                // question pass on it finds one.
-                let (text, own) = match problem.as_deref() {
-                    Some(_) => without_problem(&slice.body),
-                    None => (slice.body.clone(), String::new()),
-                };
                 let mut body = format!(
                     "{}\n\nSlice {} of {} of {}: {}. It leaves working: {}",
-                    text.trim_end(),
+                    slice.body.trim_end(),
                     n + 1,
                     slices.len(),
                     parent.id,
                     parent.title,
                     slice.leaves.trim(),
                 );
-                if let Some(problem) = problem.as_deref() {
-                    body.push_str("\n\n## Problem\n\n");
+                // A slice keeps its parent's evidence (t-1250), under its own
+                // heading, unless it is the slice's own problem word for word.
+                if let Some(problem) = problem.as_deref()
+                    && section(&slice.body, "problem").as_deref() != Some(problem)
+                {
+                    body.push_str("\n\n## ");
+                    body.push_str(PARENT_PROBLEM);
+                    body.push_str("\n\n");
                     body.push_str(problem);
-                    if !own.is_empty() {
-                        body.push_str("\n\n");
-                        body.push_str(&own);
-                    }
                 }
                 let new = NewTicket {
                     github_issue: None,
@@ -372,32 +391,6 @@ fn parent_problem(body: &str) -> Option<String> {
     (!prose.is_empty()).then_some(prose)
 }
 
-/// A slice's body without its own `## Problem` section, and that section's
-/// text (empty when it has none or it is blank). The slice's problem is the
-/// parent's, then this text, under one heading.
-fn without_problem(body: &str) -> (String, String) {
-    let own = section(body, "problem").unwrap_or_default();
-    let mut kept: Vec<&str> = Vec::new();
-    let mut skipping = false;
-    let mut found = false;
-    for line in body.lines() {
-        let heading = line
-            .trim()
-            .strip_prefix("## ")
-            .is_some_and(|title| title.trim().eq_ignore_ascii_case("problem"));
-        if !found && heading {
-            found = true;
-            skipping = true;
-        } else if skipping && (line.starts_with("# ") || line.starts_with("## ")) {
-            skipping = false;
-        }
-        if !skipping {
-            kept.push(line);
-        }
-    }
-    (kept.join("\n"), own)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,32 +417,9 @@ mod tests {
         );
     }
 
-    /// t-1250: a slice's own `## Problem` section, empty or not, is lifted
-    /// out of its body to follow the parent's problem.
-    #[test]
-    fn a_slice_problem_section_is_lifted_out_of_its_body() {
-        let empty = "## Problem\n\n## Done when\n\n- [ ] Extract tests.";
-        assert_eq!(
-            without_problem(empty),
-            (
-                "## Done when\n\n- [ ] Extract tests.".to_string(),
-                String::new()
-            )
-        );
-        let own = "Intro.\n\n## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] x";
-        assert_eq!(
-            without_problem(own),
-            (
-                "Intro.\n\n## Done when\n\n- [ ] x".to_string(),
-                "This part is slow.".to_string()
-            )
-        );
-        let none = "Do part.";
-        assert_eq!(without_problem(none), (none.to_string(), String::new()));
-    }
-
     fn slice(title: &str) -> Value {
-        json!({"title": title, "body": "Do part.", "leaves": "main green"})
+        let body = "## Problem\n\nIt breaks.\n\n## After this\n\nIt works.";
+        json!({"title": title, "body": body, "leaves": "main green"})
     }
 
     #[test]
@@ -501,5 +471,15 @@ mod tests {
         assert!(split_faults(&huge, 800, false)[0].contains("`estimate`: at most"));
         let text = json!({"estimate": 1200, "split": "two parts"});
         assert!(split_faults(&text, 800, false)[0].contains("must be a list"));
+    }
+
+    #[test]
+    fn a_jobs_slice_without_its_opening_parts_is_named() {
+        let bare = json!({"title": "b", "body": "## Done when", "leaves": "main green"});
+        let split = json!({"estimate": 1200, "split": [slice("a"), bare]});
+        let faults = split_faults(&split, 800, false);
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("slice 2"), "{faults:?}");
+        assert!(faults[0].contains("`## Problem`"), "{faults:?}");
     }
 }

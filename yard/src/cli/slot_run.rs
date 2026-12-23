@@ -145,6 +145,14 @@ fn run_with(
             Ok(_) => {}
         }
     };
+    // Every take of this run names it, so it keeps one place in the order.
+    let run = format!(
+        "{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis()),
+        std::process::id()
+    );
     let mut said = None;
     let mut last_held = None;
     let mut taken = loop {
@@ -155,6 +163,7 @@ fn run_with(
             command: SlotCommand::Take {
                 job: job.to_string(),
                 wait_ms,
+                run: Some(run.clone()),
             },
         });
         // The ask itself is bounded: yardd that accepts it and never answers
@@ -347,7 +356,7 @@ fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
 
 /// Before the command, when `env` names a cargo target directory in the
 /// slot's: clean the workspace's crates there if it last built another tree
-/// than the worktree `top` holds (repos.md section 3, D-1171-1). `build_dir`
+/// than the worktree `top` holds, or at another path than `build_dir` (repos.md section 3, D-1171-1). `build_dir`
 /// is where the command builds: the worktree, or the slot's copy of it.
 fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliError> {
     let Some(target) = build_tree::target_of(&build_tree::pairs(env)) else {
@@ -1528,6 +1537,7 @@ mod tests {
         let base = Instant::now();
         let at = std::cell::Cell::new(Duration::ZERO);
         let clock = || base + at.get();
+        let mut runs = Vec::new();
         let mut waits = Vec::new();
         let mut recorded = false;
         let mut ask = |command: Command, _: String, _: Option<Duration>| {
@@ -1547,11 +1557,12 @@ mod tests {
                 });
             }
             let Command::Build(BuildCommand::Slot {
-                command: SlotCommand::Take { wait_ms, .. },
+                command: SlotCommand::Take { wait_ms, run, .. },
             }) = command
             else {
                 panic!("asked {command:?}");
             };
+            runs.push(run.unwrap());
             waits.push(wait_ms.unwrap());
             at.set(at.get() + Duration::from_millis(wait_ms.unwrap().min(400)));
             Ok(Output {
@@ -1576,6 +1587,8 @@ mod tests {
         assert_eq!(output.value["held"], "full");
         assert!(recorded);
         assert_eq!(waits, [1000, 600, 200]);
+        // Every ask of one run names it alike, so it keeps one place.
+        assert!(runs.windows(2).all(|pair| pair[0] == pair[1]), "{runs:?}");
         assert_eq!(
             no_slot_line(1, "both slots are held"),
             "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"

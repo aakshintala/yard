@@ -44,6 +44,7 @@ pub mod sync;
 pub mod templates;
 #[cfg(test)]
 pub(crate) mod testing;
+pub mod ticket_body;
 pub mod types;
 pub mod update_helper;
 pub mod worker;

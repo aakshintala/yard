@@ -94,7 +94,7 @@ jobs:
 
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35  # 12-23: tests passed in 1165s; job cancelled at 25m
     # SQLite's memory statistics take one process-wide mutex on every
     # allocation, which serializes every thread that touches any connection:
     # the lib tests ran several times slower in parallel than on one thread.

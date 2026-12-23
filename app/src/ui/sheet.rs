@@ -636,6 +636,16 @@ fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
             .color(k.c.text_base)
             .fit(k),
     );
+    // Under a display name, the id the role is addressed by (app.md, Role names).
+    if super::display_names::shown(&s.role).is_some() {
+        who = who.child(
+            text(s.role.clone())
+                .key("sheet-id")
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    }
     if let Read::Ready(role, _) = &s.read
         && let Some((shown, read)) = state_words(role, now)
     {
