@@ -615,16 +615,12 @@ mod tests {
 
     #[test]
     fn a_real_panic_through_the_hook_is_written_with_its_backtrace() {
-        let dir = scratch("hook");
-        let before = std::panic::take_hook();
-        std::panic::set_hook(panic_hook(dir.clone(), Box::new(|_| {})));
-        let caught = std::panic::catch_unwind(|| panic!("boom from the test"));
-        let _ = std::panic::take_hook();
-        std::panic::set_hook(before);
-        assert!(caught.is_err());
+        // The panic runs in a child, so the hook is not set in the shared test process, where a
+        // panic on purpose in another test would overwrite the report (t-1539).
+        let dir = child("real-panic", "real_panic");
         let text = std::fs::read_to_string(dir.join(PANIC)).unwrap();
         assert!(text.contains("boom from the test") && text.contains("src/ended.rs"));
-        assert!(text.contains("Backtrace") || text.contains("a_real_panic_through_the_hook"));
+        assert!(text.contains("Backtrace") || text.contains("child_ends_as_told"));
         collect(&dir);
         let report = only_report(&dir);
         assert!(report.starts_with("The app panicked."));
@@ -678,6 +674,11 @@ mod tests {
             "panic" => {
                 let _ = std::thread::spawn(|| panic!("boom in a worker")).join();
                 std::process::exit(0)
+            }
+            // The hook writes the panic, then the caught unwind leaves the child to exit 0.
+            "real_panic" => {
+                let caught = std::panic::catch_unwind(|| panic!("boom from the test"));
+                std::process::exit(if caught.is_err() { 0 } else { 1 })
             }
             // Neither the panic hook nor atexit runs: the quiet end of D-1177-1.
             "vanish" => std::process::abort(),

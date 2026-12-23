@@ -55,6 +55,8 @@
       "tags": [],
       "text": "Stand-up SU-1: read the reports, object to a change or say nothing\n\nStand-up SU-1 of 1970-01-02. Read the reports. Reply only when you have something: `OBJECTION LC-<n>` to a change, a pattern you also saw, or a proposal for another role's area. flywheel chairs it and closes it; at the close each change with no standing objection applies and each objected one is dropped.\n\n## Reports\n\n### flywheel, P-5\nProposed LC-1.\n\n### surveyor, P-6\nProposed LC-2.\n\n## Proposed lesson changes\n- LC-1 flywheel add a fact lesson, scope always: \"beta: the chair's lesson\"; evidence A-5\n- LC-2 surveyor add a fact lesson, scope always: \"alpha: surveyor's lesson\"; evidence A-6\n\n## Ledger: entries this stand-up opened\n- LE-1 LC-1: LC-1 flywheel add a fact lesson, scope always: \"beta: the chair's lesson\"; evidence A-5 by flywheel\n- LE-2 LC-2: LC-2 surveyor add a fact lesson, scope always: \"alpha: surveyor's lesson\"; evidence A-6 by surveyor\n\n## Ledger: entries due, with the figure then and now\nNone.\n\n## Figures, the last 24 hours\nflywheel: activations 1, tokens_in -, cache_read -, cache_write -, tokens_out -, wall_ms -, cost -, unprompted_notes 0, misses_by_self 0, misses_by_others 0, journal_lines 0, journal_lines_per_activation 0, activations_without_journal 1, lookup_searches 0, lookup_queries 0, lookups_found_nothing 0, session_shows 0, long_sessions 0\nsurveyor: activations 1, tokens_in -, cache_read -, cache_write -, tokens_out -, wall_ms -, cost -, unprompted_notes 0, misses_by_self 0, misses_by_others 0, journal_lines 0, journal_lines_per_activation 0, activations_without_journal 1, lookup_searches 0, lookup_queries 0, lookups_found_nothing 0, session_shows 0, long_sessions 0\n\n## Figures a measure may use\nPer role (`--role`, default the entry's): activations, tokens_in, cache_read, cache_write, tokens_out, wall_ms, cost, unprompted_notes, misses_by_self, misses_by_others, journal_lines, journal_lines_per_activation, activations_without_journal, lookup_searches, lookup_queries, lookups_found_nothing, session_shows, long_sessions, review_rounds_after_ruling, replaced_within_7_days, replaced_by_self, replaced_by_owner.\nPer repo (`--repo`): median_review_rounds, median_claim_to_merge_hours, parks_per_day (`--reason <park reason>`, default every reason).",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -83,6 +85,8 @@
       "tags": [],
       "text": "A report to the others.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -113,6 +117,8 @@
       ],
       "text": "The disk is full.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -146,6 +152,8 @@
       "tags": [],
       "text": "Which disk?",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -174,6 +182,8 @@
       "tags": [],
       "text": "The box's.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -204,6 +214,8 @@
       ],
       "text": "All is well.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -232,6 +244,8 @@
       "tags": [],
       "text": "Flywheel resolved this",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     }
   ],
@@ -256,11 +270,13 @@
     "ended_without_summary": false,
     "folded": 2,
     "line": "All is well.",
+    "post": 14,
     "summary": {
       "at": 86401000,
       "id": 14,
       "sender": "flywheel",
-      "text": "All is well."
+      "text": "All is well.",
+      "unread": true
     }
   },
   "state": "closed",
@@ -278,6 +294,7 @@
   },
   "ticket": null,
   "ticket_repo": null,
+  "ticket_title": null,
   "title": "Stand-up SU-1: read the reports, object to a change or say nothing",
   "to": "all",
   "triage_note": false,

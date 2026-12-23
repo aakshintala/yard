@@ -789,6 +789,43 @@ fn a_direct_message_with_a_thread_keeps_its_markdown_and_its_links() {
     }
 }
 
+/// A message whose own post names a ticket says which, alone and with a thread, and the line opens
+/// the ticket and not the thread (app.md, The ticket a thread is about).
+#[test]
+fn a_direct_message_names_its_ticket_and_the_line_opens_it() {
+    const LINE: &str = "About t-844: Panes keep their names";
+    for size in [PHONE, WIDE] {
+        for fold in [false, true] {
+            let fake = Arc::new(Fake::console());
+            serve(&fake, THREE);
+            if fold {
+                threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+            }
+            use crate::client::Fetch as _;
+            let mut t: Value =
+                serde_json::from_str(&fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body).unwrap();
+            for p in t["posts"].as_array_mut().unwrap() {
+                if p["id"] == 91 {
+                    p["ticket"] = "t-844".into();
+                    p["ticket_title"] = "Panes keep their names".into();
+                }
+            }
+            fake.serve("/api/topics/90", t.to_string());
+            let mut rt = opened(&fake, size);
+            assert_eq!(has(&rt, "replies-91"), fold, "{size:?}: the fold");
+            let texts = crate::ui_tests::texts(&rt);
+            assert!(texts.iter().any(|t| t == LINE), "{size:?}, fold {fold}: {texts:?}");
+            assert!(!has(&rt, "about-92") && !has(&rt, "about-93"), "{size:?}, fold {fold}");
+            crate::ui_tests::tap(&mut rt, "about-91");
+            until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+            assert!(
+                read(&mut rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(_)))),
+                "{size:?}, fold {fold}: the thread opened as well"
+            );
+        }
+    }
+}
+
 /// Unread in a Direct conversation is per message thread: the pill counts the threads, its step
 /// goes to the oldest root without asking for older pages, and reading one takes one off.
 #[test]

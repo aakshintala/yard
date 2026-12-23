@@ -15,6 +15,7 @@ use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{DmThread, Page, Row};
 use crate::client::{Fetch, ReadError};
+use crate::ui::about;
 use crate::ui::attach::Target;
 use crate::ui::post_actions::{self, At};
 use crate::ui::{Fit as _, Screen, State, links};
@@ -224,6 +225,9 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         // A message's own row is built here, not read from the thread list, so it has no place.
         place: None,
         direct_role: None,
+        standup: None,
+        ticket: p.ticket.clone(),
+        ticket_title: p.ticket_title.clone(),
     }
 }
 
@@ -299,6 +303,13 @@ fn alone(
         .min_w(0.0)
         .gap(4.0)
         .child(head)
+        .children(
+            about::words(p.ticket.as_deref(), p.ticket_title.as_deref())
+                .zip(p.ticket.clone())
+                .map(|(words, ticket)| {
+                    about::link(format!("about-{}", p.id), ticket, words, false, k, phone)
+                }),
+        )
         .child(markdown(p, at, nav, k));
     if p.edited {
         body = body.child(crate::ui::thread::history::mark(p.id, p.id, k, phone));

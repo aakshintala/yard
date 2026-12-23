@@ -1,12 +1,14 @@
-//! System's page as console-api.md's "System" draws it: the status sentence and its vitals, the
-//! facts line, Needs attention, Machines, Work and Fuel, and the page `yardd` not answering
-//! leaves. The head and its Pause sheet are in `pause.rs`; the confirm cards in `system.rs`.
+//! What System's page holds as console-api.md's "System" draws it: the status block and its
+//! vitals, the facts line, Needs attention, Machines, Work and Fuel, and what `yardd` not
+//! answering leaves of them. The tabs that hold them are in `system_tabs.rs`, the head and its
+//! Pause sheet in `pause.rs`, the confirm cards in `system.rs`.
 
 use rune::shape::Shape;
 use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::{List, System};
+use super::system_tabs::Tab;
 use super::{Device, State, home};
 use crate::client::system::{self as client, Host, Quota};
 
@@ -230,7 +232,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
                     0 => "Nothing runs there until it is back.".into(),
                     n => format!("Its {n} lanes are idle; their tickets wait."),
                 },
-                opens: Opens::Nothing,
+                opens: Opens::Section("system-machines"),
             });
         }
         if !h.past.is_empty() {
@@ -244,7 +246,7 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
                     if h.past.len() > 1 { "s" } else { "" }
                 ),
                 line: "No new lane starts there until it is back under.".into(),
-                opens: Opens::Nothing,
+                opens: Opens::Section("system-machines"),
             });
         }
     }
@@ -274,16 +276,20 @@ fn trouble(sys: &client::System, now: i64) -> Vec<Row> {
         }
     }
     // A condition the rows above already say (a red main, a host away or past a guard) joins that
-    // row: its role and waiting tickets are added to the row's line and its first ticket opens.
+    // row: its role and waiting tickets are added to the row's line and, for a row that opens
+    // nothing of its own, its first ticket opens. A row about a machine opens Machines.
     for c in &sys.conditions {
         let mut line = format!("{} has it", home::name(&c.role));
         if !c.tickets.is_empty() {
             line += &format!("; {} wait on it", c.tickets.join(", "));
         }
-        let opens = c
-            .tickets
-            .first()
-            .map_or(Opens::Nothing, |t| Opens::Ticket(t.clone()));
+        let opens = if c.name.starts_with("host:") {
+            Opens::Section("system-machines")
+        } else {
+            c.tickets
+                .first()
+                .map_or(Opens::Nothing, |t| Opens::Ticket(t.clone()))
+        };
         let said = known.iter().find(|(k, _)| {
             c.name == *k
                 || c.name.starts_with(k.as_str())
@@ -725,6 +731,7 @@ fn section(
     k: &Kit,
 ) -> El {
     let summary = match as_of {
+        Some(at) if summary.is_empty() => format!("as of {}", super::when(at)),
         Some(at) => format!("{summary}, as of {}", super::when(at)),
         None => summary,
     };
@@ -1042,7 +1049,15 @@ fn machines(sys: &client::System, width: f32, down: Option<i64>, at: i64, k: &Ki
         }
         grid = grid.child(card);
     }
-    let body = col().w_full().child(grid);
+    let mut body = col().w_full().child(grid);
+    if sys.hosts.is_empty() {
+        body = body.child(
+            text("No machines.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .wrap(),
+        );
+    }
     let n = sys.hosts.len();
     let on = sys.hosts.iter().filter(|h| h.connected).count();
     let summary = if on == n {
@@ -1133,6 +1148,11 @@ fn work_row(
         }
         outer.child(head)
     }
+}
+
+/// The tickets Work lists, over its three lists.
+pub(super) fn work_count(sys: &client::System) -> usize {
+    sys.running.len() + parked(sys).len() + ready(sys).len()
 }
 
 /// Work: the three counts and a switch between the lists, Running first.
@@ -1380,21 +1400,23 @@ fn fuel(sys: &client::System, now: i64, wide: bool, down: Option<i64>, at: i64, 
     )
 }
 
-/// The page under the head, from the read it last drew.
-pub(super) fn page(
+/// The page's `yardd` not answering time, the time of the read drawn, and the time its ages and
+/// runways run to: while `yardd` does not answer they do not run on.
+fn times(s: &System, device: &Device) -> (Option<i64>, i64, i64) {
+    let (down, at) = (s.failed_at, s.at);
+    (down, at, if down.is_some() { at } else { (device.now)() })
+}
+
+/// The status block above the tabs: the status sentence with Resume, the vitals under it, and
+/// while `yardd` does not answer how to start it.
+pub(super) fn block(
     s: &System,
     sys: &client::System,
     origin: &str,
     device: &Device,
     k: &Kit,
-) -> Vec<El> {
-    let down = s.failed_at;
-    let at = s.at;
-    // While `yardd` does not answer the page is as of its last read: its ages and runways do not
-    // run on.
-    let now = if down.is_some() { at } else { (device.now)() };
-    let width = content(device.pane[0]);
-    let wide = width >= FUEL_ONE_LINE && k.text_scale() <= 1.0;
+) -> El {
+    let (down, at, now) = times(s, device);
     let mut out = vec![status(s, sys, down, now, k)];
     if let Some(note) = &s.note {
         out.push(
@@ -1436,14 +1458,60 @@ pub(super) fn page(
                 .key("system-start"),
         );
     }
-    out.extend(facts(sys, k));
-    if down.is_none() {
-        out.push(attention_card(sys, now, k));
+    col().w_full().gap(8.0).children(out)
+}
+
+/// What the open tab holds, from the read the page last drew.
+pub(super) fn body(
+    tab: Tab,
+    s: &System,
+    sys: &client::System,
+    device: &Device,
+    k: &Kit,
+) -> Vec<El> {
+    let (down, at, now) = times(s, device);
+    let width = content(device.pane[0]);
+    match tab {
+        Tab::Overview => {
+            let mut out = Vec::new();
+            if down.is_none() {
+                out.push(attention_card(sys, now, k));
+            }
+            match facts(sys, k) {
+                Some(facts) => out.push(section(
+                    "system-version",
+                    "Version",
+                    String::new(),
+                    down.map(|_| at),
+                    None,
+                    facts,
+                    k,
+                )),
+                // With no Needs attention while `yardd` does not answer, the tab still says
+                // something.
+                None if out.is_empty() => out.push(
+                    text("Version not known")
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                ),
+                None => {}
+            }
+            out
+        }
+        Tab::Work => {
+            let narrow = device.pane[0] < super::WIDE;
+            vec![
+                work(s, sys, now, down, at, narrow, k),
+                super::rounds::fold(s, device, k),
+            ]
+        }
+        Tab::Machines => vec![machines(sys, width, down, at, k)],
+        Tab::Fuel => {
+            let wide = width >= FUEL_ONE_LINE && k.text_scale() <= 1.0;
+            vec![fuel(sys, now, wide, down, at, k)]
+        }
     }
-    out.push(machines(sys, width, down, at, k));
-    out.push(work(s, sys, now, down, at, device.pane[0] < super::WIDE, k));
-    out.push(fuel(sys, now, wide, down, at, k));
-    out
 }
 
 #[cfg(test)]

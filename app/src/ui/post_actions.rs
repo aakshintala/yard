@@ -503,6 +503,8 @@ struct Said {
     reactions: Vec<Reaction>,
     /// `words` is the start of a longer post: the topics read cuts an entry's root at 600 bytes.
     cut: bool,
+    /// The post an entry's text is from, when its read names one (`Row::text_post`).
+    text_post: Option<u64>,
     /// Edit is offered: the owner's post, not one the app can tell is protected.
     editable: bool,
     /// The post's files, which its menu may remove one of (`image/remove.rs`).
@@ -540,6 +542,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: t.title.clone(),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    text_post: None,
                     editable: super::thread::edit::editable(p),
                     files: p.files.clone(),
                 });
@@ -557,6 +560,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    text_post: None,
                     editable: super::thread::edit::editable(p),
                     files: p.files.clone(),
                 });
@@ -577,6 +581,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    text_post: None,
                     editable: super::thread::edit::editable(p),
                     files: p.files.clone(),
                 });
@@ -603,6 +608,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: r.title.clone(),
                     reactions: r.reactions.clone(),
                     cut: r.root_more,
+                    text_post: r.text_post(),
                     // An entry's read has no more of its root than who wrote it and its text.
                     editable: r.from.as_deref().unwrap_or("owner") == "owner"
                         && !super::thread::edit::ratified(&r.root_text),
@@ -773,10 +779,11 @@ fn with_words(
     let started = super::run(
         st,
         move |fetch| crate::client::thread::get(fetch, &origin, id),
-        move |st, answer, tx| match answer
-            .ok()
-            .and_then(|t| t.posts.into_iter().find(|p| p.id == post))
-        {
+        move |st, answer, tx| match answer.ok().and_then(|t| match at.entry {
+            // An entry's text is not always its root's (a stand-up's summary).
+            true => t.entry_post(s.text_post),
+            false => t.posts.into_iter().find(|p| p.id == post),
+        }) {
             Some(p) => act(st, s, p.text, tx),
             None => attach::notice(st, "Could not read the whole post", tx),
         },

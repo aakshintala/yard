@@ -49,6 +49,8 @@
       "tags": [],
       "text": "Is t-58 small enough to skip a plan?",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -77,6 +79,8 @@
       "tags": [],
       "text": "No: t-58 touches 2 modules, so it gets a plan first. I have asked for one.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     },
     {
@@ -105,6 +109,8 @@
       "tags": [],
       "text": "Fine, plan first.",
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "to": null
     }
   ],
@@ -148,6 +154,7 @@
   },
   "ticket": null,
   "ticket_repo": null,
+  "ticket_title": null,
   "title": "Is t-58 small enough to skip a plan?",
   "to": "surveyor",
   "triage_note": false,

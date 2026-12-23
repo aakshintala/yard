@@ -97,6 +97,7 @@ fn yardd(kind: PostKind, body: &str, detail: Option<&str>) -> Post {
         body: body.to_string(),
         topic: None,
         tags: Vec::new(),
+        fyi: Vec::new(),
         decision: None,
         detail: detail.map(str::to_string),
         card: None,

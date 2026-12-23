@@ -764,6 +764,10 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
                     .color(k.c.text_faint)
                     .fit(k)
             }))
+            .children(
+                super::about::words(u.ticket.as_deref(), u.ticket_title.as_deref())
+                    .map(|words| super::about::quiet(format!("unread-about-{id}"), words, k)),
+            )
             .child(two_lines(text(root).font(k.ty.ui).color(k.c.text_base), k))
             .child(text(latest).font(k.ty.small).color(k.c.text_muted).fit(k)),
     )

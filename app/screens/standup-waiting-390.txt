@@ -1,0 +1,35 @@
+thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "General" 124 14 48 20 bg=#e0e0e0 ink=#606060 label="General"
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
+thread-top "" 16 442 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "The roles are reading each other's reports. A summary follows." 16 461 358 56 bg=#e0e0e0 ink=#606060
+- "What the roles wrote · 2 posts" 28 529 185 20 bg=#e0e0e0 ink=#202020
+- "Wed 2 Dec 2026" 151 565 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 604 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 593 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 601 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 593 24 20 bg=#e0e0e0 ink=#202020
+- "11:11" 84 597 21 12 bg=#e0e0e0 ink=#808080
+- "Which disk is filling?\u{a0}\u{e000}" 54 615 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 661 29 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 54 650 56 20 bg=#e0e0e0 ink=#202020
+- "11:12" 116 654 23 12 bg=#e0e0e0 ink=#808080
+- "The build box's, since Monday." 54 672 320 22 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 35 734 15 22 bg=#e0e0e0 ink=#202020
+reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
