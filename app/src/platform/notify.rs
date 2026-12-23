@@ -5,7 +5,8 @@
 //!
 //! Under test nothing reaches the system: the permission is the one a test sets
 //! ([`set_permission`], [`answer`]) and each settings page opened is counted
-//! ([`settings_opened`]), on the test's own thread. What the system gives, and what the app makes
+//! ([`settings_opened`]), on the test's own thread; a test clicks a notification through the
+//! handler the app set ([`click`]). What the system gives, and what the app makes
 //! of it, is plain Rust and tested on a Mac: the production calls ([`permission_via`],
 //! [`on_press_via`]) take `rune-notify`'s entry point as a parameter, and a test gives them its
 //! own. The entry points themselves, and the iPhone's address hook, need a device.
@@ -182,7 +183,7 @@ pub fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
     #[cfg(not(test))]
     system::on_press(pressed);
     #[cfg(test)]
-    drop(pressed);
+    ON_PRESS.with(|p| *p.borrow_mut() = Some(Box::new(pressed)));
 }
 
 /// Brings the Mac's window forward after a press. Call it on the UI thread.
@@ -216,10 +217,32 @@ pub(crate) const fn waits(mac: bool, hooks: bool) -> bool {
 pub const WAITS: &str = "Push to this Mac waits on a Rune update";
 
 #[cfg(test)]
+type Handler = Box<dyn Fn(Press)>;
+
+#[cfg(test)]
 thread_local! {
     static PERMISSION: std::cell::Cell<Allowed> = const { std::cell::Cell::new(Allowed::NotAsked) };
     static ANSWER: std::cell::Cell<Allowed> = const { std::cell::Cell::new(Allowed::Yes) };
     static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    static ON_PRESS: std::cell::RefCell<Option<Handler>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Test only: the system's click on a notification whose user info is `info`, given to the handler
+/// the last app made on this thread set through [`on_press`]. On the Mac and the iPhone it is read
+/// as the system's own click is.
+#[cfg(test)]
+pub fn click(info: &[(&str, &str)]) {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let press = thread_of_click(&rune_notify::Click {
+        id: String::new(),
+        info: info.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+    });
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    let press = {
+        let field = |name: &str| info.iter().find(|f| f.0 == name).map(|f| f.1);
+        Press::of("", field("thread"), field("device"))
+    };
+    ON_PRESS.with(|p| p.borrow().as_ref().expect("an app set the press handler")(press));
 }
 
 /// Test only: the permission the system holds now, on this thread.

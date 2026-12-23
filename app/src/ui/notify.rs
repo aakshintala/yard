@@ -15,7 +15,8 @@
 //! device the console keeps for this one is remembered, not only the last: a new address or a new
 //! console takes the earlier ones back, and one the console can not be reached for stays kept until
 //! it is, save that a console no longer in use is given up on [`GIVE_UP_MS`] after the first try
-//! that failed: it may be gone for good. A pin without Rune's Mac hook makes the Mac wait for its address (`platform::notify::WAITS`).
+//! that failed: it may be gone for good. Such a console is asked each time the permission is read,
+//! whether or not anything is subscribed. A pin without Rune's Mac hook makes the Mac wait for its address (`platform::notify::WAITS`).
 
 use rune::prefs::{FromPrefsValue, ToPrefsValue};
 use rune::rune_json::Value;
@@ -160,9 +161,12 @@ fn allowed(st: &mut State, a: Allowed, tx: &mut Tx) {
     st.notify.asking = false;
     st.notify.allowed = Some(a);
     match a {
-        Allowed::Yes => register(st, tx),
         Allowed::Off => forget(st),
-        Allowed::NotAsked | Allowed::Unavailable => {}
+        Allowed::Yes => {
+            take_back_old(st);
+            register(st, tx);
+        }
+        Allowed::NotAsked | Allowed::Unavailable => take_back_old(st),
     }
     sync(st);
 }
@@ -342,6 +346,15 @@ fn take_back_unkept(st: &mut State, device: Kept) {
     );
 }
 
+/// Asks every console no longer in use to take its device back. It waits for no address and no
+/// subscription, so at each launch it is tried, and in the end given up on ([`failed`]), whatever
+/// the system gives and the console in use answers.
+fn take_back_old(st: &mut State) {
+    let Some(here) = st.kept() else { return };
+    let old = kept(st).into_iter().filter(|k| k.origin != here).collect();
+    take_back(st, old);
+}
+
 /// Off in system settings: every device the console keeps for this one is taken back.
 fn forget(st: &mut State) {
     let all = kept(st);
@@ -395,7 +408,8 @@ mod tests {
     use crate::platform::notify::{answer, set_permission, settings_opened};
     use crate::ui::settings::tests::{reach, settings};
     use crate::ui_tests::{
-        KEPT as ORIGIN, PHONE, click, compare, has, read, runtime, texts, until, until_within,
+        KEPT as ORIGIN, PHONE, click, compare, device_for, has, launched, read, runtime, texts,
+        until, until_within,
     };
 
     /// A subscription answer that arrives while the permission is on and the address is the one
@@ -1006,46 +1020,87 @@ mod tests {
         matches!(st.top(), Screen::Thread(t) if t.id == 10)
     }
 
-    /// The press reaches the app while a console that is gone still has a device remembered: the
-    /// app just launched by it (no session back yet), running, and coming back from the
-    /// background, where the removal is tried again.
+    /// The system's click reaches the handler the app set, while a console that is gone still has
+    /// a device remembered: a click that launched the app, one while it runs, and one while it is
+    /// hidden behind another, which then comes back and tries the removal again.
     #[test]
-    fn a_press_opens_its_thread_however_the_app_stood_while_a_gone_console_keeps_a_device() {
+    fn a_click_opens_its_thread_however_the_app_stood_while_a_gone_console_keeps_a_device() {
         set_permission(Allowed::Yes);
         let fake = Arc::new(Fake::console());
         push_on(&fake);
         fake.answer_writes(500, r#"{"error":"store"}"#);
-        let both = |st: &mut State| {
-            remember(st, "https://gone.example", 7);
-            remember(st, ORIGIN, 9);
+        let mut prefs = Prefs::memory();
+        prefs.set(super::super::ORIGIN, ORIGIN).unwrap();
+        let held = |origin: &str, id| Kept {
+            origin: origin.into(),
+            id,
+            failed: None,
         };
+        let both = vec![held("https://gone.example", 7), held(ORIGIN, 9)];
+        prefs.set(KEPT, &both).unwrap();
+        let app = super::super::app(Arc::clone(&fake) as _, prefs, device_for(PHONE));
+        let tap = || system::click(&[("thread", "10"), ("device", "9")]);
 
-        let mut closed = runtime(&fake, Prefs::memory(), PHONE);
-        closed.update(move |st, _| {
-            st.prefs.set(super::super::ORIGIN, ORIGIN).unwrap();
-            both(st);
-            pressed(st, named(9));
+        // Closed: the click that launched the app is there before it runs.
+        tap();
+        let mut rt = launched(app, PHONE);
+        until(&mut rt, on_thread_10);
+        until(&mut rt, |st| st.notify.removals == 1);
+        assert!(
+            read(&mut rt, on_thread_10),
+            "it stays once the app is ready"
+        );
+
+        // Running.
+        rt.update(|st, _| super::super::home::go_home(st));
+        tap();
+        until(&mut rt, on_thread_10);
+
+        // In the background.
+        rt.update(|st, _| super::super::home::go_home(st));
+        rt.window_focus(false);
+        rt.set_live_visible(false);
+        assert!(read(&mut rt, |st| st.behind && st.hidden));
+        let tried = read(&mut rt, |st| st.notify.removals);
+        tap();
+        rt.set_live_visible(true);
+        rt.window_focus(true);
+        until(&mut rt, on_thread_10);
+        until(&mut rt, |st| st.notify.removals > tried);
+        assert!(read(&mut rt, |st| !st.behind && !st.hidden));
+        assert!(read(&mut rt, on_thread_10));
+    }
+
+    /// The system gives no address, and later the console in use refuses the subscription: each
+    /// launch still asks the console no longer in use, and gives it up after the days.
+    #[test]
+    fn a_launch_drops_an_old_consoles_device_though_nothing_is_subscribed() {
+        set_permission(Allowed::Yes);
+        let old = "https://gone.example";
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        rt.update(|st, _| {
+            remember(st, old, 7);
+            remember(st, ORIGIN, 9);
             super::super::signin::restore(st);
         });
-        // The permission is read once the session is back.
-        until(&mut closed, |st| st.notify.allowed.is_some());
-        assert!(read(&mut closed, on_thread_10));
-
-        let mut rt = settings(&fake);
-        rt.update(move |st, _| {
-            both(st);
-            pressed(st, named(9));
-        });
-        until(&mut rt, on_thread_10);
-
-        rt.update(|st, _| super::super::home::go_home(st));
+        until(&mut rt, |st| st.notify.removals == 1);
         rt.update(|st, _| {
-            st.notify.allowed = Some(Allowed::Yes);
-            st.notify.token = Some("0a".into());
-            refresh(st);
-            pressed(st, named(9));
+            let mut all = kept(st);
+            assert!(all[0].failed.is_some(), "the days have started");
+            all[0].failed = Some(now_ms() - GIVE_UP_MS);
+            save(st, &all).unwrap();
+            // The next launch has an address, which the console in use does not take.
+            token(st, Ok(vec![0x0a]));
         });
-        until(&mut rt, on_thread_10);
+        until(&mut rt, |st| st.notify.line.is_some());
+        rt.update(|st, _| super::super::signin::restore(st));
+        until(&mut rt, |st| st.notify.removals == 2);
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 9)]);
+        let gone = format!("{old}/api/push/subscriptions/7");
+        assert_eq!(deletes(&fake), vec![gone.clone(), gone]);
     }
 
     #[test]
