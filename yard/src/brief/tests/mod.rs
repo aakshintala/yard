@@ -704,6 +704,23 @@ fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
     ));
 }
 
+#[test]
+fn a_topic_ask_names_no_removed_command_and_its_post_id_is_one_the_cli_takes() {
+    let (store, _) = store();
+    let topic = write(&store, PostKind::Post, None, "Look.");
+    let text = brief(&store, &format!("topic:{}", topic.id)).text();
+    let id = format!("P-{}", topic.id);
+    let args = ["yard", "--config", "unused.toml", "read", "--topic", &id];
+    let refused = crate::cli::Cli::try_parse_from(args)
+        .err()
+        .map(|error| error.to_string());
+    assert_eq!((text.contains("yard close"), refused), (false, None));
+    assert!(
+        text.contains("yard activation end --settled --why <line>"),
+        "{text}"
+    );
+}
+
 /// Section 10, Looking things up: the three layers, and an example of
 /// each command.
 #[test]
