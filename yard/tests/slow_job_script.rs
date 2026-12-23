@@ -155,6 +155,50 @@ echo ended
     assert_eq!(said, "next\n");
 }
 
+/// The mark can fall in an action, which has no shell to warn from: the step
+/// after it warns, though it prints nothing of its own.
+#[test]
+fn a_step_that_starts_past_the_mark_warns() {
+    let dir = scratch("slow-job-after-action");
+    let (status, said) = step(&dir, 481, "true");
+    assert_eq!(status, Some(0));
+    assert!(said.starts_with("::warning"), "{said}");
+}
+
+/// An action that hangs across the mark must end before the job's limit, with
+/// a step that warns right after it: so each has a limit of its own, shorter
+/// than the 20% of the job's time that is left at the mark.
+#[test]
+fn an_action_cannot_run_from_the_mark_to_the_jobs_limit() {
+    let path = Path::new(CRATE).join("../.github/workflows/yard.yml");
+    let workflow = std::fs::read_to_string(path).unwrap();
+    let (_, jobs) = workflow.split_once("\n  check:\n").unwrap();
+    let (linux, macos) = jobs.split_once("\n  check-macos:\n").unwrap();
+    let minutes = |line: &str| -> Option<u64> {
+        let rest = line.trim().strip_prefix("timeout-minutes:")?;
+        rest.split_whitespace().next()?.parse().ok()
+    };
+    for (job, actions) in [(linux, 4), (macos, 4)] {
+        let limit = job.lines().find_map(minutes).unwrap();
+        let steps: Vec<&str> = job.split("\n      - ").skip(1).collect();
+        // `- uses:` or, after another key, `uses:` on a line of its own.
+        let is_action = |step: &str| step.lines().any(|l| l.trim().starts_with("uses:"));
+        let warns = |step: &str| {
+            step.contains("slow-job-warning.py")
+                || !step.lines().any(|l| l.trim().starts_with("shell:"))
+        };
+        let mut seen = 0;
+        for (at, step) in steps.iter().enumerate().filter(|(_, s)| is_action(s)) {
+            let own = step.lines().find_map(minutes);
+            assert!(own.is_some_and(|own| own * 5 < limit), "{step}");
+            let next = steps.get(at + 1).expect("a step after each action");
+            assert!(!is_action(next) && warns(next), "{step}\n{next}");
+            seen += 1;
+        }
+        assert_eq!(seen, actions);
+    }
+}
+
 /// As the shell of every step, it changes nothing else about one: `bash -e`,
 /// its output and its status.
 #[test]

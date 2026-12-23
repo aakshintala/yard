@@ -7,6 +7,8 @@
   `bash -e`, passing its output through and ending with its status. When the
   job crosses 80% of its limit it warns there and then, once a job, so the
   warning is in the log even when the limit then cancels the job mid-step.
+  A mark crossed during an action, which has no shell, is warned of by the
+  step after it: the workflow limits each action's time so that step is reached.
 - With no `--run`, as the last step: warns with the job's whole time.
 
 A warning is GitHub's `::warning`, with the job's time and ten slowest tests:
@@ -100,15 +102,15 @@ def run(script, started, limit, junit, now):
     out = sys.stdout.buffer
     source = child.stdout.fileno()
     printed, partial = {}, b""
-    while True:
+    ended = False
+    while not ended:
         # Read before the output is: what the script printed before the mark
         # is then in the warning.
         exited = child.poll() is not None
         took = now() - started if watching else 0
         if select.select([source], [], [], 1)[0]:
             chunk = os.read(source, 1 << 20)
-            if not chunk:
-                break
+            ended = not chunk
             # Whole lines only, so a warning always starts a line.
             *lines, partial = (partial + chunk).split(b"\n")
             for line in lines:
@@ -117,7 +119,7 @@ def run(script, started, limit, junit, now):
             out.flush()
         elif exited:
             # A process the script left behind holds its output open.
-            break
+            ended = True
         if watching and took > SHARE * limit * 60:
             out.write(warning(took, limit, slowest(junit, printed)).encode())
             out.flush()

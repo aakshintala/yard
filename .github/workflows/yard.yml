@@ -107,6 +107,9 @@ jobs:
     # with the ten slowest tests the moment the job passes 80% of its limit,
     # inside whatever step is running. Its path is relative to the step's
     # directory, so a step elsewhere, or before the checkout, names its shell.
+    # An action (`uses:`) has no shell to warn from. Each has a time limit
+    # shorter than the last 20% of the job's, so one that hangs across the mark
+    # ends, failed, while the script step after it can still warn.
     defaults:
       run:
         working-directory: yard
@@ -117,6 +120,7 @@ jobs:
         shell: bash
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
@@ -129,7 +133,7 @@ jobs:
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
-        shell: bash
+        shell: python3 yard/scripts/slow-job-warning.py --run {0}
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -161,6 +165,7 @@ jobs:
         run: rustup toolchain install && cargo --version
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           workspaces: yard
           save-if: ${{ github.event_name == 'push' }}
@@ -206,6 +211,7 @@ jobs:
       # cargo-nextest, a pinned release whose checksum install-action checks.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        timeout-minutes: 5
         with:
           tool: cargo-nextest@0.9.152
       # The suite runs under cargo-nextest, one process per test, with the
@@ -242,6 +248,7 @@ jobs:
           printf '%s' '{"rust-build-meta": {}, "test-count": 0, "rust-suites": {}}' > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
         with:
           name: yard-junit-linux
           path: |
@@ -324,6 +331,9 @@ jobs:
     # with the ten slowest tests the moment the job passes 80% of its limit,
     # inside whatever step is running. Its path is relative to the step's
     # directory, so a step elsewhere, or before the checkout, names its shell.
+    # An action (`uses:`) has no shell to warn from. Each has a time limit
+    # shorter than the last 20% of the job's, so one that hangs across the mark
+    # ends, failed, while the script step after it can still warn.
     defaults:
       run:
         working-directory: yard
@@ -334,6 +344,7 @@ jobs:
         shell: bash
         run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
@@ -346,7 +357,7 @@ jobs:
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
-        shell: bash
+        shell: python3 yard/scripts/slow-job-warning.py --run {0}
         env:
           EVENT: ${{ github.event_name }}
         run: |
@@ -368,6 +379,7 @@ jobs:
         run: rustup toolchain install && cargo --version
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           workspaces: yard
           save-if: ${{ github.event_name == 'push' }}
@@ -391,6 +403,7 @@ jobs:
           echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        timeout-minutes: 5
         with:
           tool: cargo-nextest@0.9.152
       # As in `check`: cargo-nextest with the `ci` profile, and its JUnit report.
@@ -406,6 +419,7 @@ jobs:
         run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)" --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
         with:
           name: yard-junit-macos
           path: |
