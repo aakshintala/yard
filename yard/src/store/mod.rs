@@ -205,8 +205,8 @@ pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 #[cfg(test)]
 pub(crate) use backup_copy::gzip_copy;
 pub use backup_copy::{
-    COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, copy_reader, copy_stem, hourly_copy_time,
-    is_compressed, unpack_copy,
+    COMPRESS_ARG, COPY_SUFFIXES, PRE_MIGRATION_KEEP, compress_copy, compress_in_a_child,
+    compress_main, copy_reader, copy_stem, hourly_copy_time, is_compressed, unpack_copy,
 };
 pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
 pub use backup_events::BackupPushed;

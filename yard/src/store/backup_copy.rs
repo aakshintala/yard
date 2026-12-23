@@ -5,14 +5,17 @@
 //! `<name>.db.gz`, or `<name>.db` from before compression, and are read and
 //! pruned by the same rules.
 //!
-//! Holds: Copy names, compressing and unpacking, a copy's schema; the
-//! `backup_pushed` events.
+//! Holds: Copy names, compressing (in `yardd`, by a child process of its own)
+//! and unpacking, a copy's schema; the `backup_pushed` events.
 //!
 //! Edit it for: A copy's format or name; what a push records.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::types::Timestamp;
@@ -33,6 +36,44 @@ const LEVEL: i32 = 9;
 const WINDOW_LOG: u32 = 27;
 /// zstd's worker threads for one copy.
 const THREADS: u32 = 2;
+
+/// The first argument that has `yardd` compress one copy and exit.
+pub const COMPRESS_ARG: &str = "compress-copy";
+
+/// The binary [`compress_copy`] starts to compress in; unset, it compresses
+/// in this process.
+static COMPRESSOR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Have every later [`compress_copy`] of this process compress in a child
+/// running this same binary, whose `main` answers [`COMPRESS_ARG`] with
+/// [`compress_main`]. zstd holds about 200 MB while it compresses, more than
+/// `yardd`'s own peak limit leaves room for (`crate::memory`).
+pub fn compress_in_a_child() -> std::io::Result<()> {
+    // On Linux this link is the running binary even once a deploy has
+    // replaced the file it was started from.
+    let exe = match cfg!(target_os = "linux") {
+        true => PathBuf::from("/proc/self/exe"),
+        false => std::env::current_exe()?,
+    };
+    let _ = COMPRESSOR.set(exe);
+    Ok(())
+}
+
+/// The child [`compress_copy`] starts: `args` are the uncompressed copy and
+/// the compressed file to write. Returns the exit code.
+pub fn compress_main(args: &[OsString]) -> u8 {
+    let packed = match args {
+        [from, to] => pack_here(Path::new(from), Path::new(to), write_zstd),
+        _ => Err(std::io::Error::other("expected <copy> <compressed copy>")),
+    };
+    match packed {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "{error}");
+            1
+        }
+    }
+}
 
 /// `name` without its copy suffix, one of [`COPY_SUFFIXES`]; `None` for any
 /// other name, a `.partial` one included.
@@ -62,14 +103,17 @@ pub(crate) fn pre_migration_copy_time(name: &str) -> Option<Timestamp> {
 /// is deleted. On an error both partial files are removed and the copy
 /// counts as not made. Returns the `.db.zst` path.
 pub fn compress_copy(partial: &Path) -> std::io::Result<PathBuf> {
-    compress_copy_with(partial, write_zstd)
+    compress_copy_with(partial, |from, to| match COMPRESSOR.get() {
+        Some(yardd) => pack_in_a_child(yardd, from, to),
+        None => pack_here(from, to, write_zstd),
+    })
 }
 
-/// [`compress_copy`], with `write` putting the `u64` bytes of the open copy
-/// at the compressed partial's path: a test's `write` can damage them.
+/// [`compress_copy`], with `pack` writing the copy at the first path to the
+/// second, compressed and checked.
 fn compress_copy_with(
     partial: &Path,
-    write: impl FnOnce(BufReader<File>, u64, &Path) -> std::io::Result<()>,
+    pack: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<PathBuf> {
     let name = partial
         .file_name()
@@ -78,13 +122,7 @@ fn compress_copy_with(
         .ok_or_else(|| std::io::Error::other("a copy to compress is named <name>.db.partial"))?;
     let target = partial.with_file_name(format!("{name}.db.zst"));
     let packed = partial.with_file_name(format!("{name}.db.zst.partial"));
-    let written = (|| {
-        let input = File::open(partial)?;
-        let size = input.metadata()?.len();
-        write(BufReader::new(input), size, &packed)?;
-        check_whole(&packed, size)?;
-        std::fs::rename(&packed, &target)
-    })();
+    let written = pack(partial, &packed).and_then(|()| std::fs::rename(&packed, &target));
     if let Err(error) = written {
         let _ = std::fs::remove_file(&packed);
         let _ = std::fs::remove_file(partial);
@@ -92,6 +130,36 @@ fn compress_copy_with(
     }
     std::fs::remove_file(partial)?;
     Ok(target)
+}
+
+/// Compress `from` to `to` in this process and read `to` back whole. `write`
+/// puts the `u64` bytes of the open copy at `to`: a test's can damage them.
+fn pack_here(
+    from: &Path,
+    to: &Path,
+    write: impl FnOnce(BufReader<File>, u64, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let input = File::open(from)?;
+    let size = input.metadata()?.len();
+    write(BufReader::new(input), size, to)?;
+    check_whole(to, size)
+}
+
+/// Compress `from` to `to`, read back whole, in a child running `yardd`,
+/// which this waits for. The child has this process's priority.
+fn pack_in_a_child(yardd: &Path, from: &Path, to: &Path) -> std::io::Result<()> {
+    let out = Command::new(yardd)
+        .arg(COMPRESS_ARG)
+        .args([from, to])
+        .output()?;
+    if !out.status.success() {
+        return Err(std::io::Error::other(format!(
+            "compressing the copy: {}: {}",
+            out.status,
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
+    }
+    Ok(())
 }
 
 /// Write the `size` bytes of `input` as one zstd frame at `to`, synced.
@@ -311,11 +379,13 @@ mod tests {
             let dir = TempDir::new("backup-copy", "damaged-write");
             let partial = dir.path().join("yard-5.db.partial");
             std::fs::write(&partial, bytes()).unwrap();
-            let made = compress_copy_with(&partial, |input, size, to| {
-                write_zstd(input, size, to)?;
-                let mut frame = std::fs::read(to)?;
-                damage(&mut frame);
-                std::fs::write(to, frame)
+            let made = compress_copy_with(&partial, |from, to| {
+                pack_here(from, to, |input, size, to| {
+                    write_zstd(input, size, to)?;
+                    let mut frame = std::fs::read(to)?;
+                    damage(&mut frame);
+                    std::fs::write(to, frame)
+                })
             });
             assert!(made.is_err(), "{what}");
             assert!(names(dir.path()).is_empty(), "{what}");
@@ -332,6 +402,33 @@ mod tests {
         assert!(compress_copy(&partial).is_err());
         assert!(!partial.exists());
         assert!(!dir.path().join("yard-5.db.zst").exists());
+    }
+
+    #[test]
+    fn a_child_that_fails_to_compress_fails_the_copy_and_leaves_nothing() {
+        let dir = TempDir::new("backup-copy", "child-fails");
+        let partial = dir.path().join("yard-5.db.partial");
+        std::fs::write(&partial, bytes()).unwrap();
+        // `sh` finds no script named `compress-copy`: it says so and fails,
+        // here with part of the compressed copy already written.
+        let made = compress_copy_with(&partial, |from, to| {
+            std::fs::write(to, b"part")?;
+            pack_in_a_child(Path::new("sh"), from, to)
+        });
+        let error = made.unwrap_err().to_string();
+        assert!(error.contains(COMPRESS_ARG), "{error}");
+        assert!(names(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn the_childs_entry_compresses_the_copy_it_is_given() {
+        let dir = TempDir::new("backup-copy", "child-entry");
+        let (from, to) = (dir.path().join("copy"), dir.path().join("copy.zst"));
+        std::fs::write(&from, bytes()).unwrap();
+        assert_eq!(compress_main(&[from.into(), to.clone().into()]), 0);
+        check_whole(&to, bytes().len() as u64).unwrap();
+        assert_eq!(compress_main(&["/missing/copy".into(), to.into()]), 1);
+        assert_eq!(compress_main(&[]), 1);
     }
 
     #[test]
