@@ -6,7 +6,8 @@ use std::sync::Arc;
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
 
-use super::super::thread::{Read, open};
+use super::super::home;
+use super::super::thread::{Read, Thread, open};
 use super::*;
 use crate::fixtures::Fake;
 use crate::fixtures::thread::THREADS;
