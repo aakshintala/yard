@@ -558,25 +558,13 @@ impl Store {
             .yardd_replies_to
             .clone()
             .unwrap_or_else(|| self.routing.unknown_filer.clone());
-        let labels = self.labels()?;
-        let named = crate::store::cards::failed_twice_card(
-            &row.role,
-            doing.clone(),
-            &reason,
-            &looker,
-            &labels,
-        );
-        let mut card = crate::store::cards::failed_twice_card(
-            &row.role,
-            doing,
-            &reason,
-            &looker,
-            &Default::default(),
-        );
-        let head = |name: &str| {
-            format!("activation A-{id} of {name} on {subject} ended {reason} twice in a row")
-        };
-        card.detail = Some(head(&row.role));
+        let labels = crate::store::Labels::marks();
+        let mut card =
+            crate::store::cards::failed_twice_card(&row.role, doing, &reason, &looker, &labels);
+        card.detail = Some(format!(
+            "activation A-{id} of {} on {subject} ended {reason} twice in a row",
+            labels.label(&row.role)
+        ));
         // The last stop of a compacted chain: one alert carries both the
         // failure and the writes (D-207-1).
         let mut more = Vec::new();
@@ -596,17 +584,6 @@ impl Store {
             }
         }
         let key = failed_key(&row.role, subject, row.ticket);
-        // The owner's card differs only where it calls a role by name.
-        let mut owner = crate::store::cards::Card {
-            first: named.first,
-            act: named.act,
-            ..card.clone()
-        };
-        if let Some(detail) = &mut owner.detail
-            && let Some(rest) = detail.strip_prefix(&head(&row.role))
-        {
-            *detail = format!("{}{rest}", head(labels.label(&row.role)));
-        }
         let raise = crate::store::alerts::Raise {
             kind: crate::store::alerts::AlertKind::ActivationFailed,
             key: key.clone(),
@@ -615,7 +592,7 @@ impl Store {
             subject: Some(row.role.clone()),
             away: None,
         };
-        let post = self.raise_alert_worded(raise, owner)?;
+        let post = self.raise_alert(raise)?;
         // A list too long for the detail goes on in the alert's topic, and
         // in each copy's (D-527-1).
         if let Some(post) = post {

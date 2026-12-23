@@ -71,3 +71,64 @@ fn a_label_is_the_name_else_the_id_and_clearing_gives_the_id_back() {
     assert!(!store.clear_role_name("flywheel").unwrap());
     assert_eq!(store.labels().unwrap().label("flywheel"), "flywheel");
 }
+
+#[test]
+fn a_marked_text_is_worded_with_the_labels_it_is_given() {
+    let (store, _dir) = store();
+    store.set_role_name("flywheel", "Lantern", &ROLES).unwrap();
+    let marks = Labels::marks();
+    let text = format!(
+        "{} waits on {}, says {}.",
+        marks.start("surveyor"),
+        marks.label("surveyor"),
+        marks.label("flywheel")
+    );
+    let named = store.labels().unwrap().word(&text);
+    assert_eq!(named, "Surveyor waits on surveyor, says Lantern.");
+    let ids = Labels::default().word(&text);
+    assert_eq!(ids, "Surveyor waits on surveyor, says flywheel.");
+}
+
+/// A role removed keeps its name for when it is added again, until another
+/// role takes it.
+#[test]
+fn a_name_kept_for_a_removed_role_goes_to_the_role_that_takes_it() {
+    let (store, _dir) = store();
+    store.set_role_name("flywheel", "Lantern", &ROLES).unwrap();
+    let left = ["surveyor", "switchyard"];
+    store.set_role_name("surveyor", "lantern", &left).unwrap();
+    // Flywheel is added again.
+    store.free_role_ids(&ROLES).unwrap();
+    let names = store.role_names().unwrap();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(names["surveyor"], "lantern");
+}
+
+#[test]
+fn a_role_added_under_an_id_another_role_shows_takes_it() {
+    let (store, _dir) = store();
+    store.set_role_name("flywheel", "Lantern", &ROLES).unwrap();
+    store.set_role_name("surveyor", "Surveyor", &ROLES).unwrap();
+    store.free_role_ids(&ROLES).unwrap();
+    assert_eq!(store.role_names().unwrap().len(), 2);
+    store
+        .free_role_ids(&["flywheel", "surveyor", "lantern"])
+        .unwrap();
+    let names = store.role_names().unwrap();
+    assert_eq!(names.len(), 1, "{names:?}");
+    // Its own id is a role's to keep.
+    assert_eq!(names["surveyor"], "Surveyor");
+}
+
+/// A request that read the config before a reload does not take the id of
+/// the role the reload added.
+#[test]
+fn a_name_is_checked_against_the_roles_of_the_latest_reload() {
+    let (store, _dir) = store();
+    let reloaded = ["flywheel", "surveyor", "switchyard", "lantern"];
+    store
+        .record_config_reloaded("admin", &[], &reloaded)
+        .unwrap();
+    let reason = refused(&store, "flywheel", "Lantern");
+    assert!(reason.contains("id of the role lantern"), "{reason}");
+}

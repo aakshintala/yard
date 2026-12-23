@@ -24,7 +24,7 @@ use rusqlite::{OptionalExtension, params};
 use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
-use super::{Store, StoreError};
+use super::{Labels, Store, StoreError};
 use crate::types::TicketId;
 
 /// How long after a `yard wait` returns its name still counts as connected
@@ -93,7 +93,10 @@ pub struct Raise {
     /// name, a token cap's day, a failed activation's subject.
     pub key: String,
     /// The owner's card, by Amendment 14's table, unkeyed. The role's post
-    /// is the same card less the lines written to the owner.
+    /// is the same card less the lines written to the owner. Where it calls
+    /// a role by its label it is built with [`Labels::marks`]: it is worded
+    /// when each post is written, with ids for a role and the display names
+    /// of that moment for the owner.
     pub card: Card,
     pub ticket: Option<TicketId>,
     /// The role the card is about, when it is about one; for a stale park,
@@ -142,12 +145,12 @@ fn row_alert(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoleAlert> {
 }
 
 /// The role's card: the owner's less the lines written to the owner, its
-/// controls and its "Nothing is needed" line.
+/// controls and its "Nothing is needed" line, with roles' ids.
 fn role_card(card: &Card) -> Card {
     Card {
         act: Vec::new(),
         controls: Vec::new(),
-        ..card.clone()
+        ..card.worded(&Labels::default())
     }
 }
 
@@ -156,17 +159,6 @@ impl Store {
     /// what the card is about or cannot be reached. Nothing when an alert
     /// for the same cause is open. Returns the post written.
     pub fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
-        let owner = raise.card.clone();
-        self.raise_alert_worded(raise, owner)
-    }
-
-    /// [`Self::raise_alert`] where the owner's cards say `owner`, which
-    /// calls a role by its display name, and the roles' say `raise.card`.
-    pub(in crate::store) fn raise_alert_worded(
-        &self,
-        raise: Raise,
-        owner: Card,
-    ) -> Result<Option<Post>, StoreError> {
         self.joined(|| {
             if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
                 return Ok(None);
@@ -200,7 +192,7 @@ impl Store {
                     raise.key,
                     role,
                     raise.ticket.map(|ticket| ticket.0),
-                    serde_json::to_string(&owner)?,
+                    serde_json::to_string(&raise.card)?,
                     self.now().0,
                     raise.away,
                 ],
@@ -443,7 +435,9 @@ impl Store {
     }
 
     /// Write the owner's card of alert `id`, its "what it means" opening
-    /// with `opening`, and make `handed_by` a member of its topic.
+    /// with `opening`, and make `handed_by` a member of its topic. The card
+    /// has the display names as they stand now, but the ids when a role
+    /// handed it on: that role reads it too.
     fn owner_card_of(
         &self,
         id: i64,
@@ -456,7 +450,11 @@ impl Store {
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
-        let mut card: Card = serde_json::from_str(&card)?;
+        let labels = match handed_by {
+            Some(_) => Labels::default(),
+            None => self.labels()?,
+        };
+        let mut card = serde_json::from_str::<Card>(&card)?.worded(&labels);
         card.means = match card.means.is_empty() {
             true => opening.to_string(),
             // Its own line: each keeps under the template's line width.
@@ -537,8 +535,7 @@ impl Store {
                     "the owner already has alert {post}"
                 )));
             }
-            let by_name = self.labels()?.start(by);
-            self.owner_card_of(alert.id, &format!("{by_name}: {why}"), Some(by))
+            self.owner_card_of(alert.id, &format!("{}: {why}", cap(by)), Some(by))
         })
     }
 

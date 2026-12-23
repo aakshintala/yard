@@ -427,11 +427,15 @@ fn a_host_alert_names_the_role_by_its_display_name_only_to_the_owner() {
         assert!(!all.contains("Lantern"), "{role}: {all}");
         assert!(!all.contains("forgets it"), "{role}: {all}");
     }
+    // Renamed before the owner's card is written, which has the new name.
+    store
+        .set_role_name("switchyard", "Beacon", &["switchyard", "surveyor"])
+        .unwrap();
     clock.advance(Duration::from_secs(60 * 60));
     let [card] = store.alert_owner_quiet(60).unwrap().try_into().unwrap();
     assert_eq!(card.addressee, "owner");
     let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
-    assert!(all.contains("Lantern forgets it."), "{all}");
+    assert!(all.contains("Beacon forgets it."), "{all}");
     let _ = fs::remove_dir_all(&dir);
 }
 

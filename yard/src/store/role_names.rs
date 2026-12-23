@@ -3,11 +3,13 @@
 //! stays what addresses it; the name is only shown. A sentence already
 //! written keeps the name it was written with.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, params};
 
 use super::cards::cap;
+use super::commitments::YARDD;
 use super::{Store, StoreError};
 
 /// The most characters a display name may have.
@@ -21,25 +23,74 @@ pub const ROLE_NAME_SET: &str = "role.name_set";
 /// The audit action a name cleared writes.
 pub const ROLE_NAME_CLEARED: &str = "role.name_cleared";
 
+/// Around a role's id in a text whose labels are not known yet: a label, a
+/// label that starts a sentence, and the end of either. Private-use
+/// characters, which no id, name or template holds.
+const LABEL_MARK: char = '\u{E000}';
+const START_MARK: char = '\u{E001}';
+const END_MARK: char = '\u{E002}';
+
 /// The display names, to word sentences with. The default has none, so it
 /// gives every role its id: what a text that a role reads is written with.
 #[derive(Debug, Clone, Default)]
-pub struct Labels(BTreeMap<String, String>);
+pub struct Labels {
+    names: BTreeMap<String, String>,
+    marks: bool,
+}
 
 impl Labels {
+    /// Labels for a text worded later: each is the role's id between marks,
+    /// which [`Labels::word`] replaces when the text is written.
+    pub fn marks() -> Labels {
+        Labels {
+            names: BTreeMap::new(),
+            marks: true,
+        }
+    }
+
     /// A role's label: its display name, else its id.
-    pub fn label<'a>(&'a self, role: &'a str) -> &'a str {
-        self.0.get(role).map_or(role, String::as_str)
+    pub fn label<'a>(&'a self, role: &'a str) -> Cow<'a, str> {
+        match self.marks {
+            true => format!("{LABEL_MARK}{role}{END_MARK}").into(),
+            false => self.names.get(role).map_or(role, String::as_str).into(),
+        }
     }
 
     /// The label as a sentence starts with it: a display name as the role
     /// wrote it, an id capitalised.
     pub fn start(&self, role: &str) -> String {
-        match self.0.get(role) {
+        match self.names.get(role) {
+            _ if self.marks => format!("{START_MARK}{role}{END_MARK}"),
             Some(name) => name.clone(),
             None => cap(role),
         }
     }
+
+    /// `text`, built with [`Labels::marks`], with these labels in place of
+    /// its marks.
+    pub fn word(&self, text: &str) -> String {
+        let mut worded = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find([LABEL_MARK, START_MARK]) {
+            let marked = &rest[at + LABEL_MARK.len_utf8()..];
+            let Some(end) = marked.find(END_MARK) else {
+                break;
+            };
+            worded.push_str(&rest[..at]);
+            let role = &marked[..end];
+            match rest[at..].starts_with(START_MARK) {
+                true => worded.push_str(&self.start(role)),
+                false => worded.push_str(&self.label(role)),
+            }
+            rest = &marked[end + END_MARK.len_utf8()..];
+        }
+        worded + rest
+    }
+}
+
+/// Whether `text` holds a role between marks.
+pub(super) fn is_marked(text: &str) -> bool {
+    text.contains([LABEL_MARK, START_MARK]) && text.contains(END_MARK)
 }
 
 /// Why `name` is not a display name by its own characters, if it is not.
@@ -72,12 +123,17 @@ impl Store {
 
     /// The labels as they stand now.
     pub fn labels(&self) -> Result<Labels, StoreError> {
-        Ok(Labels(self.role_names()?))
+        Ok(Labels {
+            names: self.role_names()?,
+            marks: false,
+        })
     }
 
     /// Set `role`'s display name to `name`, replacing any it had. `roles`
     /// are the configured roles, whose ids and names `name` may not be,
-    /// compared without case. Writes `role.name_set` to the audit.
+    /// compared without case. A name kept for a role that is configured no
+    /// longer is free to take, and that role loses it, so no two roles ever
+    /// hold one name. Writes `role.name_set` to the audit.
     pub fn set_role_name(&self, role: &str, name: &str, roles: &[&str]) -> Result<(), StoreError> {
         if let Some(reason) = bad_form(name) {
             return Err(StoreError::Board(reason));
@@ -88,6 +144,14 @@ impl Store {
                     "\"{name}\" is reserved: no role may be named owner, admin, yard, yardd, you or all"
                 )));
             }
+            // The request may hold the config from before a reload that
+            // added a role.
+            let reloaded = self.roles_since_reload()?;
+            let roles: BTreeSet<&str> = roles
+                .iter()
+                .copied()
+                .chain(reloaded.iter().map(String::as_str))
+                .collect();
             let names = self.role_names()?;
             for other in roles.iter().filter(|other| **other != role) {
                 if other.eq_ignore_ascii_case(name) {
@@ -103,6 +167,11 @@ impl Store {
                         "\"{name}\" is the name of the role {other}"
                     )));
                 }
+            }
+            for (gone, _) in names.iter().filter(|(holder, taken)| {
+                holder.as_str() != role && taken.eq_ignore_ascii_case(name)
+            }) {
+                self.drop_role_name(gone, YARDD)?;
             }
             let now = self.now().0;
             self.conn.execute(
@@ -121,6 +190,29 @@ impl Store {
     /// Clear `role`'s display name. Returns whether it had one; only then
     /// is `role.name_cleared` written to the audit.
     pub fn clear_role_name(&self, role: &str) -> Result<bool, StoreError> {
+        self.drop_role_name(role, role)
+    }
+
+    /// Clear each display name that is the id of another of `roles`, the
+    /// configured roles as a start or a reload leaves them: a role added
+    /// under an id has it, and `yardd` takes the name from the role that
+    /// showed it.
+    pub fn free_role_ids(&self, roles: &[&str]) -> Result<(), StoreError> {
+        self.joined(|| {
+            for (role, name) in self.role_names()? {
+                if roles
+                    .iter()
+                    .any(|other| *other != role && other.eq_ignore_ascii_case(&name))
+                {
+                    self.drop_role_name(&role, YARDD)?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Clear `role`'s display name as `by`. Returns whether it had one.
+    fn drop_role_name(&self, role: &str, by: &str) -> Result<bool, StoreError> {
         self.joined(|| {
             let had = self
                 .conn
@@ -133,8 +225,8 @@ impl Store {
                 .is_some();
             if had {
                 self.conn.execute(
-                    "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?1, ?3)",
-                    params![role, ROLE_NAME_CLEARED, self.now().0],
+                    "INSERT INTO audit (actor, action, subject, at) VALUES (?1, ?2, ?3, ?4)",
+                    params![by, ROLE_NAME_CLEARED, role, self.now().0],
                 )?;
             }
             Ok(had)

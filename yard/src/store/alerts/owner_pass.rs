@@ -141,7 +141,7 @@ impl Store {
                     .query_row("SELECT card FROM role_alerts WHERE id = ?1", [id], |row| {
                         row.get(0)
                     })?;
-            let card: Card = serde_json::from_str(&card)?;
+            let card = serde_json::from_str::<Card>(&card)?.worded(&self.labels()?);
             let link = alert.post.map_or(String::new(), |post| format!(" #{post}"));
             // The link first: a line cut to the template's width keeps it.
             let text = format!("{}: {}", cut(&card.first, 600), cut(opening, 300));

@@ -811,3 +811,116 @@ fn the_owners_copy_of_an_alert_uses_display_names_and_the_roles_keeps_ids() {
     assert!(h.store.clear_role_name(ROLE).unwrap());
     assert_eq!(h.store.post(card.id).unwrap().body, kept);
 }
+
+/// Flywheel's token cap reached, with the alert in switchyard's inbox.
+fn capped() -> (Harness, Post) {
+    let h = harness("max_tokens_per_day = 100\n[alerts]\ntoken_cap = \"switchyard\"");
+    h.store.waiter_opened("switchyard", None).unwrap();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+    h.jobs.use_tokens(Some(100));
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let [alert] = to(&h, "switchyard").try_into().unwrap();
+    (h, alert)
+}
+
+#[test]
+fn a_token_cap_names_the_role_to_the_owner_and_keeps_its_id_to_a_role() {
+    let (h, alert) = capped();
+    assert!(
+        alert.body.starts_with("Flywheel has used its tokens"),
+        "{}",
+        alert.body
+    );
+    let detail = alert.detail.unwrap_or_default();
+    assert!(detail.contains("flywheel used 100 tokens"), "{detail}");
+    assert!(!format!("{}{detail}", alert.body).contains("Lantern"));
+    h.clock.advance(Duration::from_secs(60 * 60));
+    let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    assert_eq!(card.addressee, "owner");
+    assert!(
+        card.body.starts_with("Lantern has used its tokens"),
+        "{}",
+        card.body
+    );
+    let detail = card.detail.unwrap_or_default();
+    assert!(detail.contains("Lantern used 100 tokens"), "{detail}");
+}
+
+/// The owner's card has the name the role has when the card is written, not
+/// the one it had when the alert was raised.
+#[test]
+fn an_alert_escalated_after_a_rename_has_the_new_name() {
+    for renamed in [Some("Beacon"), None] {
+        let (h, _) = capped();
+        let roles = [ROLE, "surveyor", "switchyard"];
+        match renamed {
+            Some(name) => h.store.set_role_name(ROLE, name, &roles).unwrap(),
+            None => assert!(h.store.clear_role_name(ROLE).unwrap()),
+        }
+        h.clock.advance(Duration::from_secs(60 * 60));
+        let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
+        let start = format!("{} has used its tokens", renamed.unwrap_or("Flywheel"));
+        assert!(all.starts_with(&start), "{all}");
+        assert!(!all.contains("Lantern"), "{all}");
+    }
+}
+
+/// The role that hands an alert on is a member of the owner's topic, so the
+/// card there has ids only.
+#[test]
+fn an_alert_a_role_hands_on_has_ids_in_the_owners_card() {
+    let (h, alert) = capped();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    h.store
+        .set_role_name("switchyard", "Signal Box", &roles)
+        .unwrap();
+    let card = h
+        .store
+        .hand_alert(alert.id, "switchyard", "needs a higher cap")
+        .unwrap();
+    let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
+    assert!(all.starts_with("Flywheel has used its tokens"), "{all}");
+    assert!(all.contains("Switchyard: needs a higher cap"), "{all}");
+    assert!(all.contains("flywheel used 100 tokens"), "{all}");
+    for name in ["Lantern", "Signal Box"] {
+        assert!(!all.contains(name), "{name} in {all}");
+    }
+}
+
+/// So does each line of a card that holds several alerts.
+#[test]
+fn a_batch_of_alerts_has_the_names_of_when_it_is_written() {
+    let h = routed("host = \"switchyard\"");
+    h.store.waiter_opened("switchyard", None).unwrap();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    let marks = crate::store::Labels::marks();
+    let first = format!("{} lost a host", marks.start(ROLE));
+    for key in ["a", "b", "c", "d"] {
+        let raise = Raise {
+            kind: AlertKind::Host,
+            key: key.to_string(),
+            card: card(&first),
+            ticket: None,
+            subject: None,
+            away: None,
+        };
+        let post = h.store.raise_alert(raise).unwrap().expect("an alert");
+        assert!(post.body.starts_with("Flywheel lost a host"));
+    }
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+    h.clock.advance(Duration::from_secs(60 * 60));
+    let [batch] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    let detail = batch.detail.unwrap_or_default();
+    assert_eq!(
+        detail.matches(" Lantern lost a host").count(),
+        4,
+        "{detail}"
+    );
+}

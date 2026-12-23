@@ -222,7 +222,7 @@ Admin only.
 
 The role's posts, decisions, lessons and journal stay in the store under its name. A post to the name is refused as one to any name that is not a role. The console drops its Direct row; its threads stay in search.
 
-A role added again under a removed name is the same role to the store: its lessons and journal are in its briefs again.
+A role added again under a removed name is the same role to the store: its lessons and journal are in its briefs again. It has its display name again too, unless another role took it meanwhile (console-api.md, "Display names").
 
 ### Where adding and removing a role shows elsewhere
 

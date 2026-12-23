@@ -15,6 +15,7 @@ use super::posts::{
     CLOSES, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES, TEMPLATE_HEADLINE_CHARS,
     fit_text,
 };
+use super::role_names::is_marked;
 use super::{Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -43,6 +44,24 @@ pub fn words(text: impl Into<String>) -> Part {
 pub fn fill(text: impl Into<String>) -> Part {
     let text: String = text.into();
     Part::Fill(text.replace(['\r', '\n'], " ").trim().to_string())
+}
+
+/// Around a filled-in part of a first line that is worded later.
+const FILL_MARK: char = '\u{E003}';
+const FILL_END: char = '\u{E004}';
+
+/// The parts [`first_line`] marked in `line`, worded with `labels`.
+fn marked_parts(line: &str, labels: &Labels) -> Vec<Part> {
+    let mut parts = Vec::new();
+    for piece in line.split_inclusive(FILL_END) {
+        let (before, filled) = match piece.strip_suffix(FILL_END) {
+            Some(piece) => piece.split_once(FILL_MARK).unwrap_or((piece, "")),
+            None => (piece, ""),
+        };
+        parts.push(words(labels.word(before)));
+        parts.push(fill(labels.word(filled)));
+    }
+    parts
 }
 
 /// The shortest a cut part gets, in characters: one character and "…".
@@ -77,7 +96,23 @@ fn cut_chars(text: &str, max: usize) -> String {
 /// headline's 70 characters, the filled-in parts cut, the longest first,
 /// each ending with "…", until it fits. The template's words and a ticket's
 /// id are never cut.
+///
+/// A line with a role's mark in it ([`Labels::marks`]) is not fitted: what
+/// it is fitted to is not known. Its filled-in parts are marked too, and
+/// [`Card::worded`] fits it.
 pub fn first_line(parts: &[Part]) -> String {
+    let marked = parts
+        .iter()
+        .any(|part| matches!(part, Part::Words(text) | Part::Fill(text) if is_marked(text)));
+    if marked {
+        return parts
+            .iter()
+            .map(|part| match part {
+                Part::Words(text) => text.clone(),
+                Part::Fill(text) => format!("{FILL_MARK}{text}{FILL_END}"),
+            })
+            .collect();
+    }
     let mut fills: Vec<String> = parts
         .iter()
         .map(|part| match part {
@@ -262,6 +297,26 @@ pub struct Card {
 }
 
 impl Card {
+    /// This card, built with [`Labels::marks`], as `labels` word it: the
+    /// owner's with the display names as they stand when it is written, a
+    /// role's with the default, which gives ids. A card with no mark is
+    /// left as it is.
+    pub fn worded(&self, labels: &Labels) -> Card {
+        let all = |lines: &[String]| lines.iter().map(|line| labels.word(line)).collect();
+        Card {
+            first: match self.first.contains(FILL_MARK) {
+                true => first_line(&marked_parts(&self.first, labels)),
+                false => labels.word(&self.first),
+            },
+            means: labels.word(&self.means),
+            act: all(&self.act),
+            controls: self.controls.clone(),
+            evidence: all(&self.evidence),
+            detail: self.detail.as_deref().map(|detail| labels.word(detail)),
+            key: self.key.clone(),
+        }
+    }
+
     /// The post's text: the first line, what it means, what is needed or the
     /// "Nothing is needed" line, then the evidence as a list, each part its
     /// own paragraph, fitted to the one template: at most three lines below
@@ -1067,6 +1122,40 @@ pub(crate) mod tests {
     fn a_line_that_fits_is_left_whole() {
         let line = first_line(&[fill("Host"), words(" has been unreachable since 14:05")]);
         assert_eq!(line, "Host has been unreachable since 14:05");
+    }
+
+    /// A card with roles' marks is fitted when it is worded, to the names.
+    #[test]
+    fn a_marked_first_line_is_fitted_once_it_is_worded() {
+        let marks = Labels::marks();
+        let first = first_line(&[
+            words("t-329: "),
+            fill("A very long host name ".repeat(12)),
+            words(" waits on "),
+            fill(marks.label("switchyard")),
+        ]);
+        let card = Card {
+            first,
+            means: format!("{} has it.", marks.start("switchyard")),
+            act: Vec::new(),
+            controls: Vec::new(),
+            evidence: Vec::new(),
+            detail: None,
+            key: None,
+        };
+        let card = card.worded(&Labels::default());
+        assert_eq!(card.first.chars().count(), TEMPLATE_HEADLINE_CHARS);
+        assert!(
+            card.first.starts_with("t-329: A very long"),
+            "{}",
+            card.first
+        );
+        assert!(
+            card.first.ends_with("… waits on switchyard"),
+            "{}",
+            card.first
+        );
+        assert_eq!(card.means, "Switchyard has it.");
     }
 
     #[test]

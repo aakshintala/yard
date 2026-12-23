@@ -88,6 +88,10 @@ pub(super) fn reload_held(
     store
         .resume_activations()
         .map_err(|error| error.to_string())?;
+    // A role added under an id another role shows as its name has it.
+    store
+        .free_role_ids(&new.role_names())
+        .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);

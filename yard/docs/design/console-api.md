@@ -1881,12 +1881,12 @@ A role may set the name the owner sees in place of its id. The id (roles.d) stay
 | Item | Rule |
 |---|---|
 | Setting | A role: `yard role name <text>`, and `yard role name --clear`. Only its own, checked against its token as `yard role picture` is |
-| What is accepted | 1 to 24 characters: ASCII letters, digits, spaces and hyphens, with no space at either end. Compared without case, a name equal to another role's id or display name, or to `owner`, `admin`, `yard`, `yardd`, `you` or `all`, is refused with the reason. A role's own id is its to take |
-| Changing | An operating setting, no release. A change writes the audit action `role.name_set` or `role.name_cleared`; it posts nothing and starts no role |
+| What is accepted | 1 to 24 characters: ASCII letters, digits, spaces and hyphens, with no space at either end. Compared without case, a name equal to another role's id or display name, or to `owner`, `admin`, `yard`, `yardd`, `you` or `all`, is refused with the reason. A role's own id is its to take. No two roles hold one name: a removed role keeps its name for when it is added again, but another role may take it, and then the removed role has none. A role added under an id that another role shows as its name has the id: `yardd` clears that name at the reload or start that brings the role in |
+| Changing | An operating setting, no release. A change writes the audit action `role.name_set` or `role.name_cleared` (its actor `yardd` when `yardd` cleared it); it posts nothing and starts no role |
 | In nav | `roles.<id>.name`: the display name, or `null` |
 | Label | A role's label is its display name, else its id. A name starts a sentence as written; an id is capitalised there |
-| Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored |
-| Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role. A card's buttons name a role by its id |
+| Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored. An alert that goes to a role first keeps ids until the owner's card of it is written, which has the names of that moment |
+| Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role, such as the owner's card of an alert a role handed on (the role is a member of its thread). A card's buttons name a role by its id |
 
 The app's own labels still show the id (app.md).
 

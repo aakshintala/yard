@@ -572,18 +572,13 @@ impl Store {
         )? == 1;
         if first {
             let day_start = now.0 - now.0.rem_euclid(DAY_MS);
-            let worded = |labels: &super::Labels| {
-                let turns = Timestamp(day_start + DAY_MS);
-                let mut card =
-                    super::cards::token_cap_card(&row.role, used, cap, turns, now, labels);
-                card.detail = Some(format!(
-                    "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
-                    labels.label(&row.role)
-                ));
-                card
-            };
-            let card = worded(&Default::default());
-            let owner = worded(&self.labels()?);
+            let turns = Timestamp(day_start + DAY_MS);
+            let labels = super::Labels::marks();
+            let mut card = super::cards::token_cap_card(&row.role, used, cap, turns, now, &labels);
+            card.detail = Some(format!(
+                "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
+                labels.label(&row.role)
+            ));
             let raise = super::alerts::Raise {
                 kind: super::alerts::AlertKind::TokenCap,
                 key: token_cap_key(&row.role, day),
@@ -592,7 +587,7 @@ impl Store {
                 subject: Some(row.role.clone()),
                 away: None,
             };
-            self.raise_alert_worded(raise, owner)?;
+            self.raise_alert(raise)?;
         }
         Ok(Verdict::Capped)
     }

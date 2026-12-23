@@ -471,11 +471,12 @@ impl Store {
         let ticket = self.ticket(park.ticket)?;
         let age = duration_words(self.now().0 - park.since.0);
         let quiet = duration_words(quiet_ms);
-        let taker = cap(&park.taker);
+        let labels = super::Labels::marks();
+        let taker = labels.start(&park.taker);
         let means = if let Some(wait) = declared_wait {
             format!(
                 "{taker} is waiting on {} and has not acted on it for {quiet}.",
-                wait.on
+                labels.label(&wait.on)
             )
         } else {
             match there {
@@ -489,9 +490,9 @@ impl Store {
         let card = Card {
             first: super::cards::first_line(&[
                 super::cards::words(format!("{} stopped for {age}; ", park.ticket)),
-                super::cards::fill(park.taker.as_str()),
+                super::cards::fill(labels.label(&park.taker)),
                 super::cards::words(match declared_wait {
-                    Some(wait) => format!(" is waiting on {}", wait.on),
+                    Some(wait) => format!(" is waiting on {}", labels.label(&wait.on)),
                     None => " has not acted".to_string(),
                 }),
             ]),
@@ -501,8 +502,8 @@ impl Store {
             evidence: vec![format!(
                 "Reason: {}; {} last declared {}.",
                 park.reason,
-                park.taker,
-                self.last_declared(park)?
+                labels.label(&park.taker),
+                self.last_declared(park, &labels)?
             )],
             detail: Some(format!(
                 "Ticket: {} ({})\n\nThe park's topic is post {}. `yard park move {} --to <role> \

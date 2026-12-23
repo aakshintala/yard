@@ -11,7 +11,7 @@
 //!
 //! Edit it for: What a reload checks, refuses or records.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
 use super::{Store, StoreError};
@@ -136,6 +136,25 @@ impl Store {
             }));
         }
         Ok(None)
+    }
+
+    /// The roles of the config the latest reload since `yardd` started left
+    /// in force; none when it has not reloaded since.
+    pub(super) fn roles_since_reload(&self) -> Result<Vec<String>, StoreError> {
+        let started = self.service_start()?.map_or(0, |(at, _)| at);
+        let subject: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT subject FROM audit WHERE action = ?1 AND at >= ?2
+                 ORDER BY seq DESC LIMIT 1",
+                params![CONFIG_RELOADED, started],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let subject: serde_json::Value = subject
+            .and_then(|subject| serde_json::from_str(&subject).ok())
+            .unwrap_or_default();
+        Ok(serde_json::from_value(subject["roles"].clone()).unwrap_or_default())
     }
 
     pub(super) fn record(
