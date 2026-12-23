@@ -425,6 +425,7 @@ fn a_post_to_all_in_no_topic_reaches_every_role() {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })

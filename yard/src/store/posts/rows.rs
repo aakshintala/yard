@@ -42,6 +42,7 @@ impl Store {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                turn: false,
             },
             false,
         )?;
@@ -80,6 +81,7 @@ impl Store {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                turn: false,
             },
             true,
         )
@@ -252,9 +254,9 @@ impl Store {
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
                                 reach, repo, doc, doc_ticket, replaces, quiet, activation,
-                                detail, lane, major, fyi)
+                                detail, lane, major, turn, fyi)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19, ?20, ?21)
+                     ?19, ?20, ?21, ?22)
              RETURNING id",
             params![
                 post.at.0,
@@ -285,6 +287,7 @@ impl Store {
                     .as_deref()
                     .is_some_and(|caller| caller.starts_with("lane:")),
                 decision.map(|reach| reach.major),
+                post.turn,
                 serde_json::to_string(&post.fyi)?,
             ],
             |row| row.get(0),
@@ -435,7 +438,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision, p.fyi
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision, p.turn, p.fyi
              FROM posts p
              WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
                     WHEN p.sender = ?1 THEN 0
@@ -594,7 +597,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision, p.fyi
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision, p.turn, p.fyi
              FROM posts p
              WHERE ((?1 IS NOT NULL AND (p.ticket = ?1
                     OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))

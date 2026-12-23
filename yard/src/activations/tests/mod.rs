@@ -30,6 +30,7 @@ mod role_alerts;
 mod sessions;
 mod standing;
 mod standup;
+mod standup_console;
 mod starts;
 mod status;
 mod sweeps;
