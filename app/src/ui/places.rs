@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use rune::Tx;
 
 use super::channel::{self, Place};
-use super::{Screen, State, WIDE, home, thread};
+use super::{Screen, State, WIDE, answers, home, thread};
 use crate::client::topics;
 
 /// A place the main column can show, as it is opened again.
@@ -160,6 +160,10 @@ pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
     };
     let here = st.places.here.clone();
     if here.as_ref().is_some_and(|h| h.key() == to.key()) {
+        // A notification's card is shown with no thread over it: the thread is kept.
+        if to == Spot::Needs && answers::wanted(st) {
+            stash(st);
+        }
         return false;
     }
     if st.places.carry.is_none() {
@@ -187,7 +191,8 @@ pub(super) fn carried(st: &State) -> Option<u64> {
 }
 
 /// After a screen opened as place `to`: it is the place here, and on a wide window with no
-/// thread beside it, the thread it had open when left opens beside it again.
+/// thread beside it, the thread it had open when left opens beside it again, unless a press on a
+/// notification opened it on a confirm card.
 pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
     st.places.carry = None;
     let Some(to) = to else {
@@ -200,7 +205,8 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
         drop(st.places.kept.remove(&key));
         return;
     }
-    if !wide(st) {
+    // A notification asked for a card here: the thread stays kept until the place is next chosen.
+    if !wide(st) || (key == Spot::Needs.key() && answers::wanted(st)) {
         return;
     }
     let Some(screen) = st.places.kept.remove(&key) else {

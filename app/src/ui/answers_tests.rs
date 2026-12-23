@@ -999,3 +999,6 @@ fn the_why_hook_is_none_with_no_answers_open() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     assert!(why(&mut rt.state).is_none());
 }
+
+#[path = "answers_press_tests.rs"]
+mod press_tests;

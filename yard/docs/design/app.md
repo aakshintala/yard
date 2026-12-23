@@ -160,6 +160,7 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
   - Every move to another place closes the open thread: another channel, a role's page or Direct conversation, Inbox, Needs you, Home, System, Tickets, a ticket page, and Search when a result is picked. The new place opens with no thread, unless the move opens a thread.
   - Choosing the place already on screen keeps the thread. What opens over the window without changing place keeps it too: the Settings sheet, the Command-K panel while it is open, menus and popovers.
   - Going back to a place, by Back or by choosing it again, reopens the thread it had open, scrolled where it was, as Slack does.
+  - A press on the notification of a record to confirm opens Needs you with no thread, even when Needs you is already on screen with one or kept one: the press asks for the card, and under the width that fits both a thread would cover it. The thread stays kept, and choosing Needs you again reopens it (t-1450).
   - A thread belongs to its own home: its channel, or the role's page or Direct conversation for a thread with no channel. Opening it by any route (a link to a thread or a post, a notification, search, a card's "Ask <role>", or Next thread that needs you) goes to its home with the thread open beside it, and that is the thread kept for that place. Going to the open thread's own home, such as by the place in its bar, keeps it open beside it. A result picked in search leaves the main column to the thread's home; Command-K then shows the panel again as it was, with its words and results.
   - The one exception is Next and Previous thread (Option-Down, Option-Up), which walk the list on screen: they keep the current place and swap only the thread.
   - On iPhone, screens stack and one shows at a time: another place shows with no thread over it, and Back from it goes to Home, not to the thread left. Kept threads and Back between places are the wide window's.
@@ -325,7 +326,7 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 | Item | In the app |
 |---|---|
 | Words | The role's name, and one of two fixed lines: "Test notification" for "Send a test" (whose role is `yard`), and "needs you" for every other, a thread-less alert to all and a record naming no thread included. Unencrypted, never the thread's title, never an alert's headline. Never the post's text (D-301-1) |
-| Opening | A press opens the thread; a press of a record to confirm opens Needs you on its card. A notification with neither (the test, an alert to all) opens the app at home |
+| Opening | A press opens the thread; a press of a record to confirm opens Needs you on its card, with no thread open over or beside it (On the Mac, "A place keeps its thread"). A notification with neither (the test, an alert to all) opens the app at home |
 | Buttons | None, encrypted or not: a press opens the thread, or a record's card |
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre, once a Rune pin carries its hooks (The toolkit) |

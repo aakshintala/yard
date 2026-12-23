@@ -138,11 +138,22 @@ pub(super) fn forget(st: &mut State) {
     st.confirms.reveal = None;
 }
 
+/// Whether a notification's card is still to be shown: Needs you then opens with no thread over
+/// it (`places.rs`).
+pub(super) fn wanted(st: &State) -> bool {
+    st.confirms.reveal.is_some()
+}
+
 /// Runs each frame: scrolls Needs you to the card a notification asked for, once it is drawn.
+/// Another screen the owner opened before that ends the wait.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Some(decision) = st.confirms.reveal.clone() else {
         return false;
     };
+    if !matches!(st.top(), Screen::Needs(_) | Screen::Home(_)) && !home::inbox_wanted(st) {
+        forget(st);
+        return false;
+    }
     let drawn = matches!(
         st.top(),
         Screen::Needs(n) if n.recorded.iter().any(|a| a.decision == decision)
