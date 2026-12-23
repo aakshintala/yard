@@ -181,6 +181,9 @@ pub struct FileRow {
     pub removed: bool,
     /// Its bytes are not in `files/`.
     pub missing: bool,
+    /// Its sender gave no name: `name` is one the client or `yardd` made.
+    #[serde(skip)]
+    pub unnamed: bool,
     #[serde(skip)]
     pub hash: String,
     /// Who uploaded it.
@@ -437,7 +440,7 @@ pub fn files_report(database: &Path) -> Result<(Vec<String>, BTreeMap<String, u6
     Ok((missing, stored))
 }
 
-const COLUMNS: &str = "id, post, name, kind, size, hash, width, height, by, at, removed";
+const COLUMNS: &str = "id, post, name, kind, size, hash, width, height, by, at, removed, unnamed";
 
 impl Store {
     /// `files/` beside the database. An in-memory store has none.
@@ -469,6 +472,7 @@ impl Store {
             by: row.get(8)?,
             at: row.get(9)?,
             removed: row.get(10)?,
+            unnamed: row.get(11)?,
         })
     }
 
@@ -584,6 +588,24 @@ impl Store {
         self.store_file(name, bytes, by, limits, None)
     }
 
+    /// [`Store::add_file`], for a file its sender gave no name, such as a
+    /// pasted image: `name` is the client's, kept for show.
+    pub fn add_unnamed_file(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        by: &str,
+        limits: &FileLimits,
+    ) -> Result<FileRow, StoreError> {
+        self.joined(|| {
+            let mut row = self.add_file(name, bytes, by, limits)?;
+            self.conn
+                .execute("UPDATE files SET unnamed = 1 WHERE id = ?1", [row.id])?;
+            row.unnamed = true;
+            Ok(row)
+        })
+    }
+
     /// [`Store::add_file`], for the bytes of open upload `own` when it is
     /// being ended. One transaction: the room check, the bytes and the row
     /// are one step against other uploads and `yard file purge`.
@@ -634,6 +656,7 @@ impl Store {
                 height,
                 removed: false,
                 missing: false,
+                unnamed: false,
                 hash,
                 by: by.to_string(),
                 at,
