@@ -25,14 +25,17 @@ const JOBS: u32 = 3;
 struct Builds {
     yardd: String,
     lanes: BTreeMap<String, (Arc<Worker>, String)>,
-    /// The host whose worker is no good on [`NEW`], if any.
+    /// The build every host starts on, and the host whose worker is no good
+    /// on any other, if one is.
+    from: &'static str,
     broken: Option<&'static str>,
 }
 
 impl Builds {
     fn set_versions(&self) {
         for (host, (worker, commit)) in &self.lanes {
-            let good = *commit == self.yardd && !(commit == NEW && self.broken == Some(host));
+            let good =
+                *commit == self.yardd && !(*commit != self.from && self.broken == Some(host));
             *worker.version.lock().unwrap() = match good {
                 true => protocol::VERSION.to_string(),
                 false => format!("0.0.0+{commit}"),
@@ -42,6 +45,8 @@ impl Builds {
 }
 
 struct World {
+    /// The build every host starts on.
+    from: &'static str,
     yardd: Yardd,
     builds: Arc<Mutex<Builds>>,
     /// The store as yardd's engine opens it.
@@ -63,27 +68,44 @@ fn close_links(shared: &Shared) {
 }
 
 fn world(name: &str, broken: Option<&'static str>) -> World {
+    world_on(name, Host::on(OLD, None), OLD, broken)
+}
+
+/// [`world`] after a kept deploy of [`NEW`], whose helpers keep [`OLD`].
+fn deployed(name: &str, broken: Option<&'static str>) -> World {
+    let world = world_on(name, Host::on(NEW, Some(OLD)), NEW, broken);
+    let kept = serde_json::json!({
+        "id": "deploy-0-3", "action": "keep", "commit": NEW, "outcome": "installed",
+        "reason": null, "running": NEW, "from": null, "to": null,
+    });
+    std::fs::write(world.yardd.own.helper.result_file(), kept.to_string()).unwrap();
+    world
+}
+
+fn world_on(name: &str, own: Host, from: &'static str, broken: Option<&'static str>) -> World {
     let builds = Arc::new(Mutex::new(Builds {
-        yardd: OLD.to_string(),
+        yardd: from.to_string(),
         lanes: BTreeMap::new(),
+        from,
         broken,
     }));
     let own = Host {
         yardds: true,
-        ..Host::on(OLD, None)
+        ..own
     };
     let of = builds.clone();
     let database: Arc<Mutex<Option<PathBuf>>> = Arc::default();
     let at = database.clone();
     // yardd's own host starts yardd on `commit`; an undo puts the store's
     // copy back first, which is from before the install.
-    let yardd = yardd_restarting(name, OLD, own, move |shared, commit| {
-        if commit == OLD {
+    let yardd = yardd_restarting(name, from, own, move |shared, commit| {
+        if commit == from {
             let conn = rusqlite::Connection::open(at.lock().unwrap().as_ref().unwrap()).unwrap();
             conn.busy_timeout(wait::bound()).unwrap();
             let restored = conn
                 .execute(
-                    "UPDATE deploys SET step = 'yardd', ending = NULL, request = 2, told_at = NULL
+                    "UPDATE deploys SET step = 'yardd', ending = NULL,
+                         request = 2 - rollback, told_at = NULL
                      WHERE ended_at IS NULL",
                     [],
                 )
@@ -105,8 +127,9 @@ fn world(name: &str, broken: Option<&'static str>) -> World {
         store.set_caps(host, CAPS).unwrap();
         store.set_job_cap(host, JOBS).unwrap();
     }
-    let (engine, watch) = started(&yardd, &config, &clock, OLD);
+    let (engine, watch) = started(&yardd, &config, &clock, from);
     World {
+        from,
         yardd,
         builds,
         store,
@@ -144,7 +167,8 @@ impl World {
 
     /// Both lane hosts, connected.
     fn lanes(&self) -> [Lane; 2] {
-        let lanes = HOSTS.map(|host| self.lane(host, Host::on(OLD, None)));
+        let previous = (self.from == NEW).then_some(OLD);
+        let lanes = HOSTS.map(|host| self.lane(host, Host::on(self.from, previous)));
         self.wait_for(&HOSTS);
         lanes
     }
@@ -156,10 +180,24 @@ impl World {
     }
 
     fn begin(&self, without: &[&str]) -> Deploy {
+        self.begin_to(NEW, without)
+    }
+
+    fn begin_to(&self, commit: &str, without: &[&str]) -> Deploy {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         let without: Vec<String> = without.iter().map(|host| host.to_string()).collect();
         self.store
-            .begin_deploy_without(NEW, &hosts, &without)
+            .begin_deploy_without(commit, &hosts, &without)
+            .unwrap()
+            .unwrap()
+    }
+
+    /// A rollback of the hosts not in `without` to [`OLD`].
+    fn go_back(&self, without: &[&str]) -> Deploy {
+        let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
+        let without: Vec<String> = without.iter().map(|host| host.to_string()).collect();
+        self.store
+            .begin_rollback(OLD, &hosts, &without)
             .unwrap()
             .unwrap()
     }
@@ -546,4 +584,161 @@ fn a_host_left_out_gets_the_build_when_it_connects_after_the_deploy() {
         request("install", &format!("{id}-install")),
     ];
     assert_eq!(second.fake.taken(), wanted);
+}
+
+#[test]
+fn a_rollback_puts_the_build_before_back_on_every_host_and_fetches_nothing() {
+    let mut world = deployed("rollback-whole", None);
+    let lanes = world.lanes();
+    let deploy = world.go_back(&[]);
+    world.drive_to_end();
+
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    let steps = [
+        DeployStep::Fetch,
+        DeployStep::Drain,
+        DeployStep::Yardd,
+        DeployStep::Workers,
+        DeployStep::Caps,
+    ];
+    assert_eq!(world.restarted, steps);
+    let id = |n: u32| format!("{}-{n}", deploy.name());
+    let own = [request("previous", &id(1)), request("keep", &id(2))];
+    assert_eq!(world.yardd.own.taken(), own);
+    assert_eq!(world.yardd.own.host.lock().unwrap().installed, OLD);
+    world.wait_for(&HOSTS);
+    for lane in &lanes {
+        assert_eq!(lane.fake.taken(), own[..1]);
+        assert_eq!(lane.installed(), OLD);
+    }
+    world.assert_caps_are_back();
+    let told = world.yardd.told();
+    assert_eq!(told.len(), 1, "{told:?}");
+    for said in ["runs the older build", &format!("a rollback to {OLD}")] {
+        assert!(told[0].contains(said), "{said}: {}", told[0]);
+    }
+}
+
+#[test]
+fn a_rollback_a_host_does_not_come_back_from_is_undone_on_every_host() {
+    let mut world = deployed("rollback-undone", Some(HOSTS[1]));
+    let lanes = world.lanes();
+    let deploy = world.go_back(&[]);
+    world.drive("the first host to be back on the older build", |world| {
+        world.step() == Some(DeployStep::Workers)
+            && world.yardd.connected(HOSTS[0])
+            && lanes.iter().all(|lane| lane.installed() == OLD)
+    });
+    for _ in 0..3 {
+        world.turn();
+    }
+    world.clock.advance(Duration::from_secs(5 * 60));
+    world.drive_to_end();
+
+    assert_eq!(world.outcome().as_deref(), Some("rolled back"));
+    world.wait_for(&HOSTS);
+    let id = |n: u32| format!("{}-{n}", deploy.name());
+    let own = [request("previous", &id(1)), request("undo", &id(2))];
+    assert_eq!(world.yardd.own.taken(), own);
+    assert_eq!(world.yardd.own.host.lock().unwrap().installed, NEW);
+    for lane in &lanes {
+        assert_eq!(lane.installed(), NEW);
+    }
+    world.assert_caps_are_back();
+    let told = world.yardd.told();
+    for said in ["was undone", "The newer build", "a rollback to"] {
+        assert!(told.iter().any(|post| post.contains(said)), "{told:?}");
+    }
+}
+
+#[test]
+fn a_host_left_out_of_a_rollback_gets_the_older_build_when_it_connects() {
+    let mut world = deployed("rollback-without", None);
+    let first = world.lane(HOSTS[0], Host::on(NEW, Some(OLD)));
+    world.wait_for(&HOSTS[..1]);
+    let deploy = world.go_back(&HOSTS[1..]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    assert_eq!(first.installed(), OLD);
+    let told = world.yardd.told();
+    let left_out = format!("Left out: {}", HOSTS[1]);
+    assert!(told[0].contains(&left_out), "{}", told[0]);
+    // Not connected, it can be given no job.
+    assert!(!world.yardd.connected(HOSTS[1]));
+
+    let second = world.lane(HOSTS[1], Host::on(NEW, Some(OLD)));
+    world.wait_for(&HOSTS);
+    assert_eq!(second.installed(), OLD);
+    let wanted = [request("previous", &format!("{}-3", deploy.name()))];
+    assert_eq!(second.fake.taken(), wanted);
+}
+
+#[test]
+fn a_left_out_host_that_can_no_longer_fetch_the_older_build_gets_the_next_one() {
+    const OTHER: &str = "cccccccccccccccccccccccccccccccccccccccc";
+    const NEXT: &str = "dddddddddddddddddddddddddddddddddddddddd";
+    const TOO_OLD: &str = "commit not among main's last 50";
+    let mut world = deployed("rollback-too-old", None);
+    let _first = world.lane(HOSTS[0], Host::on(NEW, Some(OLD)));
+    world.wait_for(&HOSTS[..1]);
+    world.go_back(&HOSTS[1..]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+
+    // It missed the deploy before too, so its helper keeps another build.
+    let on = Host {
+        no_fetch: Some(TOO_OLD.to_string()),
+        ..Host::on(OTHER, None)
+    };
+    let second = world.lane(HOSTS[1], on);
+    wait_until("the chief to be told", || {
+        world.yardd.told().iter().any(|told| told.contains(TOO_OLD))
+    });
+    assert!(!world.yardd.connected(HOSTS[1]));
+    assert_eq!(second.installed(), OTHER);
+
+    // The next deploy is of a commit its helper takes.
+    second.fake.host.lock().unwrap().no_fetch = None;
+    world.restarted.clear();
+    world.begin_to(NEXT, &HOSTS[1..]);
+    world.drive_to_end();
+    assert_eq!(world.outcome().as_deref(), Some("done"));
+    world.wait_for(&HOSTS);
+    assert_eq!(second.installed(), NEXT);
+}
+
+#[test]
+fn a_rollback_whose_older_build_is_gone_or_refuses_the_config_changes_nothing() {
+    let mut refused = deployed("rollback-config", None);
+    let _lanes = refused.lanes();
+    refused.restarted.push(DeployStep::Fetch);
+    refused.go_back(&[]);
+    let (engine, _) = started(&refused.yardd, &refused.config, &refused.clock, NEW);
+    let saved = refused.yardd.own.helper.dir.join("saved-0/yard");
+    refused.engine = engine.checking(move |yard| {
+        assert_eq!(yard, saved);
+        Err("unknown key: lanez".to_string())
+    });
+    refused.drive_to_end();
+
+    // Its helper keeps no build from before.
+    let mut gone = world_on("rollback-gone", Host::on(NEW, None), NEW, None);
+    let _others = gone.lanes();
+    gone.go_back(&[]);
+    gone.drive_to_end();
+
+    for (world, why) in [
+        (&refused, "older build's `config check` refuses"),
+        (&gone, "no longer keeps that build"),
+    ] {
+        assert_eq!(world.outcome().as_deref(), Some("failed"));
+        assert_eq!(world.yardd.own.host.lock().unwrap().installed, NEW);
+        assert!(world.yardd.own.taken().is_empty());
+        world.assert_caps_are_back();
+        let told = world.yardd.told();
+        assert_eq!(told.len(), 1, "{told:?}");
+        for said in [why, "nothing was changed", "a rollback to"] {
+            assert!(told[0].contains(said), "{said}: {}", told[0]);
+        }
+    }
 }

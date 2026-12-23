@@ -150,6 +150,7 @@ impl Engine {
             return Ok(());
         }
         match deploy.step {
+            DeployStep::Fetch if deploy.rollback => self.look_back(store, &config, &deploy),
             DeployStep::Fetch => self.fetch(store, &config, deploy),
             DeployStep::Drain => self.drain(store, &config, &deploy),
             DeployStep::Yardd => self.yardd(store, &deploy),
@@ -223,6 +224,33 @@ impl Engine {
             let why = format!("The new build's `config check` refuses the config: {reason}");
             return self.fail(store, config, &deploy, &why);
         }
+        self.begin_drain(store, config, &deploy)
+    }
+
+    /// A rollback's first step: have the older build read this host's config,
+    /// then begin the drain. Nothing is fetched: each host's helper keeps the
+    /// build before, and refuses to fetch one that main has long left behind.
+    fn look_back(&self, store: &Store, config: &Config, deploy: &Deploy) -> Result<(), StoreError> {
+        let why = match self.shared.helpers.build_before() {
+            Err(error) => format!("The update helper's `state.json` cannot be read: {error}"),
+            Ok(Some(before)) if before.commit == deploy.commit => match (self.check)(&before.cli) {
+                Ok(()) => return self.begin_drain(store, config, deploy),
+                Err(reason) => {
+                    format!("The older build's `config check` refuses the config: {reason}")
+                }
+            },
+            Ok(_) => "The update helper on yardd's host no longer keeps that build.".to_string(),
+        };
+        self.fail(store, config, deploy, &why)
+    }
+
+    /// Record the drain with the caps from before it, and put it in force.
+    fn begin_drain(
+        &self,
+        store: &Store,
+        config: &Config,
+        deploy: &Deploy,
+    ) -> Result<(), StoreError> {
         let caps: Vec<(String, Caps)> = config
             .hosts
             .iter()
@@ -251,9 +279,9 @@ impl Engine {
         let body = format!(
             "{} failed: nothing was changed\n\n{why}\n\n\
              Every host is on its old build with its old caps, and work went on.\n\n\
-             It was a deploy of {}.",
+             It was {}.",
             deploy.name(),
-            deploy.commit,
+            deploy.what(),
         );
         eprintln!("yardd: {} failed in its fetch", deploy.name());
         end_and_tell(store, config, deploy, "failed", body)?;
@@ -271,9 +299,23 @@ impl Engine {
         Ok(())
     }
 
-    /// Ask this host's helper for the install, which ends this yardd; or, as
-    /// the yardd it started, go on to the workers.
+    /// Ask this host's helper for the install, or for the build before in a
+    /// rollback, which ends this yardd; or, as the yardd it started, go on to
+    /// the workers.
     fn yardd(&self, store: &Store, deploy: &Deploy) -> Result<(), StoreError> {
+        if deploy.rollback && self.answer_of(deploy).is_none() {
+            // A rollback asks the helper for nothing before this, so an answer
+            // to another deploy says that nothing was done for this one.
+            if self.shared.helpers.own_answer().is_ok() {
+                self.ask_own(
+                    &deploy.request_id(),
+                    &Action::Previous {
+                        commit: deploy.commit.clone(),
+                    },
+                );
+            }
+            return Ok(());
+        }
         // With no answer to read, an install may have been done and undone:
         // nothing is asked then, and the watch tells the chief.
         let Some(last) = self.answer_of(deploy) else {
@@ -365,11 +407,12 @@ impl Engine {
             ),
         };
         let body = format!(
-            "{} is done: every host in it runs the new build\n\n{left_out}\n\n\
+            "{} is done: every host in it runs the {} build\n\n{left_out}\n\n\
              The factory was paused for {paused} minutes; the caps are back.\n\n\
-             It was a deploy of {}.",
+             It was {}.",
             deploy.name(),
-            deploy.commit,
+            if deploy.rollback { "older" } else { "new" },
+            deploy.what(),
         );
         if end_and_tell(store, config, deploy, "done", body)? {
             eprintln!("yardd: {} is done", deploy.name());

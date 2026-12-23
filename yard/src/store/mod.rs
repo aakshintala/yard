@@ -197,8 +197,8 @@ pub use activations::{
     Declared, EndReason, Ended, Exit, Started, WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
-pub(crate) use backup_copy::pre_migration_copy_time;
 pub use backup_copy::{PRE_MIGRATION_KEEP, copy_stem, gunzip_copy, gzip_copy, hourly_copy_time};
+pub(crate) use backup_copy::{copy_schema, pre_migration_copy_time};
 pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;

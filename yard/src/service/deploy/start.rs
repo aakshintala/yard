@@ -1,9 +1,10 @@
 //! `yard deploy start`, `status` and `stop` (docs/design/worker.md, section
 //! 9a). Each only reads or writes the record of the deploy: [`super::Engine`]
-//! runs it.
+//! runs it. `rollback` is in `rollback.rs`, and what it and `start` both refuse
+//! in `checks.rs`.
 //!
-//! Holds: what `start` refuses, what `status` says, and `stop` with its
-//! post.
+//! Holds: `start` with the commit it picks, what `status` says, and `stop`
+//! with its post.
 //!
 //! Edit it for: What one of these commands refuses or answers.
 
@@ -12,22 +13,12 @@ use serde_json::json;
 use crate::cli::{CliError, Output};
 use crate::config::Config;
 use crate::ports::clock::Clock;
-use crate::ports::github::GitHub;
-use crate::service::deploy_pick::{Pick, full_hash, pick, repo_of};
+use crate::service::deploy_pick::{Pick, full_hash, pick};
 use crate::service::{Lanes, Shared};
 use crate::store::{Deploy, DeployEnding, DeployStep, DeployStop, OWNER, Store, format_stamp};
 
+use super::checks::Checks;
 use super::run::{apply_all, back_by, drained_by, not_back, others, running_jobs};
-
-/// What a deploy does not install, so a hand step does when one differs: the
-/// units, the plists, and the helper with the installer that writes its
-/// config.
-const BY_HAND: [&str; 4] = [
-    "yard/deploy/systemd",
-    "yard/deploy/launchd",
-    "yard/deploy/yard-update.py",
-    "yard/deploy/install-update-helper.sh",
-];
 
 /// What `yard deploy start` was given.
 pub struct Start<'a> {
@@ -39,11 +30,7 @@ pub struct Start<'a> {
     pub units_by_hand: bool,
 }
 
-fn refused(why: impl std::fmt::Display) -> CliError {
-    CliError::Service(format!("deploy start: {why}"))
-}
-
-fn output(value: serde_json::Value, text: String) -> Output {
+pub(super) fn output(value: serde_json::Value, text: String) -> Output {
     Output {
         value,
         text,
@@ -51,14 +38,6 @@ fn output(value: serde_json::Value, text: String) -> Output {
         raw: false,
         notes: Vec::new(),
     }
-}
-
-fn runs_already(deploy: &Deploy) -> CliError {
-    refused(format!(
-        "{} already runs, of {}: `yard deploy status` shows it",
-        deploy.name(),
-        deploy.commit
-    ))
 }
 
 /// Record a deploy at its first step, or refuse it with nothing recorded.
@@ -71,44 +50,42 @@ pub fn start(
     lanes: &dyn Lanes,
     asked: &Start,
 ) -> Result<Output, CliError> {
-    if let Some(deploy) = store.deploy()? {
-        return Err(runs_already(&deploy));
-    }
-    if let Some(trace) = store.review_worker_traces()? {
-        return Err(refused(format!(
-            "deploys do not cover the review worker yet, and this yardd has one ({trace}): \
-             use the hand steps of deploy/INSTALL.md, Upgrade"
-        )));
-    }
-    check_hosts(config, shared, asked.without)?;
+    let checks = Checks {
+        command: "start",
+        config,
+        store,
+        shared,
+        lanes,
+        without: asked.without,
+        units_by_hand: asked.units_by_hand,
+    };
+    let refused = |why| checks.refused(why);
+    checks.ready()?;
     if let Some(sha) = asked.sha {
         full_hash(sha).map_err(refused)?;
     }
-    let repo = repo_of(config, None).map_err(|_| {
-        refused(
-            "yardd serves more than one repo, and a deploy cannot tell which is yard's: use the \
-             hand steps of deploy/INSTALL.md, Upgrade",
-        )
-    })?;
+    let repo = checks.repo()?;
     let running = shared.helpers.build();
     let (_, github) = lanes.move_ports(&repo)?;
-    let (sha, rollback_from) = picked(&*github, &repo, asked.sha, running.as_deref())?;
+    let picked = pick(&*github, &repo, asked.sha, running.as_deref())
+        .map_err(|error| refused(error.to_string()))?;
+    let (sha, rollback_from) = match picked {
+        Pick::Picked { sha, rollback_from } => (sha, rollback_from),
+        Pick::Refused { reason, last_green } => {
+            return Err(refused(match last_green {
+                Some(green) => format!("{reason}; the last green commit is {green}"),
+                None => reason,
+            }));
+        }
+    };
     if running
         .as_deref()
         .is_some_and(|build| sha.starts_with(build))
     {
         return Err(refused(format!("yardd already runs {sha}")));
     }
-    if !asked.units_by_hand {
-        check_units(lanes, &repo, running.as_deref(), &sha)?;
-    }
-    let hosts: Vec<String> = config.hosts.keys().cloned().collect();
-    let Some(deploy) = store.begin_deploy_without(&sha, &hosts, asked.without)? else {
-        return Err(match store.deploy()? {
-            Some(deploy) => runs_already(&deploy),
-            None => refused("another deploy ran meanwhile: try again"),
-        });
-    };
+    checks.units(&repo, running.as_deref(), &sha)?;
+    let deploy = checks.begin(&sha, Store::begin_deploy_without)?;
     let mut text = format!(
         "{} started, of {sha}\n`yard deploy status` shows its steps",
         deploy.name()
@@ -121,74 +98,6 @@ pub fn start(
         "rollback_from": rollback_from,
     });
     Ok(output(value, text))
-}
-
-/// Refuse a host left out that no deploy could leave out, and a host of the
-/// deploy whose worker is not connected.
-fn check_hosts(config: &Config, shared: &Shared, without: &[String]) -> Result<(), CliError> {
-    let own = &config.service.host;
-    for host in without {
-        if !config.hosts.contains_key(host) {
-            return Err(refused(format!("{host} is not in yardd's [hosts]")));
-        }
-        if host == own {
-            return Err(refused(format!(
-                "{host} is yardd's own host, which no deploy can leave out"
-            )));
-        }
-        if !config.remote(host) {
-            return Err(refused(format!("{host} runs no worker to leave out")));
-        }
-    }
-    let (_, down) = crate::service::daemon::workers_up(config, shared);
-    if let Some(host) = down.iter().find(|host| !without.contains(host)) {
-        return Err(refused(format!(
-            "the worker on {host} is not connected: `--without {host}` leaves it out"
-        )));
-    }
-    Ok(())
-}
-
-/// The commit to deploy, by the rules of `yard deploy pick`, and the running
-/// build when that is a newer one.
-fn picked(
-    github: &dyn GitHub,
-    repo: &str,
-    sha: Option<&str>,
-    running: Option<&str>,
-) -> Result<(String, Option<String>), CliError> {
-    match pick(github, repo, sha, running).map_err(refused)? {
-        Pick::Picked { sha, rollback_from } => Ok((sha, rollback_from)),
-        Pick::Refused { reason, last_green } => Err(refused(match last_green {
-            Some(green) => format!("{reason}; the last green commit is {green}"),
-            None => reason,
-        })),
-    }
-}
-
-/// Refuse a commit that changes what a deploy does not install. Every
-/// connected worker is of yardd's build, so one comparison is every host's.
-fn check_units(
-    lanes: &dyn Lanes,
-    repo: &str,
-    running: Option<&str>,
-    sha: &str,
-) -> Result<(), CliError> {
-    let then = "do the hand step in deploy/INSTALL.md, Upgrade, on each host, then add \
-                `--units-by-hand`";
-    let Some(running) = running else {
-        return Err(refused(format!(
-            "yardd's build names no commit, so its units cannot be compared: {then}"
-        )));
-    };
-    let differ = lanes.paths_between(repo, running, sha, &BY_HAND)?;
-    if differ.is_empty() {
-        return Ok(());
-    }
-    Err(refused(format!(
-        "a deploy does not install these, and they differ from the running build: {}. {then}",
-        differ.join(", ")
-    )))
 }
 
 /// The build `host` is on, as far as yardd knows.
@@ -237,7 +146,10 @@ pub fn status(
         Some(outcome) => format!("ended: {outcome}"),
         None => format!("step {}", deploy.step.as_str()),
     };
-    let mut text = format!("{} of {}: {state}", deploy.name(), deploy.commit);
+    let mut text = match deploy.rollback {
+        true => format!("{}, {}: {state}", deploy.name(), deploy.what()),
+        false => format!("{} of {}: {state}", deploy.name(), deploy.commit),
+    };
     for wait in &waits {
         text.push_str(&format!("\nwaits on {wait}"));
     }
@@ -247,7 +159,7 @@ pub fn status(
     let value = json!({
         "deploy": deploy.name(), "sha": deploy.commit, "outcome": outcome,
         "step": deploy.step.as_str(), "waits_on": waits, "without": deploy.without,
-        "started_at": deploy.started_at, "hosts": hosts,
+        "started_at": deploy.started_at, "rollback": deploy.rollback, "hosts": hosts,
     });
     Ok(output(value, with_hosts(text, &hosts)))
 }
@@ -286,6 +198,9 @@ fn waits_on(
         Err(error) => format!("the update helper on yardd's host: no result to read ({error})"),
     };
     let mut waits = match (deploy.step, deploy.ending) {
+        (DeployStep::Fetch, _) if deploy.rollback => {
+            vec!["the older build's check of yardd's config".to_string()]
+        }
         (DeployStep::Fetch, _) => {
             let mut hosts = vec![config.service.host.clone()];
             hosts.extend(others(config, deploy));
@@ -336,9 +251,9 @@ pub fn stop(
                 let body = format!(
                     "{} was stopped by {caller}\n\n\
                      The old caps are back, and work goes on.\n\n\
-                     It was a deploy of {}, in its {} step.",
+                     It was {}, in its {} step.",
                     deploy.name(),
-                    deploy.commit,
+                    deploy.what(),
                     deploy.step.as_str(),
                 );
                 store.alert_naming_hosts(to, body)?;

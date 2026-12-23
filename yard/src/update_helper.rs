@@ -3,7 +3,8 @@
 //! section 9a): one request put in place by rename, one result read back.
 //!
 //! Holds: a request, a result, the wait for one, and what an order of
-//! yardd's asks the helper for next, which both sides read the same way.
+//! yardd's asks the helper for next, which both sides read the same way. Of
+//! the helper's own `state.json`, only the build it would put back.
 //!
 //! Edit it for: The helper's contract. A request carries a GitHub token, so
 //! nothing here prints one.
@@ -228,6 +229,14 @@ impl Default for Helper {
     }
 }
 
+/// The build the helper keeps from before the installed one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildBefore {
+    pub commit: String,
+    /// Its `yard`, which can check the config before that build is back.
+    pub cli: PathBuf,
+}
+
 impl Helper {
     pub fn result_file(&self) -> PathBuf {
         self.dir.join("result.json")
@@ -241,6 +250,23 @@ impl Helper {
     /// written or without one of the fields is an error.
     pub fn answer(&self) -> Result<Answer, String> {
         read(&self.result_file())
+    }
+
+    /// The build before the installed one, as the helper's `state.json` names
+    /// it: the only one a `previous` puts back. `None` when it keeps none.
+    pub fn build_before(&self) -> Result<Option<BuildBefore>, String> {
+        #[derive(Deserialize)]
+        struct State {
+            previous: Option<String>,
+            slot: Option<u32>,
+        }
+        let text = fs::read(self.dir.join("state.json")).map_err(|error| error.to_string())?;
+        let state: State = serde_json::from_slice(&text).map_err(|error| error.to_string())?;
+        let (Some(commit), Some(slot)) = (state.previous, state.slot) else {
+            return Ok(None);
+        };
+        let cli = self.dir.join(format!("saved-{slot}/yard"));
+        Ok(Some(BuildBefore { commit, cli }))
     }
 
     /// Ask the helper for `action` under `id`, and do not wait. The file is

@@ -388,7 +388,7 @@ impl Server {
         Ok((self.configured_repo(repo.trim())?, held))
     }
 
-    /// `yard deploy start`, `status` and `stop`; `pick` opens no store.
+    /// `yard deploy start`, `status`, `stop` and `rollback`; `pick` opens no store.
     pub(super) fn deploy_command(
         &self,
         command: &crate::cli::DeployCommand,
@@ -413,6 +413,17 @@ impl Server {
             }
             DeployCommand::Status => deploy::status(&config, &store, &self.shared, &*self.clock),
             DeployCommand::Stop => deploy::stop(&config, &store, &self.shared, &caller.name()),
+            DeployCommand::Rollback {
+                without,
+                units_by_hand,
+            } => {
+                let asked = deploy::Rollback {
+                    without,
+                    units_by_hand: *units_by_hand,
+                };
+                let (shared, lanes) = (&self.shared, &*self.lanes);
+                deploy::rollback(&config, &store, shared, lanes, &*self.clock, &asked)
+            }
             DeployCommand::Pick { .. } => Err(CliError::NeedsService("deploy pick")),
         }
     }

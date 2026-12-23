@@ -482,14 +482,14 @@ Every role and admin may run it (identities.md, section 1).
 
 ### The chief deploys
 
-Decided 2026-12-22. `start`, `status` and `stop` are built (t-1429); `rollback` is not yet (t-1354). The chief deploys yard itself, with one command and without sudo. The chief runs as an activation on yardd's host, so it has no root, and the deploy ends the yardd it is talking to. So the chief only asks: yardd runs the deploy, and a small root helper on each host changes the files.
+Decided 2026-12-22. `start`, `status` and `stop` are built (t-1429), and so is `rollback` (t-1430). The chief deploys yard itself, with one command and without sudo. The chief runs as an activation on yardd's host, so it has no root, and the deploy ends the yardd it is talking to. So the chief only asks: yardd runs the deploy, and a small root helper on each host changes the files.
 
 | Command | What it does |
 |---|---|
 | `yard deploy start [<sha>] [--without <host>] [--units-by-hand]` | Starts a deploy of the commit `yard deploy pick` prints, or of the one named, under the same rules. The chief's role and admin only. One deploy at a time |
 | `yard deploy status` | The deploy's step, each host's build, and what it waits on. Every role |
 | `yard deploy stop` | Ends a deploy before any host has changed, and restores the caps. After that it is refused, except on an unconfirmed yardd that has told the chief it cannot end the deploy by itself (below). The chief's role and admin only |
-| `yard deploy rollback` | Goes back to the build before this one, on every host or none, by the steps below, when no migration has run since. Otherwise it refuses, and names the store's copy and its age: an old build refuses a migrated store, and restoring the copy loses every record made since. Restoring it is then its own ratified decision. The chief's role and admin only |
+| `yard deploy rollback [--without <host>] [--units-by-hand]` | Goes back to the build before this one, on every host or none, by the steps below, when no migration has run since. Otherwise it refuses, and names the store's copy and its age: an old build refuses a migrated store, and restoring the copy loses every record made since. Restoring it is then its own ratified decision. Both flags follow `start`'s rules (D-1430-1).<br>`--without`: a bad build must not stay because one lane host is off. The host takes no jobs until it connects and gets the older build.<br>`--units-by-hand`: a rollback under units it does not match can leave a service down, and the flag costs one word once a person has checked. The refusal names the files that differ.<br>The chief's role and admin only |
 
 The steps, each recorded in the store before it starts, so a restarted yardd goes on from the one it was in:
 
@@ -497,6 +497,7 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
    - `start` refuses at once when a worker in the deploy is not connected, and names `--without`. yardd's own host cannot be left out. A worker that goes away in the fetch has two minutes to come back.
    - The step ends with the new build's `config check` on yardd's `yard.toml`, run from `builds/<commit>/` on yardd's host. `start` cannot run it, since the build is not there yet. A config it refuses ends the deploy with nothing changed.
    - A deploy that ends here ends as failed, and the chief's post gives each host's reason.
+   - A rollback fetches nothing: each host's helper keeps the build before in `saved-<slot>/`, and refuses to fetch a commit that is no longer among main's last 50. The step only runs `config check` from that saved build on yardd's host.
 2. Drain. No new job starts on any host, checks included: the jobs cap and the build slots both go to 0, because a check counts only under build slots (section 6a). Role activations go on, or the chief could not run `stop`. The drain waits on jobs that have started, checks and review workers' jobs included, not on queued ones, and not on a role's helper jobs, which go on with its activation. A job counts from when it takes its job slot or build slot, which is before its runner is asked to start it: its handle is recorded only some time after the start. After `deploy_drain_minutes` (default 45), what still runs is left to the restart rules of section 5.
 3. yardd. Its helper stops yardd, copies the store, installs the build and its briefs, and starts yardd. If the new yardd does not answer within two minutes, the helper puts back the old build and the store's copy, and starts that. Time spent copying or migrating the store does not count towards the two minutes: the two together have one limit, `migrate_minutes` in the helper's own config (default 15), and past it the helper restores in the same way.
    - Until every host is on the new build (step 4), the new yardd only answers. It starts no job, activation or pass, makes no push, merge or other write to GitHub, and issues, rotates and revokes no token: a restored store would not know a worker's new token, and would refuse that host. A worker that is due to rotate does so after the deploy is kept. So a restore can lose only the posts and commands sent in that time.
@@ -513,6 +514,14 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
 5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left out. After an undo, the post is the one for `restored` (below); which hosts were not back, and why, is in yardd's log only, because the store that knew is the one put back.
 
 `start` works only on a yardd that serves one repo, since nothing in the config says which of several is yard's. With more it refuses, and the hand steps are used.
+
+`rollback` takes the build before from `state.json` on yardd's host, so `pick`'s rule on green commits is not asked again.
+
+- A migration ran since when the store's schema is not the one kept in the deploy's record as that deploy started. The newest kept deploy must be of the running build. With none, for example after a hand upgrade, yardd cannot tell, so it refuses and names the hand steps.
+- The copy it names is the first one yardd made between that deploy's start and its end. With none from then, the migration ran after the deploy was kept, and it names the newest copy made since that still has the schema the deploy started with. yardd opens a copy to see that: its name has only the last migration in name order, so it does not show one that ran out of order. A copy that does not read is passed over. When neither is in `[service] backup_dir`, the refusal says so.
+- In step 3 yardd's helper is asked for `previous`, not `install`. A rollback that is undone leaves every host on the newer build.
+- After a rollback that was kept, the build before is the one it left, so a second `rollback` goes forward again.
+- A left-out host whose own helper keeps another build as the one before must fetch the older one. If that commit is no longer among main's last 50, the host stays out, and the chief's post says so. The helper's rule is not loosened for a rollback, since it is what keeps yardd from choosing an old build for a host. The host comes back with the next deploy that is kept: left out of it too, it is asked for that deploy's commit, which is newer.
 
 `stop` is taken in steps 1 and 2. From step 3 the hosts' builds change, and the deploy ends by itself, kept or undone on every host. `stop` is taken again only once yardd has told the chief that it cannot end the deploy by itself (below).
 
@@ -538,7 +547,7 @@ The helper's contract with `yardd` and the worker, all under `/var/lib/yard-upda
 |---|---|---|
 | `request/request.json` | `yard` on yardd's host, `yard-worker` on a lane host, who owns `request/` (mode 0700) | One request, put there by rename |
 | `builds/<commit>/` | the helper, `builds/` and each build mode 0755, so that yardd's user can run the new `config check` | A fetched and checked build |
-| `state.json` | the helper, mode 0644, since the gate below reads it as the services' own users on a Mac | The installed build, the one before it, and the step of an install in progress |
+| `state.json` | the helper, mode 0644, since the gate below reads it as the services' own users on a Mac, and yardd reads the build before from it for a rollback | The installed build, the one before it, and the step of an install in progress |
 | `lock` | the helper, mode 0600 | Nothing: held while a helper runs, so there is one at a time |
 | `result.json` | the helper, by rename, mode 0644 | The last result |
 

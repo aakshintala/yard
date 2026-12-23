@@ -25,7 +25,9 @@ use crate::ports::job_runner::remote::Workers;
 use crate::service::Shared;
 use crate::service::deploy_pick::{repo_of, running_build};
 use crate::store::{DeployStep, OWNER, Store, StoreError, YARDD};
-use crate::update_helper::{Action, Answer, Helper, OrderKind, UNANSWERED, UpdateOrder};
+use crate::update_helper::{
+    Action, Answer, BuildBefore, Helper, OrderKind, UNANSWERED, UpdateOrder,
+};
 use crate::worker::protocol::Message;
 
 /// What yardd keeps to use the hosts' update helpers.
@@ -136,6 +138,11 @@ impl Helpers {
     /// The last answer of yardd's own host's helper.
     pub fn own_answer(&self) -> Result<Answer, String> {
         self.own().answer()
+    }
+
+    /// The build yardd's own host's helper keeps from before the running one.
+    pub fn build_before(&self) -> Result<Option<BuildBefore>, String> {
+        self.own().build_before()
     }
 
     /// Have `host`'s worker carry out `order`, and wait for its helper's
