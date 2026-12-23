@@ -172,3 +172,62 @@ fn a_lane_job_compacts_at_its_window_and_is_given_its_brief_after_a_compaction()
     // Given mid-run: no extra turn.
     assert_eq!(setup.runs(), 1);
 }
+
+/// roles.md section 1: `prompt_cache = "5m"` sets `FORCE_PROMPT_CACHING_5M`
+/// on a role's activation, fresh and resumed; unset and `"1h"` set nothing.
+#[test]
+fn a_five_minute_cache_sets_the_variable_on_a_fresh_and_a_resumed_activation() {
+    let setup = Setup::new("prompt-cache");
+    let runner = setup.runner();
+    setup.record("DONE", "Settled.\n");
+    let activation = |id: i64, prompt_cache: Option<&str>| JobSpec {
+        models: None,
+        head: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::super::ActivationJob {
+            outputs: None,
+            id,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: format!("role-token-for-{id}"),
+            compact_window_tokens: 120_000,
+            prompt_cache: prompt_cache.map(str::to_string),
+            auto_mode_settings: None,
+            owner_messages: Vec::new(),
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let run = |key: &str, spec: &JobSpec| {
+        let job = runner.start(key, spec).unwrap();
+        wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+        assert_eq!(
+            runner.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        job
+    };
+    let read = |n: usize| fs::read_to_string(setup.bin(&format!("run-{n}.cache5m"))).unwrap();
+
+    // Fresh under `5m`, then resumed: both set the variable.
+    let five = activation(9, Some("5m"));
+    let first = run("t-0-activation-1-9", &five);
+    assert_eq!(read(1), "1");
+    let next = runner
+        .resume("t-0-activation-2-9", &first, &five, "What changed.")
+        .unwrap();
+    wait_for_file(&setup.root.join("state/t-0-activation-2-9/exit"));
+    assert_eq!(
+        runner.wait_for(&next, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(read(2), "1");
+    let argv = fs::read_to_string(setup.bin("claude-2.argv")).unwrap();
+    assert!(argv.contains("--resume\n"), "{argv}");
+
+    // Unset and `1h` set nothing.
+    run("t-0-activation-3-9", &activation(9, None));
+    assert_eq!(read(3), "unset");
+    run("t-0-activation-4-9", &activation(9, Some("1h")));
+    assert_eq!(read(4), "unset");
+}

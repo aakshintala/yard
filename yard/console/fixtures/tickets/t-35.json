@@ -6,10 +6,13 @@
   "summary": null,
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "done",
   "host": "box",
   "id": "t-35",
   "intro": null,
+  "sections": [],
+  "filed_by": "surveyor",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -61,6 +64,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Log every GitHub call with its ticket",
   "tone": "good",
   "rounds": 1,

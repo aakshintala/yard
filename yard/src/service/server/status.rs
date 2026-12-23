@@ -648,6 +648,11 @@ pub fn status(
         "hosts": hosts,
         "unplaced": unplaced,
         "keys": state.keys,
+        // `yardd`'s own, which `yard doctor` prints.
+        "memory": crate::memory::own().map(|own| json!({
+            "now_bytes": own.now_bytes,
+            "peak_bytes": own.peak_bytes,
+        })),
         "push": {
             "off": push_off.as_ref().map(|(line, _)| line),
             "key_refused": push_off.as_ref().is_some_and(|(_, refused)| *refused),

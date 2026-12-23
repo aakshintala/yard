@@ -5,10 +5,13 @@
   "decisions": [],
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "ready",
   "host": null,
   "id": "t-56",
   "intro": "Pane titles drift after a rename; the tab bar should match the pane.",
+  "sections": [],
+  "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -51,6 +54,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Show a version skew between the box and a Mac lane host",
   "summary": null,
   "visible": false,

@@ -192,7 +192,8 @@ impl Conductor<'_> {
     /// puts the worktree back at the head before and parks with
     /// `merge_conflict`. A pass that died while the job ran waits on that job,
     /// and one that died after it finished judges what it left: the job is
-    /// found by `main`, recorded as its commit.
+    /// found by `main`, recorded as its commit. In a worktree made again since
+    /// the merge started, main is merged again before a new job starts.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn repair_merge(
         &self,
@@ -228,7 +229,10 @@ impl Conductor<'_> {
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
         // A job ended before the runner started it (a restart while it waited
-        // for a slot) ran nothing: a new job runs in its place.
+        // for a slot) ran nothing: a new job runs in its place. A job someone
+        // stopped judged nothing either: a new one carries on with the merge
+        // (parks.md section 2).
+        let stopped = self.stopped_jobs(ticket.id)?;
         let newest = self
             .store
             .jobs(ticket.id)?
@@ -237,10 +241,14 @@ impl Conductor<'_> {
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let has_job = newest.is_some();
+        let running = newest.as_ref().is_some_and(|job| job.state.is_none());
         let finished = match newest {
             _ if mechanical => None,
             Some(job)
-                if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
+                if job.state.is_some()
+                    && !job.never_started()
+                    && !stopped.iter().any(|(id, _)| *id == job.id)
+                    && !self.asked_question(job.id) =>
             {
                 let events = self.events(ticket.id)?;
                 let retry_pending = events.iter().any(
@@ -250,13 +258,46 @@ impl Conductor<'_> {
             }
             _ => None,
         };
-        let (job, state, log) = match finished {
-            Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+        // A worktree made again is clean on the last real commit: the merge
+        // the repair is to finish is not in it. Main is merged again, as it
+        // stands now, and what comes of it is recorded in place of this
+        // repair: a new `merge.repair_started`, whose job the next step
+        // starts, or the merge when nothing conflicts any more.
+        if pending.rerooted && finished.is_none() && !running {
+            let failed = pending.failed.clone();
+            if !self.merge_main_before_rerun(
+                ticket.id,
+                Step::MergeMain,
+                worktree,
+                head,
+                failed.clone(),
+                Vec::new(),
+            )? {
+                // The head holds main already, as when the stopped job had
+                // committed the merge: nothing is left to repair.
+                let event = Event::MainMergedBeforeRerun {
+                    commit: head.clone(),
+                    failed,
+                    check_failed: Vec::new(),
+                };
+                self.append(ticket.id, &event)?;
+            }
+            return Ok(());
+        }
+        let (job, state, log, result) = match finished {
+            Some(done) => {
+                // Read again for its error output; a job no longer there
+                // leaves the park its text.
+                let handle = self.jobs.find(&done.key)?;
+                let result = handle.and_then(|handle| self.jobs.result(&handle).ok());
+                let log = done.log.unwrap_or_default();
+                (done.id, done.state, log, result)
+            }
             None if mechanical => {
                 let (job, state, log, why) =
                     self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
                 why_failed = why;
-                (job, Some(state), log)
+                (job, Some(state), log, None)
             }
             None => {
                 // No job has started on this merge: a pass that stopped
@@ -323,13 +364,17 @@ impl Conductor<'_> {
                         break (job, state, result);
                     }
                 };
-                (job, Some(state), result.log)
+                (job, Some(state), result.log.clone(), Some(result))
             }
         };
         let failed = if let Some(why) = why_failed {
             Some(why)
         } else if state != Some(JobState::Succeeded) {
-            Some("the repair job failed".to_string())
+            let context = match &result {
+                Some(result) => self.context_seen(ticket.id, JobKind::Fix, job, result)?,
+                None => None,
+            };
+            Some(context.unwrap_or_else(|| "the repair job failed".to_string()))
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
         } else {
@@ -448,7 +493,7 @@ impl Conductor<'_> {
                 "merging main {main} conflicts in {}, and {why}",
                 pending.files.join(", ")
             ),
-            logs: vec![log],
+            logs: result.map_or_else(|| vec![log], |result| park_logs(JobKind::Fix, &result)),
         }))
     }
 

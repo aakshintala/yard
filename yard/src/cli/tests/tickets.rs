@@ -1129,7 +1129,9 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
     )
     .unwrap();
     assert_eq!(told.value["github_issue"], Value::Null);
-    assert!(told.notes[0].contains("GitHub is down"), "{:?}", told.notes);
+    // The empty body's own warnings come first.
+    let last = told.notes.last().unwrap();
+    assert!(last.contains("GitHub is down"), "{:?}", told.notes);
     assert_eq!(
         world.store.issues_wanted("example/widgets").unwrap(),
         vec![TicketId(1)]
@@ -3038,8 +3040,8 @@ fn a_split_slices_carry_the_parents_marks() {
     }
 }
 
-/// t-1250: a slice's body carries the parent's problem under `## Problem`,
-/// so the question pass on the slice finds one.
+/// t-1250: a slice's body carries the parent's problem, under its own
+/// heading.
 #[test]
 fn a_split_slices_carry_the_parents_problem() {
     let world = parked_too_big("split-problem");
@@ -3071,18 +3073,19 @@ fn a_split_slices_carry_the_parents_problem() {
         assert_eq!(labels, vec!["area:app".to_string()], "{id:?}");
         let slice_body = world.store.ticket(id).unwrap().body;
         assert!(
-            slice_body.contains(
-                "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."
+            slice_body.ends_with(
+                "## The problem of the ticket this was split from\n\n\
+                 The test file is 2430 lines and every ticket conflicts in it."
             ),
             "{id:?}: {slice_body}"
         );
     }
 }
 
-/// t-1250: a slice whose body already has a `## Problem` section, empty or
-/// not, still carries the parent's problem, with its own text after it.
+/// A slice keeps its own `## Problem` as written, with the parent's at the
+/// end unless the two are the same text.
 #[test]
-fn a_split_slice_with_its_own_problem_section_still_carries_the_parents() {
+fn a_split_slice_keeps_its_own_problem_apart_from_the_parents() {
     let world = parked_too_big("split-own-problem");
     let revision = world.store.ticket(TicketId(1)).unwrap().revision;
     let body = "## Problem\n\nThe test file is 2430 lines.\n\n## Done when\n\n- [ ] split\n";
@@ -3099,24 +3102,108 @@ fn a_split_slice_with_its_own_problem_section_still_carries_the_parents() {
             },
         )
         .unwrap();
-    let empty = json!({"title": "a", "leaves": "main green",
-        "body": "## Problem\n\n## Done when\n\n- [ ] Extract tests."});
+    let same = json!({"title": "a", "leaves": "main green",
+        "body": "## Problem\n\nThe test file is 2430 lines.\n\n## After this\n\nShort files."});
     let own = json!({"title": "b", "leaves": "main green",
         "body": "## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] Speed it."});
     let filed = world
         .store
-        .split_by_hand(TicketId(1), "admin", &json!([empty, own]))
+        .split_by_hand(TicketId(1), "admin", &json!([same, own]))
         .unwrap();
     let first = world.store.ticket(filed[0]).unwrap().body;
-    assert_eq!(first.matches("## Problem").count(), 1, "{first}");
-    assert!(
-        first.ends_with("## Problem\n\nThe test file is 2430 lines."),
-        "{first}"
-    );
+    assert!(!first.contains("split from"), "{first}");
     let second = world.store.ticket(filed[1]).unwrap().body;
-    assert_eq!(second.matches("## Problem").count(), 1, "{second}");
     assert!(
-        second.ends_with("## Problem\n\nThe test file is 2430 lines.\n\nThis part is slow."),
+        second.starts_with("## Problem\n\nThis part is slow."),
         "{second}"
     );
+    assert!(
+        second.ends_with("split from\n\nThe test file is 2430 lines."),
+        "{second}"
+    );
+}
+
+/// The filer is warned about a body's two opening parts and the ticket is
+/// filed each time; a ticket yardd filed from a failure is not warned.
+#[test]
+fn ticket_new_and_edit_warn_about_the_opening_parts() {
+    let world = World::new("opening-warnings");
+    let plain = "## Problem\n\nIt breaks.\n\n## After this\n\nIt works.\n";
+    let long = plain.replace("It breaks.", &"x".repeat(601));
+    let coded = plain.replace("It works.", "See src/cli.rs.");
+    let cases = [
+        (plain, None),
+        (
+            "## Problem\n\nIt breaks.\n",
+            Some("`## After this` is missing"),
+        ),
+        (long.as_str(), Some("`## Problem` is 601 characters")),
+        (
+            coded.as_str(),
+            Some("`## After this` holds code (src/cli.rs)"),
+        ),
+    ];
+    let path = world.dir.join("body.md");
+    let file = path.to_str().unwrap().to_string();
+    for (body, warned) in cases {
+        std::fs::write(&path, body).unwrap();
+        let out = world
+            .yard(&[
+                "ticket",
+                "new",
+                "--repo",
+                "example/widgets",
+                "--title",
+                "t",
+                "--summary",
+                "s",
+                "--body-file",
+                &file,
+            ])
+            .unwrap();
+        let id: TicketId = out.value["id"].as_str().unwrap().parse().unwrap();
+        assert_eq!(world.store.ticket(id).unwrap().body, body);
+        let edit = world
+            .yard(&[
+                "ticket",
+                "edit",
+                &id.to_string(),
+                "--at",
+                "1",
+                "--body-file",
+                &file,
+                "--by",
+                "admin",
+            ])
+            .unwrap();
+        for notes in [out.notes, edit.notes] {
+            match warned {
+                None => assert!(notes.is_empty(), "{notes:?}"),
+                Some(text) => assert!(notes.len() == 1 && notes[0].contains(text), "{notes:?}"),
+            }
+        }
+    }
+    let flake = world
+        .store
+        .new_ticket_moved_by(
+            Some(crate::store::YARDD),
+            &crate::store::testing::new_ticket("flake", &[]),
+            &crate::store::Moved::default(),
+        )
+        .unwrap();
+    std::fs::write(&path, "a test failed in src/cli.rs").unwrap();
+    let edit = world
+        .yard(&[
+            "ticket",
+            "edit",
+            &flake.id.to_string(),
+            "--at",
+            "1",
+            "--body-file",
+            &file,
+            "--by",
+            "admin",
+        ])
+        .unwrap();
+    assert!(edit.notes.is_empty(), "{:?}", edit.notes);
 }

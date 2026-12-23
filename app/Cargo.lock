@@ -2297,6 +2297,8 @@ dependencies = [
  "rune",
  "rune-kit",
  "rune-notify",
+ "rune-runtime",
+ "rune-unicode",
  "security-framework",
  "serde",
  "serde_json",

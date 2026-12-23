@@ -6,10 +6,13 @@
   "summary": null,
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "done",
   "host": "box",
   "id": "t-42",
   "intro": null,
+  "sections": [],
+  "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -62,6 +65,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Lane hosts connect out to yardd for launch orders",
   "tone": "good",
   "rounds": 1,

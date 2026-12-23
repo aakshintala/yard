@@ -422,7 +422,7 @@ pub(crate) fn attempt(
 
 #[cfg(test)]
 #[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+pub(crate) mod hermetic;
 
 #[cfg(test)]
 mod tests {

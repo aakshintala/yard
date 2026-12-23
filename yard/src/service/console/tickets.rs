@@ -15,7 +15,7 @@ use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
     Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState, format_at,
+    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER, format_at,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -567,6 +567,7 @@ fn detail(
         .map(|post| post.id);
     // Nothing records that one decision replaces another yet: `replaced_by`
     // is null until it does.
+    let asked = store.asked_texts(ticket.id)?;
     let decisions: Vec<Value> = store
         .decisions(ticket.id)?
         .iter()
@@ -579,6 +580,7 @@ fn detail(
                 "ratified_by": decision.ratified_by,
                 "at": decision.at.0,
                 "replaced_by": null,
+                "asked": asked.get(&decision.n),
             })
         })
         .collect();
@@ -592,6 +594,8 @@ fn detail(
         "problem": section(&ticket.body, "problem"),
         "after": section(&ticket.body, "after this"),
         "intro": intro(&ticket.body),
+        "sections": other_sections(&ticket.body),
+        "filed_by": (ticket.filed_by != UNKNOWN_FILER).then_some(&ticket.filed_by),
         "revision": ticket.revision,
         "review": review(store, models, read)?,
         "rounds": read.facts.fixes,
@@ -599,6 +603,9 @@ fn detail(
         "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
+        // Whether the heading is there: with no list under it, `done_when` is
+        // empty as it is with no heading.
+        "has_done_when": section(&ticket.body, "done when").is_some(),
         "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
         // When it closed: its last `after_merge.done` or `close.requested`.
         "closed_at": read.closed_at.map(|at| at.0),
@@ -611,6 +618,7 @@ fn detail(
         // The shelves it is on (console-api.md, The channel's shelf).
         "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        "jobs_without_session": store.jobs_without_session(ticket.id)?,
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -789,7 +797,7 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
 
 /// The body's text before its `## Done when` heading, all of it without
 /// one; `None` when that is blank. The page shows it when the body has
-/// neither a Problem nor an After this.
+/// no Problem, After this or Done when heading.
 pub fn intro(body: &str) -> Option<String> {
     let text: Vec<&str> = body
         .lines()
@@ -813,10 +821,89 @@ pub fn section(body: &str, name: &str) -> Option<String> {
             .strip_prefix("## ")
             .is_some_and(|title| title.trim().eq_ignore_ascii_case(name))
     })?;
-    let text: Vec<&str> = lines
-        .take_while(|line| !(line.starts_with("# ") || line.starts_with("## ")))
-        .collect();
+    let text: Vec<&str> = lines.take_while(|line| heading(line).is_none()).collect();
     Some(text.join("\n").trim().to_string())
+}
+
+/// The line from its `#` on when it is a first or second level heading, which
+/// Markdown lets stand behind up to three spaces.
+pub fn heading(line: &str) -> Option<&str> {
+    let text = line.trim_start_matches(' ');
+    let opens = text.starts_with("# ") || text.starts_with("## ");
+    (opens && line.len() - text.len() <= 3).then_some(text)
+}
+
+/// An open code fence: its character, how many of them opened it, and how
+/// far the line was indented.
+struct Fence {
+    mark: char,
+    length: usize,
+    indent: usize,
+}
+
+impl Fence {
+    /// The fence `line` opens: three or more backticks or tildes. After
+    /// backticks, another backtick makes the line inline code, not a fence.
+    fn opened_by(line: &str) -> Option<Self> {
+        let text = line.trim_start();
+        let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let info = text.trim_start_matches(mark);
+        let length = text.len() - info.len();
+        (length >= 3 && !(mark == '`' && info.contains('`'))).then_some(Self {
+            mark,
+            length,
+            indent: line.len() - text.len(),
+        })
+    }
+
+    /// Whether `line` closes it: the same character, at least as many of
+    /// them, nothing after, and not indented four or more past the opening.
+    fn closed_by(&self, line: &str) -> bool {
+        let text = line.trim_start();
+        let rest = text.trim_start_matches(self.mark);
+        text.len() - rest.len() >= self.length
+            && rest.trim().is_empty()
+            && line.len() - text.len() < self.indent + 4
+    }
+}
+
+/// The body's `## ` sections the read gives no field of its own, in the
+/// body's order, as `{title, text}`: all but Problem, After this and Done
+/// when. A line inside a code fence is text, whatever it starts with.
+fn other_sections(body: &str) -> Vec<Value> {
+    let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+    // Whether the lines read now belong to the last section.
+    let mut open = false;
+    let mut fence: Option<Fence> = None;
+    for line in body.lines() {
+        match (&fence, Fence::opened_by(line)) {
+            (Some(within), _) => {
+                if within.closed_by(line) {
+                    fence = None;
+                }
+            }
+            (None, Some(opened)) => fence = Some(opened),
+            (None, None) if heading(line).is_some_and(|text| text.starts_with("## ")) => {
+                let title = line.trim_start()[3..].trim();
+                open = !["problem", "after this", "done when"]
+                    .iter()
+                    .any(|own| title.eq_ignore_ascii_case(own));
+                if open {
+                    sections.push((title, Vec::new()));
+                }
+                continue;
+            }
+            (None, None) if heading(line).is_some() => open = false,
+            _ => {}
+        }
+        if let (true, Some((_, text))) = (open, sections.last_mut()) {
+            text.push(line);
+        }
+    }
+    sections
+        .into_iter()
+        .map(|(title, text)| json!({ "title": title, "text": text.join("\n").trim() }))
+        .collect()
 }
 
 /// The items of the body's `## Done when` list, checkboxes dropped. The list

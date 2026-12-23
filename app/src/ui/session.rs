@@ -203,7 +203,7 @@ fn facts(log: &Log, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .role("link")
                 .label(format!("Ticket {t}"))
-                .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
+                .on_press(move |st: &mut State| super::ticket::open_runs(st, id.clone()))
                 .key("session-ticket"),
         );
     } else if let Some(role) = &r.role {

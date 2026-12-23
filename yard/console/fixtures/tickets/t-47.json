@@ -8,10 +8,13 @@
     "The current match is scrolled into view on next and previous",
     "The match is never hidden under the search bar"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "box",
   "id": "t-47",
   "intro": null,
+  "sections": [],
+  "filed_by": "surveyor",
   "issue": 5281,
   "issue_url": "https://github.com/example/fiber/issues/5281",
   "merge_hold": null,
@@ -54,6 +57,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Scrollback search keeps the current match in view",
   "summary": null,
   "visible": false,

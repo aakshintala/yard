@@ -65,6 +65,8 @@ impl Gated<'_> {
         ) {
             Ok(false) => Ok(()),
             Ok(true) => {
+                // A check that waits for a build slot waits no longer.
+                self.slots.free_key(key);
                 let message = format!(
                     "the spend brake stopped {} before its {} job; yard unpark lets it run",
                     spec.ticket, spec.kind
@@ -271,6 +273,10 @@ impl JobRunner for Gated<'_> {
 
     fn reads_result(&self, kind: JobKind) -> bool {
         self.jobs.reads_result(kind)
+    }
+
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.jobs.hub_answers(job, within)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {

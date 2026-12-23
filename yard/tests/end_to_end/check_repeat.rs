@@ -171,3 +171,146 @@ fn a_failure_naming_no_format_or_lint_still_merges_main_first() {
         ["wait_ci.merged_main_before_rerun", "check.done"]
     );
 }
+
+/// A run of `ticket` whose checks fail with each of `failures` in turn, as
+/// `(failed, failed on the base, log)`, main having moved before each.
+fn run_failing_as_main_moves(
+    world: &World,
+    ticket: TicketId,
+    failures: &[(&[&str], &[&str], &str)],
+) {
+    for (failed, on_base, log) in failures {
+        let output = local_failure(failed, on_base);
+        world
+            .jobs
+            .script_text(JobKind::Check, JobState::Failed, output, log);
+    }
+    let seen = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Check && seen.get() < failures.len() {
+            seen.set(seen.get() + 1);
+            let main = sha(&format!("m{}", seen.get()));
+            world.git.set_merge_main(MergeMain::Merged(main));
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+}
+
+const HERMETIC: &str = "yard/tests/restarts.rs:322: hermetic finding\n\
+    repo-checks.sh: hermetic: FAILED (exit 1), 0.42 s\n\
+    repo-checks.sh: failed: scan:hermetic\n";
+
+/// t-1496, t-1525 and t-1474's loop (t-1531): a scan that fails again on the
+/// merge of a moved main goes to the repair, after that one merge.
+#[test]
+fn a_scan_repeated_on_the_merge_of_a_moved_main_goes_to_the_repair() {
+    let contract = "contract.sh: fixtures/tickets/t-49.json: missing park.unparks\n\
+        contract.sh: failed: scan:contract\n";
+    let two = "repo-checks.sh: failed: scan:hermetic scan:deploy\n";
+    let other = "repo-checks.sh: failed: scan:briefs scan:hermetic\n";
+    let cases: [(&[&str], [&str; 2]); 3] = [
+        (&["scan:hermetic"], [HERMETIC, HERMETIC]),
+        (&["scan:contract"], [contract, contract]),
+        // Two scans, one of which repeats.
+        (&["scan:hermetic"], [two, other]),
+    ];
+    for (repeated, logs) in cases {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let failures = logs.map(|log| (repeated, &[][..], log));
+        run_failing_as_main_moves(&world, ticket, &failures);
+
+        let record = world.record(ticket);
+        assert_eq!(merges(&record), 1, "{record:?}");
+        assert_eq!(
+            from_ci_merge(&record, 4),
+            [
+                "wait_ci.merged_main_before_rerun",
+                "check.failed",
+                "check.repaired",
+                "check.done"
+            ],
+            "{record:?}"
+        );
+        let builds = jobs_of(&world, JobKind::Build);
+        assert_eq!(builds[1].repair.as_ref().unwrap().tests, repeated);
+    }
+}
+
+#[test]
+fn a_scan_failed_on_a_branch_holding_mains_head_goes_straight_to_the_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["scan:hermetic"], &[]);
+    world
+        .jobs
+        .script_text(JobKind::Check, JobState::Failed, output, HERMETIC);
+
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    assert_eq!(merges(&record), 0, "{record:?}");
+    assert_eq!(
+        from_failure(&record, 3),
+        ["check.failed", "check.repaired", "check.done"]
+    );
+}
+
+/// A scan main fails too is not the branch's to repair: it goes the way of
+/// any failure main has, here a host ticket while main's CI is green.
+#[test]
+fn a_repeated_scan_that_main_fails_too_is_not_repaired() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let scan: &[&str] = &["scan:hermetic"];
+    run_failing_as_main_moves(
+        &world,
+        ticket,
+        &[(scan, scan, HERMETIC), (scan, scan, HERMETIC)],
+    );
+
+    let record = world.record(ticket);
+    assert_eq!(merges(&record), 1, "{record:?}");
+    assert!(
+        !record.contains(&"check.repaired".to_string()),
+        "{record:?}"
+    );
+    assert!(record.contains(&"host.filed".to_string()), "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+}
+
+/// A failure that names nothing goes to the repair after the third in a row;
+/// a named one starts that count again.
+#[test]
+fn the_third_failure_in_a_row_that_names_nothing_goes_to_the_repair() {
+    let unnamed: (&[&str], &[&str], &str) = (&[], &[], "something broke\n");
+    let named: (&[&str], &[&str], &str) = (&["widgets::holds_three"], &[], "");
+    for (failures, merged) in [
+        (vec![unnamed; 3], 2),
+        (vec![unnamed, unnamed, named, unnamed, unnamed, unnamed], 5),
+    ] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        run_failing_as_main_moves(&world, ticket, &failures);
+
+        let record = world.record(ticket);
+        assert_eq!(merges(&record), merged, "{record:?}");
+        let failed = record.iter().filter(|name| *name == "check.failed");
+        assert_eq!(failed.count(), failures.len(), "{record:?}");
+        let repaired = record.iter().filter(|name| *name == "check.repaired");
+        assert_eq!(repaired.count(), 1, "{record:?}");
+    }
+}

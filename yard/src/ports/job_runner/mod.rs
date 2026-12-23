@@ -12,6 +12,7 @@ pub mod pin;
 pub mod placed;
 pub mod reading;
 pub mod remote;
+pub mod scans;
 pub mod slots;
 pub mod split;
 pub mod supervise;
@@ -97,6 +98,10 @@ pub struct ActivationJob {
     /// The role's `compact_window_tokens`, set in the job's environment as
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
     pub compact_window_tokens: u64,
+    /// The role's prompt cache lifetime on Claude Code, `5m` or `1h`: `5m`
+    /// sets `FORCE_PROMPT_CACHING_5M` in the job's environment (roles.md
+    /// section 1). `None` on another harness.
+    pub prompt_cache: Option<String>,
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
     /// The Claude Code settings an activation is launched with, JSON: the
@@ -264,6 +269,9 @@ pub struct LaneJob {
     /// What the session is given again when the harness compacts it: the
     /// ticket, every decision on it and the open findings.
     pub restore: Option<String>,
+    /// Whether a job with a `restore` runs in a session that ends with it (a
+    /// `fresh` node's), which is never recorded as the lane's.
+    pub fresh: bool,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
     /// For a review or verify job: whether a push already carried its head
@@ -1058,6 +1066,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.reported_tokens(job)
     }
 
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.held.hub_answers(job, within)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held.send(job, text)
     }
@@ -1177,6 +1189,16 @@ pub trait JobRunner {
     ) -> Result<Option<u32>, PortError> {
         let _ = (job, ended);
         Ok(None)
+    }
+
+    /// Whether Fiber's hub that the ended job `job` connected to answers
+    /// now, on the host and as the user it ran on. Asked once, and a hub
+    /// silent for `within` does not answer: the conductor asks again before
+    /// it retries a job that lost the hub (`docs/design/parks.md`, section
+    /// 1). A runner with no hub to ask says it does.
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let _ = (job, within);
+        Ok(true)
     }
 
     /// Give the running session of `job` the message `text`

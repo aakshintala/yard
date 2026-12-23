@@ -4,7 +4,7 @@
 use super::*;
 use crate::store::{FigureOf, Outcome, Post};
 
-const OTHER: &str = "surveyor";
+pub(super) const OTHER: &str = "surveyor";
 
 /// A harness where `flywheel` and `surveyor` both activate, with `extra`
 /// added to surveyor's table.
@@ -18,7 +18,7 @@ pub(super) fn two(extra: &str) -> Harness {
 
 /// Writes from here on are `id`'s, as a call under its token is; none
 /// with `None`.
-fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
+pub(super) fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
     let (spare, _) = crate::store::testing::store();
     let store = std::mem::replace(&mut h.store, spare).without_activation();
     h.store = match id {
@@ -86,7 +86,7 @@ pub(super) fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 
     change
 }
 
-fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
+pub(super) fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
     let args = ["yard", "--config", "unused.toml"]
         .into_iter()
         .chain(args.iter().copied());
@@ -95,7 +95,12 @@ fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
 }
 
 /// A reply in topic `root` by `role`.
-fn reply(h: &Harness, role: &str, root: i64, body: &str) -> Result<i64, crate::store::StoreError> {
+pub(super) fn reply(
+    h: &Harness,
+    role: &str,
+    root: i64,
+    body: &str,
+) -> Result<i64, crate::store::StoreError> {
     let new = NewPost {
         sender: role.to_string(),
         addressee: None,
@@ -135,7 +140,7 @@ fn next_brief(h: &Harness, role: &str) -> String {
 
 /// Both runs propose and report, then end; the stand-up opens. Returns
 /// flywheel's change, surveyor's change and the root.
-fn opened(h: &mut Harness) -> (i64, i64, Post) {
+pub(super) fn opened(h: &mut Harness) -> (i64, i64, Post) {
     first_runs(h);
     let (fly, sur) = improve_runs(h);
     let mine = propose(h, fly, ROLE, "beta: the chair's lesson");
@@ -510,37 +515,233 @@ fn the_ledger_has_a_row_per_change_only_the_chair_measures_and_too_few_comes_due
     );
 }
 
+/// `sender`'s `post` of `body` in topic `root` with `--to` each of `to`,
+/// through the CLI, where a reply's `--to` is a tag. Returns the post.
+pub(super) fn say(
+    h: &Harness,
+    sender: &str,
+    to: &[&str],
+    root: i64,
+    body: &str,
+) -> Result<i64, String> {
+    let root = root.to_string();
+    let mut args = vec!["yard", "--config", "unused.toml", "post", "--from", sender];
+    for name in to {
+        args.extend(["--to", name]);
+    }
+    args.extend(["--kind", "post", "--reply-to", &root, "--text", body]);
+    let cli = crate::cli::Cli::try_parse_from(args).unwrap();
+    let output =
+        crate::cli::execute_store(&cli.command, &h.store, &h.config, &mut std::io::empty())
+            .map_err(|error| error.to_string())?;
+    assert_eq!(output.code, 0, "{}", output.text);
+    Ok(output.text.lines().next().unwrap().parse().unwrap())
+}
+
+/// D-1503-1: the chair's first reply to `owner` is the summary, taken at
+/// 1,500 bytes and refused past it; a later one has no such limit.
+fn check_the_chairs_summary(h: &Harness, chair: &str, root: i64) {
+    let standup = h.store.standup_of_topic(root).unwrap().unwrap();
+    let refused = say(h, chair, &["owner"], root, &"x".repeat(1501)).unwrap_err();
+    assert!(
+        refused.contains("at most 1500 bytes; this one is 1501"),
+        "{refused}"
+    );
+    assert_eq!(h.store.summary_of(standup).unwrap(), None);
+    let summary = say(h, chair, &["owner"], root, &"x".repeat(1500)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), Some(summary));
+    say(h, chair, &["owner"], root, &"y".repeat(4000)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), Some(summary));
+}
+
 #[test]
-fn the_summary_is_one_report_to_owner_of_at_most_600_bytes_from_the_chair() {
+fn an_activation_chairs_first_reply_to_owner_is_the_summary_of_at_most_1500_bytes() {
     let mut h = two("");
     let (_, _, root) = opened(&mut h);
+    // Another role's reply to the owner is no summary.
+    say(&h, OTHER, &["owner"], root.id, &"z".repeat(1600)).unwrap();
     h.jobs.hold(false);
     h.tick();
     h.jobs.hold(true);
     h.tick();
-    let chair = h
+    let chair = turn(&h, ROLE, root.id);
+    acting(&mut h, Some((chair.id, ROLE)));
+    check_the_chairs_summary(&h, ROLE, root.id);
+    acting(&mut h, None);
+}
+
+/// The ordinary runs, no stand-up turns, of topic `root`: each one's role.
+fn owner_runs(h: &Harness, root: i64) -> Vec<String> {
+    let subject = format!("topic:{root}");
+    let mut roles: Vec<String> = h
         .rows()
         .into_iter()
-        .find(|row| row.role == ROLE && row.subject == format!("topic:{}", root.id))
+        .filter(|row| row.subject == subject && row.standup.is_none())
+        .map(|row| row.role)
+        .collect();
+    roles.sort();
+    roles
+}
+
+/// D-1511-1, before the close: the owner's post starts an ordinary run of
+/// the chair, or of the role it tags or replies to, which counts for
+/// nothing in the stand-up.
+#[test]
+fn an_owner_post_in_an_open_standup_starts_an_ordinary_run_that_counts_for_nothing() {
+    let mut h = two("");
+    let (_, theirs, root) = opened(&mut h);
+    let standup = h.store.standup_of_topic(root.id).unwrap().unwrap();
+    // A role's post starts none.
+    let note = reply(&h, OTHER, root.id, "Nothing to add.").unwrap();
+    assert!(owner_runs(&h, root.id).is_empty());
+    say(&h, "owner", &[], root.id, "What does this mean?").unwrap();
+    assert_eq!(owner_runs(&h, root.id), [ROLE]);
+    // A reply to a role's post starts that role, not the chair again.
+    say(&h, "owner", &[], note, "Why nothing?").unwrap();
+    assert_eq!(owner_runs(&h, root.id), [ROLE, OTHER]);
+    // The chair's ordinary run starts, and writes what would count from
+    // its stand-up turn.
+    h.tick();
+    let subject = format!("topic:{}", root.id);
+    let run = h
+        .rows()
+        .into_iter()
+        .find(|row| row.role == ROLE && row.subject == subject && row.standup.is_none())
         .unwrap();
-    acting(&mut h, Some((chair.id, ROLE)));
-    let summary = |h: &Harness, body: String| {
-        let new = NewPost {
-            sender: ROLE.to_string(),
-            addressee: Some("owner".to_string()),
-            kind: PostKind::Post,
-            ticket: None,
-            reply_to: None,
-            body,
-        };
-        h.store.new_post_headed(&new, &[], "The stand-up")
-    };
-    assert!(summary(&h, "x".repeat(601)).is_err());
-    let post = summary(&h, "One lesson applied, one dropped.".to_string()).unwrap();
-    assert!(summary(&h, "again".to_string()).is_err());
-    // It opens no topic, so the owner owes nothing.
-    assert!(h.store.topic(post.id).is_err());
+    assert_eq!(run.state, ActivationState::Running);
+    acting(&mut h, Some((run.id, ROLE)));
+    reply(&h, ROLE, root.id, &format!("OBJECTION LC-{theirs}\nNo.")).unwrap();
+    say(&h, ROLE, &["owner"], root.id, &"x".repeat(1600)).unwrap();
     acting(&mut h, None);
+    assert_eq!(h.store.summary_of(standup).unwrap(), None);
+    // The chair's turn still comes, beside its ordinary run.
+    h.jobs.hold(false);
+    for _ in 0..4 {
+        h.tick();
+    }
+    assert!(h.rows().iter().any(|row| row.role == ROLE
+        && row.subject == subject
+        && row.standup.is_some()
+        && row.state != ActivationState::Queued));
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
+    assert_eq!(h.store.lesson_change(theirs).unwrap().state, "applied");
+}
+
+/// D-1511-1: a run the owner's post started, still running when the chair's
+/// turn comes due, does not hold it, whether the other role's turn ended or
+/// `standup_wait_minutes` passed, and at `max_parallel = 1`.
+#[test]
+fn a_running_owner_reply_does_not_hold_the_chairs_turn() {
+    for (parallel, other_ends) in [(2, true), (1, true), (2, false), (1, false)] {
+        let case = format!("max_parallel {parallel}, the other ends: {other_ends}");
+        let mut h = build(&format!(
+            "max_tokens_per_day = 100000000\nmax_parallel = {parallel}\n\n\
+             [roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n"
+        ));
+        let (_, _, root) = opened(&mut h);
+        h.clock.advance(Duration::from_secs(20 * 60));
+        say(&h, "owner", &[], root.id, "What does this mean?").unwrap();
+        h.tick();
+        let subject = format!("topic:{}", root.id);
+        let chairs = |h: &Harness, turn: bool| -> Vec<Activation> {
+            h.rows()
+                .into_iter()
+                .filter(|row| {
+                    row.role == ROLE && row.subject == subject && row.standup.is_some() == turn
+                })
+                .collect()
+        };
+        let [run] = chairs(&h, false).try_into().unwrap();
+        assert_eq!(run.state, ActivationState::Running, "{case}");
+        assert!(chairs(&h, true).is_empty(), "{case}");
+        // Every job is still held: only the chair's turn comes due.
+        match other_ends {
+            true => {
+                h.store
+                    .stop_activation(turn(&h, OTHER, root.id).id)
+                    .unwrap();
+            }
+            false => h.clock.advance(Duration::from_secs(10 * 60)),
+        }
+        h.tick();
+        h.tick();
+        let [chair] = chairs(&h, true).try_into().unwrap();
+        assert_eq!(chair.state, ActivationState::Running, "{case}");
+        assert_eq!(h.row(run.id).state, ActivationState::Running, "{case}");
+        // Two conversations at once, so two sessions.
+        assert_ne!(chair.session_id, run.session_id, "{case}");
+        // A second post to the chair waits for the run it has.
+        say(&h, "owner", &[], root.id, "And this?").unwrap();
+        h.tick();
+        assert_eq!(chairs(&h, false).len(), 1, "{case}");
+    }
+}
+
+/// D-1503-1 point 3: a reply to one of the owner's posts is to the owner,
+/// tagged or not, so the chair's first one is the summary.
+fn check_an_untagged_summary(h: &Harness, chair: &str, root: i64, asked: i64) {
+    let standup = h.store.standup_of_topic(root).unwrap().unwrap();
+    // Its reply to another's post is not to the owner.
+    say(h, chair, &[], root, &"w".repeat(1600)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), None);
+    let refused = say(h, chair, &[], asked, &"x".repeat(1501)).unwrap_err();
+    assert!(
+        refused.contains("at most 1500 bytes; this one is 1501"),
+        "{refused}"
+    );
+    let summary = say(h, chair, &[], asked, &"x".repeat(1500)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), Some(summary));
+    say(h, chair, &["owner"], root, &"y".repeat(4000)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), Some(summary));
+}
+
+#[test]
+fn an_activation_chairs_untagged_reply_to_the_owners_post_is_the_summary() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let asked = say(&h, "owner", &[OTHER], root.id, "What does this mean?").unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    let chair = turn(&h, ROLE, root.id);
+    assert!(chair.standup.is_some());
+    acting(&mut h, Some((chair.id, ROLE)));
+    check_an_untagged_summary(&h, ROLE, root.id, asked);
+    acting(&mut h, None);
+}
+
+#[test]
+fn a_session_chairs_untagged_reply_to_the_owners_post_is_the_summary() {
+    const CHIEF: &str = "chief";
+    let mut h = build_chaired(
+        &format!(
+            "max_tokens_per_day = 100000000\n\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\n"
+        ),
+        CHIEF,
+    );
+    let (_, _, root) = opened(&mut h);
+    let asked = say(&h, "owner", &[], root.id, "What does this mean?").unwrap();
+    check_an_untagged_summary(&h, CHIEF, root.id, asked);
+}
+
+/// D-1511-1, after the close: the owner's post still starts the chair, or
+/// the role it tags.
+#[test]
+fn an_owner_post_in_a_closed_standup_starts_the_chair_or_the_tagged_role() {
+    for (to, started) in [(&[][..], ROLE), (&[OTHER][..], OTHER)] {
+        let mut h = two("");
+        let (_, _, root) = opened(&mut h);
+        h.store.resolve_topic(root.id, ROLE, None).unwrap();
+        reply(&h, OTHER, root.id, "A late note.").unwrap();
+        assert!(owner_runs(&h, root.id).is_empty());
+        say(&h, "owner", to, root.id, "And now?").unwrap();
+        assert_eq!(owner_runs(&h, root.id), [started]);
+    }
 }
 
 #[test]
@@ -597,16 +798,31 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
     ] {
         assert!(refused(OTHER, args).is_some(), "{args:?}");
     }
-    // The chair's token also takes the ledger, the summary and the close.
+    // The chair's token also takes the ledger and the close; its summary
+    // is a reply, so it starts no thread of its own.
     for args in [
         &["ledger", "measure", "LE-1", "--figure", "activations"][..],
         &["resolve", &id, "--by", ROLE],
         &[
-            "post", "--from", ROLE, "--to", "owner", "--kind", "post", "--text", "x",
+            "post",
+            "--from",
+            ROLE,
+            "--to",
+            "owner",
+            "--kind",
+            "post",
+            "--reply-to",
+            &id,
+            "--text",
+            "x",
         ],
     ] {
         assert_eq!(refused(ROLE, args), None, "{args:?}");
     }
+    let top = [
+        "post", "--from", ROLE, "--to", "owner", "--kind", "post", "--text", "x",
+    ];
+    assert!(refused(ROLE, &top).is_some());
     assert!(refused(ROLE, &["unpark", "t-1", "--by", ROLE, "--note", "go"]).is_some());
     // Both compaction hooks run under the token, for a participant and the
     // chair alike.
@@ -700,6 +916,7 @@ fn a_session_chair_is_asked_in_the_topic_and_closes_it_with_no_activation() {
     h.tick();
     assert_eq!(turns(&h).len(), 2);
     assert!(h.rows().iter().all(|row| row.role != CHIEF));
+    check_the_chairs_summary(&h, CHIEF, root.id);
     // Left open `standup_wait_minutes` more, it raises one alert to the
     // chair, and none to the owner.
     let alerts_to_chief = |h: &Harness| -> Vec<Post> {
@@ -1054,6 +1271,13 @@ fn opened_after(h: &mut Harness, after: Duration) -> (i64, Post) {
 /// As `opened_after`, but surveyor's run was last run by its harness `lag`
 /// before `yardd` read its end, as after a restart.
 fn opened_late(h: &mut Harness, lag: Duration, after: Duration) -> (i64, Post) {
+    let sur = improve_settled(h, lag);
+    (sur, opens(h, after))
+}
+
+/// Both runs propose, report and end settled, surveyor's last run by its
+/// harness `lag` before `yardd` read its end. Returns surveyor's run.
+pub(super) fn improve_settled(h: &mut Harness, lag: Duration) -> i64 {
     first_runs(h);
     // The first runs end unsettled; they are not resumed here.
     h.jobs.resumable();
@@ -1066,14 +1290,20 @@ fn opened_late(h: &mut Harness, lag: Duration, after: Duration) -> (i64, Post) {
     h.jobs.hold(false);
     h.tick();
     assert_eq!(h.row(sur).end_reason, Some(EndReason::Settled));
+    sur
+}
+
+/// `after` later the stand-up opens and surveyor's turn starts. Returns the
+/// root.
+pub(super) fn opens(h: &Harness, after: Duration) -> Post {
     h.clock.advance(after);
     h.jobs.hold(true);
     h.tick();
-    (sur, root(h))
+    root(h)
 }
 
 /// The stand-up turn of `role` in topic `root`.
-fn turn(h: &Harness, role: &str, root: i64) -> Activation {
+pub(super) fn turn(h: &Harness, role: &str, root: i64) -> Activation {
     h.rows()
         .into_iter()
         .find(|row| row.role == role && row.subject == format!("topic:{root}"))

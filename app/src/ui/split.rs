@@ -108,24 +108,17 @@ impl Widths {
     }
 }
 
-thread_local! { static FITS: Cell<(bool, bool)> = const { Cell::new((false, false)) }; }
+thread_local! { static SOLO: Cell<bool> = const { Cell::new(false) }; }
 
-/// Sets, as the wide window is drawn, whether a thread fits beside its channel there, and
-/// whether the thread on top was expanded over it.
-pub fn set_fits(fits: bool, solo: bool) {
-    FITS.with(|f| f.set((fits, solo)));
-}
-
-/// Whether a thread fitted beside its channel as the window was last drawn: the thread's
-/// Expand shows only then (console-api.md, Expand).
-pub fn fits() -> bool {
-    FITS.with(Cell::get).0
+/// Sets, as the wide window is drawn, whether the thread on top was expanded over its channel.
+pub fn set_solo(solo: bool) {
+    SOLO.with(|s| s.set(solo));
 }
 
 /// Whether the thread on top was drawn expanded over its channel; it then reads "Collapse
 /// thread".
 pub fn solo() -> bool {
-    FITS.with(Cell::get).1
+    SOLO.with(Cell::get)
 }
 
 /// Which boundary a handle moves.
