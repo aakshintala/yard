@@ -5,7 +5,6 @@
 
 use super::passkey::{Authenticator, enrolled_with, request};
 use super::refs::filed_by;
-use super::threads::thread;
 use super::tickets::{at, json_of, ticket, to_ci};
 use super::*;
 use crate::store::{FileLimits, NewPost, NewWork, PostKind, ShelfKind};
@@ -38,6 +37,19 @@ fn thread_in(world: &World, work: &str, body: &str) -> i64 {
         .new_post_placed(&new, &[], Some(work), None)
         .unwrap()
         .id
+}
+
+/// A thread in General: the owner's, to everyone, so no Direct view shows it.
+fn general_thread(world: &World, body: &str) -> i64 {
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some("all".to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: body.to_string(),
+    };
+    world.store.new_post(&new).unwrap().id
 }
 
 /// The owner's reply in thread `topic` carrying a new file `name`; the
@@ -82,7 +94,7 @@ fn file_metadata_is_identical_on_all_shelf_reads() {
     open_work(&world, "kiln", "The kiln");
     let topics = [
         (thread_in(&world, "kiln", "Firing"), "/api/works/kiln/shelf"),
-        (thread(&world, "General"), "/api/general/shelf"),
+        (general_thread(&world, "General"), "/api/general/shelf"),
     ];
     for (topic, path) in topics {
         let image = reply_with_bytes(
@@ -253,7 +265,7 @@ fn a_channels_shelf_reads_pinned_then_tickets_open_first_then_newest_items() {
 fn generals_shelf_holds_threads_in_no_channel_and_an_unknown_slug_is_404() {
     let (world, _phone) = enrolled_with("shelf-general", false);
     open_work(&world, "kiln", "The kiln");
-    let general = thread(&world, "In General.");
+    let general = general_thread(&world, "In General.");
     let file = reply_with_file(&world, general, "general.md");
     let kiln = thread_in(&world, "kiln", "In the kiln.");
     reply_with_file(&world, kiln, "kiln.md");

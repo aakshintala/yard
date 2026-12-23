@@ -8,10 +8,10 @@ use crate::store::{
 };
 use crate::types::Tier;
 
-struct World {
-    dir: PathBuf,
-    store: Store,
-    clock: Arc<FakeClock>,
+pub(super) struct World {
+    pub(super) dir: PathBuf,
+    pub(super) store: Store,
+    pub(super) clock: Arc<FakeClock>,
 }
 
 impl Drop for World {
@@ -20,7 +20,7 @@ impl Drop for World {
     }
 }
 
-fn world(name: &str) -> World {
+pub(super) fn world(name: &str) -> World {
     let dir = crate::testing::temp_path(&format!("shelf-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -30,7 +30,7 @@ fn world(name: &str) -> World {
 }
 
 /// A store on `world`'s database where the flywheel takes activations.
-fn activating(world: &World) -> Store {
+pub(super) fn activating(world: &World) -> Store {
     let mut routing = ParkRouting::default();
     routing.activating.insert(
         "flywheel".to_string(),
@@ -48,14 +48,14 @@ fn activating(world: &World) -> Store {
         .with_routing(routing)
 }
 
-fn limits() -> FileLimits {
+pub(super) fn limits() -> FileLimits {
     FileLimits {
         floor_bytes: 0,
         ..FileLimits::default()
     }
 }
 
-fn open_work(store: &Store, slug: &str) {
+pub(super) fn open_work(store: &Store, slug: &str) {
     store
         .open_work(&NewWork {
             slug: slug.to_string(),
@@ -67,7 +67,7 @@ fn open_work(store: &Store, slug: &str) {
         .unwrap();
 }
 
-fn note(body: &str, reply_to: Option<i64>) -> NewPost {
+pub(super) fn note(body: &str, reply_to: Option<i64>) -> NewPost {
     NewPost {
         sender: "owner".to_string(),
         addressee: reply_to.is_none().then(|| "all".to_string()),
@@ -79,7 +79,7 @@ fn note(body: &str, reply_to: Option<i64>) -> NewPost {
 }
 
 /// A thread's root, in the channel `work` or, with none, in General.
-fn thread(store: &Store, work: Option<&str>) -> i64 {
+pub(super) fn thread(store: &Store, work: Option<&str>) -> i64 {
     store
         .new_post_with(&note("A thread.", None), &[], (work, None), None)
         .unwrap()
@@ -87,7 +87,7 @@ fn thread(store: &Store, work: Option<&str>) -> i64 {
 }
 
 /// A reply in the thread of root `root` carrying a new file `name`.
-fn reply_with_file(store: &Store, root: i64, name: &str) -> (i64, i64) {
+pub(super) fn reply_with_file(store: &Store, root: i64, name: &str) -> (i64, i64) {
     let file = store.add_file(name, b"# a", "owner", &limits()).unwrap();
     let post = store
         .new_post_files(
@@ -115,7 +115,7 @@ fn new_ticket(title: &str) -> NewTicket {
 }
 
 /// A ticket filed by a flywheel activation of `subject`.
-fn filed_by(world: &World, subject: &str, title: &str) -> Ticket {
+pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> Ticket {
     let store = activating(world);
     let subject = Subject::parse(subject).unwrap();
     let id = store
@@ -161,7 +161,7 @@ fn a_file_put_on_a_post_goes_on_its_threads_channel_shelf() {
 }
 
 #[test]
-fn a_post_without_files_and_a_direct_conversation_shelve_nothing() {
+fn a_post_without_files_shelves_nothing_and_direct_nothing_on_general() {
     let world = world("direct");
     let store = &world.store;
     let root = thread(store, None);
@@ -169,7 +169,9 @@ fn a_post_without_files_and_a_direct_conversation_shelve_nothing() {
     let standing = store.open_standing_topic("flywheel").unwrap();
     reply_with_file(store, standing, "direct.md");
     assert!(store.shelf(None).unwrap().is_empty());
-    assert!(store.shelf_of_topic(standing).unwrap().is_empty());
+    let direct = store.shelf(ShelfPlace::Direct("flywheel")).unwrap();
+    assert_eq!(store.shelf_of_topic(standing).unwrap(), direct);
+    assert_eq!(direct.len(), 1, "{direct:?}");
 }
 
 #[test]
