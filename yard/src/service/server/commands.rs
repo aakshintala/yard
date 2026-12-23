@@ -388,6 +388,35 @@ impl Server {
         Ok((self.configured_repo(repo.trim())?, held))
     }
 
+    /// `yard deploy start`, `status` and `stop`; `pick` opens no store.
+    pub(super) fn deploy_command(
+        &self,
+        command: &crate::cli::DeployCommand,
+        caller: &crate::service::actor::Actor,
+    ) -> Result<Output, CliError> {
+        use crate::cli::DeployCommand;
+        use crate::service::deploy;
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        match command {
+            DeployCommand::Start {
+                sha,
+                without,
+                units_by_hand,
+            } => {
+                let asked = deploy::Start {
+                    sha: sha.as_deref(),
+                    without,
+                    units_by_hand: *units_by_hand,
+                };
+                deploy::start(&config, &store, &self.shared, &*self.lanes, &asked)
+            }
+            DeployCommand::Status => deploy::status(&config, &store, &self.shared, &*self.clock),
+            DeployCommand::Stop => deploy::stop(&config, &store, &self.shared, &caller.name()),
+            DeployCommand::Pick { .. } => Err(CliError::NeedsService("deploy pick")),
+        }
+    }
+
     pub(super) fn caps_command(&self, command: &Command) -> Result<Output, CliError> {
         let Command::Caps(CapsArgs {
             host: on,

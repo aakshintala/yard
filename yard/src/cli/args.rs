@@ -626,6 +626,26 @@ pub enum BackupCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
+    /// Deploy yardd and every worker from the commit `pick` prints: fetch on
+    /// every host, drain, yardd, workers, caps restored. yardd runs it and
+    /// posts the result to the chief; this returns at once. The new build is
+    /// kept on every host or undone on every host.
+    Start {
+        /// A full commit hash to deploy. Default: the newest green commit.
+        sha: Option<String>,
+        /// Leave this host out: it takes no jobs until it has the new build,
+        /// which it gets when it next connects. May be given again.
+        #[arg(long, value_name = "HOST")]
+        without: Vec<String>,
+        /// The changed units, plists, update helper or its config are
+        /// already installed by hand on every host.
+        #[arg(long)]
+        units_by_hand: bool,
+    },
+    /// The deploy's step, each host's build, and what it waits on.
+    Status,
+    /// End the deploy before any host has changed, and restore the caps.
+    Stop,
     /// Print the newest commit of main whose full run passed, or check that
     /// `sha` is one. Exit 0 with the commit printed; exit 1 refused, with
     /// the reason and the last green commit. Never waits for a run.

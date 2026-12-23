@@ -757,6 +757,8 @@ class Helper:
                                 os.fsync(source.fileno())
                         with opened(os.open(base, os.O_RDONLY | os.O_DIRECTORY)) as fd:
                             os.fsync(fd)
+                    # yardd, as its own user, runs the new build's config check.
+                    os.chmod(staging, 0o755)
                     os.rename(staging, commit)
                     os.fsync(builds)
                     shutil.rmtree(stale, ignore_errors=True)

@@ -495,9 +495,9 @@ pub enum Command {
         #[command(subcommand)]
         command: ToolsCommand,
     },
-    /// Name the commit of main to deploy yardd and its workers from: the
-    /// newest one whose full run passed (worker.md, section 9a). Read-only.
-    /// yardd only.
+    /// Deploy yardd and its workers from a commit of main whose full run
+    /// passed: start, watch or stop a deploy, or name the commit to use
+    /// (worker.md, section 9a). yardd only.
     Deploy {
         #[command(subcommand)]
         command: DeployCommand,
@@ -799,6 +799,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
             command: CardCommand::Check { .. },
         }) => true,
         Command::Status(StatusArgs { role, note, .. }) => role.is_none() && note.is_none(),
+        Command::Deploy { command } => {
+            matches!(command, DeployCommand::Pick { .. } | DeployCommand::Status)
+        }
         Command::Ticket { command } => {
             matches!(
                 command,
@@ -1790,7 +1793,7 @@ pub fn execute_store_on(
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
         Command::Backup { .. } => Err(CliError::NeedsService("backup now")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
-        Command::Deploy { .. } => Err(CliError::NeedsService("deploy pick")),
+        Command::Deploy { .. } => Err(CliError::NeedsService("deploy")),
         Command::Host {
             command: HostCommand::Resume { host, step, by },
         } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),

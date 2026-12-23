@@ -1,8 +1,10 @@
 //! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
 //! its step, the request yardd last asked its host's updater for, the caps
-//! from before the drain, whether the new build is confirmed, and whether the
-//! chief was told of it and of each host left out. Every place that must not act while it is not confirmed
-//! asks [`Store::unconfirmed_deploy`].
+//! from before the drain, the hosts left out, whether the new build is
+//! confirmed, and whether the chief was told of it and of each host left out.
+//! Every place that must not act while it is not confirmed asks
+//! [`Store::unconfirmed_deploy`]. The moves yardd's own run of a deploy makes
+//! are in `run.rs`.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +13,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Caps, NewPost, PostKind, Store, StoreError, YARDD};
 use crate::types::Timestamp;
+
+mod run;
+
+pub use run::{Ending, Stop};
 
 /// A step of a deploy, recorded before it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,6 +80,16 @@ pub struct Deploy {
     pub started_at: Timestamp,
     /// When the updater's result file said the build is kept.
     pub confirmed_at: Option<Timestamp>,
+    /// The hosts `start --without` left out.
+    pub without: Vec<String>,
+    /// When the step began; `None` in the first one.
+    pub step_at: Option<Timestamp>,
+    /// When the drain began.
+    pub drained_at: Option<Timestamp>,
+    /// What yardd chose to do with the new build, once it chose.
+    pub ending: Option<Ending>,
+    /// When the chief was told that the build is still not confirmed.
+    pub told_at: Option<Timestamp>,
 }
 
 impl Deploy {
@@ -111,33 +127,50 @@ impl Store {
         commit: &str,
         hosts: &[String],
     ) -> Result<Option<Deploy>, StoreError> {
+        self.begin_deploy_without(commit, hosts, &[])
+    }
+
+    /// [`Store::begin_deploy`], with the hosts `without` left out of it.
+    pub fn begin_deploy_without(
+        &self,
+        commit: &str,
+        hosts: &[String],
+        without: &[String],
+    ) -> Result<Option<Deploy>, StoreError> {
         self.atomically(|| {
             if self.deploy()?.is_some() {
                 return Ok(None);
             }
-            let mut caps = BTreeMap::new();
-            for host in hosts {
-                let set = self.caps(host)?;
-                caps.insert(
-                    host.clone(),
-                    HostCaps {
-                        lanes: set.map(|caps| caps.lanes),
-                        builds: set.map(|caps| caps.builds),
-                        jobs: self.job_cap(host)?,
-                    },
-                );
-            }
             self.conn.execute(
-                "INSERT INTO deploys (commit_sha, step, caps, started_at) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO deploys (commit_sha, step, caps, without, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     commit,
                     DeployStep::Fetch.as_str(),
-                    serde_json::to_string(&caps)?,
+                    serde_json::to_string(&self.caps_now(hosts)?)?,
+                    serde_json::to_string(without)?,
                     self.now().0
                 ],
             )?;
             self.deploy()
         })
+    }
+
+    /// Each of `hosts`' caps as `yard caps` has set them.
+    fn caps_now(&self, hosts: &[String]) -> Result<BTreeMap<String, HostCaps>, StoreError> {
+        let mut caps = BTreeMap::new();
+        for host in hosts {
+            let set = self.caps(host)?;
+            caps.insert(
+                host.clone(),
+                HostCaps {
+                    lanes: set.map(|caps| caps.lanes),
+                    builds: set.map(|caps| caps.builds),
+                    jobs: self.job_cap(host)?,
+                },
+            );
+        }
+        Ok(caps)
     }
 
     /// The deploy that runs now, if one does.
@@ -158,8 +191,7 @@ impl Store {
     /// Tell `to` in `body` that `host` is left out for its build, since the
     /// order `request` ended there with `outcome`. `false`, and nothing
     /// posted, when they were told of that before: the record commits with
-    /// the post, so once holds over restarts. The body names the host, which
-    /// the post redactor's host mask would hide.
+    /// the post, so once holds over restarts.
     pub fn alert_host_left_out(
         &self,
         to: &str,
@@ -175,6 +207,15 @@ impl Store {
             if !new {
                 return Ok(false);
             }
+            self.alert_naming_hosts(to, body)?;
+            Ok(true)
+        })
+    }
+
+    /// Alert `to` with `body`, which names hosts the post redactor's host
+    /// mask would hide.
+    pub fn alert_naming_hosts(&self, to: &str, body: String) -> Result<(), StoreError> {
+        self.joined(|| {
             self.keep_hosts.set(true);
             let _reset = super::conditions::ResetFlag(&self.keep_hosts);
             self.new_post(&NewPost {
@@ -185,7 +226,7 @@ impl Store {
                 reply_to: None,
                 body,
             })?;
-            Ok(true)
+            Ok(())
         })
     }
 
@@ -195,7 +236,8 @@ impl Store {
             .conn
             .query_row(
                 &format!(
-                    "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome
+                    "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome,
+                            without, step_at, drained_at, ending, told_at
                      FROM deploys WHERE {wanted} ORDER BY id DESC LIMIT 1"
                 ),
                 [],
@@ -209,6 +251,11 @@ impl Store {
                     };
                     let step: String = row.get(2)?;
                     let caps: String = row.get(4)?;
+                    let without: String = row.get(8)?;
+                    let ending: Option<String> = row.get(11)?;
+                    let at = |index| -> rusqlite::Result<Option<Timestamp>> {
+                        Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
+                    };
                     let deploy = Deploy {
                         id: row.get(0)?,
                         commit: row.get(1)?,
@@ -218,7 +265,13 @@ impl Store {
                         caps: serde_json::from_str(&caps)
                             .map_err(|error| text(4, error.to_string()))?,
                         started_at: Timestamp(row.get(5)?),
-                        confirmed_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
+                        confirmed_at: at(6)?,
+                        without: serde_json::from_str(&without)
+                            .map_err(|error| text(8, error.to_string()))?,
+                        step_at: at(9)?,
+                        drained_at: at(10)?,
+                        ending: ending.as_deref().and_then(Ending::parse),
+                        told_at: at(12)?,
                     };
                     Ok((deploy, row.get(7)?))
                 },
@@ -230,8 +283,8 @@ impl Store {
     /// recorded, when it does not run.
     pub fn deploy_step(&self, id: i64, step: DeployStep) -> Result<bool, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE deploys SET step = ?2 WHERE id = ?1 AND ended_at IS NULL",
-            params![id, step.as_str()],
+            "UPDATE deploys SET step = ?2, step_at = ?3 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, step.as_str(), self.now().0],
         )? == 1)
     }
 

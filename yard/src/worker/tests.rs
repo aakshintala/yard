@@ -1235,6 +1235,7 @@ fn said(n: u64) -> String {
 mod confined;
 mod connect;
 mod cpu;
+mod deploys;
 mod drops;
 mod edit_jobs;
 mod events;

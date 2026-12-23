@@ -502,6 +502,14 @@ impl BuildSlots {
         self.lock().jobs.len()
     }
 
+    /// Whether `key` holds a job slot or a build slot. A job takes its slot
+    /// before its runner is asked to start it, and one still queued holds
+    /// none.
+    pub fn holds(&self, key: &str) -> bool {
+        let taken = self.lock();
+        taken.jobs.contains_key(key) || taken.keys.contains_key(key)
+    }
+
     /// The tickets with a model job holding a job slot.
     pub fn job_tickets(&self) -> BTreeSet<TicketId> {
         self.lock()
