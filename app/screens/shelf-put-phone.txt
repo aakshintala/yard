@@ -9,7 +9,7 @@ ticket-block "" 16 118 358 58 bg=#c0c0c0 ink=#202020
 - "Stop" 321 132 29 20 bg=#c0c0c0 ink=#202020
 ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
 ticket-tab-overview "" 16 184 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
-- "Overview" 26 194 50 12 bg=#e0e0e0 ink=#202020
+- "Overview" 26 194 50 12 under the picker ink=#1a1c1fff
 ticket-tab-activity "" 90 184 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
 ticket-tab-decisions "" 165 184 83 32 bg=#e0e0e0 ink=#a0a0a0 label="Decisions 2"
 ticket-tab-runs "" 253 184 46 32 bg=#e0e0e0 ink=#a0a0a0 label="Runs"
@@ -25,7 +25,7 @@ ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
 - "☐" 16 533 10 44 bg=#c0c0c0 ink=#404040 label="Not done"
 - "Buffered events replay oldest first when it returns" 34 533 340 44 bg=#e0e0e0 ink=#202020
 - "☐" 16 585 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "No event is written twice" 34 585 340 22 bg=#e0e0e0 ink=#202020
+- "No event is written twice" 34 585 340 22 under the picker ink=#1a1c1fff
 ticket-builder "" 16 635 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
 - "For the builder" 16 639 340 23 under the shadow ink=#1a1c1fff
 - "▸" 364 640 10 22 bg=#c0c0c0 ink=#606060

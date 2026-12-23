@@ -65,11 +65,11 @@ ticket-main "" 300 236 892 556 bg=#c0c0c0 ink=#202020
 - "What changes" 390 256 118 23 bg=#e0e0e0 ink=#202020
 - "Every event reaches the store once, oldest first, after an outage." 390 287 712 22 bg=#c0c0c0 ink=#202020
 - "Problem" 390 337 68 23 bg=#c0c0c0 ink=#202020
-- "A Mac conductor loses its events while yardd is unreachable." 390 368 712 22 bg=#c0c0c0 ink=#202020
+- "A Mac conductor loses its events while yardd is unreachable." 390 368 712 22 under the picker ink=#1a1c1fff
 - "Done when" 390 418 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 3" 491 418 612 22 bg=#c0c0c0 ink=#202020
 - "☐" 390 449 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "A Mac conductor buffers events while yardd is unreachable" 408 449 694 22 bg=#c0c0c0 ink=#202020
+- "A Mac conductor buffers events while yardd is unreachable" 408 449 694 22 under the picker ink=#1a1c1fff
 - "☐" 390 479 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
 - "Buffered events replay oldest first when it returns" 408 479 694 22 bg=#c0c0c0 ink=#202020
 - "☐" 390 509 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
