@@ -53,10 +53,10 @@ fn counts(c: &Channel) -> String {
     line(loaded, n, m)
 }
 
-/// A header line wraps and then ends with "…" after two lines at every text size and width,
-/// a word too long for the line breaking inside the word, so nothing runs past the edge.
+/// A header line wraps and then ends with "…" after two lines at every text size and width, so
+/// nothing runs past the edge. The name's width is set by the caller, beside the controls.
 fn capped(words: El) -> El {
-    words.wrap().wrap_anywhere().max_lines(2)
+    words.wrap().max_lines(2)
 }
 
 /// The name at the top: "# <name>" for a channel, "#<name>" in a card, and a role's own name.
@@ -92,7 +92,8 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
         Read::Failed => card::waiting(true, device, k),
     };
     if card::on(device) {
-        let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(name);
+        // The name shrinks to the width left beside the counts and the controls, never they to it.
+        let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(name.shrink());
         if let Some(counts) = counts {
             words = words.child(counts.shrink());
         }

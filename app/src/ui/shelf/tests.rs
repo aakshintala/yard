@@ -687,3 +687,35 @@ fn the_ticket_page_lists_its_shelves_and_reads_them_again_after_a_put() {
     }
     assert!(has(&rt, "ticket-shelf-general"), "the page is read again after the put");
 }
+
+#[test]
+fn an_unbroken_name_on_a_wide_window_leaves_the_counts_and_the_controls_whole() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = identities(&fake, (1200.0, 800.0));
+    rename(&mut rt, "identities");
+    frames(&mut rt, 2);
+    let one_line = crate::ui_tests::rect(&rt, "channel-name")[3];
+    // Unbroken names: no space to wrap at, so the word breaks inside itself (D-1506-1).
+    let word = |n: usize| "abcdefghij".repeat(n / 10);
+    for n in [120, 200] {
+        rename(&mut rt, &word(n));
+        frames(&mut rt, 2);
+        let at = format!("with a {n}-character name");
+        let [nx, _, nw, nh] = crate::ui_tests::rect(&rt, "channel-name");
+        assert!(has(&rt, "channel-counts"), "the counts are on screen {at}");
+        let [cx, _, _, _] = crate::ui_tests::rect(&rt, "channel-counts");
+        assert!(nx + nw <= cx, "the name ends before the counts {at}: name ends {}, counts at {cx}", nx + nw);
+        assert!(nh <= 2.0 * one_line + 2.0, "the name is two lines at most {at}: {nh} tall");
+        let name = crate::ui_tests::element(&rt, "channel-name").expect("the name is on screen");
+        // The 200-character name cannot fit two lines beside the controls, so it is cut.
+        // The 120-character one may or may not be, by the width left: only the cut's bounds are checked.
+        if n == 200 {
+            assert!(name.text_cut, "the name is cut with … {at}");
+        }
+        for key in ["channel-counts", "channel-shelf", "channel-more"] {
+            let [x, _, w, h] = crate::ui_tests::rect(&rt, key);
+            assert!(x >= 0.0 && x + w <= 1200.0, "{key} is whole in the window {at}: x {x}, w {w}");
+            assert!(w > 0.0 && h > 0.0, "{key} is drawn {at}");
+        }
+    }
+}
