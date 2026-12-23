@@ -73,11 +73,23 @@ system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 3"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
 - "3" 595 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 201 bg=#000000 ink=#e0e0e0 label="Overview"
+system-panel "" 300 192 892 398 bg=#000000 ink=#e0e0e0 label="Overview"
 - "Codex runs out Thu afternoon, 1 days before it resets" 368 220 780 20 bg=#000000 ink=#e0e0e0
 - "Work goes to the other subscriptions first." 368 242 780 12 bg=#000000 ink=#e0e0e0
 - "Muse runs out Sun evening, 8 days before it resets" 368 270 780 20 bg=#000000 ink=#e0e0e0
 - "Work goes to the other subscriptions first." 368 292 780 12 bg=#000000 ink=#e0e0e0
-system-version "" 332 328 828 41 bg=#000000 ink=#e0e0e0
-- "Version" 332 328 51 21 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 357 828 12 bg=#000000 ink=#c0c0c0
+system-glance "" 332 328 828 181 bg=#000000 ink=#e0e0e0
+- "At a glance" 332 328 75 21 bg=#000000 ink=#e0e0e0
+glance-work "" 332 357 828 50 bg=#000000 ink=#e0e0e0 label="Work, 2 running, 0 parked, 0 waiting"
+- "Work" 344 365 804 20 bg=#000000 ink=#e0e0e0
+- "2 running, 0 parked, 0 waiting" 344 387 156 12 bg=#000000 ink=#e0e0e0
+glance-machines "" 332 407 828 50 bg=#000000 ink=#e0e0e0 label="Machines, 2 of 4 lanes in use, no reading from mac"
+- "Machines" 344 415 804 20 bg=#000000 ink=#e0e0e0
+- "2 of 4 lanes in use" 344 437 95 12 bg=#000000 ink=#e0e0e0
+- "no reading from mac" 449 437 108 12 bg=#000000 ink=#c0c0c0
+glance-fuel "" 332 457 828 52 bg=#000000 ink=#e0e0e0 label="Fuel, 2 of 3 run out before their reset"
+- "Fuel" 344 465 804 20 bg=#000000 ink=#e0e0e0
+- "2 of 3 run out before their reset" 363 488 163 12 bg=#000000 ink=#e0a060
+system-version "" 332 525 828 41 bg=#000000 ink=#e0e0e0
+- "Version" 332 525 51 21 bg=#000000 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 554 828 12 bg=#000000 ink=#c0c0c0

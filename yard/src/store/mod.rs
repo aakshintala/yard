@@ -26,6 +26,7 @@ mod brief_facts;
 mod builds;
 pub mod cards;
 mod claims;
+mod close_note;
 mod close_now;
 pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
@@ -167,7 +168,7 @@ mod standing;
 mod standup;
 mod stop_notice;
 mod summaries;
-pub use standing::STANDING_RESTORE_LINE;
+pub use standing::{STANDING_RESTORE_LINE, direct_by_subscribers};
 pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, StandupState, number, standup_line, standup_name,
@@ -369,6 +370,9 @@ pub struct Store {
     /// The asker, while the reply being written is the owner's typed answer
     /// to its question ([`Store::before_answer`]).
     answer_follows: std::cell::RefCell<Option<String>>,
+    /// The asker, while the post being written is the note that closes its
+    /// question ([`Store::close_with_note`]).
+    closing_note: std::cell::RefCell<Option<String>>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -475,11 +479,22 @@ impl Store {
         clock: Arc<dyn Clock>,
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
+        Store::open_backed_up_for(path, clock, backup_dir, ParkRouting::default().roles)
+    }
+
+    /// [`Store::open_backed_up`] where the configured roles are `roles`,
+    /// which a migration's data step may read ([`Store::is_role`]).
+    fn open_backed_up_for(
+        path: &Path,
+        clock: Arc<dyn Clock>,
+        backup_dir: &Path,
+        roles: Vec<String>,
+    ) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
         let conn = Store::connect(path)?;
         if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
-            return Store::prepare(conn, clock);
+            return Store::prepare_for(conn, clock, roles);
         }
         // Two openers can both see the migration pending. One lock covers the
         // check, the copy and the migration, so the second finds it applied
@@ -493,7 +508,7 @@ impl Store {
         lock.lock().map_err(error)?;
         back_up_before_migrating(&conn, MIGRATIONS, backup_dir, clock.now())?;
         // The lock is released when `lock` drops, after the migration.
-        Store::prepare(conn, clock)
+        Store::prepare_for(conn, clock, roles)
     }
 
     /// [`Store::open_backed_up`] with the database and backup directory the
@@ -503,7 +518,14 @@ impl Store {
         clock: Arc<dyn Clock>,
     ) -> Result<Store, StoreError> {
         let share = store_lock::share(&config.database)?;
-        let mut store = Store::open_backed_up(&config.database, clock, &config.service.backup_dir)?;
+        // The roles go in before a migration runs: no setting `yard set`
+        // stores adds or removes one, so the config alone names them.
+        let mut store = Store::open_backed_up_for(
+            &config.database,
+            clock,
+            &config.service.backup_dir,
+            config.role_names().into_iter().map(String::from).collect(),
+        )?;
         store.share = share;
         // Who gets each alert, as `yard set` left it
         // (`docs/design/settings.md`).
@@ -578,7 +600,17 @@ impl Store {
     }
 
     fn prepare(conn: Connection, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
-        let store = Store::bare(conn, clock)?;
+        Store::prepare_for(conn, clock, ParkRouting::default().roles)
+    }
+
+    /// [`Store::prepare`] where the configured roles are `roles`.
+    fn prepare_for(
+        conn: Connection,
+        clock: Arc<dyn Clock>,
+        roles: Vec<String>,
+    ) -> Result<Store, StoreError> {
+        let mut store = Store::bare(conn, clock)?;
+        store.routing.roles = roles;
         store.migrate()?;
         Ok(store)
     }
@@ -597,6 +629,7 @@ impl Store {
             keep_hosts: std::cell::Cell::new(false),
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
+            closing_note: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),

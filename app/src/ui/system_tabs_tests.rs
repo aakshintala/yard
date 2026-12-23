@@ -230,3 +230,37 @@ fn a_link_to_a_section_opens_its_tab() {
         );
     }
 }
+
+#[test]
+fn each_glance_row_opens_its_tab() {
+    for size in [PHONE, WIDE] {
+        for (row, label) in [
+            ("glance-work", "Work"),
+            ("glance-machines", "Machines"),
+            ("glance-fuel", "Fuel"),
+        ] {
+            let (_, mut rt) = system(SYSTEM, size);
+            click(&mut rt, row);
+            until(&mut rt, settled);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(open_tab(&rt).as_deref(), Some(label), "{row}");
+        }
+    }
+}
+
+#[test]
+fn a_machine_not_connected_shows_in_at_a_glance_and_in_machines() {
+    let body = edited(SYSTEM, |v| v["hosts"][1]["connected"] = json!(false));
+    for size in [PHONE, WIDE] {
+        let (_, mut rt) = system(&body, size);
+        assert!(shows(&rt, "mac isn't connected"), "{:?}", texts(&rt));
+        click(&mut rt, "glance-machines");
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        assert!(
+            texts(&rt).iter().any(|t| t.starts_with("not connected")),
+            "{:?}",
+            texts(&rt)
+        );
+    }
+}

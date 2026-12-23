@@ -1,0 +1,227 @@
+//! Holding a ticket: a date, a sighting or an issue keeps it from starting.
+//!
+//! Holds: `hold`, `clear_hold`, `holds`, `is_held`, the writes they share
+//! with a caller's transaction, and the record of a merge or start that
+//! passed a red main's or release run's hold.
+//!
+//! Edit it for: putting, ending or reading a ticket's holds, and recording
+//! a hold passed.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::super::{EventRow, Store, StoreError};
+use super::{HELD, HOLD_MAIN, Hold, TICKET_FIXES_MAIN, UNKNOWN_FILER};
+use crate::types::{IssueNumber, TicketId, Timestamp};
+
+/// A hold as its row's key and date: kind, issue (0 unless an issue hold)
+/// and `until`.
+fn hold_row(hold: &Hold) -> (&'static str, i64, Option<i64>) {
+    match hold {
+        Hold::Date { until } => ("date", 0, Some(until.0)),
+        Hold::Sighting => ("sighting", 0, None),
+        Hold::Issue { issue } => ("issue", issue.0, None),
+    }
+}
+
+impl Store {
+    /// Whether the ticket has a hold that has not ended.
+    pub fn is_held(&self, id: TicketId) -> Result<bool, StoreError> {
+        self.is_held_at(id, self.now())
+    }
+
+    /// [`Store::is_held`] with the clock already read as `now`.
+    pub(in crate::store) fn is_held_at(
+        &self,
+        id: TicketId,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM tickets WHERE id = :id AND {HELD})"),
+            rusqlite::named_params! {":id": id.0, ":now": now.0},
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Put `hold` on an open ticket that no live claim holds, checked in the
+    /// same transaction as the insert, so a claim cannot land between the
+    /// two ([`StoreError::AlreadyClaimed`] otherwise). A date hold replaces
+    /// the ticket's date hold; a sighting or issue hold it has changes
+    /// nothing.
+    pub fn hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
+        let tx = self.transaction()?;
+        self.put_hold(id, hold)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The writes of [`Store::hold`], for a caller's transaction. A hold set
+    /// again starts over: its `set_at` is now and no runs were asked for.
+    pub(in crate::store) fn put_hold(&self, id: TicketId, hold: &Hold) -> Result<(), StoreError> {
+        self.open_ticket(id)?;
+        let live = self
+            .conn
+            .query_row(
+                "SELECT holder, expires_at FROM claims WHERE ticket_id = ?1 AND expires_at > ?2",
+                params![id.0, self.now().0],
+                |row| Ok((row.get(0)?, Timestamp(row.get(1)?))),
+            )
+            .optional()?;
+        if let Some((holder, expires_at)) = live {
+            return Err(StoreError::AlreadyClaimed {
+                ticket: id,
+                holder,
+                expires_at,
+            });
+        }
+        self.note_ticket_action(id, "hold set")?;
+        self.insert_hold(id, hold)
+    }
+
+    /// The insert of [`Store::put_hold`], with no claim checked: for a caller
+    /// that knows no job runs, as a parked ticket keeps its claim and runs
+    /// none.
+    pub(in crate::store) fn insert_hold(
+        &self,
+        id: TicketId,
+        hold: &Hold,
+    ) -> Result<(), StoreError> {
+        let (kind, issue, until) = hold_row(hold);
+        self.conn.execute(
+            "INSERT INTO holds (ticket_id, kind, issue, until, set_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (ticket_id, kind, issue) DO UPDATE SET until = excluded.until,
+                 set_at = excluded.set_at, runs_asked_at = NULL",
+            params![id.0, kind, issue, until, self.now().0],
+        )?;
+        // A held ticket waits on no limit (worker.md section 6b).
+        self.end_open_wait(id)?;
+        Ok(())
+    }
+
+    /// Remove the ticket's hold of `hold`'s kind (for an issue hold, on that
+    /// issue; a date hold's date is not compared), or every hold with `None`.
+    /// Removing a hold the ticket lacks changes nothing.
+    pub fn clear_hold(&self, id: TicketId, hold: Option<&Hold>) -> Result<(), StoreError> {
+        self.ticket(id)?;
+        self.note_ticket_action(id, "hold cleared")?;
+        match hold {
+            None => self
+                .conn
+                .execute("DELETE FROM holds WHERE ticket_id = ?1", [id.0])?,
+            Some(hold) => {
+                let (kind, issue, _) = hold_row(hold);
+                self.conn.execute(
+                    "DELETE FROM holds WHERE ticket_id = ?1 AND kind = ?2 AND issue = ?3",
+                    params![id.0, kind, issue],
+                )?
+            }
+        };
+        Ok(())
+    }
+
+    /// The ticket's holds that have not ended: a date hold whose date the
+    /// clock has reached has ended by itself. Date first, then sighting, then
+    /// issues by number.
+    pub fn holds(&self, id: TicketId) -> Result<Vec<Hold>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT kind, issue, until FROM holds
+             WHERE ticket_id = ?1 AND (until IS NULL OR until > ?2)
+             ORDER BY CASE kind WHEN 'date' THEN 0 WHEN 'sighting' THEN 1 ELSE 2 END, issue",
+        )?;
+        let holds = statement
+            .query_map(params![id.0, self.now().0], |row| {
+                let kind: String = row.get(0)?;
+                Ok(match kind.as_str() {
+                    "date" => Hold::Date {
+                        until: Timestamp(row.get(2)?),
+                    },
+                    "sighting" => Hold::Sighting,
+                    _ => Hold::Issue {
+                        issue: IssueNumber(row.get(1)?),
+                    },
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(holds)
+    }
+
+    /// Record that `id`, marked as the fix for its repo's red main, merges
+    /// in spite of the red main: append `main.hold_passed` {`ticket`,
+    /// `step`, `cause`, `by`, `why`}, which Activity shows with who marked
+    /// it and why (`docs/design/order.md`, section 4); no post. `step` is
+    /// `merge`; a red main holds no start since t-147.
+    ///
+    /// The mark is read and the record written in one transaction, so a
+    /// ticket whose mark was cleared a moment ago is not passed. Returns
+    /// `None`, and writes nothing, when the ticket is not marked or is
+    /// closed, or, for a merge, when another open ticket of its repo was
+    /// marked earlier: nothing else merges before that one (section 4).
+    /// A merge is recorded once per mark: asking again returns the record.
+    /// The caller records before it acts, so a failed write holds the act.
+    pub fn record_hold_passed(
+        &self,
+        id: TicketId,
+        step: &str,
+    ) -> Result<Option<EventRow>, StoreError> {
+        self.record_hold_passed_for(id, step, HOLD_MAIN)
+    }
+
+    /// [`Store::record_hold_passed`] for the hold `cause` names: [`HOLD_MAIN`]
+    /// for a red main, [`HOLD_RELEASE`] for a red release run (order.md,
+    /// Amendment 2026-12-09). The record carries the cause, and Activity
+    /// says which hold the merge went through.
+    pub fn record_hold_passed_for(
+        &self,
+        id: TicketId,
+        step: &str,
+        cause: &str,
+    ) -> Result<Option<EventRow>, StoreError> {
+        let tx = self.join()?;
+        let ticket = self.ticket(id)?;
+        if !ticket.fixes_main || ticket.fixes_main_at.is_none() {
+            return Ok(None);
+        }
+        if step == "merge" && self.marked_earlier(&ticket)? {
+            return Ok(None);
+        }
+        let events = self.events(id)?;
+        // The records since the mark was last set.
+        let since: Vec<&EventRow> = events
+            .iter()
+            .rev()
+            .take_while(|event| event.name != TICKET_FIXES_MAIN)
+            .collect();
+        let passes = |step: &str| {
+            since
+                .iter()
+                .find(|event| event.name == "main.hold_passed" && event.payload["step"] == step)
+        };
+        if step == "merge"
+            && let Some(done) = passes("merge")
+        {
+            return Ok(Some((*done).clone()));
+        }
+        // The event `main.hold_passed` {`ticket`, `step` (`merge`; a record from before t-147
+        // may say `start`), `cause` (`main` or `release`; absent on a record from before
+        // t-492), `by` and `why` (the mark's, from t-697)}: a ticket marked `fixes_main`
+        // merged while its repo's main was red, or its release run was (order.md, "A red
+        // release run holds merges"). Activity shows it with who marked the ticket and why
+        // (console-api.md, What `yardd` posts); no post. Written before the merge it records:
+        // a write that fails holds the merge, which a later pass tries again, and a mark
+        // cleared a moment before passes nothing. A merge is recorded once per mark. A merge
+        // passes only while no other open ticket of the repo was marked earlier. Not a
+        // conductor event.
+        let by = ticket.fixes_main_by.as_deref().unwrap_or(UNKNOWN_FILER);
+        let why = ticket.fixes_main_why.as_deref().unwrap_or("");
+        let row = self.append_event(
+            id,
+            "main.hold_passed",
+            &serde_json::json!({
+                "ticket": id, "step": step, "cause": cause, "by": by, "why": why,
+            }),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(row))
+    }
+}

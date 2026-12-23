@@ -27,11 +27,23 @@ system-tab-fuel "" 241 137 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 - "Fuel" 251 147 22 12 bg=#000000 ink=#e0e0e0
 - "2" 279 147 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
-system-panel "" 0 177 390 145 bg=#000000 ink=#e0e0e0 label="Overview"
+system-panel "" 0 177 390 340 bg=#000000 ink=#e0e0e0 label="Overview"
 - "Nothing needs attention." 28 209 334 20 bg=#000000 ink=#e0e0e0
-system-version "" 16 257 358 41 bg=#000000 ink=#e0e0e0
-- "Version" 16 257 51 21 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 286 358 12 bg=#000000 ink=#c0c0c0
+system-glance "" 16 257 358 179 bg=#000000 ink=#e0e0e0
+- "At a glance" 16 257 75 21 bg=#000000 ink=#e0e0e0
+glance-work "" 16 286 358 50 bg=#000000 ink=#e0e0e0 label="Work, 2 running, 0 parked, 0 waiting"
+- "Work" 28 294 334 20 bg=#000000 ink=#e0e0e0
+- "2 running, 0 parked, 0 waiting" 28 316 156 12 bg=#000000 ink=#e0e0e0
+glance-machines "" 16 336 358 50 bg=#000000 ink=#e0e0e0 label="Machines, 2 of 4 lanes in use, no reading from mac"
+- "Machines" 28 344 334 20 bg=#000000 ink=#e0e0e0
+- "2 of 4 lanes in use" 28 366 95 12 bg=#000000 ink=#e0e0e0
+- "no reading from mac" 133 366 108 12 bg=#000000 ink=#c0c0c0
+glance-fuel "" 16 386 358 50 bg=#000000 ink=#e0e0e0 label="Fuel, All 2 last until they reset"
+- "Fuel" 28 394 334 20 bg=#000000 ink=#e0e0e0
+- "All 2 last until they reset" 28 416 124 12 bg=#000000 ink=#e0e0e0
+system-version "" 16 452 358 41 bg=#000000 ink=#e0e0e0
+- "Version" 16 452 51 21 bg=#000000 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 481 358 12 bg=#000000 ink=#c0c0c0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0

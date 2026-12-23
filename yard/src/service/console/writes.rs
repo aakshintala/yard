@@ -47,6 +47,8 @@ pub enum Target {
     /// `POST /api/posts/{id}/edit`: revision-checked author text edit.
     Edit(String),
     Answer(String),
+    /// Close the question with only a note.
+    Close(String),
     Note(String),
     Unpark(String),
     ParkMove(String),
@@ -140,6 +142,7 @@ impl Target {
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "summary") => Some(Target::Summary(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
+            ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
@@ -353,6 +356,24 @@ struct Reply {
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
+}
+
+/// The body of `POST /api/questions/{id}/close`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    text: String,
+    /// Uploads to put on the note.
+    #[serde(default)]
+    files: Vec<i64>,
+}
+
+/// Close a question with only a note (console-api.md, Writes).
+fn close_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Close { text, files } = parse(body)?;
+    let post = store.close_with_note(post_id(id)?, &text, &files)?;
+    let reply = json!({ "ok": true, "text": "Closed with a note", "post": post.id });
+    Ok((reply, Some(post.id)))
 }
 
 /// The body of `POST /api/app-reports`. It names no sender and no reader:
@@ -852,6 +873,7 @@ pub fn run(
         }
         Target::Reply(id) => reply_write(store, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
+        Target::Close(id) => close_write(store, id, body),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {

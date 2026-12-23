@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::store::{
     DmMarks, OWNER, Post, PostKind, QuestionBody, StandupState, Store, StoreError, Topic, Work,
-    resolves,
+    direct_by_subscribers, resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -531,7 +531,7 @@ impl Thread {
         if let Some(split) = &self.split_role {
             return split == role;
         }
-        direct_with(
+        direct_by_subscribers(
             self.work.is_none(),
             &self.topic.subscribers,
             self.triage_note,
@@ -705,23 +705,6 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
         end -= 1;
     }
     (&text[..end], true)
-}
-
-/// [`Thread::direct_with`]'s rule over a thread's parts: no piece of work,
-/// subscribers the owner and `role` only, and not a triage note that tags
-/// a role.
-fn direct_with(
-    no_work: bool,
-    subscribers: &[String],
-    triage_note: bool,
-    tags: &[String],
-    role: &str,
-) -> bool {
-    no_work
-        && subscribers.len() == 2
-        && subscribers.iter().any(|name| name == OWNER)
-        && subscribers.iter().any(|name| name == role)
-        && !(triage_note && tags.iter().any(|name| name != OWNER))
 }
 
 /// Visit threads without retaining the board's reply vectors.
