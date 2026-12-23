@@ -143,6 +143,9 @@ impl Store {
                    AND (subject_kind = ?2
                         OR (subject_kind IN ('post', 'topic') AND ?2 IN ('post', 'topic')))
                    AND state IN ('queued', 'running')
+                   -- A stand-up turn takes no other start: the owner's post
+                   -- beside it is an ordinary run (D-1511-1).
+                   AND (standup IS NULL OR subject_kind != 'topic')
                  ORDER BY id LIMIT 1",
                 params![role, kind, id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -216,13 +219,10 @@ impl Store {
         {
             return Ok(());
         }
-        // A stand-up's topic starts only what the stand-up starts (section
-        // 4): its roles once each, then the chair, and an objection's one
-        // exchange.
         if let Some(root) = post.topic
             && self.standup_of_topic(root)?.is_some()
         {
-            return Ok(());
+            return self.activate_in_standup(root, post);
         }
         if post.sender == YARDD
             && let Some(root) = post.topic
@@ -334,6 +334,41 @@ impl Store {
                     post.sender == OWNER && self.is_standing_topic(topic.root.id)?,
                     YARDD,
                 )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A stand-up's topic starts only what the stand-up starts (section 4):
+    /// its roles once each, then the chair, and an objection's one exchange.
+    /// The owner's post there also starts, as an ordinary run, the roles it
+    /// tags and the role whose post it replies to, else the chair, before
+    /// and after the close (D-1511-1). One with no activations reads it in
+    /// its session's inbox.
+    fn activate_in_standup(&self, root: i64, post: &Post) -> Result<(), StoreError> {
+        if post.sender != OWNER
+            || post.kind != PostKind::Post
+            || self.attached_live(root)?.is_some()
+        {
+            return Ok(());
+        }
+        let replied = match post.reply_to {
+            Some(id) => Some(self.post(id)?.sender),
+            None => None,
+        };
+        let mut named: Vec<&str> = Vec::new();
+        for name in post.tags.iter().chain(&replied) {
+            if self.is_role(name) && !named.contains(&name.as_str()) {
+                named.push(name);
+            }
+        }
+        if named.is_empty() {
+            named.push(self.standup_chair());
+        }
+        for role in named {
+            if self.activating(role).is_some() {
+                let subject = Subject::of(SubjectKind::Topic, Some(root));
+                self.queue_activation(role, subject, None, false, YARDD)?;
             }
         }
         Ok(())

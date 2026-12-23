@@ -350,7 +350,17 @@ impl Store {
             Some(root) => self.standup_of_topic(root.id)?,
             None => None,
         };
-        let standup_word = standup.and_then(|_| super::super::standup::standup_line(&new.body));
+        // The chair's reply to the owner there: a reply's `--to` is a tag.
+        let chair_to_owner = new.kind == PostKind::Post
+            && new.sender == self.standup_chair()
+            && tags.iter().any(|name| name == OWNER);
+        // What a stand-up turn or a session writes there counts for the
+        // stand-up; an ordinary run's reply does not (D-1511-1).
+        let counted = match &thread {
+            Some(root) if !self.ordinary_run_on(&new.sender, root.id)? => standup,
+            _ => None,
+        };
+        let standup_word = counted.and_then(|_| super::super::standup::standup_line(&new.body));
         // A post in a role's standing topic (kind `dm`) is stored as
         // addressed to that role, whatever the client sent, so no other
         // role's `post:<kind>` wake matches it; the role's own post there
@@ -367,7 +377,10 @@ impl Store {
             None => None,
         };
         // The chair's summary of a stand-up.
-        let summary = self.check_summary(new)?;
+        let summary = match counted.filter(|_| chair_to_owner) {
+            Some(standup) => self.check_summary(standup, new)?,
+            None => None,
+        };
         let given = work.is_some();
         let work = match work {
             Some(slug) => Some(self.work(slug)?),
@@ -495,33 +508,25 @@ impl Store {
             PostKind::Decision => self.decision_at()?,
             _ => self.now(),
         };
-        // A standup's summary asks nothing, so it opens no thread.
-        let insert = match summary {
-            Some(_) => Self::insert_unrooted,
-            None => Self::insert_post,
-        };
-        let post = insert(
-            self,
-            Post {
-                id: 0,
-                at,
-                sender: new.sender.clone(),
-                addressee,
-                kind: new.kind,
-                ticket: new.ticket,
-                reply_to: new.reply_to,
-                body: new.body.clone(),
-                topic,
-                tags: tags.to_vec(),
-                decision: reach,
-                detail: None,
-                card: None,
-                card_text: None,
-                card_answer: None,
-                revision: 1,
-                edited: false,
-            },
-        )?;
+        let post = self.insert_post(Post {
+            id: 0,
+            at,
+            sender: new.sender.clone(),
+            addressee,
+            kind: new.kind,
+            ticket: new.ticket,
+            reply_to: new.reply_to,
+            body: new.body.clone(),
+            topic,
+            tags: tags.to_vec(),
+            decision: reach,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+            revision: 1,
+            edited: false,
+        })?;
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;

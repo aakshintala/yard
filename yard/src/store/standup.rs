@@ -38,7 +38,7 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 /// though some have not ended.
 pub const OPEN_AFTER_MINUTES: i64 = 60;
 /// The chair's summary to the owner is at most this many bytes.
-pub const SUMMARY_MAX_BYTES: usize = 600;
+pub const SUMMARY_MAX_BYTES: usize = 1500;
 /// The day's figures in the root are cut at this many bytes.
 pub const FIGURES_MAX_BYTES: usize = 2000;
 /// A ledger entry's default `check_after`, in days.
@@ -942,9 +942,13 @@ impl Store {
             "{chair}, you chair stand-up {name}: the others have had their turn. From your \
              session, read the topic (`yard read --topic P-{root}`), then name what spans roles, \
              set a measure on the new ledger entries (`yard ledger measure`), record the outcome \
-             of those due (`yard ledger outcome`), post the summary to owner (at most \
-             {SUMMARY_MAX_BYTES} bytes) and close it with `yard resolve P-{root} --by {chair}`. \
-             At the close each change with no standing objection applies."
+             of those due (`yard ledger outcome`), post the summary as your first reply to \
+             owner in the topic (`yard post --from {chair} --to owner --kind post --reply-to \
+             {root} --text-file <file>`, at most {SUMMARY_MAX_BYTES} bytes) and close it with \
+             `yard resolve P-{root} --by {chair}`. The summary says what changed and why it \
+             matters to the owner, what was dropped and why, what each problem cost and who is \
+             on it, and what to expect by the next stand-up; it uses no ids and explains any \
+             term the owner has not used. At the close each change with no standing objection applies."
         );
         self.insert_post(Post {
             id: 0,
@@ -1427,41 +1431,36 @@ impl Store {
         Ok(())
     }
 
-    /// The stand-up of the activation this request runs under for
-    /// `sender`, when it is a `standup` activation.
-    pub fn standup_activation_of(&self, sender: &str) -> Result<Option<i64>, StoreError> {
+    /// Whether this write is from an ordinary run of `sender` on topic
+    /// `root`, one the owner's post started (D-1511-1): no stand-up turn.
+    pub(super) fn ordinary_run_on(&self, sender: &str, root: i64) -> Result<bool, StoreError> {
         let Some(activation) = self.activation_of(sender) else {
-            return Ok(None);
+            return Ok(false);
         };
-        Ok(self
-            .conn
-            .query_row(
-                "SELECT standup FROM activations WHERE id = ?1 AND subject_kind = 'topic'",
-                [activation],
-                |row| row.get(0),
-            )
-            .optional()?
-            .flatten())
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM activations WHERE id = ?1
+                 AND subject_kind = 'topic' AND subject_id = ?2 AND standup IS NULL)",
+            params![activation, root],
+            |row| row.get(0),
+        )?)
     }
 
-    /// A thread a `standup` activation starts to `owner` is the chair's
-    /// summary: one per stand-up, at most [`SUMMARY_MAX_BYTES`]. Returns
-    /// the stand-up whose summary it is.
-    pub(super) fn check_summary(&self, new: &NewPost) -> Result<Option<i64>, StoreError> {
-        if new.kind != PostKind::Post
-            || new.reply_to.is_some()
-            || new.addressee.as_deref() != Some(OWNER)
-        {
+    /// The chair's reply to `owner` in stand-up `standup`'s topic, from its
+    /// turn or its session: the first is the summary, at most
+    /// [`SUMMARY_MAX_BYTES`], and a later one an ordinary reply. Returns the
+    /// stand-up whose summary `new` is.
+    pub(super) fn check_summary(
+        &self,
+        standup: i64,
+        new: &NewPost,
+    ) -> Result<Option<i64>, StoreError> {
+        let posted: Option<i64> = self.conn.query_row(
+            "SELECT summary FROM standups WHERE id = ?1",
+            [standup],
+            |row| row.get(0),
+        )?;
+        if posted.is_some() {
             return Ok(None);
-        }
-        let Some(standup) = self.standup_activation_of(&new.sender)? else {
-            return Ok(None);
-        };
-        let chair = self.standup_chair();
-        if new.sender != chair {
-            return Err(refused(format!(
-                "the stand-up's summary is the chair's, {chair}'s"
-            )));
         }
         if new.body.len() > SUMMARY_MAX_BYTES {
             return Err(refused(format!(
@@ -1469,18 +1468,17 @@ impl Store {
                 new.body.len()
             )));
         }
-        let posted: Option<i64> = self.conn.query_row(
+        Ok(Some(standup))
+    }
+
+    /// The post recorded as stand-up `standup`'s summary.
+    #[cfg(test)]
+    pub fn summary_of(&self, standup: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
             "SELECT summary FROM standups WHERE id = ?1",
             [standup],
             |row| row.get(0),
-        )?;
-        if let Some(post) = posted {
-            return Err(refused(format!(
-                "stand-up {} has its summary already, P-{post}",
-                standup_name(standup)
-            )));
-        }
-        Ok(Some(standup))
+        )?)
     }
 
     pub(super) fn record_summary(&self, standup: i64, post: i64) -> Result<(), StoreError> {

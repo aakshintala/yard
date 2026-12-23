@@ -476,7 +476,7 @@ impl Store {
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
-             ORDER BY state = 'queued', queued_at, id"
+             ORDER BY state = 'queued', standup IS NULL OR subject_kind != 'topic', queued_at, id"
         ))?;
         let rows = statement
             .query_map([], row_activation)?
