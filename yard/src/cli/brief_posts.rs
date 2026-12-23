@@ -1,6 +1,6 @@
 //! Tests that every `yard post` command written in `briefs/` and the install
-//! documents parses and passes the headline rules (console-api.md, Headlines),
-//! and that the post help says how to write a body.
+//! documents parses and passes the rules on a body (console-api.md, Headlines),
+//! and that the post help says how to write one.
 //!
 //! Edit it for: A new rule a brief's post command must pass.
 
@@ -69,18 +69,18 @@ fn the_post_help_says_the_body_is_markdown_and_to_fence_a_diagram() {
     let text = under("--text <TEXT>", "--text-file <TEXT_FILE>");
     assert!(
         text.contains(
-            "The body, in Markdown. Its first line is the headline, at most 140 bytes \
-                 and not blank; `--headline` is gone. A diagram, a table aligned by \
-                 spaces or a command goes inside a ``` fence"
+            "The body, in Markdown, not blank. Open with the point in a normal \
+                 sentence; write no title or heading line above the message. A diagram, \
+                 a table aligned by spaces or a command goes inside a ``` fence"
         ),
         "{text}"
     );
     let file = under("--text-file <TEXT_FILE>", "--reach");
     assert!(
         file.contains(
-            "The body is Markdown and its first line is the headline, at most 140 bytes \
-                 and not blank; `--headline` is gone. A diagram, a table aligned by \
-                 spaces or a command goes inside a ``` fence"
+            "The body is Markdown, not blank. Open with the point in a normal \
+                 sentence; write no title or heading line above the message. A diagram, \
+                 a table aligned by spaces or a command goes inside a ``` fence"
         ),
         "{file}"
     );
@@ -158,8 +158,8 @@ fn plain_text_layout_is_warned_outside_a_fence_a_list_and_a_table() {
     );
 }
 
-/// Why `line` is refused: by the parser, or by the headline rules. A
-/// body given by file is taken to start with a headline.
+/// Why `line` is refused: by the parser, for a blank body, or for a
+/// question's title. A body given by file is taken to be a plain one.
 fn check(line: &str) -> Result<(), String> {
     let words = words(line);
     let args = ["yard", "--config", "unused.toml"]
@@ -170,12 +170,18 @@ fn check(line: &str) -> Result<(), String> {
     let Command::Post(PostArgs { kind, text, .. }) = cli.command else {
         return Err("not a post".into());
     };
-    let body = text.unwrap_or_else(|| "A headline\n\nA body read from a file".into());
-    crate::store::check_headline(kind, &body)
+    let body = text.unwrap_or_else(|| "A body read from a file.".into());
+    if body.trim().is_empty() {
+        return Err("the body is blank".into());
+    }
+    match kind {
+        PostKind::Question => crate::store::check_question_title(&body),
+        _ => Ok(()),
+    }
 }
 
 #[test]
-fn every_post_command_in_the_briefs_passes_the_parser_and_the_headline_rules() {
+fn every_post_command_in_the_briefs_passes_the_parser_and_the_body_rules() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let mut checked = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
@@ -193,8 +199,8 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_headline_rules() {
     let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
     let lines = post_lines(&activation);
     // The one example left is a ratification; none passes `--headline`,
-    // which is gone. The headline and question examples went with the
-    // length rule (t-1414), whose shape Commands and "What you post" give.
+    // which is gone. The other post examples went with the length rule
+    // (t-1414), whose shape Commands and "What you post" give.
     assert_eq!(lines.len(), 1, "{lines:#?}");
     assert!(lines[0].contains("--kind post --reply-to 88 --text \"RATIFIED P-88\""));
     assert!(lines.iter().all(|line| !line.contains("--headline")));
@@ -211,7 +217,7 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_headline_rules() {
 }
 
 /// The rehearsal's two post commands (INSTALL.md, "Rehearsing the
-/// switch") pass the parser and the headline rules, and the first opens
+/// switch") pass the parser and the body rules, and the first opens
 /// a topic the second replies to.
 #[test]
 fn the_install_documents_rehearsal_posts_pass_the_parser_and_open_a_topic() {
@@ -254,6 +260,16 @@ fn the_activation_preamble_says_how_to_ratify_cite_a_commit_and_ask_the_owner() 
         "{reply_row}"
     );
     assert!(activation.contains("You keep no state of your own."));
+    // How a post opens, with one example of each (t-1489).
+    for said in [
+        "Open with the point in a normal sentence",
+        "no title or heading line above it",
+        "Good: \"",
+        "Bad: \"",
+    ] {
+        assert!(activation.contains(said), "{said}");
+    }
+    assert!(!activation.contains("headline"));
     for said in [
         "the authority file above",
         "`RATIFIED <decision id>`",
@@ -301,14 +317,24 @@ fn a_post_command_after_a_list_marker_or_shell_prefix_is_found_and_checked() {
 }
 
 #[test]
-fn the_check_refuses_a_post_whose_first_line_is_no_headline() {
+fn the_check_refuses_a_blank_body_a_long_question_title_and_retired_words() {
     let short = r#"yard post --from surveyor --to owner --kind post --text "Merged it""#;
     assert_eq!(check(short), Ok(()));
     let long = format!(
         "yard post --from surveyor --to owner --kind post --text '{}'",
         "x".repeat(141)
     );
-    assert!(check(&long).unwrap_err().contains("140 bytes"));
+    assert_eq!(check(&long), Ok(()));
+    let blank = r#"yard post --from surveyor --to owner --kind post --text " ""#;
+    assert!(check(blank).unwrap_err().contains("blank"));
+    let question = format!(
+        "yard post --from surveyor --to owner --kind question --text '{}'",
+        serde_json::json!({
+            "topic": "t", "keep_list": false, "title": "t".repeat(141),
+            "context": [], "options": [], "recommendation": "r"
+        })
+    );
+    assert!(check(&question).unwrap_err().contains("140 bytes"));
     let gone = "yard post --from surveyor --kind post --headline h --text x";
     assert!(check(gone).is_err());
     for kind in ["note", "reply", "report", "action", "closed"] {
