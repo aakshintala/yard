@@ -375,11 +375,9 @@ impl Store {
             named.push(self.standup_chair());
         }
         for role in named {
-            if self.activating(role).is_some() {
-                if post.fyi.iter().any(|name| name == role) {
-                    self.record_fyi_unstarted(post.id, role)?;
-                    continue;
-                }
+            // A role the post's `--fyi` names is not started, and no brief
+            // lists the post: a stand-up's posts never are (D-1464-1).
+            if self.activating(role).is_some() && !post.fyi.iter().any(|name| name == role) {
                 let subject = Subject::of(SubjectKind::Topic, Some(root));
                 self.queue_activation(role, subject, None, false, YARDD)?;
             }

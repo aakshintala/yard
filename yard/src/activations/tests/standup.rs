@@ -734,9 +734,9 @@ fn an_owner_post_in_a_closed_standup_starts_the_chair_or_the_tagged_role() {
 }
 
 /// D-1464-1: `--fyi` wins over the start the owner's post in a stand-up
-/// makes, and the role's next brief lists the post.
+/// makes, and no brief lists the post: a stand-up's posts never are.
 #[test]
-fn an_owner_post_in_a_standup_does_not_start_the_role_its_fyi_names() {
+fn an_owner_post_in_a_standup_neither_starts_nor_is_listed_to_the_role_its_fyi_names() {
     let mut h = two("");
     let (_, _, root) = opened(&mut h);
     let new = NewPost {
@@ -748,17 +748,12 @@ fn an_owner_post_in_a_standup_does_not_start_the_role_its_fyi_names() {
         body: "Only so you know.".to_string(),
     };
     let fyi = [ROLE.to_string()];
-    let post = h
-        .store
+    h.store
         .write_post_fyi(&new, &[], &fyi, (None, None), None, None, &[])
         .unwrap();
     assert!(owner_runs(&h, root.id).is_empty());
     let read_at = h.store.write_seq().unwrap();
-    let unshown = h.store.unshown_fyi(ROLE, read_at).unwrap();
-    assert_eq!(
-        unshown.iter().map(|post| post.id).collect::<Vec<_>>(),
-        [post.id]
-    );
+    assert!(h.store.unshown_fyi(ROLE, read_at).unwrap().is_empty());
 }
 
 #[test]
