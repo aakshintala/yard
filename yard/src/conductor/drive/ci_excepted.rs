@@ -8,10 +8,9 @@
 //!
 //! Edit it for: When a failed test leaves its closed flake ticket closed.
 
-use super::ci_verdict::read_runs;
 use super::*;
 use crate::conductor::verdict::{self as ci, TestId};
-use crate::ports::github::{CommitRun, RunAttempt};
+use crate::ports::github::CommitRun;
 use crate::store::VERDICT_POSTED;
 
 impl Conductor<'_> {
@@ -68,11 +67,12 @@ impl Conductor<'_> {
         Ok(excepted)
     }
 
-    /// Whether `test` failed before `posted` too: in an earlier verdict of
-    /// an earlier attempt of one of its runs on the same head, or in one on
-    /// the head that main was merged into to make this one. The failed
-    /// tests of that head are read from its verdict, not from
-    /// `facts.ci_merged_failure`, which names a job where no log names a test.
+    /// Whether `test` failed before `posted` too: on the same head, in an
+    /// earlier attempt of a run that fails it in `posted` (a new attempt of
+    /// another run is no rerun of the test), or on the head that main was
+    /// merged into to make this one. The failed tests of that head are read
+    /// from its verdict, not from `facts.ci_merged_failure`, which names a
+    /// job where no log names a test.
     fn failed_before(
         &self,
         ticket: TicketId,
@@ -87,30 +87,27 @@ impl Conductor<'_> {
             .iter()
             .filter(|event| event.name == VERDICT_POSTED)
             .filter_map(|event| serde_json::from_value::<Posted>(event.payload.clone()).ok())
-            .filter(|earlier| {
-                earlier
-                    .failures
-                    .tests
-                    .iter()
-                    .chain(&earlier.failures.flaky)
-                    .any(|failed| failed == test)
-            })
             .any(|earlier| {
-                let rerun = earlier.head == posted.head
-                    && posted.runs.iter().any(|(run, attempt)| {
-                        earlier
-                            .runs
-                            .iter()
+                if earlier.head == posted.head {
+                    return failing_runs(posted, test).any(|(run, attempt)| {
+                        failing_runs(&earlier, test)
                             .any(|(before, first)| before == run && first < attempt)
                     });
-                rerun || (earlier.head != posted.head && merged_onto == Some(&earlier.head))
+                }
+                let mut failed = earlier.failures.tests.iter().chain(&earlier.failures.flaky);
+                merged_onto == Some(&earlier.head) && failed.any(|failed| failed == test)
             }))
     }
 
-    /// Whether main's decided head, the one `posted` was judged against,
-    /// ran `test`'s job and passed the test. `false` when that is not known.
+    /// Whether main's decided head, the one `posted` was judged against, ran
+    /// `test` and passed it: each of its runs of the test's job has a report
+    /// that names the test as passed. A job that succeeded is no proof, as it
+    /// may not have run the test. `false` when that is not known.
     fn main_passes(&self, ticket: &Ticket, posted: &Posted, test: &TestId) -> bool {
         let (Some(main), Some(gate)) = (&posted.main_commit, self.settings().ci_verdict()) else {
+            return false;
+        };
+        let Some(test_job) = gate.test_jobs.iter().find(|known| known.job == test.job) else {
             return false;
         };
         if posted.main_failing.contains(test) {
@@ -130,47 +127,37 @@ impl Conductor<'_> {
         if keys != posted.main_runs {
             return false;
         }
-        let mut ran = false;
+        let mut passed = false;
         for run in runs.iter().filter(|run| run.workflow == test.workflow) {
-            let attempt = RunAttempt {
-                run: run.run.run,
-                attempt: run.run.attempt,
-            };
-            let Ok(jobs) = github.run_jobs(&ticket.repo, attempt) else {
+            let Ok(jobs) = github.run_jobs(&ticket.repo, run.run) else {
                 return false;
             };
-            for job in jobs.iter().filter(|job| job.name == test.job) {
-                match job.conclusion.as_deref() {
-                    Some("success") => ran = true,
-                    // Another test failed the job: the report must name
-                    // this one as passed.
-                    Some("failure") => {
-                        let one = std::slice::from_ref(run);
-                        let Ok(reads) = read_runs(&github, &ticket.repo, one, &gate, None) else {
-                            return false;
-                        };
-                        let passed = gate
-                            .test_jobs
-                            .iter()
-                            .find(|known| known.job == test.job)
-                            .and_then(|known| reads.first()?.artifacts.get(&known.artifact))
-                            .and_then(|files| ci::read_report(files).ok())
-                            .is_some_and(|report| {
-                                report.cases.iter().any(|(binary, case, outcome)| {
-                                    *binary == test.binary
-                                        && *case == test.test
-                                        && *outcome == ci::Outcome::Passed
-                                })
-                            });
-                        if !passed {
-                            return false;
-                        }
-                        ran = true;
-                    }
-                    _ => return false,
-                }
+            if !jobs.iter().any(|job| job.name == test.job) {
+                continue;
             }
+            let Ok(Some(files)) = github.run_artifact(&ticket.repo, run.run, &test_job.artifact)
+            else {
+                return false;
+            };
+            let named = ci::read_report(&files).is_ok_and(|report| {
+                report.cases.iter().any(|(binary, case, outcome)| {
+                    *binary == test.binary && *case == test.test && *outcome == ci::Outcome::Passed
+                })
+            });
+            if !named {
+                return false;
+            }
+            passed = true;
         }
-        ran
+        passed
     }
+}
+
+/// The runs, each `(run, attempt)`, that failed `test` in `posted`.
+fn failing_runs<'a>(posted: &'a Posted, test: &'a TestId) -> impl Iterator<Item = (i64, u32)> + 'a {
+    posted
+        .failed_in
+        .iter()
+        .filter(move |(_, _, tests)| tests.contains(test))
+        .map(|(run, attempt, _)| (*run, *attempt))
 }
