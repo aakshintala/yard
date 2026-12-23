@@ -78,7 +78,8 @@ w(i, text_q, title_q) AS (
 hit(i, post, sender, topic) AS MATERIALIZED (
     SELECT w.i, p.id, p.sender, p.topic
     FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
-    WHERE :topics AND board_text MATCH w.text_q AND board_text.rowid % 2 = 0),
+    WHERE :topics AND board_text MATCH w.text_q AND board_text.rowid % 2 = 0
+      AND p.turn = 0),
 up(post, at_id) AS (
     SELECT DISTINCT h.post, h.post
     FROM hit h JOIN standing_topics s ON s.topic = h.topic
@@ -92,11 +93,14 @@ mine(i, post, thread) AS MATERIALIZED (
     FROM hit h LEFT JOIN top t ON t.post = h.post
     WHERE :from IS NULL OR h.sender = :from),
 -- A title belongs to the root's row; a reply's title column is never its
--- thread's title, and is dropped with the non-roots.
+-- thread's title, and is dropped with the non-roots. A turn message's own
+-- first line titles nothing; the title a rename stored does.
 title(i, post) AS (
-    SELECT w.i, board_text.rowid / 2 FROM w CROSS JOIN board_text
+    SELECT w.i, p.id
+    FROM w CROSS JOIN board_text CROSS JOIN posts p ON p.id = board_text.rowid / 2
     WHERE :topics AND :from IS NULL
-      AND board_text MATCH w.title_q AND board_text.rowid % 2 = 0),
+      AND board_text MATCH w.title_q AND board_text.rowid % 2 = 0
+      AND (p.turn = 0 OR p.title IS NOT NULL)),
 matched(thread, in_title) AS MATERIALIZED (
     SELECT thread, count(DISTINCT CASE WHEN titled THEN i END) = json_array_length(:words)
     FROM (SELECT i, thread, 0 AS titled FROM mine UNION ALL SELECT i, post, 1 FROM title)
@@ -117,17 +121,17 @@ down(top, topic, id) AS (
 dated(thread, in_title, last_at) AS (
     SELECT m.thread, m.in_title,
            (SELECT max(at) FROM (
-                SELECT r.at AS at WHERE r.kind NOT IN ('event', 'closed')
+                SELECT r.at AS at WHERE r.kind NOT IN ('event', 'closed') AND r.turn = 0
                 UNION ALL
                 SELECT (SELECT max(p.at) FROM posts p INDEXED BY posts_topic_at
                         WHERE p.topic = r.id AND p.kind NOT IN ('event', 'closed')
-                          AND p.id > 0)))
+                          AND p.turn = 0 AND p.id > 0)))
     FROM matched m CROSS JOIN posts r ON r.id = m.thread
     WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
     UNION ALL
     SELECT d.top, m.in_title, max(p.at)
     FROM down d CROSS JOIN posts p ON p.id = d.id JOIN matched m ON m.thread = d.top
-    WHERE p.kind <> 'event'
+    WHERE p.kind <> 'event' AND p.turn = 0
     GROUP BY d.top),
 found(ticket, id, in_title, last_at) AS (
     SELECT 0, d.thread, d.in_title, d.last_at

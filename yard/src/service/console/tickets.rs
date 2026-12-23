@@ -585,6 +585,7 @@ fn detail(
         })
         .collect();
     let (findings, round_causes) = rounds(store, read)?;
+    let without_session = store.jobs_without_session(ticket.id)?;
     let fields = json!({
         "host": host,
         "pr": pr,
@@ -603,6 +604,9 @@ fn detail(
         "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
+        // Whether the heading is there: with no list under it, `done_when` is
+        // empty as it is with no heading.
+        "has_done_when": section(&ticket.body, "done when").is_some(),
         "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
         // When it closed: its last `after_merge.done` or `close.requested`.
         "closed_at": read.closed_at.map(|at| at.0),
@@ -615,7 +619,11 @@ fn detail(
         // The shelves it is on (console-api.md, The channel's shelf).
         "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
-        "jobs_without_session": store.jobs_without_session(ticket.id)?,
+        "jobs_without_session": without_session.len(),
+        "checks_without_session": without_session
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .count(),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -794,7 +802,7 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
 
 /// The body's text before its `## Done when` heading, all of it without
 /// one; `None` when that is blank. The page shows it when the body has
-/// neither a Problem nor an After this.
+/// no Problem, After this or Done when heading.
 pub fn intro(body: &str) -> Option<String> {
     let text: Vec<&str> = body
         .lines()
@@ -1462,7 +1470,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             .open_park(read.ticket.id)?
             .map_or(Value::Null, |topic| json!(topic.addressee)))
     };
-    Ok(match stop(read) {
+    let mut park = match stop(read) {
         Some(Event::Parked(ParkReport {
             step, reason, seen, ..
         })) => json!({
@@ -1478,7 +1486,13 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             "who": who()?,
         }),
         _ => Value::Null,
-    })
+    };
+    // Null but on a park a `yard job stop --until` holds.
+    if park.is_object() {
+        let until = store.pending_until(read.ticket.id)?;
+        park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
+    }
+    Ok(park)
 }
 
 /// `blocked_by[]` or `blocks[]`: each ticket as `{ticket, title, state}`,

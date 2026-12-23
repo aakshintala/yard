@@ -245,7 +245,7 @@ impl Repeating {
 }
 
 /// `post:due` names a post no commitment matches.
-fn due_refused() -> StoreError {
+pub(super) fn due_refused() -> StoreError {
     StoreError::Repeat(
         "post:due is refused: a due post matches no commitment, so a fire cannot fire another"
             .to_string(),
@@ -255,7 +255,7 @@ fn due_refused() -> StoreError {
 /// `in:<n>m`, `in:<n>h` or `in:<n>d` as `at:` from `now`, rounded up to the
 /// minute so the stored trigger and `fire_at` agree. Any other trigger is
 /// returned as written.
-fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
+pub(super) fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
     let Some(span) = written.strip_prefix("in:") else {
         return Ok(written.to_string());
     };
@@ -1224,11 +1224,13 @@ impl Store {
             ),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: true,
             revision: 1,
             edited: false,
         })?;
@@ -1691,11 +1693,13 @@ mod tests {
                     body: "And this?".to_string(),
                     topic: Some(root.id),
                     tags: Vec::new(),
+                    fyi: Vec::new(),
                     decision: None,
                     detail: None,
                     card: None,
                     card_text: None,
                     card_answer: None,
+                    turn: false,
                     revision: 1,
                     edited: false,
                 })
@@ -2323,6 +2327,8 @@ mod tests {
             .unwrap();
         let [post] = due(&store, "surveyor").try_into().unwrap();
         assert!(below(&post).starts_with(&merged.name()));
+        // A due promise is a turn message, in no console read (D-1512-1).
+        assert!(post.turn);
         let old = store.commitments(Some("surveyor"), &[CommitmentState::Open]);
         assert_eq!(old.unwrap().len(), 1);
     }

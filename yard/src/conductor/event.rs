@@ -242,6 +242,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         running: Option<Vec<String>>,
         log: String,
+        /// The failure has a name (a test, a scan, a formatter diff, a lint
+        /// or a compiler error), which starts the count of unnamed failures
+        /// in a row again (pipeline.md, section 5).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        named: bool,
     },
     /// The `command` node `node` passed on `commit`, the head when it started:
     /// its command (run as the check is, through the build slot with
@@ -285,11 +290,17 @@ pub enum Event {
     /// `unparked` by `by` (`docs/design/pipeline.md`, "How the position is
     /// derived"). At the node `check` it also drops the failed check standing
     /// before it, so the check runs next (t-1463).
+    ///
+    /// `after_job`: the ticket's newest job when it was placed. A job up to it
+    /// is never taken for the repair the placement asks for (t-1534). An older
+    /// placement has none: the jobs started up to its time count instead.
     #[serde(rename = "ticket.placed")]
     TicketPlaced {
         node: String,
         by: String,
         decision: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_job: Option<JobId>,
     },
     /// The check `job` on `commit` was lost: its supervisor ended with no exit,
     /// as when the service stops; it exited 75; or a signal other than yard's

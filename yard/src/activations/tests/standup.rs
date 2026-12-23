@@ -18,7 +18,7 @@ pub(super) fn two(extra: &str) -> Harness {
 
 /// Writes from here on are `id`'s, as a call under its token is; none
 /// with `None`.
-fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
+pub(super) fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
     let (spare, _) = crate::store::testing::store();
     let store = std::mem::replace(&mut h.store, spare).without_activation();
     h.store = match id {
@@ -86,7 +86,7 @@ pub(super) fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 
     change
 }
 
-fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
+pub(super) fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
     let args = ["yard", "--config", "unused.toml"]
         .into_iter()
         .chain(args.iter().copied());
@@ -95,7 +95,12 @@ fn yard(h: &Harness, args: &[&str]) -> crate::cli::Output {
 }
 
 /// A reply in topic `root` by `role`.
-fn reply(h: &Harness, role: &str, root: i64, body: &str) -> Result<i64, crate::store::StoreError> {
+pub(super) fn reply(
+    h: &Harness,
+    role: &str,
+    root: i64,
+    body: &str,
+) -> Result<i64, crate::store::StoreError> {
     let new = NewPost {
         sender: role.to_string(),
         addressee: None,
@@ -135,7 +140,7 @@ fn next_brief(h: &Harness, role: &str) -> String {
 
 /// Both runs propose and report, then end; the stand-up opens. Returns
 /// flywheel's change, surveyor's change and the root.
-fn opened(h: &mut Harness) -> (i64, i64, Post) {
+pub(super) fn opened(h: &mut Harness) -> (i64, i64, Post) {
     first_runs(h);
     let (fly, sur) = improve_runs(h);
     let mine = propose(h, fly, ROLE, "beta: the chair's lesson");
@@ -512,7 +517,13 @@ fn the_ledger_has_a_row_per_change_only_the_chair_measures_and_too_few_comes_due
 
 /// `sender`'s `post` of `body` in topic `root` with `--to` each of `to`,
 /// through the CLI, where a reply's `--to` is a tag. Returns the post.
-fn say(h: &Harness, sender: &str, to: &[&str], root: i64, body: &str) -> Result<i64, String> {
+pub(super) fn say(
+    h: &Harness,
+    sender: &str,
+    to: &[&str],
+    root: i64,
+    body: &str,
+) -> Result<i64, String> {
     let root = root.to_string();
     let mut args = vec!["yard", "--config", "unused.toml", "post", "--from", sender];
     for name in to {
@@ -731,6 +742,29 @@ fn an_owner_post_in_a_closed_standup_starts_the_chair_or_the_tagged_role() {
         say(&h, "owner", to, root.id, "And now?").unwrap();
         assert_eq!(owner_runs(&h, root.id), [started]);
     }
+}
+
+/// D-1464-1: `--fyi` wins over the start the owner's post in a stand-up
+/// makes, and no brief lists the post: a stand-up's posts never are.
+#[test]
+fn an_owner_post_in_a_standup_neither_starts_nor_is_listed_to_the_role_its_fyi_names() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root.id),
+        body: "Only so you know.".to_string(),
+    };
+    let fyi = [ROLE.to_string()];
+    h.store
+        .write_post_fyi(&new, &[], &fyi, (None, None), None, None, &[])
+        .unwrap();
+    assert!(owner_runs(&h, root.id).is_empty());
+    let read_at = h.store.write_seq().unwrap();
+    assert!(h.store.unshown_fyi(ROLE, read_at).unwrap().is_empty());
 }
 
 #[test]

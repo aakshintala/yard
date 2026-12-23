@@ -43,12 +43,13 @@ pub fn write_line(write: &crate::store::Write, now: Timestamp) -> String {
 /// because the journal part carries them. Writes on the subject's ticket
 /// first, then on tickets joined to it by a blocker edge, then in its repo,
 /// then the rest, newest first within each; whole lines within
-/// `headlines_max_bytes`, then the left-out line. `skip` names writes shown
+/// `budget`, what the unstarted posts leave of `headlines_max_bytes`, then
+/// the left-out line. `skip` names writes shown
 /// elsewhere in the prompt.
 pub(super) fn headlines(
     store: &Store,
     name: &str,
-    role: &Role,
+    budget: usize,
     about: &About,
     session: Option<i64>,
     after: Option<i64>,
@@ -86,14 +87,7 @@ pub(super) fn headlines(
             when(since)
         )
     };
-    Ok(fit(
-        HEADLINES,
-        &entries,
-        role.headlines_max_bytes,
-        "None.\n",
-        left_out,
-    )
-    .0)
+    Ok(fit(HEADLINES, &entries, budget, "None.\n", left_out).0)
 }
 
 /// `entries`, each ending in a blank line, within `room` bytes: the first

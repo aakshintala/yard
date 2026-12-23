@@ -2145,7 +2145,11 @@ pub fn execute_store_on(
             let by = named(by)?;
             ruling_given(config, by, "park move", ruling.is_some())?;
             let row = store.move_park(*ticket, to, by, ruling.as_deref(), guard)?;
-            let text = event_line(&row);
+            let mut text = event_line(&row);
+            if let Some(trigger) = row.payload["dropped_until"].as_str() {
+                text +=
+                    &format!("\nthe stop's `--until {trigger}` is dropped: the new taker decides");
+            }
             Output::new(row, text)
         }
         // The bundle is written by the runner on the ticket's host, which

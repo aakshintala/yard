@@ -14,8 +14,14 @@
 //! in, as every read is): it runs each read once, off the UI thread, and wakes the window when
 //! the pixels are ready. The cache holds an image only while a handle to it lives, so the app
 //! keeps the handles: the tiles under [`TILE_BYTES`], and the one full-size image.
+//!
+//! The owner removes a file from a sent post from the post's menu (`remove.rs`).
+
+pub mod remove;
 
 use crate::ui::Fit as _;
+use crate::ui::post_actions::At;
+use remove::Removing;
 use super::icons::{RETRY, SHARE, glyph};
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -24,8 +30,8 @@ use std::sync::{Arc, Mutex};
 pub mod share;
 
 use rune::{
-    AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, Live, Phase, Spring,
-    SurfaceFit, Tx, col, el, row, text,
+    AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, Live, Phase,
+    KeyEvent, PointerPress, Spring, SurfaceFit, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, Stage, StageZoom};
 
@@ -133,6 +139,17 @@ pub fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);
 }
 
+/// Lets go of the full-size image only when it is image `id` of `origin`: another image shown
+/// since, whose read is still in flight, keeps its handle.
+pub fn drop_full_of(origin: &str, id: u64) {
+    FULL.with(|f| {
+        let mut f = f.borrow_mut();
+        if matches!(&*f, Some((k, _, _)) if k.0 == origin && k.1 == id) {
+            *f = None;
+        }
+    });
+}
+
 /// The cache's key for image `id` of `origin`: the console's origin and the file's id, hashed,
 /// so two consoles' files never share an entry.
 fn image_id(at: &Key) -> ImageId {
@@ -190,6 +207,12 @@ pub fn loaded(origin: &str, id: u64) -> bool {
 /// Whether image `id` of `origin` is read and decoded at full size.
 pub fn full_loaded(origin: &str, id: u64) -> bool {
     full(origin, id).0.is_some()
+}
+
+/// Whether image `id` of `origin` is the full-size image held, read or not yet.
+#[cfg(test)]
+pub fn full_held(origin: &str, id: u64) -> bool {
+    FULL.with(|f| matches!(&*f.borrow(), Some((k, _, _)) if k.0 == origin && k.1 == id))
 }
 
 /// Whether reading image `id` of `origin` at full size failed.
@@ -665,9 +688,16 @@ fn tile_width(w: u32, h: u32) -> f32 {
 
 /// One image in a post: its space kept from its size until its pixels come, and a press that
 /// opens it at full size.
-fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
+fn tile(origin: &str, at: At, f: &File, w: u32, h: u32, k: &Kit) -> El {
     let (seen, opens, file) = (origin.to_owned(), origin.to_owned(), f.clone());
     let id = f.id;
+    let removing = Removing {
+        origin: origin.to_owned(),
+        thread: at.thread,
+        file: id,
+        name: f.name.clone(),
+    };
+    let (pressed, asked, keyed) = (removing.clone(), removing.clone(), removing);
     let mut out = el()
         .key(format!("file-{id}"))
         .w_full()
@@ -677,13 +707,26 @@ fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
         .clip_soft(8.0)
         .fill(k.c.bg_deep)
         .role("button")
+        .focusable(true)
         .label(f.name.clone())
         .on_visible(move |st: &mut State, on: bool, _: &mut Tx| {
             if on {
                 want(st, &seen, id);
             }
         })
-        .on_press(move |st: &mut State| open(st, opens.clone(), &file));
+        .on_press(move |st: &mut State| open(st, opens.clone(), &file))
+        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+            remove::press(st, at, pressed.clone(), [p.x, p.y]);
+        })
+        .on_key(move |st: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if remove::is_menu_key(ev) {
+                remove::focused(st, at, keyed.clone());
+            }
+            false
+        })
+        .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
+            remove::ask(st, asked.clone());
+        });
     if let Some(p) = pixels(origin, id) {
         out = out.pixels_fit(&p, SurfaceFit::Fill);
     }
@@ -692,7 +735,7 @@ fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
 
 /// A file that is not drawn: its kind, its name and its size, opening the viewer; or the line
 /// that it was removed or is missing.
-fn file_row(origin: &str, f: &File, k: &Kit) -> El {
+fn file_row(origin: &str, at: At, f: &File, k: &Kit) -> El {
     let key = format!("file-{}", f.id);
     if f.removed || f.missing {
         let line = match f.removed {
@@ -707,6 +750,13 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
     }
     let url = files::viewer(origin, f.id);
     let (file, origin) = (f.clone(), origin.to_owned());
+    let removing = Removing {
+        origin: origin.clone(),
+        thread: at.thread,
+        file: f.id,
+        name: f.name.clone(),
+    };
+    let (pressed, asked, keyed) = (removing.clone(), removing.clone(), removing);
     row()
         .key(key)
         .max_w(420.0)
@@ -719,6 +769,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_muted)
         .role("link")
+        .focusable(true)
         .label(format!("{}, {}", f.name, attach::size(f.size)))
         .on_press(move |st: &mut State, tx: &mut Tx| {
             if file.reads_in_app() {
@@ -726,6 +777,18 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
             } else {
                 crate::platform::open_url(tx, &url);
             }
+        })
+        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+            remove::press(st, at, pressed.clone(), [p.x, p.y]);
+        })
+        .on_key(move |st: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if remove::is_menu_key(ev) {
+                remove::focused(st, at, keyed.clone());
+            }
+            false
+        })
+        .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
+            remove::ask(st, asked.clone());
         })
         .child(
             text(f.kind.to_uppercase())
@@ -758,7 +821,7 @@ pub fn has_tile(list: &[File]) -> bool {
 }
 
 /// The files on a post: its images in a wrapping row, then a row for each other file.
-pub fn on_post(origin: &str, list: &[File], k: &Kit) -> Option<El> {
+pub fn on_post(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
@@ -768,10 +831,10 @@ pub fn on_post(origin: &str, list: &[File], k: &Kit) -> Option<El> {
     for f in list {
         match f.image() {
             Some((w, h)) if !f.removed && !f.missing => {
-                images = images.child(tile(origin, f, w, h, k));
+                images = images.child(tile(origin, at, f, w, h, k));
                 drawn = true;
             }
-            _ => out = out.child(file_row(origin, f, k)),
+            _ => out = out.child(file_row(origin, at, f, k)),
         }
     }
     if drawn {

@@ -82,13 +82,7 @@ fn channel_shelf(fake: &Arc<Fake>, size: (f32, f32), files: &[Value]) -> Runtime
         })
     });
     frames(&mut rt, 1);
-    if size.0 >= crate::ui::WIDE {
-        rt.click("channel-shelf");
-    } else {
-        rt.click("channel-more");
-        frames(&mut rt, 1);
-        rt.click("channel-menu-shelf");
-    }
+    rt.click("channel-shelf");
     until(&mut rt, crate::ui::shelf::settled);
     frames(&mut rt, 1);
     rt

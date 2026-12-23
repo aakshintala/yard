@@ -3,6 +3,7 @@
 //! Edit it for: navigation counts and the candidate roots of Needs you.
 
 use super::*;
+use crate::store::standup::TELLS_OWNER;
 
 /// One topic's navigation facts. Only this row is held while visiting the
 /// board; callers fold it into one counter per channel or configured role.
@@ -63,7 +64,9 @@ impl Store {
                  AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'owner'
                  AND NOT (p.id = r.id
                    AND EXISTS (SELECT 1 FROM standing_topics WHERE topic = r.id))
-                 AND p.id > COALESCE(({closed}), 0)
+                 AND {TELLS_OWNER}
+                 AND p.id > CASE WHEN EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
+                   THEN 0 ELSE COALESCE(({closed}), 0) END
                  AND p.id > COALESCE((SELECT post FROM reads WHERE topic = (
                    CASE WHEN EXISTS (SELECT 1 FROM standing_topics WHERE topic = r.id)
                      AND EXISTS (SELECT 1 FROM posts parent WHERE parent.id = p.reply_to
@@ -81,20 +84,24 @@ impl Store {
                      AND x.at > COALESCE((SELECT at FROM posts WHERE id = ({closed})), 0))),
              NOT EXISTS (SELECT 1 FROM subscriptions s WHERE s.topic = r.id AND s.name <> 'owner'
                AND EXISTS (SELECT 1 FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
-                 AND p.kind NOT IN ('event', 'closed') AND p.sender <> s.name
+                 AND p.kind NOT IN ('event', 'closed') AND p.turn = 0 AND p.sender <> s.name
                  AND (p.addressee = s.name OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = s.name))
                  AND p.id > COALESCE((SELECT MAX(o.id) FROM posts o WHERE (o.id = r.id OR o.topic = r.id)
                                      AND o.kind NOT IN ('event', 'closed') AND o.sender = s.name), 0))),
              NOT EXISTS (SELECT 1 FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
-                         AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd'),
+                         AND p.kind NOT IN ('event', 'closed') AND p.turn = 0
+                         AND p.sender <> 'yardd'),
              r.kind = 'alert' AND NOT EXISTS (SELECT 1 FROM posts d WHERE d.topic = r.id AND d.kind = 'event'
                  AND ((d.sender = 'yardd' AND d.detail = 'card resolved')
                    OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))),
              (SELECT p.at FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
-              AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1),
+              AND p.kind NOT IN ('event', 'closed') AND p.turn = 0 ORDER BY p.id DESC LIMIT 1),
              COALESCE((SELECT role FROM standing_topics WHERE topic = r.id),
                       (SELECT role FROM direct_splits WHERE root = r.id AND r.work IS NULL))
-             FROM live_roots t CROSS JOIN posts r ON r.id = t.root ORDER BY r.id",
+             FROM live_roots t CROSS JOIN posts r ON r.id = t.root
+             WHERE r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
+               AND p.kind NOT IN ('event', 'closed') AND p.turn = 0)
+             ORDER BY r.id",
             closed = closed(),
         ))?;
         let rows = statement.query_map([], |row| {

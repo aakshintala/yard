@@ -1361,8 +1361,8 @@ struct Args {
     worker_config: Option<PathBuf>,
 }
 
-/// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
-/// return 1 when any failed. Run it as the user yardd runs as.
+/// `yard doctor`: print every check, `ok` or `FAIL` with its reason, then
+/// `yardd`'s memory, `ok` or `warn`, and return 1 when any check failed. Run it as the user yardd runs as.
 pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     cli_to(args, &mut std::io::stdout(), &open_file)
 }
@@ -1435,10 +1435,14 @@ fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &
             }
         };
     }
+    for line in memory::lines(&yardd_status(&config)) {
+        let _ = writeln!(out, "{line}");
+    }
     u8::from(checks.iter().any(|check| check.problem.is_some()))
 }
 
 #[cfg(test)]
 mod cargo_tests;
+mod memory;
 #[cfg(test)]
 mod tests;

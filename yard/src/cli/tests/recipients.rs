@@ -405,3 +405,127 @@ fn an_alert_with_no_recipient_is_refused_not_a_panic() {
     );
     assert!(refused.is_err());
 }
+
+#[test]
+fn fyi_subscribes_without_tagging_and_read_prints_it() {
+    let world = World::new("fyi");
+    let root = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--to",
+            "switchyard",
+            "--fyi",
+            "flywheel",
+            "--fyi",
+            "flywheel",
+            "--kind",
+            "post",
+            "--text",
+            "hi",
+        ],
+    )
+    .unwrap()
+    .text;
+    let stored = world.store.post(root.parse().unwrap()).unwrap();
+    assert_eq!(stored.fyi, ["flywheel"]);
+    assert_eq!(stored.tags, ["switchyard"]);
+    assert!(subscribers(&world, &root).contains(&"flywheel".to_string()));
+    let shown = world.yard(&["read", "--id", &root]).unwrap().text;
+    assert!(shown.contains("fyi: flywheel"), "{shown}");
+    let value = world.yard(&["read", "--id", &root]).unwrap().value;
+    assert_eq!(value["fyi"], serde_json::json!(["flywheel"]), "{value}");
+    let delivered = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(delivered.starts_with(&root), "{delivered}");
+}
+
+#[test]
+fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
+    let mut world = World::new("fyi-budget");
+    world.activate_flywheel();
+    let roles = world.config.roles.as_mut().unwrap();
+    roles.get_mut("flywheel").unwrap().max_tokens_per_day = None;
+    let routing = world.config.park_routing();
+    assert!(routing.activating.contains_key("flywheel"));
+    assert_eq!(routing.unbudgeted, ["flywheel"]);
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let root = |names: &[&str]| {
+        let base: &[&str] = &["--from", "surveyor", "--kind", "post", "--text", "hi"];
+        post(&world, &[base, names].concat())
+    };
+    let refused = root(&["--to", "flywheel"]).unwrap_err().to_string();
+    assert!(refused.contains("max_tokens_per_day"), "{refused}");
+    let informed = root(&["--to", "switchyard", "--fyi", "flywheel"])
+        .unwrap()
+        .text;
+    assert!(subscribers(&world, &informed).contains(&"flywheel".to_string()));
+    let delivered = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(delivered.starts_with(&informed), "{delivered}");
+    let queued = || world.store.activations(Some("flywheel"), None).unwrap();
+    assert!(queued().is_empty(), "{:?}", queued());
+    // The owner's post does start it: the role can be started.
+    let base = ["--from", "owner", "--to", "flywheel", "--kind", "post"];
+    post(&world, &[&base[..], &["--text", "go"]].concat()).unwrap();
+    assert_eq!(queued().len(), 1, "{:?}", queued());
+}
+
+#[test]
+fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
+    let world = World::new("fyi-refused");
+    let refused = |args: &[&str]| {
+        let base: &[&str] = &["--from", "surveyor", "--text", "hi"];
+        post(&world, &[base, args].concat())
+            .unwrap_err()
+            .to_string()
+    };
+    let both = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "flywheel"]);
+    assert!(both.contains("both --to and --fyi"), "{both}");
+    let owner = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "owner"]);
+    assert!(owner.contains("--to owner"), "{owner}");
+    let unknown = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "nobody"]);
+    assert!(unknown.contains("not a configured role"), "{unknown}");
+    // A root still needs a `--to`.
+    refused(&["--kind", "post", "--fyi", "flywheel"]);
+    assert!(
+        world
+            .yard(&["read", "--for", "flywheel"])
+            .unwrap()
+            .text
+            .is_empty()
+    );
+}
+
+/// A major decision with no `--to` goes to its default ratifier, here
+/// flywheel for surveyor: a mark on that role would leave the decision
+/// waiting for a role nothing starts.
+#[test]
+fn fyi_is_refused_for_the_default_ratifier_of_a_major_decision() {
+    let mut world = World::new("fyi-ratifier");
+    world.activate_flywheel();
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let decide = |names: &[&str]| {
+        let text = "A rule\nRead at: none.\n\nIt holds.";
+        let base: &[&str] = &["--from", "surveyor", "--kind", "decision", "--major"];
+        post(&world, &[base, &["--text", text], names].concat())
+    };
+    let queued = || world.store.activations(Some("flywheel"), None).unwrap();
+    let refused = decide(&["--fyi", "flywheel"]).unwrap_err().to_string();
+    assert!(
+        refused.contains("flywheel ratifies this decision"),
+        "{refused}"
+    );
+    let unread = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(unread.is_empty(), "{unread}");
+    assert!(queued().is_empty(), "{:?}", queued());
+    // A mark on another role leaves the default ratifier started.
+    let id = decide(&["--fyi", "switchyard"]).unwrap().text;
+    let stored = world.store.post(id.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(stored.fyi, ["switchyard"]);
+    assert_eq!(queued().len(), 1, "{:?}", queued());
+}

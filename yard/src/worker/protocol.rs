@@ -334,6 +334,14 @@ pub enum Message {
     /// yardd: the token total the job under `key` has reported so far.
     /// The reply is a number, or null when it has reported none.
     Tokens { id: u64, key: String },
+    /// yardd: does Fiber's hub that the job under `key` connected to answer
+    /// within `within_ms`? The reply is `true` or `false`
+    /// (`docs/design/parks.md`, section 1).
+    HubAnswers {
+        id: u64,
+        key: String,
+        within_ms: u64,
+    },
     /// yardd: give the running session of the job under `key` the message
     /// `text` (`docs/design/harness.md` section 2). The worker writes it to
     /// the job's supervisor itself, on its `ctl` socket, and never through
@@ -550,6 +558,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::HubAnswers { id, .. }
             | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
@@ -581,6 +590,7 @@ impl Message {
             | Message::Result { id, .. }
             | Message::ToolsOf { id, .. }
             | Message::Tokens { id, .. }
+            | Message::HubAnswers { id, .. }
             | Message::Send { id, .. }
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
