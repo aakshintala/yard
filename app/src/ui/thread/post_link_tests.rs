@@ -162,10 +162,20 @@ fn a_pull_request_number_opens_github_and_never_the_post() {
     assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.id)), Some(700));
 }
 
-/// Opens ticket t-38 from a link to `decision` in a post and gives the decision's rectangle and
-/// the ticket page's window, once it has settled.
-fn decision_at(decision: &str) -> ([f32; 4], [f32; 4]) {
+/// Opens ticket t-38, with twenty decisions, from a link to `decision` in a post.
+fn at_decision(decision: &str) -> rune::Runtime<State> {
     let fake = with_post(&format!("As {decision} says."));
+    let (_, d, _) = crate::fixtures::tickets::DETAILS.iter().find(|(t, _, _)| *t == "t-38").unwrap();
+    let mut d: serde_json::Value = serde_json::from_str(d).unwrap();
+    let one = d["decisions"][0].clone();
+    d["decisions"] = (1..=20)
+        .map(|n| {
+            let mut one = one.clone();
+            one["id"] = format!("D-38-{n}").into();
+            one
+        })
+        .collect();
+    fake.serve("/api/tickets/t-38", d.to_string());
     let mut rt = opened(&fake, PHONE);
     press(&mut rt, decision);
     wait(&mut rt, |st| {
@@ -174,35 +184,25 @@ fn decision_at(decision: &str) -> ([f32; 4], [f32; 4]) {
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    (rect(&rt, "decision-D-38-1"), rect(&rt, "ticket-main"))
+    rt
+}
+
+/// Whether decision `id` is whole in the ticket page's scrolling area.
+fn in_view(rt: &rune::Runtime<State>, id: &str) -> bool {
+    let (d, main) = (rect(rt, &format!("decision-{id}")), rect(rt, "ticket-main"));
+    d[1] >= main[1] && d[1] + d[3] <= main[1] + main[3]
 }
 
 #[test]
-fn a_decision_opens_its_ticket_scrolled_to_it() {
-    let (d, main) = decision_at("D-38-1");
-    assert!(
-        d[1] >= main[1] && d[1] + d[3] <= main[1] + main[3],
-        "the decision {d:?} is in the window {main:?}"
-    );
+fn a_decision_opens_its_ticket_at_decisions_scrolled_to_it() {
+    let rt = at_decision("D-38-19");
+    assert!(in_view(&rt, "D-38-19") && !in_view(&rt, "D-38-1"));
 }
 
 #[test]
-fn a_decision_the_ticket_lacks_opens_it_at_the_top() {
-    // D-38-9 is no decision of t-38: the page stays at its top, where D-38-1 is below the fold.
-    let fake = with_post("As D-38-9 says.");
-    let mut rt = opened(&fake, PHONE);
-    press(&mut rt, "D-38-9");
-    wait(&mut rt, |st| {
-        matches!(st.top(), Screen::Ticket(t) if t.id == "t-38" && !matches!(t.read, crate::ui::ticket::Read::Loading))
-    });
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
-    let main = rect(&rt, "ticket-main");
-    let title = rect(&rt, "ticket-title");
-    assert!(title[1] >= main[1], "the title {title:?} is at the top of {main:?}");
-    let d = rect(&rt, "decision-D-38-1");
-    assert!(d[1] + d[3] > main[1] + main[3], "the decision {d:?} is below the window {main:?}");
+fn a_decision_the_ticket_lacks_opens_decisions_at_the_top() {
+    let rt = at_decision("D-38-99");
+    assert!(in_view(&rt, "D-38-1") && !in_view(&rt, "D-38-19"));
 }
 
 #[test]
