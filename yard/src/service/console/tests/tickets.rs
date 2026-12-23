@@ -762,6 +762,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         one["done_when"],
         json!(["The notice fades after 10 s", "docs/tui.md states it"])
     );
+    assert_eq!(one["has_done_when"], true);
     // Running: the PR is open and no review is recorded, so the review
     // round is open, and ends in what it does now.
     assert_eq!(
@@ -822,6 +823,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["park"]["seen"], "no doc settles it");
     assert_eq!(one["question"], question);
     assert_eq!(one["done_when"], json!([]));
+    assert_eq!(one["has_done_when"], false);
     assert_eq!(
         (&one["problem"], &one["after"]),
         (&Value::Null, &Value::Null)

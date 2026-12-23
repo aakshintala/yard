@@ -107,7 +107,8 @@
       "sender": "coordinator",
       "tags": [],
       "text": "Schedule the maintenance window this week?",
-      "to": "owner"
+      "to": "owner",
+      "folded": false
     },
     {
       "answered": null,
@@ -147,7 +148,8 @@
       "sender": "owner",
       "tags": [],
       "text": "Schedule the maintenance window\nMachines to restart: The box\nAnything to keep running: the review lane on t-231",
-      "to": null
+      "to": null,
+      "folded": false
     }
   ],
   "question": {
@@ -185,5 +187,6 @@
   "place": "General",
   "direct_in": null,
   "direct_role": null,
-  "direct_split": false
+  "direct_split": false,
+  "standup": null
 }

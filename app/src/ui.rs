@@ -95,6 +95,7 @@ pub mod cards;
 pub mod compose;
 mod destination_picker;
 mod dialog_surface;
+mod display_names;
 mod emoji;
 pub mod enrol;
 mod hide;
@@ -129,6 +130,8 @@ pub use layout::{open_about, view};
 pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
 use nav::{rail, rail_covers, solo, thread, ticket_card};
 
+#[cfg(test)]
+mod display_names_tests;
 #[cfg(test)]
 mod find_lint_tests;
 #[cfg(test)]
@@ -286,6 +289,8 @@ pub struct State {
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
+    /// The tab open on each ticket's page, by the ticket's id (`ticket/tabs.rs`).
+    ticket_tabs: HashMap<String, ticket::Tab>,
     /// Bumped by each reply sent.
     sends: u64,
     /// The threads, by origin and id, whose edit has a Save out (`thread::edit`).
@@ -475,6 +480,7 @@ impl State {
             spare_date: rune_kit::DateFieldState::empty(),
             spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
+            ticket_tabs: HashMap::new(),
             sends: 0,
             saving: HashSet::new(),
             history: None,

@@ -443,6 +443,7 @@ impl Facts {
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
                     facts.failed_last.clear();
+                    facts.unnamed_checks = 0;
                 }
                 Event::CheckFailed {
                     job,
@@ -450,7 +451,11 @@ impl Facts {
                     tests,
                     running,
                     log,
+                    named,
                 } => {
+                    if *named {
+                        facts.unnamed_checks = 0;
+                    }
                     // A ruled check that failed goes to the repair the
                     // ruling asked for: `answering` stays until it ends.
                     // A failure on a head an earlier check passed on (a
@@ -561,6 +566,8 @@ impl Facts {
                 Event::CheckMainRed { commit, .. } => {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
+                    // What main is red on is named.
+                    facts.unnamed_checks = 0;
                 }
                 // A repair that left the head as it was: the check runs
                 // again on it, and a failure parks with no second repair.
@@ -781,6 +788,12 @@ impl Facts {
                     // same failure on the merge is a repeat (t-1226).
                     facts.check_merged_failure = (!check_failed.is_empty())
                         .then(|| (commit.clone(), check_failed.clone()));
+                    match check_failed.as_slice() {
+                        [only] if only == UNNAMED_CHECK => facts.unnamed_checks += 1,
+                        [only] if only == "timeout" => {}
+                        [] => {}
+                        _ => facts.unnamed_checks = 0,
+                    }
                     // A pending repair whose merge, made again in a new
                     // worktree, no longer conflicts is over.
                     facts.merge_repair = None;

@@ -106,6 +106,7 @@ fn direct_snapshot(
                     read: row.read,
                     reacted: row.reacted,
                     triage_note: row.triage_note,
+                    standup: store.standup_state(root)?,
                     dm: None,
                     standing: None,
                     inside: false,
