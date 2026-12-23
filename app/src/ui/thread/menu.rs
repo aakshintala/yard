@@ -69,7 +69,8 @@ fn open(st: &mut State, id: u64, title: String, point: Option<[f32; 2]>) {
     }
 }
 
-/// The ⋯ button for the thread's bar, or none when its menu would be empty: a standing topic's
+/// The ⋯ button for the thread's bar. None until the thread is read, since only the read says
+/// whether it is a standing topic, and none when its menu would be empty: a standing topic's
 /// holds Details alone, which is there in a window under 900 points when the rail holds something.
 pub(in crate::ui) fn trigger(
     id: u64,
@@ -77,10 +78,8 @@ pub(in crate::ui) fn trigger(
     thread: Option<&client::Thread>,
     k: &Kit,
 ) -> Option<El> {
-    if let Some(th) = thread
-        && standing(th)
-        && (WIDE_WINDOW.get() || !super::rail::has_details(th))
-    {
+    let th = thread?;
+    if standing(th) && (WIDE_WINDOW.get() || !super::rail::has_details(th)) {
         return None;
     }
     let button = Button::new("⋯")
@@ -423,7 +422,7 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::ui::thread::tests::opened;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, WIDE, has, read, rect, texts};
+    use crate::ui_tests::{KEPT, PHONE, WIDE, has, kept, read, rect, runtime, texts, until};
 
     /// The console's fixtures, with thread 90 an ordinary thread: the fixture's is a role's
     /// standing topic, whose menu holds none of these actions.
@@ -687,6 +686,33 @@ mod tests {
         }
         crate::ui_tests::tap(&mut rt, "thread-unsubscribe");
         assert_eq!(wrote(&mut rt, &fake, "unsubscribe"), json!({}));
+    }
+
+    #[test]
+    fn no_menu_button_is_drawn_until_the_thread_is_read() {
+        for device in [PHONE, WIDE] {
+            for failed in [false, true] {
+                let fake = ordinary();
+                if failed {
+                    fake.fail_reads("/api/topics/90", Some(500));
+                } else {
+                    fake.hold_reads("/api/topics/90");
+                }
+                let mut rt = runtime(&fake, kept(KEPT), device);
+                rt.update(|st, _| crate::ui::thread::open(st, KEPT.into(), 90, "A thread".into()));
+                until(&mut rt, |st| {
+                    let Screen::Thread(t) = st.top() else { return false };
+                    match failed {
+                        true => matches!(t.read, crate::ui::thread::Read::Failed),
+                        false => matches!(t.read, crate::ui::thread::Read::Loading),
+                    }
+                });
+                rt.frame(1.0 / 60.0);
+                assert!(has(&rt, "back"), "the bar is drawn");
+                assert!(!has(&rt, "thread-more"), "{device:?}, read failed: {failed}");
+                fake.release_reads();
+            }
+        }
     }
 
     #[test]

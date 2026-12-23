@@ -16,7 +16,7 @@ use super::settings::{heading, note};
 use super::{Device, Screen, State, card, home, mark, text_size};
 use crate::client::nav::Mark;
 use crate::client::roles::{self, Role};
-use crate::client::topics::Page;
+use crate::client::topics::{Page, Row};
 
 pub struct Sheet {
     pub role: String,
@@ -168,21 +168,29 @@ pub fn open(st: &mut State, role: &str) {
     read(st, origin, role.to_owned());
 }
 
+/// Whether `row` of a role's list is its standing topic with the owner: rooted by `yardd`, with
+/// no text, its note being hidden (console-api.md, `topics[].root_text`). The list says so by
+/// itself, whether or not the Direct page's read has landed.
+fn is_standing(row: &Row) -> bool {
+    row.from.as_deref() == Some("yardd") && row.root_text.is_empty()
+}
+
 /// The standing topic's row is the role's own conversation, so it shows the role's Direct page,
-/// the one under the sheet, and Back returns to the sheet (app.md, Inbox rows). From 900 points
-/// that page is already beside the sheet. Returns whether thread `id` is that topic.
-fn open_direct_page(st: &mut State, role: &str, id: u64) -> bool {
+/// the one under the sheet, and Back returns to the sheet (app.md, Inbox rows). A page still
+/// loading, or one that could not be read, is shown as it is. From 900 points that page is
+/// already beside the sheet.
+fn open_direct_page(st: &mut State, role: &str) {
+    if st.width.get() >= super::WIDE {
+        return;
+    }
     let page = st.nav.entries().iter().copied().find(|e| {
-        matches!(st.screen(*e), Screen::Channel(c)
-            if c.standing == Some(id) && matches!(&c.place, Place::Role(r) if r == role))
+        matches!(st.screen(*e), Screen::Channel(c) if matches!(&c.place, Place::Role(r) if r == role))
     });
-    let Some(page) = page else { return false };
-    if st.width.get() < super::WIDE {
+    if let Some(page) = page {
         // The page is on the stack a second time, over the sheet, so it is the one screen with
         // its draft and its place in the list.
         drop(st.nav.push_at(page, st.clock));
     }
-    true
 }
 
 /// Reads `name`'s sheet and its threads with the owner, for each sheet of it on the stack.
@@ -531,10 +539,10 @@ fn threads_tab(out: El, s: &Sheet, threads: Option<&Page>, k: &Kit) -> El {
     let stacked = text_size::larger_than_plain(k);
     let mut out = out.children(page.topics.iter().map(|t| {
         let (origin, id, title) = (s.origin.clone(), t.id, t.title.clone());
-        let role = s.role.clone();
+        let (role, standing) = (s.role.clone(), is_standing(t));
         let open = move |st: &mut State| {
-            if open_direct_page(st, &role, id) {
-                return;
+            if standing {
+                return open_direct_page(st, &role);
             }
             super::places::route(st, id, |st| {
                 super::thread::open(st, origin.clone(), id, title.clone());
