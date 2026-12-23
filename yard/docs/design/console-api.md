@@ -2348,13 +2348,22 @@ Then its events in order, each with its time. `usage` and `call1_usage` are not 
 
 - Told: folded to one line, "Instructions" and their first words, for the first instructions and later ones alike. The line is a button, named by those words, with an open or closed state, and works from the keyboard. Open, the text whole is under it, drawn as a message is.
 - Said: the message whole, with no name.
-- Tool: the tool's name, "failed" when it failed, its input in the fixed-width face, its result's first lines under it, and "<n> bytes left out" when the cut left any.
+- Tool: a command, folded to one line that says what it did, and opening to what went in and then what came out (below).
 - Compacted: one quiet line, "Context compacted", with the sizes before and after when the harness gave them.
 - End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's text, as plain text, when it isn't the last message again.
 
+**Command.** The line is "Ran" and the command, "Read" and the path, "Edited" or "Wrote" and the path, otherwise the tool's name and its input as stored, and "Failed" in the danger colour when it failed. It is one line, cut with "…", and at larger text sizes wraps as other cut lines do; it says the first line that isn't blank, and no more than 120 characters of it. It is a button with an open or closed state that works from the keyboard, and its name is the words of the line, never a long command whole. Open, it shows in the fixed-width face, as plain text, in this order:
+
+1. What went in: the command, the path or the input, whole.
+2. For an edit whose input holds both, its old lines, each after "−", then its new lines, each after "+", in the danger and success colours. An edit that holds only its new text (Cursor's) and a write show that text with no marks: the page doesn't know what was there before, and does not read the diff in Cursor's result, which is cut.
+3. The first lines of its output, whether it passed or failed. Empty output adds nothing.
+4. "<n> more bytes were not kept" when the cut left any, of its input and output together.
+
+The line is read from the input by the tool's name and fields: a shell is `Bash`, `bash` or `shell` with `command`; `read`, `edit` and `write`, in any case, name a path as `file_path` or `path`; an edit holds `old_string` and `new_string`, or its new text as `streamContent` or `content`, as a write does. UNVERIFIED: what Fiber names the text of its edits and writes; if it is none of these, they show as stored. Of these inputs the other fields, such as a shell's time limit, are not shown. Input that was cut short, isn't JSON or has any other shape is shown as stored, under the tool's name, so nothing of it is lost. A call the reader gets the name of alone is that name, with nothing to open.
+
 A message and opened instructions are drawn exactly as a post on the board is, by the same code: Markdown, with links, and `#<n>`, `t-<n>` and the rest going where they go in a post of the run's ticket; HTML shows as text and no picture is loaded. The same agents write the posts, so a run's messages need no stricter rule. A command's input and output stay plain, because they are not Markdown. A run whose events were deleted by age says so in place of its events.
 
-While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes, as the ticket page reads its current phase. What was opened stays open. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move; the run's last events are no exception. Opening or folding instructions leaves their line where it is. A search hit in folded instructions opens them. Once `ended_at` is set the page stops asking. There is no Refresh control.
+While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes, as the ticket page reads its current phase. What was opened stays open. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move; the run's last events are no exception. Opening or folding instructions or a command leaves its line where it is. A search hit in folded instructions or a folded command, in what went in or what came out, opens it, scrolls to its line and marks it. Once `ended_at` is set the page stops asking. There is no Refresh control.
 
 ### GET /api/sessions/search
 
