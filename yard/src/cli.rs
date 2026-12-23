@@ -328,7 +328,7 @@ pub enum Command {
     /// rule makes the post start, whatever they are doing now: a running,
     /// queued, capped or attached role is in it. The thread's other
     /// subscribed roles read the post on a later run. A role's thread post
-    /// starts a subscriber when it names it with `--to`, replies with
+    /// starts a subscriber when it names it with `--ask`, replies with
     /// `--reply-to` to its question or decision or to its post naming the
     /// writer, or answers its declared wait on the writer.
     /// Use `yard post edit` to edit an existing post.

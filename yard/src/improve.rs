@@ -289,6 +289,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
         }
         Command::Post(PostArgs {
             to,
+            ask,
             kind,
             reply_to: None,
             reach: None,
@@ -296,8 +297,10 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             text,
             ..
         }) => {
-            // A second `--to` is a tag (cli/board.rs, `recipients`).
-            let (to, more) = match to.split_first() {
+            // `--ask` names a recipient as `--to` does, and a second name is
+            // a tag (cli/board.rs, `recipients`).
+            let names: Vec<String> = to.iter().chain(ask).cloned().collect();
+            let (to, more) = match names.split_first() {
                 Some((first, more)) => (first.as_str(), more),
                 None => ("", &[][..]),
             };

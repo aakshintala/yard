@@ -59,7 +59,7 @@ A question to the owner may add `--card <file>`: fields the owner fills and butt
 
 End with exactly one report to your own role:
 
-`yard post --from <role> --to <role> --kind post --text-file -`
+`yard post --from <role> --ask <role> --kind post --text-file -`
 
 Open it with the point in a normal sentence, with no title or heading line above it.
 

@@ -977,7 +977,7 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, is tagged in it (`--to` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1). `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` or `--ask` names, posts in it, is tagged in it (`--to` or `--ask` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1). `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
 
 ### Who gets a post
 
@@ -985,11 +985,15 @@ Every subscriber but its writer, the owner and roles alike. For a role that mean
 
 A post in a thread by a configured role starts another subscriber only when (t-1465, D-1462-1):
 
-- it names it: the root's addressee or a `--to` name, a root's or a reply's. A root to `all` names every role;
+- it names it: the root's addressee or an `--ask` or `--to` name, a root's or a reply's. A root to `all` names every role;
 - it is a `--reply-to` of that role's question or decision, or of a post of that role's that names the writer;
 - that role declared a wait on the writer (`yard activation end --waiting-on`): its newest ended run that had the thread as its subject, or posted in it, its opening post included, ended with one. A run that ended any other way ends the earlier wait.
 
 The others keep the post and their next run's brief lists it (roles.md section 3, "For your information"). The rule holds for a parked ticket's taker replied to in the park's topic, and a running activation is marked to go again only by a post that would have started one. The owner's posts, answers, decisions and questions, `yardd`'s posts and alerts, stand-ups, `wake_on`, commitments, reactions, the owner's badges and notifications, and `yard read --for` and `yard wait --for` are not touched by it.
+
+**A role says which it means** (t-1466). A configured role names another on a plain post (kind `post`) with `--ask <role>`, which must act or answer and is started as `--to` starts it, or with `--fyi <role>`, which only needs to know (Informing a role). One post may ask one role and tell another; the same name in both is refused. `--to <role>` there, or `--tag <role>`, is refused on a root and on a reply, and the refusal names both flags. A role's root needs at least one `--ask` or `--fyi` (or `--to`), so a status update can be sent with `--fyi` alone; such a root is to nobody: `posts.addressee` is empty, and a line of text shows `-`. `--to owner`, `--to all` and `--to lane` stay, as do `--to` on a `question` or a `decision`, the owner's posts and `yardd`'s.
+
+A role's reply that names nobody is accepted. It starts a role only by the rules above, and every other role in the thread reads it in its next run. One that would reach nobody is refused: no other role is in the thread and the owner has not posted there. A thread whose root `yardd` wrote (an alert, a park, a due or action post) takes it all the same, even from the only role there (D-1466-1): the reply is the record of what the role did, and on an alert it marks it delivered. `starts:` and `reads later:` then both say `none`. A stand-up's topic is not held to this.
 
 `yard post` from a role says on stderr `starts: <roles>; reads later: <roles>`, `none` for an empty list, and `--json` has the two lists, `starts` and `reads_later`. `starts` is the roles the rule makes the post start whatever they are doing: a running, queued, capped or attached role is in it. A role with no daily budget is not started by a role's post, so it is under `reads later`.
 
@@ -1008,23 +1012,23 @@ A role's alert escalates to the owner after `owner_after_minutes`.
 
 ### Tags
 
-One flag names a post's recipients: `yard post --to <name>`, repeatable.
+Flags name a post's recipients, each repeatable: `yard post --to <name>`, and `--ask <role>`, which writes what `--to` writes. A role's plain post names a role with `--ask`, never `--to` (Who gets a post).
 
 - On a thread's root each name is an addressee and is subscribed. With several, `posts.addressee` holds the first, for older readers, and `posts.tags` holds every one, so each is a tag and the rules below hold for each. `all` stands alone.
-- On a reply each name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag brings someone in, and on a role's reply it also starts the named role: name only one that must act or answer (Who gets a post). A reply to a role's question reaches it unnamed.
+- On a reply each `--to` or `--ask` name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag brings someone in, and on a role's reply it also starts the named role: `--ask` only one that must act or answer (Who gets a post). A reply to a role's question reaches it unnamed.
 - On an answer `--to` is unchanged: the question's writer, or omitted.
 - `--tag <name>`, the older flag, is taken as `--to` for one release with a line on stderr saying it is deprecated, then refused.
 
 A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
 
-A role that wants the owner to see a thread names the owner in `--to`.
+A role that wants the owner to see a thread names the owner in `--to owner`.
 
 ### Informing a role
 
 `yard post --fyi <name>`, repeatable, on a thread's root or a reply, tells a role something without starting it (D-1462-1). The name is subscribed to the thread and gets the post as any subscriber does, and the post starts nothing for it: no activation for the thread, none for a parked ticket's taker replied to in the park's topic, and a queued or running activation is not marked to go again. The role's own `wake_on` match and `post:` commitments still fire. Its next run's brief lists the post, unless it is in a stand-up's topic (roles.md section 3, "For your information").
 
-- A root still needs `--to`.
-- A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
+- A root needs a name: a role's plain root may give `--fyi` alone; any other needs `--to`.
+- A name is a configured role, one with no daily budget included. `owner` is refused, and the refusal says to use `--to owner`. A name `--ask` or `--to` also gives is refused, and so is the default ratifier of a major decision posted without `--to`: the decision is to that role, which must start to ratify it.
 - On a post that belongs to no thread it is refused, and so it is on a note to `lane`. A status note refuses it, as it refuses tags.
 - A post with `--fyi` from the owner opens its own thread rather than joining the standing one.
 - `yardd` stores the names in `posts.fyi`, apart from `tags`. `yard read` and `yard wait` end the post's text with `fyi: a, b`, and `--json` of a post has a `fyi` list. The console's responses and the app do not change.

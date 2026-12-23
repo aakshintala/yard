@@ -499,6 +499,9 @@ impl Store {
             }
             (PostKind::Post, Some(_)) if let Some(root) = &thread => {
                 self.given_seen(root.id, seen)?;
+                if dm.is_none() && tagged.is_empty() && fyi.is_empty() {
+                    self.check_reaches_someone(&new.sender, root)?;
+                }
                 // `yardd` reads nothing: the owner's post in its thread is
                 // sent to a role as a tag (console-api.md Amendment 14, "A
                 // reply to yardd").
@@ -525,7 +528,18 @@ impl Store {
                         return Err(StoreError::NotInTopic(id));
                     }
                 }
-                let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
+                let addressee = match &new.addressee {
+                    Some(addressee) => addressee.clone(),
+                    // A role's root that only informs is to nobody: nothing
+                    // waits on a role it names with `--fyi` (t-1466).
+                    None if new.kind == PostKind::Post
+                        && !fyi.is_empty()
+                        && self.is_role(&new.sender) =>
+                    {
+                        String::new()
+                    }
+                    None => return Err(StoreError::NoAddressee),
+                };
                 (addressee, None)
             }
         };
@@ -786,13 +800,13 @@ impl Store {
         let by = post.sender.as_str();
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name}: only a role or the owner may name it in --to"
+                "{by} may not tag {name}: only a role or the owner may name it in --to or --ask"
             )));
         }
         self.check_known(name)?;
         if by != OWNER && self.routing.unbudgeted.iter().any(|role| role == name) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name} with --to: role {name} starts activations and has no \
+                "{by} may not tag {name} with --to or --ask: role {name} starts activations and has no \
                  max_tokens_per_day; set max_tokens_per_day in [roles.{name}]"
             )));
         }

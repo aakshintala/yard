@@ -259,7 +259,7 @@ fn a_note_the_owner_started_for_triage_gets_the_triage_brief_and_a_direct_note_d
         "Given below, in the owner's own message.",
         "Place it, bring in who should answer, say so in one line",
         "Do not answer for them.",
-        "`--to` on a reply subscribes the role",
+        "`--ask` on a reply subscribes the role",
         "Never post the line alone and tag after.",
         "will take more than one thread and fits no scope listed",
         "tag yourself",
@@ -510,6 +510,10 @@ const HEADLINE: &str = "Settle the subject";
 
 /// Write a role's post with [`HEADLINE`]; a question's is its title.
 fn headed(store: &Store, new: &NewPost) -> Post {
+    // A reply that would reach nobody is refused (t-1466).
+    if let Some(root) = new.reply_to {
+        store.subscribe_topic(root, "switchyard").unwrap();
+    }
     match new.kind {
         PostKind::Question => store.new_post_tagged(new, &[]).unwrap(),
         _ => store.new_post_headed(new, &[], HEADLINE).unwrap(),

@@ -947,7 +947,7 @@ pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
         post.id,
         post.kind.word(),
         post.sender,
-        post.addressee,
+        post.addressee_shown(),
         when(post.at),
     )
 }
@@ -972,7 +972,7 @@ pub(crate) fn post_headline_head(post: &Post, revision: i64, age: &str) -> Strin
         post.id,
         post.kind.word(),
         post.sender,
-        post.addressee
+        post.addressee_shown()
     )
 }
 

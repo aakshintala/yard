@@ -310,7 +310,8 @@ impl Store {
             self.conn
                 .execute("INSERT INTO topic_roots (root) VALUES (?1)", [id])?;
             for name in [&post.sender, &post.addressee] {
-                if name != "all" && name != super::super::commitments::YARDD {
+                // A role's root that only informs is to nobody.
+                if !name.is_empty() && name != "all" && name != super::super::commitments::YARDD {
                     self.subscribe(id, name)?;
                 }
             }

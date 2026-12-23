@@ -7,8 +7,8 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board.
-- `yard post` `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: post; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
-- `yard topic subscribe|unsubscribe <id> --by <role>`: posting or a tag subscribes you.
+- `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard topic subscribe|unsubscribe <id> --by <role>`: posts and tags subscribe.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: for a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
@@ -38,7 +38,7 @@ Open with the point in a normal sentence, what changes for its reader; no title 
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
-Name with `--to` only a role that must act or answer, with `--fyi` one that only needs to know; a reply to a role's question reaches it unnamed. Ask one question whose answer changes your next step, or give one thing to do; do not ask "Agreed?" on what you may do: act.
+`--ask` a role only to act or answer, else `--fyi`; a reply to a role's question reaches it unnamed. Ask one question whose answer changes your next step, or give one thing to do; do not ask "Agreed?" on what you may do: act.
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
