@@ -114,6 +114,7 @@ What waits on the owner, the answers to confirm, then alerts. Fixture: `fixtures
 | `topics[].from` | string | The root's sender | posts.sender |
 | `topics[].to` | string | The root's addressee | posts.addressee |
 | `topics[].ticket` | string or null | The ticket it is about | posts.ticket of the root |
+| `topics[].ticket_title` | string or null | That ticket's current title; null with no ticket, or one the console cannot read (app.md, The ticket a thread is about) | tickets.title |
 | `topics[].label` | string | Short label: the repo when there is a ticket, else a few words | question body `topic`; for a post, the ticket's repo or `note` |
 | `topics[].keep_list` | bool | It asks approval for a keep-list matter | question body; `false` for a post |
 | `topics[].title` | string | The stored title when one is set; else, for a role's standing topic, the role's name (its root is `yardd`'s note and is never a title, t-1257); else the question in one sentence, or the root's first line | topics' title; standing_topics; question body `title`; the root's body |
@@ -161,6 +162,7 @@ Inbox's two sections. Fixture: `fixtures/inbox.json`.
 | `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
 | `needs[].place`, `unread[].place` | string | Where the thread is placed, as the thread read's `place`: `#<slug>` for a channel, `Direct` for a role's standing topic, `Direct · <role>` for a thread inside one, the role's name for an unchannelled split or another Direct thread, else `General` | works, standing_topics, direct_splits, subscriptions |
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
+| `needs[].ticket_title`, `unread[].ticket_title` | string or null | As in needs-you | tickets.title |
 | `unread[].last.by` | string | The newest post's sender; for a standing topic, its newest unread post's | posts.sender |
 | `unread[].last.line` | string | The newest post's first line; for a standing topic, its newest unread post's | posts.body |
 | `unread[].last_id` | integer | The post `last` is: for a standing topic its newest unread post, which Inbox opens the conversation scrolled to when it is a top-level message | posts.id |
@@ -229,7 +231,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].replies`, `topics[].last` | | As in needs-you | As in needs-you |
-| `topics[].ticket` | string or null | As in needs-you | As in needs-you |
+| `topics[].ticket`, `topics[].ticket_title` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line | posts.body |
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
@@ -260,7 +262,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `replies`, `last`, `subscribers`, `last_id`, `last_from` | | As in the thread list | As there |
-| `ticket`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
+| `ticket`, `ticket_title`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
 | `ticket_repo` | string or null | The repo, `<owner>/<name>`, of the thread's ticket; null for a thread about none. The app sends a bare `PR #<n>` there (app.md, Links in a post) | the ticket |
 | `question` | object or null | The structured body of a question's root; `null` for any other root | the root's body |
 | `question.context` | string[] | Facts the owner needs | question body |
@@ -286,6 +288,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread (D-998-1) | posts.reply_to, read |
+| `posts[].ticket`, `posts[].ticket_title` | string or null | The ticket the post itself names, and its current title; null with no ticket, and the title null for one the console cannot read. A message of a Direct conversation names its ticket with them (app.md, The ticket a thread is about) | posts.ticket, tickets.title |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
@@ -325,6 +328,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `role` | string | The role | the path |
 | `standing` | integer or null | The role's standing topic with the owner (roles.md section 10), which the composer always replies in; `null` while the role has none | posts |
 | `topics[].id`, `topics[].title`, `topics[].at`, `topics[].last_at`, `topics[].last_id`, `topics[].last_from`, `topics[].subscribers`, `topics[].root_text`, `topics[].root_more`, `topics[].root_edited`, `topics[].root_files`, `topics[].repliers`, `topics[].unread` | | A thread row, as in `GET /api/topics` | topics |
+| `topics[].ticket`, `topics[].ticket_title` | string or null | As in the thread list. A thread's entry names its ticket with them (app.md, The ticket a thread is about) | posts.ticket, tickets.title |
 | `activity` | array | The entries of the `activity` of the role's Direct threads, one per role: `working` first, then the newest `since`, so the row shows the latest; `[]` when none | as a thread's |
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
@@ -1630,7 +1634,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
 | ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and one of Unsubscribe or Subscribe: Unsubscribe while the owner is among the thread's subscribers, Subscribe while not. Either sends `POST /api/topics/{id}/unsubscribe` or `POST /api/topics/{id}/subscribe` and takes effect at once; the label changes only after the console takes the write, and a refused write leaves it and shows the refusal. A thread inside a Direct conversation (`direct_in` set) shows neither. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
 | No title | The bar shows no title. The title is in search results, notifications and Forward's picker, and Rename stays in ⋯ because those three show it |
-| The thread's first block | Holds only "About <ticket>." and the "Continues" and "Continued in" lines, when the thread has them |
+| The thread's first block | Holds only "About <ticket>: <title>", a link to the ticket, and the "Continues" and "Continued in" lines, when the thread has them (app.md, The ticket a thread is about) |
 
 ### The thread
 
@@ -1674,7 +1678,7 @@ A section with nothing in it is not drawn. A thread whose rail would hold nothin
 
 ### The channel's shelf
 
-Every channel, General included, has one shelf: the files, tickets and links worth finding again without scrolling. A thread has no shelf of its own; its rail lists its part of the channel's shelf.
+Every channel, General included, has one shelf: the files, tickets and links worth finding again without scrolling. A thread has no shelf of its own; its rail lists its part of the channel's shelf. A role's Direct conversation has a shelf too, its Direct shelf, which reads and writes as a channel's does and is never General's (D-1508-1, t-1564). Nothing is added to a Direct shelf on its own: it holds what someone put there.
 
 | Item | Rule |
 |---|---|
@@ -1690,13 +1694,15 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 
 | Where | Rule |
 |---|---|
-| Store | `shelf_items`: `id`, `work` (a slug, or null for General), `kind` (`file`, `ticket` or `link`), `ref` (the file id, ticket id or URL), `title`, `by`, `at`, `topic` (the thread it came from, or null), `pinned_by`, `pinned_at`. One row per `work` and `ref` |
+| Store | `shelf_items`: `id`, `work` (a slug, or null), `direct` (the role whose Direct shelf holds the row, or null), `kind` (`file`, `ticket` or `link`), `ref` (the file id, ticket id or URL), `title`, `by`, `at`, `topic` (the thread it came from, or null), `pinned_by`, `pinned_at`. A row has a `work`, a `direct` or neither, which is General. One row per shelf and `ref` |
 | Reads | `GET /api/works/{slug}/shelf` and `GET /api/general/shelf`: `{"pinned": [...], "tickets": [...], "items": [...]}`, each item `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`, a file item adding `file: {name, kind, size, width, height, removed, missing}` as in `posts[].files[]`, and a ticket item adding `{state, lane}`: `state` as `GET /api/tickets` gives it, `lane` the host of its newest run while it is running, else null. `pinned` is oldest pin first, `tickets` open first then newest first, `items` newest first. An unknown slug is 404 (t-1045) |
-| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, title}`: the slug and name, or null and "General" |
+| Reads | `GET /api/direct/{role}/shelf` replies in the same shape. It is 200 for a configured role, and for any other name that has a standing conversation or a shelf row, as a retired role's; else 404 (D-1508-1, t-1564) |
+| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, direct, title}`: the slug and name of a channel's shelf; or `direct`, the role, and "Direct · <role>"; or two nulls and "General". Pressing a Direct shelf's row under "On the shelf" opens that role's Direct page; a retired role's row is drawn without a press, and there is no new page for it (D-1508-1; the app does not draw either yet) |
 | Writes | `POST /api/works/{slug}/shelf` (or `/api/general/shelf`) with `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`, replying `{ok, text, item}` with the new item as a read draws it; a ticket item takes the ticket's title, and the row's `topic` is null. A body with neither `ticket` nor `url`, with both, or with a `title` beside a `ticket` is 400 `body`. A `url` with no `title`, or an empty one, is 400 `title`: the title does not default to the URL. 400 `ref` for an unknown ticket or a URL that is not http or https, 409 `duplicate` for one already on that shelf, 404 for an unknown slug (D-1046-1, t-1046) |
 | Writes | `POST /api/shelf/{id}/pin` with `{"pinned": true}` or `false`, replying `{ok, text, item}`. Both are idempotent: pinning a pinned item is 200 and keeps its first `pinned_by` and `pinned_at`; unpinning one that is not pinned is 200 and changes nothing. `DELETE /api/shelf/{id}`, with no body or `{}`, replies `{ok, text, id}`. Either is 404 `missing` for an id no shelf holds. All the shelf writes are session writes (D-1046-1, t-1046) |
+| Writes | `POST /api/direct/{role}/shelf` takes the same body, replies and refuses as a channel's put does, for a configured role. For any other name, a retired role's included, it is 404 `role`: a retired role's shelf is read only, and no picker offers it. Pin, unpin and remove go by id and still work on its rows (D-1508-1, t-1564) |
 | `yardd` | Writes the `file` row when a post with files is written and the `ticket` row when a ticket is filed with a `topic`, each with the thread's channel and `topic`. A ticket is filed with a `topic` when the activation that files it has a `topic` or `post` subject; its row's `by` is the filer. A post in a Direct conversation, or in no thread, adds no row: a Direct conversation is in no channel (t-1045) |
-| `yard shelf` | `ls <work>`, `put <work> --ticket <id>` or `--url <url> --title <t>`, `pin <id>`, `unpin <id>`, `rm <id>`. `ls --general` and `put --general ...` take General's shelf in place of `<work>`; giving both `<work>` and `--general`, or neither, is a usage error, as is a put with neither `--ticket` nor `--url` or with both. There is no reserved slug word. Pin and unpin are idempotent as in the API. A write's `--by` names a role or the owner, who alone may change a shelf; `ls` is open to all (D-1046-1, t-1046) |
+| `yard shelf` | `ls <work>`, `put <work> --ticket <id>` or `--url <url> --title <t>`, `pin <id>`, `unpin <id>`, `rm <id>`. `ls --general` and `put --general ...` take General's shelf in place of `<work>`; giving both `<work>` and `--general`, or neither, is a usage error, as is a put with neither `--ticket` nor `--url` or with both. There is no reserved slug word. `ls --direct <role>` and `put --direct <role> ...` take a role's Direct shelf in place of `<work>` or `--general`: `ls` follows the API's read and `put` its write. `--direct` before `shelf` is the global flag that opens the database. Pin and unpin are idempotent as in the API. A write's `--by` names a role or the owner, who alone may change a shelf; `ls` is open to all (D-1046-1, t-1046) |
 
 ### The question card
 

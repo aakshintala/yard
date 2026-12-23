@@ -469,6 +469,17 @@ pub struct TicketTierArgs {
     pub by: Option<String>,
 }
 
+/// The flags of `yard ticket reopen`.
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct TicketReopenArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// The role reopening it. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+}
+
 /// The flags of `yard ticket priority`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct TicketPriorityArgs {
