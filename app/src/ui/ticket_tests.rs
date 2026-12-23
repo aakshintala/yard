@@ -874,17 +874,20 @@ fn an_accepted_stop_closes_the_form_and_the_head_says_stopping_until_a_read_show
     let fake = Arc::new(Fake::console());
     fake.answer_each("/api/actions/stop-lane", &[(200, r#"{"ok":true,"text":"Stopped t-41; it is parked"}"#)]);
     let mut rt = opened(&fake, PHONE, "t-41");
+    let mut parked: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-41").unwrap().1).unwrap();
+    parked["group"] = json!("parked");
+    fake.hold_next_read("/api/tickets/t-41", parked.to_string());
     click(&mut rt, "ticket-stop");
     reason(&mut rt, "wrong plan");
     click(&mut rt, "act-confirm");
-    until(&mut rt, after_stop);
+    // The page reads the ticket again once the Stop lands (6373): that GET is held until released,
+    // so the test waits for it to be asked, and for the form to close, before it looks at the page.
+    let watch = Arc::clone(&fake);
+    until(&mut rt, move |st| asked_ticket(&watch, "t-41") == 2 && matches!(st.top(), Screen::Ticket(_)));
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"), "the form closes");
     assert!(shows(&rt, "Stopping…") && has(&rt, "ticket-stop"), "{:?}", texts(&rt));
     assert!(!has(&rt, "ticket-warning"), "an answer with no warning adds no line");
-    served(&fake, "t-41", |d| d["group"] = json!("parked"));
-    rt.update(|st, _| {
-        tick(st);
-    });
+    fake.release_next_read();
     until(&mut rt, parked_read);
     assert!(!shows(&rt, "Stopping…") && !has(&rt, "ticket-stop") && has(&rt, "ticket-unpark"));
 }
