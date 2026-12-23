@@ -99,7 +99,7 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 
 - The store: `yard read`, `yard search flake --kind decision`, `yard query "SELECT id, title FROM tickets"`.
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
-- Session logs: `yard session show <id>`.
+- Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 
 `yard query` tables; a topic is its first post's id:
 
@@ -110,7 +110,7 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 - activations(id, role, subject_kind, subject_id, ticket, state, end_reason, started_at, cost_usd)
 - commitments(id, role, trigger, ticket, fire_at, text, state); lessons(id, role, kind, text, retired_at)
 - reviews(id, ticket_id, kind); findings(id, review_id, state, severity, body)
-- jobs(id, kind, state, model, cost_usd); journal_own(id, ticket, topic, text, at)
+- jobs(id, key, kind, state, model, cost_usd, run_id, host); a ticket's are `key LIKE 't-<n>-%'`. run_id is no session run; journal_own(id, ticket, topic, text, at)
 
 ## When to stop
 

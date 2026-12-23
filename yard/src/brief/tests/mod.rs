@@ -767,6 +767,23 @@ fn the_preamble_names_the_three_layers_and_an_example_of_each_lookup() {
     }
 }
 
+/// t-1453: the lookup section says how to list a ticket's jobs and open one
+/// job's session log, with the words a role needs and no guessed column.
+#[test]
+fn the_preamble_says_how_to_list_a_tickets_jobs_and_open_a_session_log() {
+    let layers = PREAMBLE.split("## Looking things up\n\n").nth(1).unwrap();
+    let layers = &layers[..layers.find("\n## ").unwrap()];
+    for said in [
+        "jobs(id, key, kind, state, model, cost_usd, run_id, host)",
+        "a ticket's are `key LIKE 't-<n>-%'`",
+        "run_id is no session run",
+        "`yard session list --ticket <n>` gives ids",
+        "`yard session show <id>` takes one or a job key",
+    ] {
+        assert!(layers.contains(said), "{said}");
+    }
+}
+
 #[test]
 fn the_built_preamble_says_when_to_quote_a_post() {
     let (store, _) = store();
@@ -1639,7 +1656,7 @@ fn a_post_that_fits_the_subject_budget_is_shown_whole() {
     }
     let built = brief(&store, &format!("topic:{}", root.id));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 28_000 && subject.contains("posts left out"));
+    assert!(subject.len() <= 27_800 && subject.contains("posts left out"));
     assert!(subject.contains("late 9 "));
 }
 
@@ -1754,7 +1771,7 @@ fn a_park_report_survives_a_long_done_when_list_that_fits_the_budget() {
         .unwrap();
     let built = brief(&store, &format!("park:{}", park.seq));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 28_000);
+    assert!(subject.len() <= 27_800);
     assert!(subject.contains("done-when item 39"), "whole list kept");
     assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
     // Over the budget the list gives way, never the report.
@@ -2039,7 +2056,7 @@ fn a_park_on_a_ticket_with_a_huge_title_keeps_its_report_and_events() {
         .unwrap();
     let built = brief(&store, &format!("park:{}", park.seq));
     let subject = part(&built, "Subject");
-    assert!(subject.len() <= 28_000);
+    assert!(subject.len() <= 27_800);
     assert!(subject.contains("\"reason\":\"questions\""), "{subject}");
     assert!(subject.contains("claim.done"), "{subject}");
     assert!(subject.contains("- [ ] it works"));
