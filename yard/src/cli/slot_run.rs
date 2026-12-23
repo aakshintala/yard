@@ -636,16 +636,10 @@ fn slot_call(
     let result = super::run_in(&cli, &|_| None).map(|_| ());
     #[cfg(not(test))]
     let result = super::run(&cli).map(|_| ());
-    // Only a local socket has a directory the client can check. A URL can
-    // name a remote yardd, so its local paths say nothing about the server.
     if verb == "free"
         && matches!(result, Err(CliError::Unreachable(_)))
-        && std::env::var_os("YARD_URL").is_none_or(|url| url.is_empty())
-        && let Some(path) = cli.config.as_deref()
-        && let Ok(config) = crate::config::Config::load(path)
-        && config.client.url.as_deref().is_none_or(str::is_empty)
-        && let Some(dir) = config.service.socket.parent()
-        && path_missing(dir)
+        && let Some(dir) = freer_directory(&cli)
+        && path_missing(&dir)
     {
         return Err(CliError::Usage(format!(
             "slot freer: directory missing: {}",
@@ -653,6 +647,32 @@ fn slot_call(
         )));
     }
     result
+}
+
+/// The local directory whose removal ends a freer that cannot reach yardd.
+/// With a URL and a config, the config's directory is the yardd root the
+/// caller named: its restart leaves it in place, so only its removal ends the
+/// freer. Without a URL, the socket's directory is checked, as before. A
+/// config naming a URL's remote yardd gives none, as its local paths say
+/// nothing about the server.
+fn freer_directory(cli: &super::Cli) -> Option<PathBuf> {
+    let path = cli.config.as_deref()?;
+    if std::env::var_os("YARD_URL").is_some_and(|url| !url.is_empty()) {
+        return path
+            .parent()
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+    }
+    let config = crate::config::Config::load(path).ok()?;
+    if config
+        .client
+        .url
+        .as_deref()
+        .is_some_and(|url| !url.is_empty())
+    {
+        return None;
+    }
+    config.service.socket.parent().map(Path::to_path_buf)
 }
 
 /// Missing, including a path below a file, but not a transient read error.

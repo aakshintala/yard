@@ -387,9 +387,10 @@ impl Yard {
         let freer_file = marks.join(format!("{}-{n}.freer", lane.job));
         let mut command = hermetic::command(env!("CARGO_BIN_EXE_yard"));
         command.env("YARD_TEST_FREER_PID", &freer_file);
-        if socket {
-            command.env("YARD_CONFIG", self.root.join("yard.toml"));
-        } else {
+        // A URL build names its yardd by URL and its root by config, so the
+        // freer can see the root's removal (slot_run.rs `freer_directory`).
+        command.env("YARD_CONFIG", self.root.join("yard.toml"));
+        if !socket {
             command.env("YARD_URL", &self.url);
         }
         let child = command
