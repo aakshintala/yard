@@ -4,7 +4,7 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::super::{PatchCommit, Worktree};
 use super::{LiveGit, REMOTE};
@@ -35,8 +35,8 @@ impl LiveGit {
     fn apply_from(
         &self,
         worktree: &Worktree,
-        file: &std::path::Path,
-        index: &std::path::Path,
+        file: &Path,
+        index: &Path,
         message: &str,
     ) -> Result<PatchCommit, PortError> {
         let path = &worktree.path;
@@ -52,10 +52,8 @@ impl LiveGit {
             args.push(file.as_os_str());
             self.run_env(path, &args, &env)
         };
-        if on_tree("HEAD", &["--reverse", "--check"])?.success {
-            return Ok(PatchCommit::AlreadyIn);
-        }
-        // A commit of this patch alone, with its test edited since.
+        let head = self.head(path)?;
+        // A commit of this patch alone, with its test edited since or not.
         let past_main = format!("refs/remotes/{REMOTE}/{}..HEAD", self.main);
         let grep = format!("--grep={message}");
         let args = [
@@ -70,29 +68,23 @@ impl LiveGit {
                 && self.git_env(path, &["write-tree"], &env)?
                     == self.git(path, &["rev-parse", &format!("{commit}^{{tree}}")])?
             {
+                // A run that died between moving the branch and the index
+                // left the index without the patch: finish it.
+                if commit == head.0 {
+                    self.index_commit(path, &head)?;
+                }
                 return Ok(PatchCommit::AlreadyIn);
             }
+        }
+        if on_tree("HEAD", &["--reverse", "--check"])?.success {
+            return Ok(PatchCommit::AlreadyIn);
         }
         let applied = on_tree("HEAD", &[])?;
         if !applied.success {
             return Ok(PatchCommit::DoesNotApply(applied.stderr.trim().to_string()));
         }
-        let head = self.head(path)?;
         let tree = self.git_env(path, &["write-tree"], &env)?;
         let commit = self.git(path, &["commit-tree", &tree, "-p", &head.0, "-m", message])?;
-        let changed = [
-            "diff-tree",
-            "-r",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            &head.0,
-            &commit,
-        ];
-        let changed = self.run(path, &changed)?;
-        if !changed.success {
-            return Err(changed.failure(&["diff-tree"]));
-        }
         // The files hold the patch already where the diagnosis ran; on
         // another host they are written here.
         let worktree_apply = |more: &[&str]| {
@@ -109,9 +101,30 @@ impl LiveGit {
         }
         let commit = CommitSha(commit);
         self.update_branch(worktree, &head, &commit)?;
+        self.index_commit(path, &commit)?;
+        Ok(PatchCommit::Committed(commit))
+    }
+
+    /// Make the worktree's index hold what `commit`, its head, changed. No
+    /// other entry and no file moves, so it may run again.
+    fn index_commit(&self, path: &Path, commit: &CommitSha) -> Result<(), PortError> {
+        let parent = format!("{}^", commit.0);
+        let args = [
+            "diff-tree",
+            "-r",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &parent,
+            &commit.0,
+        ];
+        let changed = self.run(path, &args)?;
+        if !changed.success {
+            return Err(changed.failure(&args));
+        }
         let mut reset = vec!["reset", "--quiet", &commit.0, "--"];
         reset.extend(changed.stdout.split('\0').filter(|name| !name.is_empty()));
         self.git(path, &reset)?;
-        Ok(PatchCommit::Committed(commit))
+        Ok(())
     }
 }

@@ -73,6 +73,31 @@ fn a_patch_is_committed_alone_and_once() {
     assert_eq!(sandbox.git.current_head(&worktree).unwrap(), head);
 }
 
+/// A run that died after the branch moved and before the index did is
+/// finished by the next one: the test, changed file and new file alike, is
+/// not left staged for reversal, and a file edited since keeps its edit.
+#[test]
+fn a_commit_cut_short_before_the_index_is_finished_by_the_next_run() {
+    let (sandbox, worktree, patch) = with_test();
+    let commit = committed(&sandbox, &worktree, &patch);
+    sandbox.run(&worktree.path, &["read-tree", "HEAD^"]);
+    assert_ne!(status(&sandbox, &worktree), "");
+
+    let again = sandbox.git.commit_patch(&worktree, &patch, MESSAGE);
+
+    assert_eq!(again.unwrap(), PatchCommit::AlreadyIn);
+    assert_eq!(status(&sandbox, &worktree), "");
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), commit);
+
+    sandbox.run(&worktree.path, &["read-tree", "HEAD^"]);
+    sandbox.write(&worktree.path, "tests/new.rs", "fn edited() {}\n");
+    let again = sandbox.git.commit_patch(&worktree, &patch, MESSAGE);
+    assert_eq!(again.unwrap(), PatchCommit::AlreadyIn);
+    assert_eq!(status(&sandbox, &worktree), "M tests/new.rs");
+    let text = fs::read_to_string(worktree.path.join("tests/new.rs")).unwrap();
+    assert_eq!(text, "fn edited() {}\n");
+}
+
 /// A worktree made on another host is clean: the commit writes the files.
 #[test]
 fn a_patch_committed_in_a_clean_worktree_writes_its_files() {

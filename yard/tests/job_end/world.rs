@@ -312,6 +312,16 @@ pub(crate) fn build_then_fix_after(world: &World, ticket: TicketId, before_fix: 
     let mut build =
         serde_json::from_str::<serde_json::Value>(&done_form("- The build's.")).unwrap();
     build["approach"] = json!("APPROACH-7f1: the widget counts its items first.");
+    build_of_then_fix(world, ticket, &build, before_fix);
+}
+
+/// [`build_then_fix_after`] with `build` as the build's form.
+pub(crate) fn build_of_then_fix(
+    world: &World,
+    ticket: TicketId,
+    build: &serde_json::Value,
+    before_fix: impl FnOnce(),
+) {
     world.ends_with(JobKind::Build, ticket, "done", build.to_string());
     let finding = json!({"findings": [
         {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}

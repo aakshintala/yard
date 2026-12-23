@@ -42,6 +42,10 @@ pub struct FakeGit {
     /// Each patch `commit_patch` committed, and the reason it refuses with.
     patches: RefCell<Vec<String>>,
     patch_refused: RefCell<Option<String>>,
+    /// The next `commit_patch` commits and then fails.
+    die_after_patch: Cell<bool>,
+    /// The first `save_wip` after the next `commit_patch` fails.
+    fail_patch_save: Cell<bool>,
     fail_commit: Cell<bool>,
     fail_take_main: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
@@ -302,6 +306,8 @@ impl FakeGit {
             real: RefCell::new(None),
             patches: RefCell::new(Vec::new()),
             patch_refused: RefCell::new(None),
+            die_after_patch: Cell::new(false),
+            fail_patch_save: Cell::new(false),
             refuse_workflow_push: Cell::new(false),
             fail_push: Cell::new(false),
             fail_commit: Cell::new(false),
@@ -421,6 +427,17 @@ impl FakeGit {
     /// Every later `commit_patch` answers that the patch does not apply.
     pub fn refuse_patch(&self, reason: &str) {
         *self.patch_refused.borrow_mut() = Some(reason.to_string());
+    }
+
+    /// The next `commit_patch` makes its commit and then fails, as when the
+    /// pass dies right after it.
+    pub fn die_after_next_patch(&self) {
+        self.die_after_patch.set(true);
+    }
+
+    /// The first `save_wip` after the next `commit_patch` fails.
+    pub fn fail_wip_save_after_patch(&self) {
+        self.fail_patch_save.set(true);
     }
 
     /// The message of every commit `commit` and `commit_patch` made, oldest
@@ -1675,6 +1692,15 @@ impl Git for FakeGit {
         let parent = self.branch_head();
         self.parents.borrow_mut().insert(head.clone(), parent);
         *self.head.borrow_mut() = Some(head.clone());
+        if self.fail_patch_save.replace(false) {
+            self.fail_wip.set(1);
+        }
+        if self.die_after_patch.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the pass died after the commit".to_string(),
+            });
+        }
         Ok(PatchCommit::Committed(head))
     }
 
