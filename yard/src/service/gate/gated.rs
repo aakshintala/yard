@@ -94,21 +94,17 @@ impl Gated<'_> {
         }
     }
 
-    /// Fail when the record shows `yard job stop` stopped the job under `key`.
-    fn job_not_stopped(&self, spec: &JobSpec, key: &str) -> Result<(), PortError> {
+    /// Whether the record shows `yard job stop` stopped the job under `key`.
+    fn job_stopped(&self, spec: &JobSpec, key: &str) -> Result<bool, PortError> {
         let read = |error| failed(format!("reading the job's stop: {error}"));
         let stopped = self.store.stopped_job_ids(spec.ticket).map_err(read)?;
         if stopped.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let jobs = self.store.jobs(spec.ticket).map_err(read)?;
-        match jobs
+        Ok(jobs
             .iter()
-            .any(|job| job.key == key && stopped.contains(&job.id))
-        {
-            true => Err(stopped_job(spec.kind)),
-            false => Ok(()),
-        }
+            .any(|job| job.key == key && stopped.contains(&job.id)))
     }
 
     /// Fail as a lost claim when the ticket's record shows a park or a spend
@@ -526,6 +522,17 @@ impl Gated<'_> {
             && self.slots.test_cap() > 0
             && self.jobs.splits_checks();
         if slot {
+            // Slots made after the stop, as by a restart, do not know it: the
+            // record is read before the key queues. A stop recorded after
+            // this read withdraws the key from these slots itself.
+            if self.job_stopped(spec, key)? {
+                self.slots.withdraw(key);
+                self.slots.free_key(key);
+                if let Some(review) = self.review_slots {
+                    review.free_key(key);
+                }
+                return Err(stopped_job(spec.kind));
+            }
             (self.clear)();
             // The merge step's check goes ahead of builds waiting; a ticket
             // marked for this host ahead of unmarked ones of its level.
@@ -666,7 +673,10 @@ impl Gated<'_> {
             };
             // Nor one `yard job stop` stopped since it asked for its slot.
             ready
-                .and_then(|()| self.job_not_stopped(spec, key))
+                .and_then(|()| match self.job_stopped(spec, key)? {
+                    true => Err(stopped_job(spec.kind)),
+                    false => Ok(()),
+                })
                 .and_then(|()| {
                     // Minted only now, past the brake, the slot and the fence: a
                     // start refused or queued above leaves no token or audit row.
