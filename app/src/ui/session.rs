@@ -43,6 +43,8 @@ pub struct Session {
     /// The text of each message and instructions with its references linked, by event: made once
     /// as it lands, since a run can hold thousands.
     linked: HashMap<i64, String>,
+    /// The words each command's row draws at its width, by event: its name for VoiceOver.
+    drawn: HashMap<i64, command::Drawn>,
     /// The run had not ended when the page first read it, so its list follows its end.
     live: bool,
     /// A read after the page was drawn failed: said above the events, which stay.
@@ -67,6 +69,7 @@ pub fn open(st: &mut State, run: i64, at: Option<i64>) {
         mark: at,
         opened: at.into_iter().collect(),
         linked: HashMap::new(),
+        drawn: HashMap::new(),
         live: false,
         notice: None,
     };

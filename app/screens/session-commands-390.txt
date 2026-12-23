@@ -25,7 +25,7 @@ command-2 "" 16 356 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, 
 - "cargo test parser" 16 392 358 18 bg=#e0e0e0 ink=#202020
 - "running 3 tests\ntest parser::empty ... FAILED" 16 414 358 36 bg=#e0e0e0 ink=#606060
 - "1,412 more bytes were not kept" 16 454 358 12 bg=#e0e0e0 ink=#606060
-command-3 "" 16 478 358 32 bg=#e0e0e0 ink=#202020 label="Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}"
+command-3 "" 16 478 358 32 bg=#e0e0e0 ink=#202020 label="Grep {\"pattern\":\"fn parse\",\"path\":\"…"
 - "10 Dec 15:30" 16 488 66 12 bg=#e0e0e0 ink=#808080
 - "Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}" 90 484 267 20 bg=#e0e0e0 ink=#202020
 - "▸" 365 484 9 20 bg=#e0e0e0 ink=#808080

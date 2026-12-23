@@ -10,7 +10,11 @@ use crate::fixtures::Fake;
 use crate::ui_tests::{PHONE, WIDE, compare, press, read, rect, texts, until};
 
 fn plain(did: &str, what: &str) -> Call {
-    Call { did: did.into(), what: what.into(), parts: Vec::new() }
+    Call { did: did.into(), what: what.into(), rest: String::new(), parts: Vec::new() }
+}
+
+fn with(rest: &str, call: Call) -> Call {
+    Call { rest: rest.into(), ..call }
 }
 
 fn edited(did: &str, what: &str, parts: Vec<Part>) -> Call {
@@ -21,17 +25,18 @@ fn edited(did: &str, what: &str, parts: Vec<Part>) -> Call {
 #[test]
 fn each_harnesss_input_says_what_was_done() {
     // Claude.
-    assert_eq!(call("Bash", r#"{"command":"cargo test","description":"Run the tests"}"#), plain("Ran", "cargo test"));
-    assert_eq!(call("Read", r#"{"file_path":"src/a.rs","offset":10,"limit":20}"#), plain("Read", "src/a.rs"));
+    assert_eq!(call("Bash", r#"{"command":"cargo test","description":"Run the tests"}"#), with("description: Run the tests", plain("Ran", "cargo test")));
+    assert_eq!(call("Read", r#"{"file_path":"src/a.rs","offset":10,"limit":20}"#), with("limit: 20\noffset: 10", plain("Read", "src/a.rs")));
     let edit = r#"{"replace_all":false,"file_path":"src/a.rs","old_string":"a\nb","new_string":"c"}"#;
     let lines = vec![Part::Old("a\nb".into()), Part::New("c".into())];
-    assert_eq!(call("Edit", edit), edited("Edited", "src/a.rs", lines));
+    assert_eq!(call("Edit", edit), with("replace_all: false", edited("Edited", "src/a.rs", lines)));
     let write = r#"{"file_path":"src/a.rs","content":"fn a() {}\n"}"#;
     assert_eq!(call("Write", write), edited("Wrote", "src/a.rs", vec![Part::Text("fn a() {}\n".into())]));
 
     // Cursor.
     let shell = r#"{"command":"python3 test_calc.py","workingDirectory":"","timeout":30000,"simpleCommands":["python3"]}"#;
-    assert_eq!(call("shell", shell), plain("Ran", "python3 test_calc.py"));
+    let rest = "simpleCommands: [\"python3\"]\ntimeout: 30000\nworkingDirectory: ";
+    assert_eq!(call("shell", shell), with(rest, plain("Ran", "python3 test_calc.py")));
     assert_eq!(call("read", r#"{"path":"calc.py"}"#), plain("Read", "calc.py"));
     let edit = r#"{"path":"calc.py","streamContent":"    return a + b"}"#;
     assert_eq!(call("edit", edit), edited("Edited", "calc.py", vec![Part::Text("    return a + b".into())]));
@@ -45,6 +50,18 @@ fn each_harnesss_input_says_what_was_done() {
     // Fiber.
     assert_eq!(call("shell", r#"{"command":"ls"}"#), plain("Ran", "ls"));
     assert_eq!(call("read", r#"{"path":"src/a.rs"}"#), plain("Read", "src/a.rs"));
+}
+
+/// A field the row has no use for because another says the same is still shown.
+#[test]
+fn a_field_that_another_stands_in_for_is_kept() {
+    let read = r#"{"file_path":"a.rs","path":"b.rs"}"#;
+    assert_eq!(call("Read", read), with("path: b.rs", plain("Read", "a.rs")));
+    let edit = r#"{"path":"a.rs","old_string":"a","new_string":"b","content":"c"}"#;
+    let lines = vec![Part::Old("a".into()), Part::New("b".into())];
+    assert_eq!(call("Edit", edit), with("content: c", edited("Edited", "a.rs", lines)));
+    let edit = r#"{"path":"a.rs","old_string":"a","content":"c"}"#;
+    assert_eq!(call("Edit", edit), with("old_string: a", edited("Edited", "a.rs", vec![Part::Text("c".into())])));
 }
 
 #[test]
@@ -220,10 +237,52 @@ fn a_command_of_several_lines_is_one_line_until_it_opens() {
     let mut rt = ran(&[tool(1, "Bash", &input(&command), "", false, 0), tool(2, "Bash", &input(&long), "", false, 0)]);
     assert_eq!(said_by(&rt, 1), ["Ran cd app"]);
     assert_eq!(label(&rt, 1), "Ran cd app");
-    assert!(label(&rt, 2).chars().count() < 130, "{}", label(&rt, 2));
     assert_eq!(rect(&rt, "command-1")[3], rect(&rt, "command-2")[3], "both are one line high");
     toggle(&mut rt, 1);
     assert_eq!(said_by(&rt, 1), ["Ran cd app", &command]);
+}
+
+/// What the row of command `n` draws, "…" and all.
+fn drawn(rt: &Runtime<State>, n: i64) -> String {
+    rt.element_details(&format!("command-words-{n}")).and_then(|d| d.displayed_text().map(str::to_owned)).unwrap_or_default()
+}
+
+#[test]
+fn a_rows_name_is_the_words_it_draws_at_any_width() {
+    let events = [
+        tool(1, "Bash", &json!({"command": "cargo test --locked --lib ".repeat(20)}).to_string(), "", false, 0),
+        tool(2, "Read", &json!({"file_path": "a_long_directory/".repeat(4)}).to_string(), "", true, 0),
+        tool(3, "Bash", &json!({"command": "écho 👩‍👩‍👧 日本語 ".repeat(9)}).to_string(), "", false, 0),
+        tool(4, &"a_tool_with_a_long_name_".repeat(6), r#"{"id":1}"#, "", false, 0),
+        tool(5, "Bash", r#"{"command":"ls"}"#, "", false, 0),
+    ];
+    let mut rt = hit(2, &events);
+    let mut phone = Vec::new();
+    for size in [PHONE, (320.0, 568.0), (500.5, 800.0), WIDE, PHONE] {
+        rt.set_viewport(size, 2.0);
+        frames(&mut rt);
+        for n in 1..=5 {
+            let failed = if n == 2 { ", Failed" } else { "" };
+            assert_eq!(label(&rt, n), format!("{}{failed}", drawn(&rt, n)), "command {n} at {size:?}");
+            assert_eq!(drawn(&rt, n).ends_with('…'), n != 5 && (n != 2 || size != WIDE), "command {n} at {size:?}");
+        }
+        if size == PHONE {
+            phone.push(label(&rt, 1));
+        } else if size == WIDE {
+            assert!(label(&rt, 1).len() > phone[0].len(), "a wider row says more");
+        }
+    }
+    assert_eq!(phone[0], phone[1]);
+    assert!(phone[0].chars().count() < 60, "{}", phone[0]);
+
+    // Larger text wraps, so the row draws all its words; back at the first size it is cut again.
+    rt.set_system_text_scale(2.0);
+    frames(&mut rt);
+    let whole = format!("Read {}, Failed", "a_long_directory/".repeat(4));
+    assert_eq!(label(&rt, 2), whole);
+    rt.set_system_text_scale(1.0);
+    frames(&mut rt);
+    assert_eq!(label(&rt, 1), phone[0]);
 }
 
 #[test]
@@ -305,6 +364,23 @@ fn a_search_hit_in_the_part_of_a_command_its_row_cuts_off_shows_it_from_its_line
     assert!(event[3] > view[3], "it is taller than the page");
     assert!(event[1] < view[1] + 100.0, "it is read from its line down: {event:?}");
     assert_eq!(read(&mut rt, |st| page(st).unwrap().mark), Some(40));
+}
+
+/// The search reads the whole stored input, so a hit may be in a field the row doesn't say.
+#[test]
+fn a_search_hit_in_any_other_field_of_a_known_input_is_shown() {
+    let edit = r#"{"replace_all":true,"file_path":"a.rs","old_string":"a","new_string":"b"}"#;
+    for (name, input, opened) in [
+        ("Read", r#"{"file_path":"a.rs","offset":1200,"limit":40}"#, &["a.rs", "limit: 40\noffset: 1200", "out"][..]),
+        ("Edit", edit, &["a.rs", "replace_all: true", "− a", "+ b", "out"]),
+        ("Bash", r#"{"command":"ls","description":"Find the zebra"}"#, &["ls", "description: Find the zebra", "out"]),
+    ] {
+        let mut events: Vec<Value> = (0..40).map(said).collect();
+        events.push(tool(40, name, input, "out", false, 0));
+        let rt = hit(40, &events);
+        assert_eq!(said_by(&rt, 40)[1..], *opened);
+        assert!(inside(&rt, "event-40"), "{:?}", rect(&rt, "event-40"));
+    }
 }
 
 #[test]
