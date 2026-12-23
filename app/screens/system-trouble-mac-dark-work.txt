@@ -73,27 +73,27 @@ system-tab-fuel "" 557 152 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
 - "2" 594 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 212 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 300 192 892 254 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 332 214 35 21 bg=#000000 ink=#e0e0e0
 - "3 running, 0 parked, 0 waiting" 375 218 524 12 bg=#000000 ink=#e0e0e0
 - "Running 3" 920 214 63 20 bg=#202020 ink=#e0e0e0
 - "Parked 0" 1008 214 55 20 bg=#000000 ink=#e0e0e0
 - "Waiting 0" 1090 214 58 20 bg=#000000 ink=#e0e0e0
 - "t-49" 332 252 44 12 bg=#000000 ink=#e0e0e0
-- "Console 46: System: the page" 386 248 650 20 bg=#000000 ink=#e0e0e0
-- "in review" 1046 252 46 12 bg=#000000 ink=#e0e0e0
-- "box" 1102 252 19 12 bg=#000000 ink=#e0e0e0
+- "Console 46: System: the page" 386 248 735 20 bg=#000000 ink=#e0e0e0
 - "0 min" 1131 252 29 12 bg=#000000 ink=#e0e0e0
-- "t-41" 332 282 44 12 bg=#000000 ink=#e0e0e0
-- "Console 45: System: what is running" 386 278 655 20 bg=#000000 ink=#e0e0e0
-- "building" 1051 282 41 12 bg=#000000 ink=#e0e0e0
-- "box" 1102 282 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 1131 282 29 12 bg=#000000 ink=#e0e0e0
-- "t-39" 332 312 44 12 bg=#000000 ink=#e0e0e0
-- "Retry the flaky upload test" 386 308 628 20 bg=#000000 ink=#e0e0e0
-- "waiting on CI" 1024 312 68 12 bg=#000000 ink=#e0e0e0
-- "box" 1102 312 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 1131 312 29 12 bg=#000000 ink=#e0e0e0
-rounds-fold "" 332 348 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 332 354 118 21 bg=#000000 ink=#e0e0e0
-- "▸" 456 354 9 20 bg=#000000 ink=#c0c0c0
+- "in review" 386 270 46 12 bg=#000000 ink=#e0e0e0
+- "box" 442 270 19 12 bg=#000000 ink=#e0e0e0
+- "t-41" 332 296 44 12 bg=#000000 ink=#e0e0e0
+- "Console 45: System: what is running" 386 292 735 20 bg=#000000 ink=#e0e0e0
+- "0 min" 1131 296 29 12 bg=#000000 ink=#e0e0e0
+- "building" 386 314 41 12 bg=#000000 ink=#e0e0e0
+- "box" 437 314 19 12 bg=#000000 ink=#e0e0e0
+- "t-39" 332 340 44 12 bg=#000000 ink=#e0e0e0
+- "Retry the flaky upload test" 386 336 735 20 bg=#000000 ink=#e0e0e0
+- "0 min" 1131 340 29 12 bg=#000000 ink=#e0e0e0
+- "waiting on CI" 386 358 68 12 bg=#000000 ink=#e0e0e0
+- "box" 464 358 19 12 bg=#000000 ink=#e0e0e0
+rounds-fold "" 332 390 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 332 396 118 21 bg=#000000 ink=#e0e0e0
+- "▸" 456 396 9 20 bg=#000000 ink=#c0c0c0

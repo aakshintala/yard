@@ -73,10 +73,11 @@ system-tab-fuel "" 557 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 3"
 - "Fuel" 567 162 22 12 bg=#e0e0e0 ink=#202020
 - "3" 595 162 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
-system-panel "" 300 192 892 229 bg=#e0e0e0 ink=#202020 label="Machines"
+system-panel "" 300 192 892 401 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Machines" 332 212 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 405 217 755 12 bg=#e0e0e0 ink=#606060
-- "box" 344 253 384 20 bg=#e0e0e0 ink=#202020
+- "box" 344 253 23 20 bg=#e0e0e0 ink=#202020
+- "connected" 375 257 55 12 bg=#e0e0e0 ink=#606060
 - "Lanes" 344 279 64 12 bg=#e0e0e0 ink=#808080
 - "Builds" 344 297 64 12 bg=#e0e0e0 ink=#808080
 - "Jobs" 344 315 64 12 bg=#e0e0e0 ink=#808080
@@ -86,18 +87,17 @@ system-panel "" 300 192 892 229 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Memory" 344 353 64 14 bg=#e0e0e0 ink=#808080
 - "✓" 418 354 10 12 bg=#008020 ink=#e0e0e0
 - "39 GB free" 435 354 56 12 bg=#e0e0e0 ink=#202020
-- "Worker" 344 373 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 416 373 224 12 bg=#e0e0e0 ink=#606060
-- "mac" 764 253 384 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 764 279 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 836 279 16 12 bg=#e0e0e0 ink=#808080
-- "Builds" 764 297 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 836 297 16 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 764 315 64 12 bg=#e0e0e0 ink=#808080
-- "Off" 836 315 16 12 bg=#e0e0e0 ink=#808080
-- "Disk" 764 333 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 836 333 224 12 bg=#e0e0e0 ink=#808080
-- "Memory" 764 351 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 836 351 224 12 bg=#e0e0e0 ink=#808080
-- "Worker" 764 369 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 836 369 224 12 bg=#e0e0e0 ink=#606060
+- "mac" 344 403 26 20 bg=#e0e0e0 ink=#202020
+- "connected" 378 407 55 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 344 429 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 416 429 16 12 bg=#e0e0e0 ink=#808080
+- "Builds" 344 447 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 416 447 16 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 344 465 64 12 bg=#e0e0e0 ink=#808080
+- "Off" 416 465 16 12 bg=#e0e0e0 ink=#808080
+- "Disk" 344 483 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 483 644 12 bg=#e0e0e0 ink=#808080
+- "Memory" 344 501 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 501 644 12 bg=#e0e0e0 ink=#808080
+- "Check times by repo" 332 543 137 21 bg=#e0e0e0 ink=#202020
+- "▸" 475 543 9 20 bg=#e0e0e0 ink=#808080
