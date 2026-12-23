@@ -553,7 +553,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 | What the owner does | What is written | Wakes the role |
 |---|---|---|
 | Writes to the role in a new thread | `post` from `owner`, no thread | Yes: a `post` subject |
-| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each subscriber, while the thread is open |
+| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each subscriber, while the thread is open. A typed yes or no recorded as an answer (identities.md section 4) is still sent to each session running on the thread, but starts nothing itself: the answer does, as the next row says |
 | Answers a question, by a card's choice or in words | `answer` from `owner` to the asker, in the question's thread | Yes: a `post` subject. The answer settles the question's thread, so the `topic` trigger would start nothing for it; the asker is started on the answer instead, and the thread starts nothing more for it |
 | Records a decision for the role | `decision` from `owner` | Yes: a `post` subject |
 | Asks the role a question | `question` from `owner`, a thread's root | Yes: a `topic` subject, the role being subscribed |
@@ -1132,7 +1132,8 @@ What the owner's words do:
 - A no holds until the owner changes it.
 - Another role saying the owner agreed approves nothing. A record in the store made with `--owner-said` is not such a claim and keeps the weight identities.md gives it.
 - A keep-list item is still asked as a question with `keep_list` set. A yes under an ordinary post does not approve one.
-- The role reads a typed yes or no and acts on it. It records no answer in the store: a question the owner replies to in words with a plain `post` stays open.
+- A typed yes or no to an open question with `keep_list` set and no card is recorded as its answer, with `[console] signed_writes` off (identities.md section 4). Any other question the owner replies to in words stays open: the role reads the reply and acts on it, and no answer is recorded.
+- A reply in words to a keep-list question with a card, or to a recorded answer's confirm card, approves nothing. Nor does a typed yes or no to any other question with a card. Its message says so on a line before the quote: the question is still open, or the record not confirmed, and only a button on the card settles it.
 
 ### Headlines
 

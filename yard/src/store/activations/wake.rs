@@ -374,7 +374,13 @@ impl Store {
         Ok(())
     }
 
-    fn wake_on_post(&self, post: &Post, started: Option<&str>) -> Result<(), StoreError> {
+    /// Queue a `due` subject on `post` for each role whose `wake_on` it
+    /// matches, but its writer and `started`.
+    pub(in crate::store) fn wake_on_post(
+        &self,
+        post: &Post,
+        started: Option<&str>,
+    ) -> Result<(), StoreError> {
         for (role, activating) in &self.routing.activating {
             if post.sender == *role || started == Some(role.as_str()) {
                 continue;

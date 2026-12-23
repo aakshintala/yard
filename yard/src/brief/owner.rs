@@ -259,8 +259,9 @@ fn replied_to(post: &Post) -> Option<i64> {
     post.reply_to.or(post.topic).filter(|id| *id != post.id)
 }
 
-/// `post` framed for `name`: yard's line, the quote of the post it replies
-/// to, then the owner's words, whole and unchanged.
+/// `post` framed for `name`: yard's line, that a card it replies to is still
+/// open, the quote of the post it replies to, then the owner's words, whole
+/// and unchanged.
 fn message(store: &Store, name: &str, post: &Post) -> Result<OwnerMessage, StoreError> {
     let mut head = format!(
         "[yard] {} P-{} by {OWNER} to {}",
@@ -272,6 +273,9 @@ fn message(store: &Store, name: &str, post: &Post) -> Result<OwnerMessage, Store
     if let Some(id) = replied_to(post) {
         head += &format!(", replying to P-{id}");
         quoted = quote(&store.post(id)?) + "\n\n";
+        if let Some(note) = store.card_still_open(post)? {
+            quoted = format!("{note}\n{quoted}");
+        }
     }
     if store.post_given_to_role(name, post.id)? {
         head += ", already given to an earlier session of yours: check whether it was acted on \

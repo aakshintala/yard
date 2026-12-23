@@ -171,6 +171,7 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod typed_answer;
 mod verdicts;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
@@ -351,6 +352,9 @@ pub struct Store {
     /// Whether the post being written keeps out of the standing topics
     /// ([`Store::outside_standing`]).
     no_standing: std::cell::Cell<bool>,
+    /// The asker, while the reply being written is the owner's typed answer
+    /// to its question ([`Store::before_answer`]).
+    answer_follows: std::cell::RefCell<Option<String>>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -563,6 +567,7 @@ impl Store {
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
             no_standing: std::cell::Cell::new(false),
+            answer_follows: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),
