@@ -23,6 +23,8 @@ use super::{PostKind, Store, StoreError, parsed};
 use crate::types::{TicketId, Timestamp};
 
 mod attach;
+mod concerns;
+pub use concerns::PostReach;
 mod end;
 pub use end::{DECLARED_WHY_MAX, Declare, Declared, EndReason, Ended, Exit};
 mod wake;

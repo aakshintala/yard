@@ -889,7 +889,9 @@ pub enum PostActivation {
 
 /// The one place that decides which activations `post` starts: one for
 /// its addressee, each name it tags, and each of `subscribers`, the
-/// thread's subscribers once it is written, other than its writer and the
+/// thread's subscribers once it is written that it concerns (a role's post
+/// does not concern them all: `Store::post_activations` passes those it
+/// does), other than its writer and the
 /// names its `--fyi` marks, among the roles `yardd` activates (console-api.md, The board, "Who gets a
 /// post"). A report, a close and `yardd`'s own `due`, `park`, `event` and
 /// `action` posts start none here (a park and a fired commitment start

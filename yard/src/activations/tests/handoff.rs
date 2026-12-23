@@ -557,7 +557,8 @@ fn a_resume_prompt_over_its_budget_keeps_the_first_and_the_newest_post_and_count
     };
     let ids: Vec<i64> = (0..9)
         .map(|n| {
-            let post = h.store.new_post_with(&big(n), &[], (None, None), None);
+            let tags = [ROLE.to_string()];
+            let post = h.store.new_post_with(&big(n), &tags, (None, None), None);
             post.unwrap().id
         })
         .collect();

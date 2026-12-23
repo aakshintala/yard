@@ -978,7 +978,17 @@ Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it s
 
 ### Who gets a post
 
-Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>` and starts an activation. A root addressed to `all` reaches every name once. A role's activation starts unless one is running or a live session is attached (roles.md section 3), or the post's `--fyi` names it (below).
+Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>`. A root addressed to `all` reaches every name once. Getting a post and being started by it are apart: a role's activation starts unless one is running or a live session is attached (roles.md section 3), the post's `--fyi` names it (below), or a role wrote the post and it does not concern it.
+
+A post in a thread by a configured role starts another subscriber only when (t-1465, D-1462-1):
+
+- it names it: the root's addressee or a `--to` name, a root's or a reply's. A root to `all` names every role;
+- it is a `--reply-to` of that role's question or decision, or of a post of that role's that names the writer;
+- that role declared a wait on the writer (`yard activation end --waiting-on`): its newest ended run that had the thread as its subject, or posted in it, its opening post included, ended with one. A run that ended any other way ends the earlier wait.
+
+The others keep the post and their next run's brief lists it (roles.md section 3, "For your information"). The rule holds for a parked ticket's taker replied to in the park's topic, and a running activation is marked to go again only by a post that would have started one. The owner's posts, answers, decisions and questions, `yardd`'s posts and alerts, stand-ups, `wake_on`, commitments, reactions, the owner's badges and notifications, and `yard read --for` and `yard wait --for` are not touched by it.
+
+`yard post` from a role says on stderr `starts: <roles>; reads later: <roles>`, `none` for an empty list, and `--json` has the two lists, `starts` and `reads_later`. `starts` is the roles the rule makes the post start whatever they are doing: a running, queued, capped or attached role is in it. A role with no daily budget is not started by a role's post, so it is under `reads later`.
 
 The bound is the role's `max_tokens_per_day`, past which `yardd` starts nothing for it and alerts the owner (roles.md section 1), and `activation_max_minutes`. There is no count or rate limit on roles starting each other, in a thread or across them, because any number guessed would stop real work.
 
@@ -998,7 +1008,7 @@ A role's alert escalates to the owner after `owner_after_minutes`.
 One flag names a post's recipients: `yard post --to <name>`, repeatable.
 
 - On a thread's root each name is an addressee and is subscribed. With several, `posts.addressee` holds the first, for older readers, and `posts.tags` holds every one, so each is a tag and the rules below hold for each. `all` stands alone.
-- On a reply each name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag is how to bring someone in, never needed to get an answer from a subscriber.
+- On a reply each name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag brings someone in, and on a role's reply it also starts the named role: name only one that must act or answer (Who gets a post). A reply to a role's question reaches it unnamed.
 - On an answer `--to` is unchanged: the question's writer, or omitted.
 - `--tag <name>`, the older flag, is taken as `--to` for one release with a line on stderr saying it is deprecated, then refused.
 

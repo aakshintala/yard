@@ -213,7 +213,8 @@ impl Store {
     /// for a `post` from `owner`, or an `alert` or `decision` outside a
     /// topic, addressed to the role, and for an `answer` or `decision` from
     /// `owner` to the role in a topic too; a `topic` subject for each role
-    /// subscribed to its topic but its writer, unless a live session is
+    /// subscribed to its topic but its writer (a role's post, only for those
+    /// it concerns: [`Store::post_concerns`]), unless a live session is
     /// attached to it; the park subject for a post in a parked ticket's
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
     /// For the caller's transaction.
@@ -332,7 +333,7 @@ impl Store {
             (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
         for role in topic.subscribers.iter().chain(extra) {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
-                if post.fyi.contains(role) {
+                if post.fyi.contains(role) || !self.post_concerns(post, topic.root.id, role)? {
                     self.record_fyi_unstarted(post.id, role)?;
                     continue;
                 }
@@ -387,7 +388,7 @@ impl Store {
 
     /// A post in a park topic: an event on the park subject while the
     /// ticket is parked, for the taker, from anyone but the taker and
-    /// `yardd`. The topic itself starts nothing.
+    /// `yardd`, a role's only when it concerns the taker. The topic itself starts nothing.
     fn activate_in_park(&self, root: &Post, post: &Post) -> Result<(), StoreError> {
         let taker = &root.addressee;
         let Some(ticket) = root.ticket else {
@@ -409,7 +410,7 @@ impl Store {
         if let Some(seq) = parked
             && self.parked(ticket)?
         {
-            if post.fyi.contains(taker) {
+            if post.fyi.contains(taker) || !self.post_concerns(post, root.id, taker)? {
                 return self.record_fyi_unstarted(post.id, taker);
             }
             self.queue_activation(
