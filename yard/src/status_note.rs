@@ -114,10 +114,12 @@ pub fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
             ticket: None,
             work: Some(work),
             tags,
+            fyi,
             ..
         }) if to.len() == 1
             && to[0] == OWNER
             && tags.iter().all(|tag| tag == OWNER)
+            && fyi.is_empty()
             && store
                 .status_note(id)
                 .is_ok_and(|note| *work == status_slug(&note.repo)) =>

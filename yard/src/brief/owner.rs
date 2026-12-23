@@ -202,7 +202,7 @@ fn posts_of(store: &Store, subject: Subject) -> Result<Vec<Post>, StoreError> {
 }
 
 /// The posts `subject` is about, by anyone, oldest first.
-fn thread_posts(store: &Store, subject: Subject) -> Result<Vec<Post>, StoreError> {
+pub(super) fn thread_posts(store: &Store, subject: Subject) -> Result<Vec<Post>, StoreError> {
     let Some(id) = subject.id else {
         return Ok(Vec::new());
     };

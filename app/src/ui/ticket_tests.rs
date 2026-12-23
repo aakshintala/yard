@@ -166,7 +166,7 @@ fn every_fixture_draws_what_it_holds_on_its_tabs() {
         .into_iter()
         .filter_map(|(label, held)| held.then_some(label))
         .collect();
-        let spent = d.spend.as_ref().is_some_and(|s| s.jobs > 0);
+        let spent = d.spend.as_ref().is_some_and(|s| s.cost_jobs + s.no_cost_jobs.unwrap() > 0);
         for size in [PHONE, MAC] {
             let mut rt = opened(&fake, size, id);
             assert!(shows(&rt, &d.title) && has(&rt, "ticket-status"), "{id}: {:?}", texts(&rt));
@@ -267,11 +267,14 @@ fn the_pages_are_drawn() {
         compare(&mut rt, &format!("ticket-activity-{tag}"));
         let mut rt = opened(&fake, size, "t-49");
         compare(&mut rt, &format!("ticket-question-{tag}"));
+        super::ruling_tests::with_runs(&fake);
+        let mut rt = opened(&fake, size, "t-49");
         turn(&mut rt, Tab::Runs);
         compare(&mut rt, &format!("ticket-runs-{tag}"));
         let mut rt = opened(&fake, size, "t-44");
         compare(&mut rt, &format!("ticket-running-{tag}"));
         turn(&mut rt, Tab::Decisions);
+        click(&mut rt, "decision-ask-D-44-2");
         compare(&mut rt, &format!("ticket-decisions-{tag}"));
     }
 }
@@ -642,18 +645,16 @@ fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_m
 }
 
 #[test]
-fn a_completed_session_row_says_when_it_ended_and_pressing_it_opens_its_run_page() {
+fn pressing_a_run_opens_its_page_which_says_when_it_ended_and_its_events() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-49");
     turn(&mut rt, Tab::Runs);
-    let rows = texts(&rt);
-    assert!(rows.iter().any(|t| t.starts_with("claude-opus-5-5 ·") && t.contains("· ended ") && t.ends_with("· 6 events")), "{rows:?}");
-    assert!(rows.iter().any(|t| t.starts_with("codex/gpt-6-luna ·") && t.contains("· running ·")), "{rows:?}");
-    assert!(!rows.iter().any(|t| t.ends_with("· ended · 6 events")));
+    assert!(!texts(&rt).iter().any(|t| t.contains("ended") || t.contains("events")), "{:?}", texts(&rt));
     click(&mut rt, "session-12");
     assert_eq!(run_shown(&mut rt), Some(12));
     until(&mut rt, |st| matches!(st.top(), Screen::Session(s) if !matches!(s.read, crate::ui::session::Read::Loading)));
     assert!(shows(&rt, "Session 12") && has(&rt, "event-5"), "{:?}", texts(&rt));
+    assert!(texts(&rt).iter().any(|t| t.contains("· ended ") && t.contains("· 6 events")), "{:?}", texts(&rt));
     assert!(!shows(&rt, "Not built yet"));
 }
 

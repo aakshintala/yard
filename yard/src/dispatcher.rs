@@ -547,6 +547,10 @@ impl Dispatcher {
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
+        let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
+        if let Err(error) = self.store.settle_untils(&hosts) {
+            eprintln!("yardd: settling the stops' --until triggers: {error}");
+        }
         if let Err(error) = self.store.sweep_uploads() {
             eprintln!("yardd: dropping uploads left an hour: {error}");
         }
