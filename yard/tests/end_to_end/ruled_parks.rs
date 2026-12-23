@@ -4,6 +4,7 @@
 //! node followed by the ruled unpark.
 
 use super::*;
+use yard::ports::job_runner::{Blocked, BlockedKind};
 
 // The other ruled park, `too_big`, and the split that avoids it.
 #[path = "split.rs"]
@@ -182,5 +183,204 @@ fn a_fix_placed_with_no_findings_carries_its_free_evidence_to_the_pr_and_the_ver
         "t1237 20 runs: 20 passed",
     ] {
         assert!(verify.brief.contains(part), "{part}: {}", verify.brief);
+    }
+}
+
+/// How the failed check's repair ends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Repair {
+    Stopped,
+    Failed,
+    Blocked,
+}
+
+/// A check fails on the build's commit and its repair ends as `end` says:
+/// the ticket parks at the check.
+fn parked_on_a_repair(world: &World, end: Repair) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+    world
+        .jobs
+        .script(JobKind::Build, JobState::Succeeded, JobOutput::None);
+    let repair = match end {
+        Repair::Blocked => JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Environment,
+            text: "t1463 the host is out of disk".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+        // A killed job ends failed, as one that failed on its own does.
+        Repair::Stopped | Repair::Failed => JobOutput::None,
+    };
+    world.jobs.script(JobKind::Build, JobState::Failed, repair);
+    // `yard job stop` on the second build job: the failed check's repair.
+    let builds = std::cell::Cell::new(0);
+    let repairing = std::cell::Cell::new(false);
+    let started = |kind| {
+        if kind == JobKind::Build {
+            builds.set(builds.get() + 1);
+            repairing.set(end == Repair::Stopped && builds.get() == 2);
+        }
+        Ok(())
+    };
+    let wait = || {
+        if repairing.replace(false) {
+            let by = Some("admin".to_string());
+            yard::cli::stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
+                Ok(yard::cli::JobStop::Stopped)
+            })
+            .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    let reason = match end {
+        Repair::Stopped => ParkReason::Stopped,
+        Repair::Failed => ParkReason::JobFailed,
+        Repair::Blocked => ParkReason::Environment,
+    };
+    assert_eq!(
+        (report.step, report.reason),
+        (Step::Check, reason),
+        "{:?}",
+        world.record(ticket)
+    );
+    ticket
+}
+
+fn unpark(world: &World, ticket: TicketId) {
+    world.store.unpark(ticket, "flywheel", || Ok(())).unwrap();
+}
+
+fn place_at_check(world: &World, ticket: TicketId) {
+    world
+        .store
+        .place_ticket(ticket, "check", "flywheel", "D-1-1", |_| Ok(()))
+        .unwrap();
+}
+
+/// Run the ticket and return the kinds of the jobs that run starts, in order,
+/// with their briefs.
+fn run_from_here(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
+    let started = world.jobs.started().len();
+    world.run(ticket);
+    world.jobs.started()[started..]
+        .iter()
+        .map(|job| (job.kind, job.brief.clone()))
+        .collect()
+}
+
+/// t-1463: a check fails and its repair is stopped; after the unpark, a
+/// placement at `check` starts a check next, not the repair again.
+#[test]
+fn a_placement_at_check_after_a_stopped_repair_checks_first() {
+    let world = World::new();
+    let ticket = parked_on_a_repair(&world, Repair::Stopped);
+    unpark_ruling(&world, ticket, "t1463 check it again");
+    place_at_check(&world, ticket);
+
+    let started = run_from_here(&world, ticket);
+
+    assert_eq!(started[0].0, JobKind::Check, "{:?}", world.record(ticket));
+}
+
+/// The same after a plain unpark, and after a repair that failed or ended
+/// blocked, ruled or not.
+#[test]
+fn a_placement_at_check_checks_first_however_the_repair_ended() {
+    for (end, ruled) in [
+        (Repair::Stopped, false),
+        (Repair::Failed, false),
+        (Repair::Failed, true),
+        (Repair::Blocked, false),
+        (Repair::Blocked, true),
+    ] {
+        let world = World::new();
+        let ticket = parked_on_a_repair(&world, end);
+        match ruled {
+            true => {
+                unpark_ruling(&world, ticket, "t1463 check it again");
+            }
+            false => unpark(&world, ticket),
+        }
+        place_at_check(&world, ticket);
+
+        let started = run_from_here(&world, ticket);
+
+        assert_eq!(
+            started[0].0,
+            JobKind::Check,
+            "{end:?} {ruled}: {:?}",
+            world.record(ticket)
+        );
+    }
+}
+
+/// The new check fails: its repair runs, and its brief carries the earlier
+/// ruling.
+#[test]
+fn a_placed_check_that_fails_is_repaired_with_the_earlier_ruling_in_the_brief() {
+    let world = World::new();
+    let ticket = parked_on_a_repair(&world, Repair::Stopped);
+    unpark_ruling(&world, ticket, "t1463 keep the widget");
+    place_at_check(&world, ticket);
+    let output = local_failure(&["widgets::holds_three"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, output);
+
+    let started = run_from_here(&world, ticket);
+
+    let kinds = [started[0].0, started[1].0];
+    assert_eq!(
+        kinds,
+        [JobKind::Check, JobKind::Build],
+        "{:?}",
+        world.record(ticket)
+    );
+    assert!(
+        started[1].1.contains("t1463 keep the widget"),
+        "{}",
+        started[1].1
+    );
+}
+
+/// Order decides: a ruled unpark after the placement starts the repair.
+#[test]
+fn a_ruled_unpark_after_a_placement_at_check_starts_the_repair() {
+    for end in [Repair::Stopped, Repair::Failed, Repair::Blocked] {
+        let world = World::new();
+        let ticket = parked_on_a_repair(&world, end);
+        place_at_check(&world, ticket);
+        unpark_ruling(&world, ticket, "t1463 repair it");
+
+        let started = run_from_here(&world, ticket);
+
+        assert_eq!(
+            started[0].0,
+            JobKind::Build,
+            "{end:?}: {:?}",
+            world.record(ticket)
+        );
+        assert!(
+            started[0].1.contains("t1463 repair it"),
+            "{end:?}: {}",
+            started[0].1
+        );
     }
 }
