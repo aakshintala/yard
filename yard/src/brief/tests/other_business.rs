@@ -219,10 +219,225 @@ fn the_factory_shows_a_red_main_of_the_tickets_repo_and_no_other() {
     assert!(!factory.contains("example/other"), "{factory}");
 }
 
+#[test]
+fn a_merge_hold_and_its_release_are_told_apart_and_not_given_twice() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let asked = write(&store, PostKind::Post, Some(t1), "Look.").id;
+    let parked = park(&store, t1);
+    let store = another_session(store, t1);
+    let post = format!("post:{asked}");
+    store
+        .set_merge_hold(t1, true, ROLE, Some("wait for the release"))
+        .unwrap();
+    let built = brief(&store, &post);
+    let held = part(&built, HEADLINES);
+    assert!(held.contains("- merge hold set on t-1, "), "{held}");
+    assert!(!held.contains("merge hold cleared"), "{held}");
+    store.set_merge_hold(t1, false, ROLE, None).unwrap();
+    let built = brief(&store, &post);
+    let released = part(&built, HEADLINES);
+    let at = |what: &str| released.find(what).expect(released);
+    assert!(
+        at("- merge hold cleared on t-1, ") < at("- merge hold set on t-1, "),
+        "{released}"
+    );
+    // The park's subject lists both events, so no headline repeats them.
+    let built = brief(&store, &format!("park:{parked}"));
+    assert!(part(&built, "Subject").contains(" ticket.merge_hold: "));
+    let headlines = part(&built, HEADLINES);
+    assert!(!headlines.contains("merge hold"), "{headlines}");
+}
+
+#[test]
+fn the_factory_keeps_the_conditions_on_the_tickets_repo_and_hosts_alone() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let t2 = ticket(&store, "other", &[]).id;
+    // Runs on one host and is marked for another: both are its hosts.
+    store
+        .claim(t1, "run@box", Duration::from_secs(3600))
+        .unwrap();
+    store.set_host_mark(t1, Some("mac"), "surveyor").unwrap();
+    for repo in [REPO, "example/other"] {
+        store.record_main(repo, true).unwrap();
+        store.record_main(repo, false).unwrap();
+    }
+    let about = [
+        format!("ci:{REPO}"),
+        format!("release:{REPO}"),
+        "github".to_string(),
+        "host:mac".to_string(),
+        "host:mac:harness".to_string(),
+        "host:box:disk".to_string(),
+        "idle:box".to_string(),
+        "stall:t-1".to_string(),
+    ];
+    let unrelated = [
+        "ci:example/other",
+        "release:example/other",
+        "host:machine",
+        "host:spare:disk",
+        "idle:spare",
+        "stall:t-2",
+    ];
+    for name in about.iter().map(String::as_str).chain(unrelated) {
+        store.condition_set(name, &[], None).unwrap();
+    }
+    // Neither names the ticket's repo or host: who waits on it decides.
+    store.condition_set("quota:build", &[t1], None).unwrap();
+    store.condition_set("quota:review", &[t2], None).unwrap();
+    let note = write(&store, PostKind::Post, Some(t1), "Look.");
+    let built = brief(&store, &format!("post:{}", note.id));
+    let factory = part(&built, "The factory now");
+    for name in about.iter().map(String::as_str).chain(["quota:build"]) {
+        assert!(
+            factory.contains(&format!("- wait {name} for ")),
+            "{name}: {factory}"
+        );
+    }
+    for name in unrelated.into_iter().chain(["quota:review"]) {
+        assert!(
+            !factory.contains(&format!("wait {name} ")),
+            "{name}: {factory}"
+        );
+    }
+    assert!(factory.contains(" 1 waiting, "), "{factory}");
+    assert!(factory.contains(" 7 open conditions; "), "{factory}");
+    // A red release run holds the repo's merges, so its green main shows.
+    assert!(
+        factory.contains(&format!("- main {REPO}: green\n")),
+        "{factory}"
+    );
+    assert!(!factory.contains("main example/other"), "{factory}");
+}
+
+#[test]
+fn the_factory_shows_the_tickets_host_only_while_something_is_wrong_with_it() {
+    /// Three hosts with caps and a connected worker; the ticket is marked
+    /// for `mac`, runs on `box` and has nothing to do with `spare`.
+    fn hosts() -> (Store, String) {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        for host in ["mac", "box", "spare"] {
+            let caps = crate::store::Caps {
+                lanes: 2,
+                builds: 2,
+            };
+            store.set_caps(host, caps).unwrap();
+            store.worker_registered(host, "1").unwrap();
+        }
+        store
+            .claim(t1, "run@box", Duration::from_secs(3600))
+            .unwrap();
+        store.set_host_mark(t1, Some("mac"), "surveyor").unwrap();
+        let note = write(&store, PostKind::Post, Some(t1), "Look.");
+        (store, format!("post:{}", note.id))
+    }
+    fn host_lines(store: &Store, subject: &str) -> Vec<String> {
+        let built = brief(store, subject);
+        let lines = part(&built, "The factory now").lines();
+        lines
+            .filter(|line| line.starts_with("- host "))
+            .map(str::to_string)
+            .collect()
+    }
+    let mac = "- host mac: lanes 0 of 2, builds 0 of 2";
+    let on = "- host box: lanes 1 of 2, builds 0 of 2";
+
+    let (store, subject) = hosts();
+    assert!(host_lines(&store, &subject).is_empty());
+    let built = brief(&store, &subject);
+    let factory = part(&built, "The factory now");
+    assert!(factory.contains(" 3 of 3 hosts connected, "), "{factory}");
+
+    // Each fault, on a host of the ticket and on one that is not.
+    for host in ["mac", "spare"] {
+        store.worker_gone(host, 1).unwrap();
+    }
+    assert_eq!(
+        host_lines(&store, &subject),
+        [format!("{mac}; disconnected")]
+    );
+    let built = brief(&store, &subject);
+    let factory = part(&built, "The factory now");
+    assert!(factory.contains(" 1 of 3 hosts connected, "), "{factory}");
+
+    let (store, subject) = hosts();
+    for (job, host) in [(1, "box"), (2, "spare")] {
+        store
+            .dispatch_failed(
+                host,
+                "review",
+                "a-model",
+                crate::types::JobId(job),
+                "no login",
+                1,
+            )
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(
+        host_lines(&store, &subject),
+        [format!("{on}; paused for review:a-model")]
+    );
+
+    let (store, subject) = hosts();
+    for host in ["mac", "spare"] {
+        store
+            .condition_set(&format!("host:{host}:disk"), &[], None)
+            .unwrap();
+    }
+    assert_eq!(
+        host_lines(&store, &subject),
+        [format!("{mac}; low on disk")]
+    );
+}
+
+/// The bytes `built` had before t-1472 with this preamble: its commitments,
+/// headlines and factory parts are given in full, as they were then.
+fn bytes_in_full(store: &Store, built: &Brief) -> usize {
+    let role = Role::default();
+    // About nothing, so headlines and the factory leave nothing out.
+    let nothing = About {
+        ticket: None,
+        topic: None,
+        thread: None,
+        repo: Some(REPO.to_string()),
+    };
+    let live = [crate::store::CommitmentState::Open];
+    let entries: Vec<String> = store
+        .commitments(Some(ROLE), &live)
+        .unwrap()
+        .iter()
+        .map(|c| format!("- {} (open) when {}: {}\n", c.name(), c.trigger, c.text))
+        .collect();
+    let none = std::collections::BTreeSet::new();
+    let budget = role.headlines_max_bytes;
+    let full = [
+        fit(
+            "Commitments",
+            &entries,
+            role.commitments_max_bytes,
+            "None.\n",
+            |n| format!("{n} commitments left out; `yard commitment list --role {ROLE}`\n"),
+        )
+        .0,
+        headlines(store, ROLE, budget, &nothing, None, None, &none, "").unwrap(),
+        super::super::factory(store, ROLE, &role, &nothing).unwrap(),
+    ];
+    let mut bytes = built.text().len();
+    for part in full {
+        let now = built.parts.iter().find(|now| now.name == part.name);
+        bytes = bytes - now.unwrap().text.len() + part.text.len();
+    }
+    bytes
+}
+
 /// One fixed store: the role has commitments on other tickets, another
 /// session of it wrote about them, and they are parked. Run with
-/// `--nocapture` to read the size of the brief of a park on the one ticket:
-/// 14375 bytes before t-1472, 10376 with it.
+/// `--nocapture` to read the size of the brief of a park on the one ticket,
+/// before t-1472 and with it, both of this one store.
 #[test]
 fn the_size_of_one_fixed_stores_brief() {
     let (store, clock) = store();
@@ -258,6 +473,8 @@ fn the_size_of_one_fixed_stores_brief() {
             &"Held until the base is fixed. ".repeat(5),
         );
     }
-    let bytes = brief(&store, &format!("park:{parked}")).text().len();
-    println!("fixed store brief: {bytes} bytes");
+    let built = brief(&store, &format!("park:{parked}"));
+    let (before, after) = (bytes_in_full(&store, &built), built.text().len());
+    println!("fixed store brief: {before} bytes before, {after} bytes after");
+    assert!(after < before, "{after} of {before}");
 }

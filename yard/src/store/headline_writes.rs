@@ -9,6 +9,7 @@
 use rusqlite::{Row, params};
 use serde::Serialize;
 
+use super::merge_holds::{MERGE_HOLD_CLEARED, MERGE_HOLD_SET, TICKET_MERGE_HOLD};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -101,7 +102,8 @@ const AND_REPLIES: &str = "(w.kind != 'post'
     OR (w.reply_to IS NOT NULL AND w.post_kind IN ('question', 'answer', 'post', 'alert')))";
 
 /// The ticket actions that change what happens next (section 10,
-/// Headlines): not a label, a milestone or a note.
+/// Headlines): not a label, a milestone or a note. `ticket.merge_hold` is how
+/// a merge hold and its release were both noted before t-1472.
 const ACTIONS: &str = "
     SELECT ta.seq, ta.ticket_id, ta.action, ta.activation, a.session_id, ta.at, t.repo
     FROM ticket_actions AS ta
@@ -110,9 +112,10 @@ const ACTIONS: &str = "
     WHERE a.role = ?1
       AND (ta.action IN ('question.answered', 'questions.answered', 'findings.settled',
                          'unparked', 'park.moved', 'ticket.placed', 'hold set',
-                         'hold cleared', 'ticket.merge_hold', 'ticket.edited',
-                         'ticket.body_changed', 'ticket.split', 'second_review.approved',
-                         'close.requested', 'ticket.closed')
+                         'hold cleared', 'merge hold set', 'merge hold cleared',
+                         'ticket.merge_hold', 'ticket.edited', 'ticket.body_changed',
+                         'ticket.split', 'second_review.approved', 'close.requested',
+                         'ticket.closed')
            OR ta.action LIKE 'blocked by %' OR ta.action LIKE 'unblocked from %')
       AND (?2 IS NULL OR a.session_id IS NOT ?2)
       AND (?3 IS NULL OR ta.ticket_id = ?3)
@@ -189,11 +192,17 @@ fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
 
 fn row_action(row: &Row<'_>) -> rusqlite::Result<Write> {
     let action: String = row.get(2)?;
+    let (name, what) = match action.as_str() {
+        // Named as its event, so a prompt that lists the event is matched.
+        MERGE_HOLD_SET | MERGE_HOLD_CLEARED => (TICKET_MERGE_HOLD.to_string(), action),
+        TICKET_MERGE_HOLD => (action, "merge hold set or cleared".to_string()),
+        _ => (action.clone(), action.replace(['.', '_'], " ")),
+    };
     Ok(Write {
         seq: row.get(0)?,
         kind: WriteKind::Action,
-        what: action.replace(['.', '_'], " "),
-        name: action,
+        what,
+        name,
         ticket: Some(TicketId(row.get(1)?)),
         topic: None,
         repo: row.get(6)?,

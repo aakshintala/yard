@@ -1160,7 +1160,7 @@ A headline is one line for one write by another session of the same role: its ki
 
 For a subject with a ticket or a topic, a headline is given only for a write on that ticket or topic, so the role's other business is not paid for in every brief (t-1472, D-1472-1):
 
-- Kept: decisions, topics opened, replies, and the ticket actions that change what happens next: answer, settle, unpark, a moved park, place, a hold or its release, block and unblock, edit, split, approve and close.
+- Kept: decisions, topics opened, replies, and the ticket actions that change what happens next: answer, settle, unpark, a moved park, place, a hold or its release, block and unblock, edit, split, approve and close. A merge hold and its release read `merge hold set` and `merge hold cleared`, so a session can tell which it was.
 - Not kept: journal lines, commitment and lesson writes (the brief has parts for them), and labels, milestones and notes.
 - An entry the prompt already gives elsewhere, such as a decision or a ticket event in the subject's part, is not repeated.
 - Order: newest first. A ticket of split work, one with a `ticket.split` record, also has the decisions on the tickets joined to it by a blocker edge, ahead of the rest.
