@@ -392,7 +392,7 @@ Each lesson has a scope: `always`, or one or more of the forms below. A lesson w
 | `always` | Always. It cannot be combined with another scope |
 | `repo:<owner/name>` | The subject's ticket is in that repo |
 | `tool:<name>` | `<name>`, a command name such as `gh` or `delegate`, appears as a whole word in the rendered subject (part 6 of the brief) |
-| `kind:<subject kind>` | The activation's subject kind is that kind: `topic`, `post`, `park`, `due`, `improve` or `status` (section 3) |
+| `kind:<subject kind>` | The activation's subject kind is that kind: `topic`, `post`, `park`, `due`, `alerts`, `improve` or `status` (section 3) |
 | `park:<reason>` | The activation's subject is a park with that reason, such as `questions` or `spec_gap`, or `denied` for a command a guard refused. Any reason parks.md defines is accepted. It is the scope for a lesson about how to rule on that kind of park; a lesson about a question passed to another role is scoped `kind:topic` |
 | `ticket:<id>` | The subject's ticket is that ticket |
 

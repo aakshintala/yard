@@ -20,7 +20,7 @@ use crate::types::{TicketId, Timestamp};
 /// The scope forms a lesson may name, as the refusal of any other lists
 /// them.
 pub const SCOPE_FORMS: &str = "always, repo:<owner/name>, tool:<name>, \
-     kind:topic|post|park|due|improve, park:<reason>, ticket:<id>";
+     kind:topic|post|park|due|alerts|improve|status, park:<reason>, ticket:<id>";
 
 /// The reasons a `park:<reason>` scope takes: every reason a `parked` event
 /// can carry, and `spend.stopped` (parks.md, section 2).
@@ -956,6 +956,19 @@ mod tests {
             .query_row("SELECT count(*) FROM lesson_scopes", [], |row| row.get(0))
             .unwrap();
         (store.lessons(None, true).unwrap(), scopes)
+    }
+
+    #[test]
+    fn the_refusal_of_a_scope_lists_every_subject_kind_the_parser_accepts() {
+        // serde names every variant it takes when it refuses one.
+        let refused = serde_json::from_value::<SubjectKind>(json!("?"))
+            .unwrap_err()
+            .to_string();
+        let (_, expected) = refused.split_once("expected one of ").unwrap();
+        let kinds: Vec<&str> = expected.split('`').skip(1).step_by(2).collect();
+        let listed = format!("kind:{},", kinds.join("|"));
+        let error = Scope::parse("kind:?").unwrap_err().to_string();
+        assert!(error.contains(&listed), "{listed} is not in: {error}");
     }
 
     #[test]
