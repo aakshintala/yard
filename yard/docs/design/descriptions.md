@@ -57,7 +57,7 @@ The check, word for word:
 
 `description` is one of `ok`, `problem`, `after`, `problem,after`, a field of the question pass's form (pipeline.md, section 3). A missing one counts as `ok` and sends no note; `yard job end` refuses any other value, so the job corrects it.
 
-What counts as code is a shape, not a judgement: a backtick, a path or source file name, a name like `a_b`, `aB`, `a::b` or `f()`, or a `--flag`. A link is not code.
+What counts as code is a shape, not a judgement: a backtick, a path (`src/bin`, `config/settings.ini`) or source file name, a name like `a_b`, `aB`, `a::b` or `f()`, or a `--flag`. A link is not code, nor are two plain words with a slash between them, as in and/or: one slash makes a path only beside a usual directory's name (`src`, `bin`, `docs`) or before a file name with an extension.
 
 Why it does not park. A product repo that yard serves may rule that no check refuses or blocks on what a body says, and the first one does: its earlier tools once gated on body wording, and lanes spent rounds fixing prose, not code. A park here would also come at the worst moment, after a lane has a slot. The question pass still asks its questions when a ticket is too unclear to build; that is a different test, of whether a lane can do the work.
 

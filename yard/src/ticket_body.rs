@@ -4,7 +4,7 @@
 //!
 //! Edit it for: A change to what either of the two checks asks of the parts.
 
-use crate::service::console::section;
+use crate::service::console::{heading, section};
 
 /// The most characters either part may hold before the filer is warned.
 pub const PART_MAX: usize = 600;
@@ -47,10 +47,8 @@ pub fn warnings(whose: &str, body: &str) -> Vec<String> {
 /// Why `body` does not open with `## Problem` and then `## After this`, each
 /// with text; `None` when it does. Length and code are [`warnings`]' to say.
 pub fn opening_fault(body: &str) -> Option<String> {
-    let mut headings = body
-        .lines()
-        .filter(|line| line.starts_with("# ") || line.starts_with("## "));
-    let first = body.lines().map(str::trim).find(|line| !line.is_empty());
+    let mut headings = body.lines().filter(|line| heading(line).is_some());
+    let first = body.lines().find(|line| !line.trim().is_empty());
     let [problem, after] = PARTS;
     if !first.is_some_and(|line| is_heading(line, problem)) {
         return Some(format!("it does not open with `## {problem}`"));
@@ -68,8 +66,8 @@ pub fn opening_fault(body: &str) -> Option<String> {
 }
 
 fn is_heading(line: &str, part: &str) -> bool {
-    line.trim()
-        .strip_prefix("## ")
+    heading(line)
+        .and_then(|text| text.strip_prefix("## "))
         .is_some_and(|title| title.trim().eq_ignore_ascii_case(part))
 }
 
@@ -88,25 +86,38 @@ fn code_in(text: &str) -> Option<&str> {
         .find(|word| !word.contains("://") && (is_path(word) || is_name(word) || is_flag(word)))
 }
 
-/// A path: two or more `/` among letters, one at either end, or a file name
-/// with a source file's extension. "and/or" and a date are not.
+/// A path: two or more `/` among letters, one at either end, one beside a
+/// usual directory's name or before a file name with any extension, or a bare
+/// file name with a source file's extension. "and/or" and a date are not.
 fn is_path(word: &str) -> bool {
-    const EXTENSIONS: [&str; 16] = [
+    const EXTENSIONS: [&str; 29] = [
         "rs", "md", "toml", "yaml", "yml", "json", "js", "ts", "tsx", "py", "sh", "sql", "css",
-        "html", "swift", "lock",
+        "html", "swift", "lock", "c", "h", "cc", "cpp", "hpp", "go", "java", "kt", "rb", "jsx",
+        "ini", "cfg", "conf",
     ];
+    const DIRECTORIES: [&str; 16] = [
+        "src", "bin", "lib", "docs", "tests", "config", "scripts", "briefs", "crates", "examples",
+        "include", "vendor", "assets", "pkg", "cmd", ".github",
+    ];
+    let word = word.trim_end_matches(')');
     let lettered = word.chars().any(char::is_alphabetic);
     let slashed = word.len() > 1
         && (word.starts_with(['/', '~'])
             || word.starts_with("./")
             || word.ends_with('/')
             || word.matches('/').count() > 1);
-    let file = word
-        .split_once(':')
-        .map_or(word, |(file, _)| file)
+    let path = word.split_once(':').map_or(word, |(path, _)| path);
+    let file = path
         .rsplit_once('.')
         .is_some_and(|(stem, extension)| !stem.is_empty() && EXTENSIONS.contains(&extension));
-    lettered && (file || (word.contains('/') && slashed))
+    let relative = path.rsplit_once('/').is_some_and(|(_, last)| {
+        // A stem of one letter is an abbreviation: "a.m./p.m.".
+        let named = last.rsplit_once('.').is_some_and(|(stem, extension)| {
+            stem.len() > 1 && extension.starts_with(char::is_alphabetic)
+        });
+        named || path.split('/').any(|part| DIRECTORIES.contains(&part))
+    });
+    lettered && (file || relative || (word.contains('/') && slashed))
 }
 
 /// `name()`, `a::b`, `snake_case` or `camelCase`. A camel-case word opens
@@ -141,7 +152,7 @@ mod tests {
     #[test]
     fn plain_words_are_not_warned() {
         let plain = "The owner can't read it and/or gives up (2026/12/23). The iPhone and \
-                     macOS apps, GitHub, ticket t-1494, e.g. a ticket(s) page at \
+                     macOS apps, read/write, CI/CD, 24/7, 9 a.m./p.m., v1.2/v1.3, GitHub, ticket t-1494, e.g. a ticket(s) page at \
                      https://example.com/a/b — none of it is code.";
         assert_eq!(warnings("t-1", &body(plain)), Vec::<String>::new());
     }
@@ -162,6 +173,13 @@ mod tests {
             "see split.rs:40",
             "yard/docs/design",
             "~/notes",
+            "See src/main.c.",
+            "src/main.go",
+            "bin/worker",
+            "src/bin",
+            "config/settings.ini",
+            "web/logo.svg",
+            "(see main.go)",
             "file_slices",
             "parent_problem()",
             "Store::claim",
@@ -179,6 +197,11 @@ mod tests {
     #[test]
     fn a_slice_opens_with_both_parts_in_order() {
         assert_eq!(opening_fault(&body("It breaks in split.rs.")), None);
+        for indent in [" ", "  ", "   "] {
+            let indented = body("It breaks.").replace("## ", &format!("{indent}## "));
+            assert_eq!(opening_fault(&indented), None, "{indented}");
+            assert!(warnings("t-1", &indented).is_empty(), "{indented}");
+        }
         for (text, names) in [
             ("## Done when\n\n- [ ] x", "open with `## Problem`"),
             (
@@ -191,6 +214,14 @@ mod tests {
             ),
             ("## Problem\nx", "`## After this` does not"),
             ("## Problem\n\n## After this\ny", "`## Problem` has no text"),
+            (
+                "  ## Problem\n\n  ## After this\ny",
+                "`## Problem` has no text",
+            ),
+            (
+                "    ## Problem\nx\n## After this\ny",
+                "open with `## Problem`",
+            ),
             (
                 "## Problem\nx\n## After this\n",
                 "`## After this` has no text",

@@ -1963,7 +1963,7 @@ pub(crate) use tickets::step_text;
 /// A body's text before `## Done when` and under a `## <name>` heading, for
 /// the store's split, which copies a parent's problem onto its slices (t-1250),
 /// and for the check of a body's opening parts.
-pub(crate) use tickets::{intro, section};
+pub(crate) use tickets::{heading, intro, section};
 pub(crate) mod topics;
 mod writes;
 
