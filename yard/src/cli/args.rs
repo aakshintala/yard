@@ -879,6 +879,11 @@ pub enum CommitmentCommand {
         /// 10 per role.
         #[arg(long)]
         repeat: bool,
+        /// Fire when its ticket closes first. Without it, the close ends
+        /// one waiting for anything but closed, merged or live as met, and
+        /// starts no run.
+        #[arg(long, conflicts_with = "repeat")]
+        even_if_closed: bool,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {
