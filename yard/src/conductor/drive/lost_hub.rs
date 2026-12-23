@@ -59,4 +59,30 @@ impl Conductor<'_> {
             }
         }
     }
+
+    /// End the job that lost the hub and park its ticket for a hub that
+    /// stayed down, with no `job.retried`. Kept off `run_job`'s stack.
+    #[inline(never)]
+    pub(super) fn park_hub_down(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        result: JobResult,
+    ) -> Halt {
+        let spent = (result.tokens, result.usage);
+        self.store
+            .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+        Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::Environment,
+            seen: format!(
+                "the hub on {} is down: the {} job (job {job}) lost it, and it did not \
+                 answer within 2 minutes; the retry is not spent",
+                self.host, spec.kind
+            ),
+            logs: vec![result.log],
+        })
+    }
 }

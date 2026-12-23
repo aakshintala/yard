@@ -268,6 +268,9 @@ pub struct LaneJob {
     /// What the session is given again when the harness compacts it: the
     /// ticket, every decision on it and the open findings.
     pub restore: Option<String>,
+    /// Whether a job with a `restore` runs in a session that ends with it (a
+    /// `fresh` node's), which is never recorded as the lane's.
+    pub fresh: bool,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
     /// For a review or verify job: whether a push already carried its head
