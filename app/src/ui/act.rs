@@ -177,19 +177,21 @@ fn confirm(st: &mut State) {
     let passkey = st.passkey.clone();
     let job = move |f: &dyn Fetch, o: &str| client::stop(f, &*passkey, o, &stop);
     match page {
-        Some(_) => {
-            let id = *st.nav.top();
-            send_from_page(st, id, Arc::new(job), false);
+        Some(page) => {
+            let form = *st.nav.top();
+            send_from_page(st, form, page, Arc::new(job), false);
         }
         None => settings::send(st, job, landed),
     }
 }
 
 /// Sends a Stop from a ticket's page: [`settings::send`]'s send, with its sign-in retry, landing
-/// in [`landed_from_page`] instead of the form's own line.
-fn send_from_page(st: &mut State, id: u64, job: Job, again: bool) {
+/// in [`landed_from_page`] instead of the form's own line. `form` is the Act that asked; `page` is
+/// the ticket page under it. Both are named here, not read back from the form, because the owner
+/// may press Back while the write is out and take the form off the stack.
+fn send_from_page(st: &mut State, form: u64, page: u64, job: Job, again: bool) {
     let Some(origin) = st.kept() else {
-        return landed_from_page(st, id, Err(WriteError::NoAnswer));
+        return landed_from_page(st, form, page, Err(WriteError::NoAnswer));
     };
     let held = Arc::clone(&job);
     let started = super::run(
@@ -199,42 +201,52 @@ fn send_from_page(st: &mut State, id: u64, job: Job, again: bool) {
             Err(WriteError::SignIn) if !again => {
                 let then: signin::Again = Box::new(move |st, signed| {
                     if signed {
-                        send_from_page(st, id, job, true);
+                        send_from_page(st, form, page, job, true);
                     } else {
-                        landed_from_page(st, id, Err(WriteError::SignIn));
+                        landed_from_page(st, form, page, Err(WriteError::SignIn));
                     }
                 });
                 signin::refused(st, then);
             }
-            answer => landed_from_page(st, id, answer),
+            answer => landed_from_page(st, form, page, answer),
         },
     );
     if !started {
-        landed_from_page(st, id, Err(WriteError::NoAnswer));
+        landed_from_page(st, form, page, Err(WriteError::NoAnswer));
     }
 }
 
 /// An accepted Stop closes the form and the page reads again (D-1518-1); its warning, the answer's
 /// second line, is the page's. A refused Stop keeps the form and its reason, and the page reads
-/// again when the form closes.
-fn landed_from_page(st: &mut State, id: u64, answer: Result<String, WriteError>) {
-    let Some((_, Screen::Act(a))) = st.screens.iter_mut().find(|(i, _)| *i == id) else {
-        return;
-    };
-    a.busy = false;
-    let Some(page) = a.page else {
-        return;
-    };
+/// again when the form closes, or now if the owner has already left the form.
+fn landed_from_page(st: &mut State, form: u64, page: u64, answer: Result<String, WriteError>) {
+    let open = st.screens.iter_mut().find(|(i, _)| *i == form).and_then(|(_, s)| match s {
+        Screen::Act(a) => Some(a),
+        _ => None,
+    });
     let text = match answer {
-        Ok(text) => text,
+        Ok(text) => {
+            if let Some(a) = open {
+                a.busy = false;
+            }
+            text
+        }
         Err(e) => {
-            a.reread = matches!(e, WriteError::Refused(_));
-            a.line = Some(e.line());
+            let refused = matches!(e, WriteError::Refused(_));
+            match open {
+                Some(a) => {
+                    a.busy = false;
+                    a.reread = refused;
+                    a.line = Some(e.line());
+                }
+                None if refused => super::ticket::refresh(st, page),
+                None => {}
+            }
             return;
         }
     };
     let warning = text.split_once('\n').map(|(_, w)| w.trim().to_owned()).filter(|w| !w.is_empty());
-    if *st.nav.top() == id {
+    if *st.nav.top() == form {
         super::back(st);
     }
     super::ticket::stopped(st, page, warning);

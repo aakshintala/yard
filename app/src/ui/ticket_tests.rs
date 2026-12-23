@@ -813,6 +813,14 @@ fn reason(rt: &mut Runtime<State>, why: &str) {
     });
 }
 
+/// The reason the form on top holds, as typed.
+fn typed(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| match st.top() {
+        Screen::Act(a) => a.why.text.clone(),
+        _ => String::new(),
+    })
+}
+
 /// Once the Stop has landed: the form is still open and not busy, or the page is back on top
 /// and its read has landed.
 fn after_stop(st: &State) -> bool {
@@ -931,6 +939,7 @@ fn a_refused_stop_keeps_the_form_and_its_reason_and_reads_the_ticket_again_when_
     click(&mut rt, "act-confirm");
     until(&mut rt, after_stop);
     assert!(has(&rt, "act-why") && shows(&rt, "Not sent: t-41 is not running"), "{:?}", texts(&rt));
+    assert_eq!(typed(&mut rt), "wrong plan", "the reason stays typed after a refusal");
     served(&fake, "t-41", |d| d["group"] = json!("parked"));
     rt.update(|st, _| crate::ui::back(st));
     until(&mut rt, parked_read);
@@ -958,6 +967,25 @@ fn a_stop_on_a_ticket_that_parked_before_the_press_says_so_and_reads_it_again() 
 }
 
 #[test]
+fn a_stop_the_owner_backs_out_of_still_lands_on_the_page_with_its_warning() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Stopped t-41; it is parked\nagain"}"#);
+    let mut rt = opened(&fake, PHONE, "t-41");
+    click(&mut rt, "ticket-stop");
+    reason(&mut rt, "wrong plan");
+    fake.hold_writes();
+    crate::ui_tests::click(&mut rt, "act-confirm");
+    until(&mut rt, |st| matches!(st.top(), Screen::Act(a) if a.busy));
+    rt.update(|st, _| crate::ui::back(st));
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-41"), "Back leaves the page on top");
+    fake.release_writes();
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.stopping && t.warning.is_some()));
+    assert_eq!(sent(&fake, "/api/actions/stop-lane").len(), 1);
+    assert!(has(&rt, "ticket-warning"), "the accepted answer's warning reaches the page");
+    assert!(shows(&rt, "Stopping…"), "the page shows the stop until a read says parked");
+}
+
+#[test]
 fn a_stop_the_console_does_not_answer_keeps_the_form_and_says_so() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-41");
@@ -967,6 +995,7 @@ fn a_stop_the_console_does_not_answer_keeps_the_form_and_says_so() {
     click(&mut rt, "act-confirm");
     until(&mut rt, after_stop);
     assert!(has(&rt, "act-why") && shows(&rt, "Not sent: Yard did not answer"), "{:?}", texts(&rt));
+    assert_eq!(typed(&mut rt), "wrong plan", "the reason stays typed after no answer");
 }
 
 #[test]
