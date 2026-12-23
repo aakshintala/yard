@@ -1130,8 +1130,11 @@ pub enum Event {
     /// recorded (`rule` `no_result`; a harness failure or a timeout follows the
     /// failed-job rules in contracts.md instead), and the conductor starts it
     /// once more; or it failed on its provider's limit (`rule` `quota`), and
-    /// the conductor starts it on the next entry of its list. `commit` is the
-    /// head it ran on, absent before the build: one retry per kind and commit.
+    /// the conductor starts it on the next entry of its list; or its context
+    /// filled up (`rule` `context_full`), and the conductor starts it once
+    /// with reading limits, one such retry per step since the last unpark.
+    /// `commit` is the head it ran on, absent before the build: the other
+    /// rules give one retry per kind and commit.
     #[serde(rename = "job.retried")]
     JobRetried {
         job: JobId,
@@ -1197,7 +1200,8 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
         /// Why a `continue` node started a new session: `first`, `model`,
-        /// `harness`, `worktree`, `refused` or `reset`.
+        /// `harness`, `worktree`, `refused`, `reset` or `context` (the retry
+        /// of a job whose context filled up; a `fresh` node's retry too).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         why: Option<String>,
         /// The role whose `yard unpark --model` pinned the step to this

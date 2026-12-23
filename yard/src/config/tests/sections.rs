@@ -440,6 +440,23 @@ fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
     assert!(error.contains("workflow_diff_max_lines"), "{error}");
 }
 
+#[test]
+fn app_reports_names_a_configured_role_and_is_unset_by_default() {
+    let text = testing::text("yard.db");
+    let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+    let routing = Config::parse(&console(""), Path::new(""))
+        .unwrap()
+        .park_routing();
+    assert_eq!(routing.app_reports, None);
+    let set = console("app_reports = \"flywheel\"\n");
+    let routing = Config::parse(&set, Path::new("")).unwrap().park_routing();
+    assert_eq!(routing.app_reports.as_deref(), Some("flywheel"));
+    let error = Config::parse(&console("app_reports = \"nobody\"\n"), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[console] app_reports"), "{error}");
+}
+
 /// `quota_warn_pct` is gone (console-api.md, System, "Fuel"): System says
 /// which subscription runs out before its reset instead, so a config that
 /// sets it is refused as an unknown key.

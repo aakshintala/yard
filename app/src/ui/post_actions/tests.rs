@@ -826,6 +826,46 @@ fn forward_opens_a_thread_there_with_the_post_quoted_and_linked_unsent() {
 }
 
 #[test]
+fn forward_finds_a_named_role_by_name_or_id_and_the_line_keeps_ids() {
+    for search in ["night o", "des"] {
+        let fake = Arc::new(Fake::console());
+        let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        for (role, shown) in [("design", "Night Owl"), ("coordinator", "Lantern")] {
+            if nav["roles"][role].is_null() {
+                nav["roles"][role] = json!({"mark": {"glyph": "key", "colour": "green"}});
+            }
+            nav["roles"][role]["name"] = json!(shown);
+        }
+        fake.serve("/api/nav", nav.to_string());
+        let mut rt = opened(&fake, WIDE, 90);
+        hover(&mut rt, "acts-91");
+        crate::ui_tests::tap(&mut rt, "acts-91-forward");
+        frames(&mut rt, 2);
+        for c in search.chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        frames(&mut rt, 2);
+        assert!(has(&rt, "forward-r-design"), "{search}: {:?}", keys(&rt));
+        assert!(!has(&rt, "forward-general"), "{search}");
+        crate::ui_tests::tap(&mut rt, "forward-r-design");
+        frames(&mut rt, 4);
+        let text = read(&mut rt, |st| {
+            st.screens.iter().rev().find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c.draft.edit.text.clone()),
+                _ => None,
+            })
+        })
+        .expect("a role's page is open");
+        assert!(
+            text.ends_with(&format!(
+                "[Forwarded from Coordinator in Coordinator]({KEPT}/#inbox/topic/90/post/91)"
+            )),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn add_reaction_opens_a_picker_of_every_emoji_with_a_search_field() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
