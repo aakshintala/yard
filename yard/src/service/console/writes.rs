@@ -457,6 +457,13 @@ struct Seen {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
+/// `POST /api/seen?in=inbox`: the newest post id the Inbox read held.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Through {
+    through: i64,
+}
+
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -777,6 +784,20 @@ pub fn run(
             }
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        // The Inbox's Unread, not a channel: no channel can have the slug.
+        Target::SeenIn(name) if name == "inbox" => {
+            let Through { through } = parse(body)?;
+            let newest = store.last_post_id()?;
+            if through > newest {
+                return Err(Refusal::new(
+                    400,
+                    format!("through {through} is past the newest post, {newest}"),
+                ));
+            }
+            let marked = super::topics::inbox::mark(store, through)?;
+            let text = format!("Marked {marked} threads read");
+            Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
         Target::SeenIn(name) => {
             // The body is none; an empty object is taken too.

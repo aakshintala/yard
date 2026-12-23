@@ -423,6 +423,12 @@ The read marks such an entry with `direct_role`, and `direct_thread` when the ne
 
 A Needs you row's second line is "<asker> in <place>". Every row whose thread is in a Direct conversation reads "<asker> in Direct", the standing topic and any other Direct thread alike, for example "Flywheel in Direct" (D-1485-1): a row with `direct_role`, or with no `work` and a `place` other than `General`. "in General" is only for a thread really in General.
 
+The Unread heading has "Mark all read" at its right, the words a channel uses, at least 44 points tall on the iPhone; an empty Unread list has none (t-1521).
+
+- One press sends one write, `POST /api/seen?in=inbox` with the newest `last_id` the read held, and asks nothing first (console-api.md, Writes).
+- The rows go when the console takes the write, except one that has since had a later post. Needs you is unchanged.
+- A write that fails leaves the rows and shows the error under the heading. A second press while one is in flight sends nothing.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).
