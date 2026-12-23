@@ -150,6 +150,7 @@ impl Worker {
             | Message::ToolsOf { .. }
             | Message::Result { .. }
             | Message::Tokens { .. }
+            | Message::HubAnswers { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
             | Message::Test { .. }
