@@ -118,7 +118,14 @@ impl Dispatcher {
             let kept = match connected(&self.config, &self.shared, host) {
                 true => self.store.condition_close(&name).map(|_| ()),
                 false => {
-                    let waiting = pinned_to.remove(host).unwrap_or_default();
+                    let mut waiting = pinned_to.remove(host).unwrap_or_default();
+                    // A ticket placed elsewhere whose host check waits.
+                    match crate::service::hosts::waiting_on(&self.store, host) {
+                        Ok(tickets) => waiting.extend(tickets),
+                        Err(error) => eprintln!("yardd: reading who waits on {host}: {error}"),
+                    }
+                    waiting.sort();
+                    waiting.dedup();
                     match waiting.is_empty() && !matches!(self.is_open(&name), Ok(true)) {
                         true => Ok(()),
                         false => self.store.condition_set(&name, &waiting, None),
