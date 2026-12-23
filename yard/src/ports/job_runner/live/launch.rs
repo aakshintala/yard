@@ -227,7 +227,13 @@ impl LiveJobRunner {
             let output = check_output(&self.config.state, &failure.log);
             let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
             let (rules, details) = split_static(repair.trim_end(), REPAIR_FAILURE);
-            let details = repair_section(details, failure, &output);
+            // A placed repair on an unchecked head with no failed check on
+            // record has none to show (t-1534).
+            let none = failure.log.is_empty() && failure.tests.is_empty();
+            let details = match none && failure.running.is_none() {
+                true => String::new(),
+                false => repair_section(details, failure, &output),
+            };
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.

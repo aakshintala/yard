@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use super::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick};
+use super::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop};
 use crate::ports::PortError;
 
 /// The activations' runner, `home`, with the runners of the hosts helper
@@ -64,6 +64,15 @@ impl JobRunner for PlacedRouter {
 
     fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
         self.by_key(&job.0).hub_answers(job, within)
+    }
+
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.by_key(&job.0).stop_session(job, session, within)
     }
 
     fn compactions_confirmed(

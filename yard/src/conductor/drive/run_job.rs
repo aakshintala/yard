@@ -242,7 +242,7 @@ impl Conductor<'_> {
                     };
                     // The runner marks a job it sends to the review worker, as
                     // the launch goes out, and clears it if none does.
-                    let (handle, fresh) = self.start_or_resume(step, &started, &job)?;
+                    let (handle, fresh) = self.start_or_park_stopped(step, &started, &job)?;
                     // The notes the brief carries are read once the job is
                     // launched on it; a lane's resume carries them in what
                     // is new. Another resume carries only its short ask, so
@@ -461,20 +461,28 @@ impl Conductor<'_> {
             None if result.cut && !reached_model(&result) => {}
             None => self.dispatch_went_on(spec, job, true)?,
         }
-        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
-        let retried = match retry {
+        let mut retried = match retry {
             true => self.retried(spec, job, state, &result, no_result, cut)?,
             false => None,
         };
-        // A job that lost Fiber's hub is retried only once the hub answers.
-        // A hub that stays down parks the ticket with no `job.retried`, so
-        // the retry is not spent.
-        if matches!(&retried, Some(Event::JobRetried { rule, .. }) if rule == NO_VERDICT)
+        // A job that lost Fiber's hub is retried only once the hub answers,
+        // and the session it left behind is stopped first. A hub that stays
+        // down parks the ticket with no `job.retried`, so the retry is not
+        // spent.
+        if let Some(Event::JobRetried {
+            rule,
+            may_still_run,
+            ..
+        }) = &mut retried
+            && rule == NO_VERDICT
             && lost_hub::lost_hub(&result)
-            && !self.wait_for_hub(step, spec, job, &handle, &key)?
         {
-            return Err(self.park_hub_down(step, spec, job, state, result));
+            if !self.wait_for_hub(step, spec, job, &handle, &key)? {
+                return Err(self.park_hub_down(step, spec, job, state, result));
+            }
+            *may_still_run = self.stop_lost_session(spec, &handle, &mut result)?;
         }
+        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
         match &retried {
             Some(event) => {
                 let (name, payload) = event.to_row().map_err(StoreError::Json)?;
@@ -714,6 +722,13 @@ impl Conductor<'_> {
         // text: a form the job sent is its output (`docs/design/pipeline.md`,
         // section 2). The reading the host that ran a verify took is kept.
         if is_reviewer(kind) {
+            // A job that lost the hub left a session that may still give a
+            // verdict. None is taken from here on, on the record before the
+            // handoff is read, so a pass that takes the job up after a
+            // restart reads what this one does (parks.md, section 1).
+            if state == JobState::Failed && lost_hub::lost_hub(&result) {
+                self.store.close_verdict(job)?;
+            }
             let Some(handoff) = self.store.handoff(job)? else {
                 return Ok((state, result, None));
             };
@@ -909,6 +924,7 @@ impl Conductor<'_> {
                 kind: spec.kind,
                 rule: QUOTA.to_string(),
                 commit: facts.head,
+                may_still_run: None,
             }));
         }
         let rule = match (no_result, cut) {
@@ -979,6 +995,7 @@ impl Conductor<'_> {
             kind,
             rule: rule.to_string(),
             commit: facts.head,
+            may_still_run: None,
         }))
     }
 
@@ -1097,6 +1114,53 @@ impl Conductor<'_> {
             eprintln!("yardd: stopping lost job {key}: {stop}");
         }
         Halt::Wait(step, Wait::HostDown(self.host.clone()))
+    }
+
+    /// [`Self::start_or_resume`], parking when `yard job stop` stopped the job
+    /// while it waited. Its own frame: `run_job`'s is at the stack lint's limit.
+    #[inline(never)]
+    fn start_or_park_stopped(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
+        match self.start_or_resume(step, spec, job) {
+            Ok(started) => Ok(started),
+            Err(halt) => Err(self.stopped_unstarted(step, spec, job)?.unwrap_or(halt)),
+        }
+    }
+
+    /// The park of a `job` whose start failed because `yard job stop` stopped
+    /// it while it waited, ending it if the stop did not; `None` when nothing
+    /// stopped it.
+    fn stopped_unstarted(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<Option<Halt>, Halt> {
+        let stopped = self.stopped_jobs(spec.ticket)?;
+        let Some((_, by)) = stopped.into_iter().find(|(id, _)| *id == job.id) else {
+            return Ok(None);
+        };
+        let log = format!("stopped by {by} before it started");
+        let unfinished = self.store.jobs(spec.ticket)?;
+        if unfinished
+            .iter()
+            .any(|row| row.id == job.id && row.state.is_none())
+        {
+            self.finish_stopped(job.id, &job.key, &log)?;
+        }
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
+        Ok(Some(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::Stopped,
+            seen: format!("the {} job was stopped by {by}", spec.kind),
+            logs: vec![log],
+        })))
     }
 
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,

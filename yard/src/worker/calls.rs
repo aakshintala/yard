@@ -151,6 +151,7 @@ impl Worker {
             | Message::Result { .. }
             | Message::Tokens { .. }
             | Message::HubAnswers { .. }
+            | Message::StopSession { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
             | Message::Test { .. }

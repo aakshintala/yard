@@ -16,7 +16,8 @@
     "events": 41,
     "pruned_at": null,
     "host": null,
-    "cost_usd": null
+    "cost_usd": null,
+    "outcome": null
   },
   "events": [
     {

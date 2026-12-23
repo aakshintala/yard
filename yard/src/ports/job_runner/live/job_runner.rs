@@ -257,6 +257,29 @@ impl JobRunner for LiveJobRunner {
         Ok(harness::fiber::answers::answers(&order.env, within))
     }
 
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let order = read(&self.dir(key).join(ORDER))?
+            .ok_or_else(|| failed(format!("no job under key {key}")))?;
+        let order: Order =
+            serde_json::from_str(&order).map_err(|e| failed(format!("job {key}: order: {e}")))?;
+        let stop = harness::fiber::stop::stop(&order.env, session, within);
+        let usage = stop.usage;
+        Ok(SessionStop {
+            stopped: stop.stopped,
+            input_tokens: usage.map(|u| u.input),
+            output_tokens: usage.map(|u| u.output),
+            cache_read_tokens: usage.map(|u| u.cache_read),
+            cache_write_tokens: usage.map(|u| u.cache_write),
+        })
+    }
+
     fn compactions_confirmed(
         &self,
         job: &JobHandle,

@@ -1705,6 +1705,7 @@ fn a_running_ticket_placed_at_fix_under_a_posted_decision_runs_a_fix_with_it() {
             node: "fix".to_string(),
             by: "flywheel".to_string(),
             decision: minted,
+            after_job: None,
         },
     );
     world

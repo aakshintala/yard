@@ -15,6 +15,7 @@ pub(super) fn post_command(
     let Command::Post(PostArgs {
         from,
         to,
+        fyi,
         kind,
         ticket,
         reply_to,
@@ -138,9 +139,10 @@ pub(super) fn post_command(
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
     let written = store.joined(|| {
-        let post = store.write_post_seen(
+        let post = store.write_post_fyi(
             &new,
             tags,
+            fyi,
             (work.as_deref(), key.as_deref()),
             asked.as_ref(),
             *seen,
@@ -869,9 +871,13 @@ pub(super) fn post_text(post: &Post) -> String {
         true => format!("{text}\n\nEdited (revision {})", post.revision),
         false => text,
     };
-    match &post.card_text {
+    let text = match &post.card_text {
         Some(card) => format!("{text}\n\nCard:\n{card}"),
         None => text,
+    };
+    match post.fyi.is_empty() {
+        true => text,
+        false => format!("{text}\n\nfyi: {}", post.fyi.join(", ")),
     }
 }
 

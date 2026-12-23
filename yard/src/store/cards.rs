@@ -1051,34 +1051,6 @@ pub fn failed_twice_card(
     }
 }
 
-/// A role recorded an answer in the owner's name.
-pub fn recorded_answer_card(
-    role: &str,
-    text: &str,
-    said: Timestamp,
-    now: Timestamp,
-    labels: &Labels,
-) -> Card {
-    Card {
-        first: first_line(&[
-            fill(labels.start(role)),
-            words(" recorded an answer as yours"),
-        ]),
-        means: "It counts as your answer from when you said it.".to_string(),
-        act: vec!["If you did not say this, retract it under Settings.".to_string()],
-        controls: vec![
-            ask(role),
-            "Retract: under Settings, Answers recorded for you".to_string(),
-        ],
-        evidence: vec![
-            format!("\"{}\"", text.trim()),
-            format!("Said at {}", when_words(said, now)),
-        ],
-        detail: None,
-        key: None,
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -1364,16 +1336,6 @@ pub(crate) mod tests {
                     &Default::default(),
                 ),
             ),
-            (
-                "recorded answer",
-                recorded_answer_card(
-                    "surveyor",
-                    "Yes, install it.",
-                    Timestamp(NOW.0 - HOUR),
-                    NOW,
-                    &Default::default(),
-                ),
-            ),
         ]
     }
 
@@ -1594,35 +1556,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_recorded_answer_card_quotes_the_words_and_says_how_to_retract() {
-        let said = Timestamp(NOW.0 - HOUR);
-        let card = recorded_answer_card(
-            "surveyor",
-            "  Yes, install it.\n",
-            said,
-            NOW,
-            &Default::default(),
-        );
-        assert_eq!(card.first, "Surveyor recorded an answer as yours");
-        assert_eq!(
-            card.means,
-            "It counts as your answer from when you said it."
-        );
-        assert_eq!(
-            card.act,
-            vec!["If you did not say this, retract it under Settings.".to_string()]
-        );
-        assert_eq!(card.controls[0], ask("surveyor"));
-        assert_eq!(
-            card.evidence,
-            vec![
-                "\"Yes, install it.\"".to_string(),
-                format!("Said at {}", when_words(said, NOW))
-            ]
-        );
-    }
-
-    #[test]
     fn a_key_is_never_cut_with_a_long_detail() {
         let long = "d".repeat(POST_MAX_BYTES * 2);
         let card = Card {
@@ -1648,14 +1581,6 @@ pub(crate) mod tests {
         let long = "w".repeat(POST_MAX_BYTES * 2);
         let key = "recorded t-5";
         let cards = [
-            // An owner's words, as the recorded-answer card holds them.
-            recorded_answer_card(
-                "builder",
-                &long,
-                Timestamp(0),
-                Timestamp(0),
-                &Default::default(),
-            ),
             // A park move's reason, in the means.
             park_card(
                 &stop(),
@@ -1786,7 +1711,6 @@ pub(crate) mod tests {
                 "flywheel",
                 &Default::default(),
             ),
-            recorded_answer_card(&long, &long, at, NOW, &Default::default()),
         ];
         for card in cards {
             assert_budget(&card.first, &card.body());

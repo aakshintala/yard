@@ -7,8 +7,8 @@
 
 use serde::Deserialize;
 
-use super::picture::WriteError;
-use super::{Fetch, NoAnswer, ReadError};
+use super::picture::{self, WriteError, Written};
+use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// At most this many files go on a post.
 pub const MOST: usize = 10;
@@ -136,12 +136,78 @@ pub fn upload(
     }))
 }
 
+/// Why a file was not taken off its post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoveError {
+    /// The console answered 404: the file is already gone. Its reason, as the console gave it.
+    Gone(String),
+    /// Any other refusal, or no answer: the file stays.
+    Failed(WriteError),
+}
+
+/// `DELETE <origin>/api/files/<id>`: the owner removes the file from its post. The console
+/// answers `{"ok":true,"text":"<name> was removed"}`; the row stays, with `removed` set. A file
+/// removed elsewhere answers 404 `{"ok":false,"error":"missing","detail":"no file <id>"}`.
+pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, RemoveError> {
+    let answer = fetch
+        .send_with(
+            Method::Delete,
+            &format!("{origin}/api/files/{id}"),
+            &[],
+            &[],
+        )
+        .map_err(|NoAnswer| RemoveError::Failed(WriteError::NoAnswer))?;
+    if answer.status == 404 {
+        let body: Option<Refused> = serde_json::from_str(&answer.body).ok();
+        let why = body.and_then(|r| r.detail.or(r.error));
+        return Err(RemoveError::Gone(
+            why.unwrap_or_else(|| "Yard answered 404".into()),
+        ));
+    }
+    picture::read_reply(answer).map_err(RemoveError::Failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::Fake;
 
     const ORIGIN: &str = "https://yard.example.ts.net";
+
+    #[test]
+    fn a_removed_file_is_deleted_by_id_and_the_console_says_so() {
+        let fake = Fake::console();
+        fake.answer_writes(200, r#"{"ok":true,"text":"chart.png was removed"}"#);
+        let done = remove(&fake, ORIGIN, 7).unwrap();
+        assert_eq!(done.text, "chart.png was removed");
+        assert_eq!(
+            fake.written(),
+            [(Method::Delete, format!("{ORIGIN}/api/files/7"), Vec::new())]
+        );
+    }
+
+    #[test]
+    fn a_file_already_gone_is_told_apart_by_its_404() {
+        let fake = Fake::console();
+        fake.answer_writes(
+            404,
+            r#"{"ok":false,"error":"missing","detail":"no file 7"}"#,
+        );
+        assert_eq!(
+            remove(&fake, ORIGIN, 7),
+            Err(RemoveError::Gone("no file 7".into()))
+        );
+        fake.answer_writes(
+            500,
+            r#"{"ok":false,"error":"nope","detail":"the console would not"}"#,
+        );
+        assert_eq!(
+            remove(&fake, ORIGIN, 7),
+            Err(RemoveError::Failed(WriteError::Refused(
+                "the console would not".into()
+            )))
+        );
+    }
 
     #[test]
     fn a_name_outside_ascii_is_percent_encoded() {

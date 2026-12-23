@@ -7,7 +7,7 @@ use rune_kit::Kit;
 use super::{channel, find, name, open_direct};
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
-use crate::ui::{Fit as _, State, mark, places, thread, ticket, when};
+use crate::ui::{Fit as _, State, about, mark, places, thread, ticket, when};
 
 /// A row that opens what it names.
 pub(in crate::ui) fn press_row(
@@ -156,6 +156,12 @@ pub(in crate::ui) fn owed_parts(
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .fit(k),
+            )
+            .children(
+                // Inbox names the ticket; Home's card stays short.
+                about::words(t.ticket.as_deref(), t.ticket_title.as_deref())
+                    .filter(|_| full)
+                    .map(|words| about::quiet(format!("owed-about-{}", t.id), words, k)),
             )
             .children(line),
         text(when(t.last_at)).font(k.ty.small).color(k.c.text_faint),

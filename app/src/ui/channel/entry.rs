@@ -10,7 +10,7 @@ use crate::client::thread::Post;
 use crate::ui::post_actions::At;
 use crate::client::nav::Nav;
 use crate::client::topics::Row;
-use crate::ui::{Fit as _, State};
+use crate::ui::{Fit as _, State, about};
 
 /// "2 Dec", the day of `at` in the device's zone.
 pub(super) fn day(at: i64) -> String {
@@ -186,16 +186,15 @@ pub(super) fn entry_with(
         })
     };
     let alone = r.replies == 0;
-    let files = crate::ui::image::on_post(origin, &r.root_files, k);
+    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+    let files = crate::ui::image::on_post(origin, at, &r.root_files, k);
     let opened = whole.and_then(Option::as_ref);
     let root = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.
         Some(p) => {
-            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
             super::direct::markdown(p, at, nav, k)
         }
         None => {
-            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
             let excerpt = if r.root_more { cut_for_drawing(&r.root_text) } else { r.root_text.clone() };
             super::direct::markdown_text(&excerpt, None, at, nav, k)
         },
@@ -206,6 +205,13 @@ pub(super) fn entry_with(
         .min_w(0.0)
         .gap(4.0)
         .child(head)
+        .children(
+            about::words(r.ticket.as_deref(), r.ticket_title.as_deref())
+                .zip(r.ticket.clone())
+                .map(|(words, ticket)| {
+                    about::link(format!("about-{}", r.id), ticket, words, false, k, phone)
+                }),
+        )
         .child(if root_is_foot { foot(root) } else { root });
     if r.root_edited {
         let mark = crate::ui::thread::history::mark(r.id, r.id, k, phone);

@@ -419,6 +419,7 @@ fn a_post_to_all_in_no_topic_reaches_every_role() {
             body: "C-1: look\ntrigger: t".to_string(),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,

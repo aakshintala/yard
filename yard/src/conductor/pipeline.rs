@@ -753,9 +753,8 @@ impl Pipeline {
                 State::Done("done")
             }
             // Otherwise reached only on a check failed on the head, or on a
-            // placement here: the check step runs the repair, on the
-            // failure, or on the placement's decision once the head's check
-            // passed (t-1037).
+            // placement here: the check step runs the repair, on the failure,
+            // or on the placement's decision (t-1037, t-1534).
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             // A placement is honoured whatever an earlier fix's claims are
             // yet to be verified: until a fix has ended since it, the fix
