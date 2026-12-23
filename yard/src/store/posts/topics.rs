@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::store::YARDD;
+use crate::store::standup::TELLS_OWNER;
 use rusqlite::OptionalExtension;
 
 impl Store {
@@ -99,6 +100,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })
@@ -175,6 +177,7 @@ impl Store {
                         card: None,
                         card_text: None,
                         card_answer: None,
+                        turn: false,
                         revision: 1,
                         edited: false,
                     })?
@@ -389,6 +392,7 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
             revision: 1,
             edited: false,
         })?;
@@ -633,7 +637,9 @@ impl Store {
                      OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
                        AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
                               AND p.sender <> ?1 AND p.kind NOT IN ('event', 'closed')
-                              AND p.id > {read_post} AND p.id > {settled_id})
+                              AND p.id > {read_post} AND {TELLS_OWNER}
+                              AND (EXISTS (SELECT 1 FROM standups s WHERE s.topic = r.id)
+                                OR p.id > {settled_id}))
                          OR EXISTS (SELECT 1 FROM posts p JOIN reactions x ON x.post_id = p.id
                               WHERE (p.id = r.id OR p.topic = r.id)
                               AND p.sender = ?1 AND x.\"by\" <> ?1

@@ -9,6 +9,7 @@
     "A torn copy is impossible: the copy uses VACUUM INTO",
     "The last backup time shows in the console"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "box",
   "id": "t-52",

@@ -299,7 +299,10 @@ jobs:
     # macOS runs on main only, after merge (owner, 12-14); main fixes forward.
     if: github.event_name == 'push'
     runs-on: macos-latest
-    timeout-minutes: 35  # 12-17: 4 of 7 main runs hit 20m; passes take 16-18m
+    # 12-17: 4 of 7 main runs hit 20m; passes take 16-18m. 12-23: the suite now
+    # takes 27-35m on main, and 35m cancelled two of the last six runs with
+    # 7131 of 7148 tests passing (t-1538). A cancelled run gives no verdict.
+    timeout-minutes: 50
     # As in `check`: SQLite's memory statistics off, for CI's builds only.
     env:
       LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0

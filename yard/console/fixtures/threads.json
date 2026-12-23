@@ -39,7 +39,8 @@
       "repliers": [],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 10,
@@ -88,7 +89,8 @@
       ],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 30,
@@ -149,7 +151,8 @@
           "state": "has_it",
           "since": 1796208900000
         }
-      ]
+      ],
+      "standup": null
     },
     {
       "id": 50,
@@ -191,7 +194,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 55,
@@ -229,7 +233,8 @@
       "repliers": [],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 58,
@@ -267,7 +272,8 @@
       "repliers": [],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 60,
@@ -311,7 +317,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 70,
@@ -355,7 +362,8 @@
       ],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 75,
@@ -395,7 +403,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 80,
@@ -436,7 +445,8 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
       "id": 85,
@@ -483,7 +493,8 @@
           "state": "has_it",
           "since": 1796215260000
         }
-      ]
+      ],
+      "standup": null
     },
     {
       "id": 90,
@@ -548,7 +559,8 @@
           "state": "working",
           "since": 1796214240000
         }
-      ]
+      ],
+      "standup": null
     }
   ],
   "next_before": null,

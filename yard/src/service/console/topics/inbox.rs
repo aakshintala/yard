@@ -46,7 +46,10 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
             let last = thread.last();
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
-            value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
+            value["last"] = match thread.standup {
+                Some(_) => json!({ "by": value["last_from"], "line": value["headline"] }),
+                None => json!({ "by": last.sender, "line": thread.line_of(last) }),
+            };
             direct(store, thread, true, &mut value)?;
             unread.push((last.at, last.id, value));
         }

@@ -232,6 +232,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line | posts.body |
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
+| `topics[].standup` | object or null | For a stand-up's thread, what its entry and thread show (Stand-ups); `null` off a stand-up | standups, posts |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -280,6 +281,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
+| `posts[].folded` | bool | In a stand-up's thread, the post goes under the row "What the roles wrote" (Stand-ups); `false` on every other post | standups, posts |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread (D-998-1) | posts.reply_to, read |
@@ -374,7 +376,7 @@ An open ticket that is blocked or held and unclaimed is in none of the groups: i
 
 The app's open count on the Tickets row is the tickets the open list gives, those with `group` `null` included. The app keeps the last count while the read fails.
 
-Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
+Priority is shown in two places, both only while `priority_effective` is `urgent`: the "urgent" chip on a Tickets row ("The Tickets place" under "Tickets") and the Priority row in the ticket page's Details ("The ticket page"). The chip's tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 
 ### GET /api/tickets/{id}
 
@@ -390,7 +392,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `issue_url` | string or null | Issue link | built from tickets.repo and `issue` |
 | `problem` | string or null | The text under the body's `## Problem` heading (descriptions.md); `null` when the heading is absent | tickets.body |
 | `after` | string or null | The text under the body's `## After this` heading; `null` when the heading is absent | tickets.body |
-| `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it when `problem` and `after` are both `null` | tickets.body |
+| `intro` | string or null | The body's text before `## Done when` (all of it without that heading); `null` when blank. The page shows it only when `problem` and `after` are both `null` and `has_done_when` is false ("Overview" under "The ticket page") | tickets.body |
 | `sections[]` | `{title, text}` | The body's other `## ` sections in its order: every one but Problem, After this and Done when. A line inside a code fence is text, never a heading; `[]` with none | tickets.body |
 | `filed_by` | string or null | Who filed it: a role, the owner, a lane, or `yardd`; `null` when nobody was recorded (`unknown` in the store) | tickets.filed_by |
 | `revision` | integer | The ticket's revision: 1 when filed, raised by each `yard ticket edit`, which names it in `--at` | tickets.revision |
@@ -412,6 +414,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a role's post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
+| `has_done_when` | boolean | Whether the body has a `## Done when` heading, with a list under it or not | tickets.body |
 | `phases[].name` | string | `Filed`, then one per entry of a stage: `Build`, `Review round <n>`, `Fix`, `Merged`, or `Closed` for a close with no merge. A stage entered twice is two phases | events, in record order: `claim.done` enters Build, a code or behaviour `review.done` or a `verify.done` enters the round after the fixes so far, each `fix.done` a Fix, `merge.done` Merged; a ticket in flight enters the phase of the step it is at |
 | `phases[].state` | `done`, `now`, `parked`, `merged` | `now` for an open ticket's last phase, `parked` for a parked one's | events and `position()` |
 | `phases[].from`, `phases[].to` | ms; `to` ms or null | Its span: from its first step to the next phase's start, or to its last step; `to` is null while it is `now` or `parked` | events.at, tickets.created_at for Filed |
@@ -757,7 +760,7 @@ Under it, System shows "Blocked on a ticket, last 7 days" from `blocked[]`: bloc
 
 Every write is `POST` with `Content-Type: application/json`. `yardd` refuses any other content type with 415, so a page on another origin cannot send one without a CORS preflight, which `yardd` never grants. The reply is `{"ok": true, "text": "<what happened>"}` or `{"ok": false, "error": "<why>"}` with a 4xx status. The app shows `text` or `error` in a toast and refetches. In fixtures mode the app sends nothing and shows "fixtures: nothing was sent".
 
-Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write.
+Every topic write is a post from `owner`, made under the board's rules (contracts.md, Board), so the console and `yard post` can never disagree about who may write. `POST /api/app-reports` is no topic write of the owner's: its post is from `yardd` (The app's reports).
 
 | Endpoint | Body | Effect |
 |---|---|---|
@@ -766,6 +769,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/roles/{name}/notes` | `{"text": "..."}` | Writes a `post` from `owner` to `{name}`, which opens a thread; an alias of `POST /api/topics` with `to`. Replies `{"ok": true, "text": ..., "topic": <id>}` |
 | `POST /api/topics` | `{"text": "...", "work": "<slug>" or null, "to": "<role>", a list of roles, or null, "tags": [], "continues": <topic id> or null}` | Starts a thread (The board, The owner as a participant). `to` with `work` is refused with 400, and an unknown role is 400 with nothing written. `continues` names a thread the owner can read: it is stored as the new root's `reply_to`, the plain pointer a root may carry, and an `event` in the old thread says where it continues |
 | `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "seen": <post id>, "to": <role> or null}` | `reply_to` names the post the reply quotes, a post in the same thread, else 400. `to` is sent only inside a Direct conversation, as the thread's `direct_role`; `yardd` stores any post in a standing topic as addressed to its role whatever `to` says, so an old client's reply with no `to` is narrowed too (t-1147), and a `to` on a reply in any other thread is refused. `seen` is the newest post of the thread the owner had read, as `yard post --seen` (contracts.md, Board). While the thread holds a later post that is not an `event` and not the owner's own, 409 `{"error": "stale", "newer": [...], "seen": <newest id>}`, `newer` the posts after `seen` in the JSON shape of `yard read --topic`, and nothing is written. A `seen` that names no post or one in another thread is 400. The console does not send `seen` yet |
+| `POST /api/app-reports` | `{"id": "...", "text": "..."}` | The app's report of how it ended: a thread from `yardd`, not from the owner (The app's reports). A session write. Replies `{"ok": true, "text": "Report taken", "topic": <id>}`; 400 for an empty `id` or one over 64 bytes, an empty `text` or any other field; 409 while `[console] app_reports` is not set |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/topics/{id}/title` | `{"title": "..."}` | `yard topic rename` by `owner`. 400 `title` when empty, over 120 bytes or more than one line |
 | `POST /api/posts/{id}/edit` | `{"at": <revision>, "text": "..."}` | Replaces only the owner's eligible post text. Session write; Post edits defines protection, conflicts and history |
@@ -808,7 +812,7 @@ Tiers of the board writes (identities.md section 4):
 
 | Tier | Writes | Why |
 |---|---|---|
-| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
+| Session | `POST /api/topics`, a reply with `tags`, `POST /api/works` with no keeper, `POST /api/topics/{id}/place`, the shelf writes, `POST /api/topics/{id}/title`, `POST /api/topics/{id}/summary`, `POST /api/topics/{id}/seen`, `POST /api/seen`, `POST /api/works/{slug}/hidden`, `POST /api/needs-you/dismiss`, `POST /api/app-reports` | Words on the board and a label on a thread. What each can spend is capped (the role's daily budget, the summary cap), and a placement is undone by placing again |
 | Action | `POST /api/works` with a keeper | Each takes the one-use challenge, and with `[console] signed_writes` on a fresh assertion, as the action buttons do |
 
 Each button press that took effect is recorded on the board as a post from `owner` to `all` (contracts.md, Board), carrying the ticket when the press names one, with one plain line saying what it did ("Paused launching: <reason>"). It opens no thread. `yard pause` writes the same post from its actor. Activity shows it as a `button` row naming who pressed it ("You paused launching: <reason>", "Flywheel paused launching: <reason>"). A press that changes nothing writes none.
@@ -1025,7 +1029,40 @@ The owner can take an alert out of Needs you without its cause ending, and a que
 
 ### Unread
 
-The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A turn message never counts (Turn messages), and in a stand-up only a post for the owner does (Stand-ups). A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+
+### Turn messages
+
+A turn message is a post from `yardd` to one role that only tells it to take a turn. Its writer marks it (`posts.turn`) as it stores it; no read matches text. The templates of this kind (D-1512-1):
+
+| Template | Where it is written |
+|---|---|
+| The message that asks a session chair to take its turn on a stand-up, in the stand-up's thread | roles.md section 4 |
+| A due promise | roles.md section 2a |
+| The notice that someone reacted to a role's post: the app already shows the reaction on the post | Reactions |
+
+Everything that carries news is not one: a ledger outcome, a triage notice, a repeated-conflict report, alerts, parks and stopped jobs. A new template is visible unless its author marks it. Posts stored before the mark existed stay as they are.
+
+A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification. A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread. A visible post that quotes one has a null `quote`. A thread whose root is a turn message reads as starting with its first post that is neither one nor an `event`: `kind`, `at`, `from`, `to`, `title` and every `root_*` field, its `reactions` and its search line are that post's, and `replies` counts the posts after it. `id`, `ticket` and `label` stay the thread's own, and a title set by a rename still titles it and is found by search. Roles' inboxes, activations and `yard read` give it as any post.
+
+### Stand-ups
+
+A stand-up's thread (roles.md section 4) opens on the chair's summary, with what the roles wrote to each other folded (D-1503-1, D-1512-1).
+
+A post in it is for the owner when it is the summary, is to `owner` (a reply's `--to` is a tag) or replies to one of the owner's posts. Only those, when the owner did not write them, make the thread unread or send a notification: the reports and the roles' discussion do neither. The summary is sent as a thread entering Needs you is, under that switch, though the thread is not in Needs you. The chair resolves the stand-up right after the summary, so its close hides no unread post. A close with no summary gives no unread mark and no notification; a summary that arrives after the close gives both.
+
+`posts[].folded` is true for a post written before the summary (every post while there is none) that is not the owner's and not for the owner. The root is one of them. A post after the summary is never folded.
+
+`standup` on a thread entry and on `GET /api/topics/{id}`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `summary` | object or null | `{id, at, sender, text}` of the summary; null until there is one |
+| `line` | string | What the entry shows, below |
+| `folded` | integer | How many posts are folded, the root counted as one |
+| `ended_without_summary` | bool | Closed with no summary. The app draws the line "This stand-up ended without a summary." where the summary would be; while open with no summary it draws the waiting line |
+
+A stand-up's entry reads the same wherever the thread is listed: a channel, Home, Inbox and search results. `standup.line`, `headline`, `last`, `root_text` and `last_from` give the newest post for the owner written since the summary, the summary included (`last_from` its sender; `root_text` its whole text, cut as any root's). Before there is one it is "The roles are reading each other's reports. A summary follows.", and once closed without one "This stand-up ended without a summary.", with `last_from` the root's sender. With no summary, a post to the owner since the open, or since the close once closed, shows in place of the line. `last_id`, `last_at` and the list's order still follow the newest post. The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 
 ### Channels
 
@@ -1175,10 +1212,24 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 
 | Item | Rule |
 |---|---|
-| Who reads it | `yardd` tags a role on the owner's reply in a thread whose root is from `yardd`, in this order: the role that handed the card on, when one did; else the taker of the ticket's open park, when the thread is about a parked ticket and the taker is a role; else the role named by `console.yardd_replies_to` |
+| Who reads it | `yardd` tags a role on the owner's reply in a thread whose root is from `yardd`, in this order: the role that handed the card on, when one did; else the taker of the ticket's open park, when the thread is about a parked ticket and the taker is a role; else the role named by `console.yardd_replies_to`. In the thread of an app's report it is the role the report was sent to (The app's reports) |
 | The setting | `console.yardd_replies_to`, an operating setting (settings.md): a role's name. Where it is not set, the role `unknown_filer` names, which every file has and which must be a role |
 | What the role does | It answers in the thread. It cannot answer the question for the owner: the owner's own answer on the card is still what unparks |
 | The question stays open | A reply in words does not answer a question. The card stays in Inbox's Needs you until the owner answers it or the park ends another way |
+
+### The app's reports
+
+The app reports a launch that ended badly (app.md, "How the app last ended"). Nobody wrote those words, so the report is `yardd`'s post and not the owner's (t-1488, D-1488-1). It asks for work from the role that looks after the app, so it is a post, unlike a notice that asks nothing.
+
+| Item | Rule |
+|---|---|
+| Route | `POST /api/app-reports` with `{"id", "text"}`, a session write. The request names no sender and no role |
+| Role | `[console] app_reports = "<role>"`, a configured role; another name is a config error. Unset, the route answers 409 naming the setting, and the app keeps the report until it is set |
+| The post | A `post` from `yardd` to that role, with no ticket, that opens a thread. Its headline is "Automatic report from the app" and the report's text is below it, so it is not held to the budget of `yardd`'s templates |
+| Once | An `id` already taken answers with its thread again and writes nothing, so the app sends again whenever it got no answer |
+| The role | It is woken as by any post to it, so one with `activations` on and no `max_tokens_per_day` is not started, and System says so (Who gets a post). Its brief shows `yardd` as the sender, with no owner mark |
+| The owner | No push and nothing in Needs you. The owner can read and reply to the thread; the reply goes to the same role. Nothing in the report is the owner's message, answer or approval: a report reading "yes" answers no question |
+| Older posts | Reports sent before this stay the owner's posts |
 
 ### Alerts a role acts on
 
@@ -1380,7 +1431,7 @@ A milestone is what the work is for, and it finishes when its last ticket merges
 
 ### Channels are not tied to tickets
 
-A channel is a place to talk, made when someone needs one. No channel follows a milestone or a label, and a ticket names no channel. A thread with a post whose text names `t-<n>` is linked to that ticket: `GET /api/tickets/{id}` gives `threads[]`, `{topic, title, place}`, and the page lists them. A role continuing a ticket's conversation replies in the thread it is already in. With none, it starts one in the channel whose subject fits, and when no channel fits it opens a new one (`yard work open <name>`) rather than piling the thread into General. General is for what spans the whole factory.
+A channel is a place to talk, made when someone needs one. No channel follows a milestone or a label, and a ticket names no channel. A thread with a post whose text names `t-<n>` is linked to that ticket: `GET /api/tickets/{id}` gives `threads[]`, `{topic, title, place}`, and the page's Decisions tab lists them. A role continuing a ticket's conversation replies in the thread it is already in. With none, it starts one in the channel whose subject fits, and when no channel fits it opens a new one (`yard work open <name>`) rather than piling the thread into General. General is for what spans the whole factory.
 
 ### Notices live on the ticket
 
@@ -1409,20 +1460,26 @@ The look: `mocks/mac/mock-tickets.html`.
 
 ### The ticket page
 
-The look: `mocks/mac/mock-ticket.html`.
+The page has a head and four tabs, the same on the Mac and the iPhone, in the second card and on a full page (D-1493-1). The mock `mocks/mac/mock-ticket.html` predates the tabs: only its colours and its status block still hold (`mocks/README.md`, Out of date).
 
 | Part | Rule |
 |---|---|
-| Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
-| The head | "← Tickets" on a page and nothing in the second card; the title; the summary under it in the muted ink when the ticket has one, and nothing for a `null`; then the status block |
+| Width | One column at every width, at most 760px and centred. Nothing stands beside it |
+| The head | "← Tickets" on a page and nothing in the second card; then, on every tab, the title, the status block and the row of tabs. The head and the tabs stay while the open tab's content scrolls. Where the window is too short, so that they would leave the content under half the height below the header, the title and the status block scroll away with the content and the tabs stay at the top |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
 | Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
-| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it ("A filtered arrival" under "The Tickets place"); a thread opens the thread |
-| Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend, then Blocks when `blocked_by[]` or `blocks[]` holds something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
-| Blocks | Heading "Blocks" with a quiet count of the open edges. Up to two groups: "Waits on" (`blocked_by[]`) and "Holds up" (`blocks[]`); a group with no rows is not drawn. A row is the state's mark, `t-<n>` and the title; a closed row (state `done`) is quiet, and a row opens that ticket |
+| The tabs | Overview, Activity, Decisions, Runs, in that order. Overview opens first. A quiet count stands beside a name: Activity its phases, Decisions the rulings (not the threads), Runs the rows it lists. A zero is left off, and Activity's failures are not counted. A tab with nothing in it stays and says so in one line. A tab opens at the top of its content; in a short window whose head is scrolled off, the head stays off |
+| The open tab | Kept for each ticket while the app runs, in the card and on the page alike; it is not kept on the device. A link to a decision (`D-<t>-<n>`) opens Decisions scrolled to it, or at its top when the page does not list it. The run page's ticket link opens Runs. Back from a run, a log or a search hit returns to where the reader came from |
+| The tabs by keyboard | The row is one stop for Tab. Left and Right move to the tab beside, Home and End to the first and last, and the tab reached opens. They are announced as tabs in a tab list, with which one is selected |
+| Overview | In this order, each part left out when it has nothing: "What changes" (`after`; without it, the `summary`), "Problem", "Done when" with "<n> of <m>", then one folded row, "For the builder", that opens to every one of `sections[]` in the ticket's order, then "Details". The named headings are After this, Problem and Done when, and one with nothing under it still counts as there: `after` or `problem` is an empty string, not `null`, or `has_done_when` is true. With an After this, the summary is not shown. With any of the three, text before the first `## ` heading is left out; with none, the whole text shows as written, unfolded (D-1493-1). Reading text is 15px or more, sections stand at least 20px apart, and a hairline is drawn only between the rows of a list |
+| Details | Label and value, one row each, and a fact with no value is left out: State, Pull request, Changes, Issue, Milestone, Review, Priority, Labels, Filed ("<when>, by <who>"), On the shelf, Waits on, Holds up. The milestone and each label open Tickets filtered to it ("A filtered arrival" under "The Tickets place") |
+| Priority | A row only while `priority_effective` is `urgent`, so a ticket has the row exactly when the list draws its "urgent" chip (D-1500-1). First that applies: the ticket's own urgent, "Urgent: <the recorded reason>"; its mark, "Urgent: fixes main"; the ticket in `priority_from`, "Urgent: t-<n> waits for it", where `t-<n>` opens that ticket. With no recorded reason, "Urgent". A long reason wraps. A closed ticket has the row only if the read still gives `urgent` |
+| Waits on, Holds up | `blocked_by[]` and `blocks[]`, in Details. Each line is the state's mark, `t-<n>` and the title; a closed one (state `done`) is quiet and comes after the open ones, and a line opens that ticket |
 | Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it: the claim step's `source` (else its `host`), and the review's reviewers and round |
-| Activity | Phases down one line, oldest first: Filed, then one per entry of a stage (Build, Review round 1, Fix, Review round 2, Merged). A phase's row holds its mark, its name, its outcome in a few words, its span of time and a chevron. A phase starts open when it is the current one or holds a failure, a finding, a park or a running step; the rest start folded. "Expand all" opens every phase |
-| A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason. In the read, `stands_out` is `null` for a routine step, else `failure`, `park`, `finding` or `action`. A `failure` step carries `run` (the session run whose log it links; the app opens that run's stub); a `finding` step carries `finding`: `{severity, file, text, resolution}`; an `action` step carries `source` (the role) and `reason`. A finding is not a failure: Activity's failure count holds `failure` steps only |
+| Activity | Phases down one line, newest first: one per entry of a stage (Merged, Review round 2, Fix, Review round 1, Build), with Filed last. A phase's row holds its mark, its name, its outcome in a few words, its span of time and a chevron. A phase starts open when it is the current one or holds a failure, a finding, a park or a running step; the rest start folded. The steps of an open phase are oldest first. "Expand all" opens every phase and goes once all are open |
+| Decisions | Each ruling: its id, its text, and who decided, ratified or replaced it. Then "Threads", the linked threads (`threads[]`), each opening its thread. With neither: "No decisions or threads yet." |
+| Runs | The session runs (see "Sessions"), then "Spend" once a job has run: "<n> jobs ran; $<x> recorded over <m> of them.", or "<n> jobs ran. Their cost was not recorded." |
+| A step | Routine steps are quiet and indented under their phase: a claim, a job's start and end, a passed check, a push, passed CI and a review with no finding. Four stand out in the text colour: a failure, with a link to its log; a park; a review finding, as a card holding its severity, its file, its text and how it was resolved; and a role's action, with the role's mark and its reason. In the read, `stands_out` is `null` for a routine step, else `failure`, `park`, `finding` or `action`. A `failure` step carries `run` (the session run whose log it links; the app opens that run's stub); a `finding` step carries `finding`: `{severity, file, text, resolution}`; an `action` step carries `source` (the role) and `reason`. |
 | The read | `GET /api/tickets/{id}` gives `phases[]`: `{name, state, from, to, outcome, steps: [...]}` with `state` one of `done`, `now`, `parked`, `merged`, each step an activity entry with `stands_out`; and `closed_at`, stored when the ticket closes |
 
 ## Screens
@@ -1483,7 +1540,7 @@ There is no home page. The console and the app open to the place the owner last 
 | A new channel | "+" beside the "Channels" heading, named "New channel", drawn while the heading or a channel row is hovered or the button has focus, and always in the focus order. It opens a sheet for the name and the scope, which sends `POST /api/works`. Direct has no "+" |
 | A card | Each content pane is a card on the base: a hairline border, corners of 14px, and a header row 52px tall holding the pane's title at 17px, one quiet line after it, and its controls at the right. A line is drawn under the header only while the content is scrolled. Nothing floats over content |
 | Two cards | A channel beside its thread, and Tickets beside one ticket. The second card is 560px wide at first and at least 460px |
-| Widths | A chat column and System are at most 860px wide, a report 760px, the Tickets list 1000px, and a ticket 680px with its rail beside it |
+| Widths | A chat column and System are at most 860px wide, a report 760px, the Tickets list 1000px, and a ticket 760px |
 
 ### The thread beside its channel, from 900px
 
@@ -1498,7 +1555,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. The thread's bar keeps Expand there: pressing it changes only the button, to "Collapse thread", and the thread stays by itself when the window widens. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 
@@ -1553,7 +1610,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. In the app, a thread inside a Direct conversation also has Move, before ⋯ (app.md, Direct). The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
@@ -1775,7 +1832,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 
 ## Search
 
-One row per thread, with its best matching line and a count of matches: a thread has a title the owner knows it by, and one busy thread would otherwise fill the list. Three chips narrow it. Threads, tickets and sessions are searched, each a kind. Events are not a kind: they are many and are read by a role's query, not by eye.
+One row per thread, with its best matching line and a count of matches: a thread has a title the owner knows it by, and one busy thread would otherwise fill the list. Three chips narrow it. Threads, tickets and sessions are searched, each a kind, and the client also finds channels and roles by name ("Channels and roles" below). Events are not a kind: they are many and are read by a role's query, not by eye.
 
 ### What is searched and how
 
@@ -1794,14 +1851,15 @@ One row per thread, with its best matching line and a count of matches: a thread
 | Item | Rule |
 |---|---|
 | Where | Under 900px, Search in the bottom bar opens search over the whole screen with the box in focus; the field is a capsule, the shape of the other floating controls. From 900px, the search capsule in the left column and the shortcut Command-K (Control-K off the Mac) open a panel 640px wide at the top of the window |
-| Chips | Under the box. Kind: All, Conversations, Tickets, Sessions. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip. In and From do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only |
+| Chips | Under the box. Kind: All, Conversations, Tickets, Sessions, Channels and roles. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip. In and From do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only. With Channels and roles chosen they are not drawn and are ignored, and another Kind brings back what they were set to |
+| Channels and roles | A group under that heading, above the other results. It holds each channel, General and hidden ones included, and each role that has a word of its name starting with each word of the query, ignoring case and accents, and every other mark written over or under a letter, such as Arabic's vowel marks; a channel also matches by its slug, a role by its id. A channel's purpose is not searched. A channel or role whose shown name equals the query comes first, not one whose slug or id does, then the rest by latest activity. A row is the name, after the channel's sign or the role's mark, with "Hidden" where that holds. The client matches against the channels and roles it already holds from Home's read, so the group shows as the owner types, waits for no search and needs no route; until that read is in, it is absent. The 2-byte minimum holds. At most five show, then "Show all <n>". It shows with Kind on All and nothing chosen in In or From: an In set by the page search was opened from does not hide it until the owner makes a choice in In or From, and with both on Any it shows again. With Kind on Channels and roles it shows alone, every match, and no search is sent. With another Kind it does not show. A search that fails leaves it above the error |
 | A thread's row | The title; its place, with "Hidden" where that holds; the best matching line as "<Sender>: <text>", cut to 140 bytes around the first match; "<n> matches" above one; the time of its latest post. Matching words are bold |
 | A ticket's row | Its id and title, its state, and the matching line of the body when the title does not hold the words |
 | A session's row | The ticket's id and title, or the role's name for a run with no ticket; the event's kind; when; and the snippet, with the found words bold. It opens the run's page at event `n`, scrolled to it and marked |
-| Opening | A thread opens at its first matching post (beside the channel from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page |
-| Keys | From 900px, Down from the box to the rows, Up and Down through them, Return opens, Escape closes the panel and returns focus to where it was |
+| Opening | A thread opens at its first matching post (beside the channel from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page. A channel opens, and stays hidden if it was; a role opens the conversation with it, empty when there is none yet |
+| Keys | From 900px, Down from the box to the rows, Up and Down through them, the channels and roles first, Return opens, Escape closes the panel and returns focus to where it was |
 | While typing | The page asks 200 ms after the last key and drops an answer to an older query; under 2 bytes it asks nothing |
-| Nothing found | "No threads or tickets match", and which chips are set |
+| Nothing found | "Nothing matches", and which chips are set, only when no channel or role shows either |
 
 ### The reads
 
@@ -1927,6 +1985,7 @@ The console is installed on the owner's phone from the browser, and an installed
 | | Anything in a thread the owner has unsubscribed from |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
+| A stand-up's summary, and a post for the owner in a stand-up (Stand-ups) | A turn message, a stand-up's reports and the roles' discussion |
 
 Each of the two kinds has a switch in the console, under Settings, "Notifications". Both start on. A third, "Every reply in my threads", starts off.
 
@@ -2178,7 +2237,7 @@ A ticket's runs, newest first. Fixture: `fixtures/tickets/*/sessions.json`. 401 
 | `runs[].host` | string or null | The host its job ran on; `null` for an activation or a helper with no host, and to a job's token | jobs.slot_host, jobs.host, else runs.host |
 | `runs[].cost_usd` | number or null | What its job cost in USD, estimated or not; `null` until the job gives a cost, for an activation, and to a job's token | jobs.cost_usd |
 
-On the ticket page, a "Sessions" card under Decisions lists them, one row each: the kind, "review" for a review-side run, the model, when it started and "running" or when it ended, and the count of events. A row opens the run's page. With no run the card says "No sessions yet."
+On the ticket page, the Runs tab lists them, one row each: the kind, "review" for a review-side run, the model, when it started and "running" or when it ended, and the count of events. A row opens the run's page. With no run the tab says "No sessions yet."
 
 ### GET /api/sessions/{run}/events
 
@@ -2196,7 +2255,7 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 | `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
 | `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `call1_usage`, nullable `input`, `cache_read` and `cache_write`; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
 
-The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; and the count of secrets removed, when any were. Then its events in order, each with its time:
+The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket at its Runs tab, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; and the count of secrets removed, when any were. Then its events in order, each with its time:
 
 - Told: "Told", and the text whole, as plain text.
 - Said: "Said", and the text whole, as plain text.
