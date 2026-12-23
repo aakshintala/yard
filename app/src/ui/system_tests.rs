@@ -696,6 +696,52 @@ fn a_channels_top_has_a_hash_before_the_name_and_the_more_glyph() {
             texts(&rt)
         );
         crate::ui::icons::assert_glyph(&rt, "channel-more", "More");
+        assert_three_dots(&mut rt, "channel-more");
+    }
+}
+
+/// Asserts the icon inside the element keyed `key` renders as three dots in a row: ink at each
+/// dot of `icons::MORE`'s 24-unit box, none between them, above or below.
+fn assert_three_dots(rt: &mut Runtime<State>, key: &str) {
+    let button = rect(rt, key);
+    let [x, y, w, h] = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| {
+            e.role == "icon"
+                && e.rect[0] >= button[0]
+                && e.rect[1] >= button[1]
+                && e.rect[0] + e.rect[2] <= button[0] + button[2]
+                && e.rect[1] + e.rect[3] <= button[1] + button[3]
+        })
+        .unwrap_or_else(|| panic!("{key} draws no icon"))
+        .rect;
+    let screen = rect(rt, "kit-root");
+    let (width, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = width as f32 / screen[2];
+    let at = |u: f32, v: f32| {
+        let px = ((x + u / 24.0 * w - screen[0]) * scale) as u32;
+        let py = ((y + v / 24.0 * h - screen[1]) * scale) as u32;
+        let i = ((py * width + px) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let ground = at(1.0, 1.0);
+    let inked = |u, v| {
+        let apart: i32 = at(u, v)
+            .iter()
+            .zip(ground)
+            .map(|(a, b)| (*a as i32 - b as i32).abs())
+            .sum();
+        apart > 60
+    };
+    for u in [5.0, 12.0, 19.0] {
+        assert!(inked(u, 12.0), "{key}: no dot at {u}");
+    }
+    for (u, v) in [(8.5, 12.0), (15.5, 12.0), (12.0, 5.0), (12.0, 19.0)] {
+        assert!(!inked(u, v), "{key}: ink at ({u}, {v}), not a dot");
     }
 }
 
