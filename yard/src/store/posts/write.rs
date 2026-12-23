@@ -350,10 +350,16 @@ impl Store {
             Some(root) => self.standup_of_topic(root.id)?,
             None => None,
         };
-        // The chair's reply to the owner there: a reply's `--to` is a tag.
-        let chair_to_owner = new.kind == PostKind::Post
+        // The chair's reply to the owner there: one that tags `owner` (a
+        // reply's `--to` is a tag) or replies to a post of the owner's.
+        let chair_to_owner = standup.is_some()
+            && new.kind == PostKind::Post
             && new.sender == self.standup_chair()
-            && tags.iter().any(|name| name == OWNER);
+            && (tags.iter().any(|name| name == OWNER)
+                || match new.reply_to {
+                    Some(id) => self.post(id)?.sender == OWNER,
+                    None => false,
+                });
         // What a stand-up turn or a session writes there counts for the
         // stand-up; an ordinary run's reply does not (D-1511-1).
         let counted = match &thread {

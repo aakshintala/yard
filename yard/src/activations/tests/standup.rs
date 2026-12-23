@@ -616,6 +616,108 @@ fn an_owner_post_in_an_open_standup_starts_an_ordinary_run_that_counts_for_nothi
     assert_eq!(h.store.lesson_change(theirs).unwrap().state, "applied");
 }
 
+/// D-1511-1: a run the owner's post started, still running when the chair's
+/// turn comes due, does not hold it, whether the other role's turn ended or
+/// `standup_wait_minutes` passed, and at `max_parallel = 1`.
+#[test]
+fn a_running_owner_reply_does_not_hold_the_chairs_turn() {
+    for (parallel, other_ends) in [(2, true), (1, true), (2, false), (1, false)] {
+        let case = format!("max_parallel {parallel}, the other ends: {other_ends}");
+        let mut h = build(&format!(
+            "max_tokens_per_day = 100000000\nmax_parallel = {parallel}\n\n\
+             [roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n"
+        ));
+        let (_, _, root) = opened(&mut h);
+        h.clock.advance(Duration::from_secs(20 * 60));
+        say(&h, "owner", &[], root.id, "What does this mean?").unwrap();
+        h.tick();
+        let subject = format!("topic:{}", root.id);
+        let chairs = |h: &Harness, turn: bool| -> Vec<Activation> {
+            h.rows()
+                .into_iter()
+                .filter(|row| {
+                    row.role == ROLE && row.subject == subject && row.standup.is_some() == turn
+                })
+                .collect()
+        };
+        let [run] = chairs(&h, false).try_into().unwrap();
+        assert_eq!(run.state, ActivationState::Running, "{case}");
+        assert!(chairs(&h, true).is_empty(), "{case}");
+        // Every job is still held: only the chair's turn comes due.
+        match other_ends {
+            true => {
+                h.store
+                    .stop_activation(turn(&h, OTHER, root.id).id)
+                    .unwrap();
+            }
+            false => h.clock.advance(Duration::from_secs(10 * 60)),
+        }
+        h.tick();
+        h.tick();
+        let [chair] = chairs(&h, true).try_into().unwrap();
+        assert_eq!(chair.state, ActivationState::Running, "{case}");
+        assert_eq!(h.row(run.id).state, ActivationState::Running, "{case}");
+        // Two conversations at once, so two sessions.
+        assert_ne!(chair.session_id, run.session_id, "{case}");
+        // A second post to the chair waits for the run it has.
+        say(&h, "owner", &[], root.id, "And this?").unwrap();
+        h.tick();
+        assert_eq!(chairs(&h, false).len(), 1, "{case}");
+    }
+}
+
+/// D-1503-1 point 3: a reply to one of the owner's posts is to the owner,
+/// tagged or not, so the chair's first one is the summary.
+fn check_an_untagged_summary(h: &Harness, chair: &str, root: i64, asked: i64) {
+    let standup = h.store.standup_of_topic(root).unwrap().unwrap();
+    // Its reply to another's post is not to the owner.
+    say(h, chair, &[], root, &"w".repeat(1600)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), None);
+    let refused = say(h, chair, &[], asked, &"x".repeat(1501)).unwrap_err();
+    assert!(
+        refused.contains("at most 1500 bytes; this one is 1501"),
+        "{refused}"
+    );
+    let summary = say(h, chair, &[], asked, &"x".repeat(1500)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), Some(summary));
+    say(h, chair, &["owner"], root, &"y".repeat(4000)).unwrap();
+    assert_eq!(h.store.summary_of(standup).unwrap(), Some(summary));
+}
+
+#[test]
+fn an_activation_chairs_untagged_reply_to_the_owners_post_is_the_summary() {
+    let mut h = two("");
+    let (_, _, root) = opened(&mut h);
+    let asked = say(&h, "owner", &[OTHER], root.id, "What does this mean?").unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    let chair = turn(&h, ROLE, root.id);
+    assert!(chair.standup.is_some());
+    acting(&mut h, Some((chair.id, ROLE)));
+    check_an_untagged_summary(&h, ROLE, root.id, asked);
+    acting(&mut h, None);
+}
+
+#[test]
+fn a_session_chairs_untagged_reply_to_the_owners_post_is_the_summary() {
+    const CHIEF: &str = "chief";
+    let mut h = build_chaired(
+        &format!(
+            "max_tokens_per_day = 100000000\n\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\n"
+        ),
+        CHIEF,
+    );
+    let (_, _, root) = opened(&mut h);
+    let asked = say(&h, "owner", &[], root.id, "What does this mean?").unwrap();
+    check_an_untagged_summary(&h, CHIEF, root.id, asked);
+}
+
 /// D-1511-1, after the close: the owner's post still starts the chair, or
 /// the role it tags.
 #[test]

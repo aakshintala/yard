@@ -468,7 +468,9 @@ impl Store {
     /// has one running or ahead of it in the queue; at most `max_parallel`
     /// running per role; none of a role past `max_tokens_per_day` this UTC
     /// day unless it is uncapped. The first held start of a role in a day
-    /// alerts `owner`, once (D-169-1, 2).
+    /// alerts `owner`, once (D-169-1, 2). An ordinary run on a stand-up's
+    /// topic, one the owner's post started, never holds a stand-up turn: the
+    /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
         if self.activations_held()? {
             return Ok(Vec::new());
@@ -487,6 +489,8 @@ impl Store {
         // Activations of one session share a conversation: one at a time.
         let mut busy_sessions = BTreeSet::new();
         let mut running = std::collections::BTreeMap::<String, u32>::new();
+        // Of those, the ordinary runs on a stand-up's topic.
+        let mut beside = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
             if row.state == ActivationState::Queued
@@ -504,7 +508,10 @@ impl Store {
                 }
                 continue;
             }
-            let subject = (row.role.clone(), row.subject.clone());
+            let on = row.subject()?;
+            let ordinary = row.standup.is_none() && self.standup_root_of(on)?.is_some();
+            let turn = row.standup.is_some() && on.kind == SubjectKind::Topic;
+            let subject = (row.role.clone(), row.subject.clone(), ordinary);
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
             let session = row.session_id;
             let free = |busy_subjects: &BTreeSet<_>,
@@ -519,7 +526,13 @@ impl Store {
             let verdict = match row.state {
                 ActivationState::Running => Verdict::Start,
                 _ if !free(&busy_subjects, &busy_tickets, &busy_sessions) => Verdict::Held,
-                _ => self.may_start(&row, &running)?,
+                _ => {
+                    let mut count = running.get(&row.role).copied().unwrap_or(0);
+                    if turn {
+                        count -= beside.get(&row.role).copied().unwrap_or(0);
+                    }
+                    self.may_start(&row, count)?
+                }
             };
             let starts = verdict == Verdict::Start;
             busy_subjects.insert(subject);
@@ -531,6 +544,9 @@ impl Store {
             }
             if starts {
                 *running.entry(row.role.clone()).or_default() += 1;
+                if ordinary {
+                    *beside.entry(row.role.clone()).or_default() += 1;
+                }
                 if row.state == ActivationState::Queued {
                     startable.push(row);
                 }
@@ -540,17 +556,14 @@ impl Store {
         Ok(startable)
     }
 
-    /// Whether `row` is within its role's `max_parallel` and token cap;
+    /// Whether `row` is within its role's `max_parallel`, with `running` of
+    /// its runs counted against it, and token cap;
     /// alerts `owner` on the day's first start the cap holds.
-    fn may_start(
-        &self,
-        row: &Activation,
-        running: &std::collections::BTreeMap<String, u32>,
-    ) -> Result<Verdict, StoreError> {
+    fn may_start(&self, row: &Activation, running: u32) -> Result<Verdict, StoreError> {
         let Some(activating) = self.activating(&row.role) else {
             return Ok(Verdict::Held);
         };
-        if running.get(&row.role).copied().unwrap_or(0) >= activating.max_parallel {
+        if running >= activating.max_parallel {
             return Ok(Verdict::Held);
         }
         let Some(cap) = activating.max_tokens_per_day else {

@@ -170,10 +170,12 @@ impl Store {
             }
             return Ok(None);
         }
-        self.insert_activation(role, subject, ticket, uncapped, started_by, None)
+        self.insert_activation(role, subject, ticket, uncapped, started_by, None, None)
             .map(Some)
     }
 
+    /// Queue a new activation; `standup` is the stand-up it is a run of.
+    #[allow(clippy::too_many_arguments)] // the row's columns, each named at the call
     pub(in crate::store) fn insert_activation(
         &self,
         role: &str,
@@ -182,11 +184,13 @@ impl Store {
         uncapped: bool,
         started_by: &str,
         retry_of: Option<i64>,
+        standup: Option<i64>,
     ) -> Result<i64, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO activations
-                 (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of)
-             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8) RETURNING id",
+                 (role, subject_kind, subject_id, ticket, state, queued_at, uncapped, started_by, retry_of,
+                  standup)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?6, ?7, ?8, ?9) RETURNING id",
             params![
                 role,
                 text(&subject.kind)?,
@@ -195,12 +199,13 @@ impl Store {
                 self.now().0,
                 uncapped,
                 started_by,
-                retry_of
+                retry_of,
+                standup
             ],
             |row| row.get(0),
         )?;
         // Its session, by the table of section 10, in the same transaction.
-        self.assign_session(id, role, subject, ticket)?;
+        self.assign_session(id, role, subject, ticket, standup.is_some())?;
         Ok(id)
     }
 

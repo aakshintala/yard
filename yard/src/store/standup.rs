@@ -765,8 +765,8 @@ impl Store {
             false,
             YARDD,
             None,
+            Some(standup),
         )?;
-        self.set_standup(id, standup)?;
         Ok(Some(id))
     }
 
@@ -837,6 +837,14 @@ impl Store {
                 row.get(0)
             })
             .optional()?)
+    }
+
+    /// The root of the stand-up topic `subject` is, if it is one.
+    pub(super) fn standup_root_of(&self, subject: Subject) -> Result<Option<i64>, StoreError> {
+        let Some(root) = subject.id.filter(|_| subject.kind == SubjectKind::Topic) else {
+            return Ok(None);
+        };
+        Ok(self.standup_of_topic(root)?.map(|_| root))
     }
 
     /// The root of stand-up `standup`'s topic, once it opened.
@@ -944,7 +952,8 @@ impl Store {
              set a measure on the new ledger entries (`yard ledger measure`), record the outcome \
              of those due (`yard ledger outcome`), post the summary as your first reply to \
              owner in the topic (`yard post --from {chair} --to owner --kind post --reply-to \
-             {root} --text-file <file>`, at most {SUMMARY_MAX_BYTES} bytes) and close it with \
+             {root} --text-file <file>`, at most {SUMMARY_MAX_BYTES} bytes; a reply to one of the \
+             owner's posts is one, tagged or not) and close it with \
              `yard resolve P-{root} --by {chair}`. The summary says what changed and why it \
              matters to the owner, what was dropped and why, what each problem cost and who is \
              on it, and what to expect by the next stand-up; it uses no ids and explains any \
@@ -1148,15 +1157,7 @@ impl Store {
             params![standup, now.0, root.id, serde_json::to_string(&missing)?],
         )?;
         for role in roles.iter().filter(|role| **role != chair) {
-            if let Some(id) = self.queue_activation(
-                role,
-                Subject::of(SubjectKind::Topic, Some(root.id)),
-                None,
-                false,
-                YARDD,
-            )? {
-                self.set_standup(id, standup)?;
-            }
+            self.queue_standup_turn(standup, role)?;
         }
         Ok(())
     }
@@ -1445,10 +1446,10 @@ impl Store {
         )?)
     }
 
-    /// The chair's reply to `owner` in stand-up `standup`'s topic, from its
-    /// turn or its session: the first is the summary, at most
-    /// [`SUMMARY_MAX_BYTES`], and a later one an ordinary reply. Returns the
-    /// stand-up whose summary `new` is.
+    /// The chair's reply to `owner`, by tag or to a post of the owner's, in
+    /// stand-up `standup`'s topic, from its turn or its session: the first
+    /// is the summary, at most [`SUMMARY_MAX_BYTES`], and a later one an
+    /// ordinary reply. Returns the stand-up whose summary `new` is.
     pub(super) fn check_summary(
         &self,
         standup: i64,

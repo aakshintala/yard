@@ -458,6 +458,8 @@ pub fn build(
         triage,
         None,
         Owners::fresh(store, name, subject)?,
+        // A preview on a stand-up's topic is of the role's turn there.
+        true,
     )
 }
 
@@ -466,6 +468,8 @@ pub fn build(
 /// activation's final text out, so it is not sent twice. `None` leaves
 /// nothing out. `owners` says which owner posts are given as messages of
 /// their own; the default gives none, each whole in the subject part.
+/// `turn` is whether it is for a stand-up's run, whose session on the topic
+/// is not an ordinary run's.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build_carrying(
     store: &Store,
@@ -478,6 +482,7 @@ pub fn build_carrying(
     triage: &Triage,
     carried: Option<i64>,
     owners: Owners,
+    turn: bool,
 ) -> Result<Brief, BriefError> {
     if subject.kind.own_brief() {
         return Err(BriefError::Improve);
@@ -539,7 +544,7 @@ pub fn build_carrying(
     parts.push(hold(decisions(store, role, &about, None, &owners)?));
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
-    let session = store.find_session(name, subject, about.ticket)?;
+    let session = store.find_session(name, subject, about.ticket, turn)?;
     let none = std::collections::BTreeSet::new();
     parts.push(hold(headlines(
         store,
