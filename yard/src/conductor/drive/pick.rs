@@ -167,6 +167,15 @@ impl Conductor<'_> {
             }
             _ => self.lane_plan(spec, node, session.as_ref(), model_name, cut_retry),
         };
+        // The retry of a job whose context filled up starts a new session.
+        let plan = match plan {
+            LanePlan::Resume(_) | LanePlan::New(_)
+                if self.context_retry(spec.ticket, spec.kind)?.is_some() =>
+            {
+                LanePlan::New(Some("context"))
+            }
+            plan => plan,
+        };
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
         // revision, since the supervisor would take those inputs as they are.
@@ -358,7 +367,12 @@ impl Conductor<'_> {
         if let LanePlan::Fresh(_) = plan {
             return Ok(());
         }
-        started.lane.restore = Some(restore_brief(self.store, ticket)?);
+        let mut restore = restore_brief(self.store, ticket)?;
+        // A compaction keeps the limits.
+        if *plan == LanePlan::New(Some("context")) {
+            restore.push_str(READING_LIMITS);
+        }
+        started.lane.restore = Some(restore);
         started.lane.compact_window_tokens = Some(node.compact_window_tokens);
         // A new session is sent what the earlier ones handed off; so is a
         // resume, in case the harness refuses it and the job starts new.

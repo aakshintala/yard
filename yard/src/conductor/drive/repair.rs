@@ -250,13 +250,20 @@ impl Conductor<'_> {
             }
             _ => None,
         };
-        let (job, state, log) = match finished {
-            Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+        let (job, state, log, result) = match finished {
+            Some(done) => {
+                // Read again for its error output; a job no longer there
+                // leaves the park its text.
+                let handle = self.jobs.find(&done.key)?;
+                let result = handle.and_then(|handle| self.jobs.result(&handle).ok());
+                let log = done.log.unwrap_or_default();
+                (done.id, done.state, log, result)
+            }
             None if mechanical => {
                 let (job, state, log, why) =
                     self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
                 why_failed = why;
-                (job, Some(state), log)
+                (job, Some(state), log, None)
             }
             None => {
                 // No job has started on this merge: a pass that stopped
@@ -323,13 +330,17 @@ impl Conductor<'_> {
                         break (job, state, result);
                     }
                 };
-                (job, Some(state), result.log)
+                (job, Some(state), result.log.clone(), Some(result))
             }
         };
         let failed = if let Some(why) = why_failed {
             Some(why)
         } else if state != Some(JobState::Succeeded) {
-            Some("the repair job failed".to_string())
+            let context = match &result {
+                Some(result) => self.context_seen(ticket.id, JobKind::Fix, job, result)?,
+                None => None,
+            };
+            Some(context.unwrap_or_else(|| "the repair job failed".to_string()))
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
         } else {
@@ -448,7 +459,7 @@ impl Conductor<'_> {
                 "merging main {main} conflicts in {}, and {why}",
                 pending.files.join(", ")
             ),
-            logs: vec![log],
+            logs: result.map_or_else(|| vec![log], |result| park_logs(JobKind::Fix, &result)),
         }))
     }
 

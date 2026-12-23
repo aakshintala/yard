@@ -1411,3 +1411,94 @@ impl JobRunner for LoseClaimOnResult<'_> {
         self.world.jobs.result(job)
     }
 }
+
+/// Claude Code's words for a context that filled up.
+const FULL: &str = "Autocompact is thrashing: the context refilled to the limit within 3 turns \
+                    of the previous compact, 3 times in a row.";
+
+/// The heading of the reading limits a retried job's brief carries (t-1525).
+const LIMITS: &str = "## Read in smaller parts";
+
+/// Which of the `kind` jobs so far carried the reading limits.
+fn limited(world: &World, kind: JobKind) -> Vec<bool> {
+    let jobs = jobs_of(world, kind);
+    jobs.iter().map(|job| job.brief.contains(LIMITS)).collect()
+}
+
+/// The retry rules on `ticket` so far.
+fn rules(world: &World, ticket: TicketId) -> Vec<String> {
+    let retries = retries(world, ticket);
+    let rules = retries.iter().map(|retry| retry["rule"].as_str().unwrap());
+    rules.map(str::to_string).collect()
+}
+
+#[test]
+fn a_build_that_fills_its_context_twice_parks_and_an_unpark_grants_one_more_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    fail_with(&world, JobKind::Build, FULL);
+    fail_with(&world, JobKind::Build, FULL);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("was retried once"), "{}", report.seen);
+    assert!(report.seen.contains("filled it again"), "{}", report.seen);
+    // The text is empty, so the park names the log that holds the cause.
+    let [log] = &report.logs[..] else {
+        panic!("one log: {:?}", report.logs);
+    };
+    assert!(std::fs::read_to_string(log).unwrap().contains(FULL));
+    assert_eq!(limited(&world, JobKind::Build), [false, true]);
+    // The retry is a new session, and keeps its limits over a compaction.
+    let retry = jobs_of(&world, JobKind::Build).remove(1);
+    assert_eq!(retry.lane.resume, None);
+    assert_eq!(rules(&world, ticket), ["context_full"]);
+
+    unpark(&world, ticket);
+    fail_with(&world, JobKind::Build, FULL);
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(limited(&world, JobKind::Build), [false, true, false, true]);
+    assert_eq!(rules(&world, ticket), ["context_full", "context_full"]);
+}
+
+#[test]
+fn the_retry_of_a_full_context_gets_no_other_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    fail_with(&world, JobKind::Build, FULL);
+    // A refused prompt alone would be retried.
+    refused(&world, JobKind::Build);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert!(report.seen.contains("failed too"), "{}", report.seen);
+    assert_eq!(count(&world, JobKind::Build), 2);
+    assert_eq!(rules(&world, ticket), ["context_full"]);
+}
+
+#[test]
+fn a_merge_repair_that_fills_its_context_is_retried_once_then_parks_saying_so() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    fail_with(&world, JobKind::Fix, FULL);
+    fail_with(&world, JobKind::Fix, FULL);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(report.seen.contains("filled it again"), "{}", report.seen);
+    let [log] = &report.logs[..] else {
+        panic!("one log: {:?}", report.logs);
+    };
+    assert!(std::fs::read_to_string(log).unwrap().contains(FULL));
+    assert_eq!(limited(&world, JobKind::Fix), [false, true]);
+}
