@@ -93,7 +93,7 @@ pub fn sunday(at: Timestamp) -> bool {
     (at.0.div_euclid(24 * HOUR_MS) + 4).rem_euclid(7) == 0
 }
 
-/// Push `copy` (a `yard-<ms>.db.gz`) and the post files in `files` to each
+/// Push `copy` (a `yard-<ms>.db.zst`) and the post files in `files` to each
 /// of `destinations`, recording one `backup_pushed` per destination, `at`
 /// as its time, and return those rows. A destination that errs or runs past
 /// `limits.each` counts as failed and does not stop the others; so does one

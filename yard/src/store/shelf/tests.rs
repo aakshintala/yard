@@ -189,7 +189,7 @@ fn a_ticket_filed_from_a_thread_goes_on_its_channel_shelf() {
     assert_eq!(item.topic, Some(root));
     assert_eq!(
         store.shelves_of_ticket(ticket.id).unwrap(),
-        vec![Some("kiln".to_string())]
+        vec![(Some("kiln".to_string()), None)]
     );
 
     // Filed from a reply, it is shelved under the reply's thread.
@@ -228,8 +228,49 @@ fn a_shelf_holds_one_row_per_ref_and_a_ref_may_be_on_many_shelves() {
     assert_eq!(store.shelf(Some("kiln")).unwrap().len(), 1);
     assert_eq!(
         store.shelves_of_ticket(TicketId(9)).unwrap(),
-        vec![None, Some("kiln".to_string())]
+        vec![(None, None), (Some("kiln".to_string()), None)]
     );
+}
+
+#[test]
+fn a_direct_shelf_is_its_own_shelf_and_never_reads_as_generals() {
+    let world = world("direct");
+    let store = &world.store;
+    open_work(store, "kiln");
+    let ticket = store.new_ticket(&new_ticket("Fire the kiln")).unwrap();
+    let put = ShelfPut::Ticket(ticket.id.to_string());
+    let lead = ShelfPlace::Direct("lead");
+    let item = store.put_on_shelf(lead, &put, "owner").unwrap();
+    assert_eq!((item.work, item.direct), (None, Some("lead".to_string())));
+    assert!(store.shelf(None).unwrap().is_empty());
+    assert!(store.shelf(Some("kiln")).unwrap().is_empty());
+    assert!(store.shelf(Some("lead")).unwrap().is_empty());
+    assert!(store.shelf(ShelfPlace::Direct("scout")).unwrap().is_empty());
+    // One row per shelf and ref; General and another role take the same ref.
+    assert_eq!(
+        code(store.put_on_shelf(lead, &put, "owner").unwrap_err()),
+        "duplicate"
+    );
+    store.put_on_shelf(None, &put, "owner").unwrap();
+    store
+        .put_on_shelf(ShelfPlace::Direct("scout"), &put, "owner")
+        .unwrap();
+    assert_eq!(store.shelf(None).unwrap().len(), 1);
+    assert_eq!(store.shelf(lead).unwrap().len(), 1);
+    assert_eq!(
+        store.shelves_of_ticket(ticket.id).unwrap(),
+        vec![
+            (None, Some("lead".to_string())),
+            (None, None),
+            (None, Some("scout".to_string())),
+        ]
+    );
+    // A row never has both a channel and a role.
+    let both = store.conn.execute(
+        "UPDATE shelf_items SET work = 'kiln' WHERE direct = 'lead'",
+        [],
+    );
+    assert!(both.is_err(), "{both:?}");
 }
 
 fn code(error: StoreError) -> &'static str {

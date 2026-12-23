@@ -33,25 +33,25 @@ system-panel "" 0 177 390 327 bg=#000000 ink=#e0e0e0 label="Work"
 - "Parked 2" 117 228 55 20 bg=#000000 ink=#e0e0e0
 - "Waiting 3" 198 228 58 20 bg=#000000 ink=#e0e0e0
 - "t-41" 16 266 44 12 bg=#000000 ink=#e0e0e0
-- "Console 45: System: what is running" 70 262 304 20 bg=#000000 ink=#e0e0e0
+- "Console 45: System: what is running" 70 262 265 20 bg=#000000 ink=#e0e0e0
+- "0 min" 345 266 29 12 bg=#000000 ink=#e0e0e0
 - "building" 70 284 41 12 bg=#000000 ink=#e0e0e0
 - "box" 121 284 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 150 284 29 12 bg=#000000 ink=#e0e0e0
 - "t-49" 16 310 44 12 bg=#000000 ink=#e0e0e0
-- "Console 46: System: the page" 70 306 304 20 bg=#000000 ink=#e0e0e0
+- "Console 46: System: the page" 70 306 265 20 bg=#000000 ink=#e0e0e0
+- "0 min" 345 310 29 12 bg=#000000 ink=#e0e0e0
 - "in review" 70 328 46 12 bg=#000000 ink=#e0e0e0
 - "box" 126 328 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 156 328 29 12 bg=#000000 ink=#e0e0e0
 - "t-39" 16 354 44 12 bg=#000000 ink=#e0e0e0
-- "Retry the flaky upload test" 70 350 304 20 bg=#000000 ink=#e0e0e0
+- "Retry the flaky upload test" 70 350 265 20 bg=#000000 ink=#e0e0e0
+- "0 min" 345 354 29 12 bg=#000000 ink=#e0e0e0
 - "waiting on CI" 70 372 68 12 bg=#000000 ink=#e0e0e0
 - "box" 148 372 19 12 bg=#000000 ink=#e0e0e0
-- "0 min" 177 372 29 12 bg=#000000 ink=#e0e0e0
 - "t-44" 16 398 44 12 bg=#000000 ink=#e0e0e0
-- "Lane cap per host" 70 394 304 20 bg=#000000 ink=#e0e0e0
+- "Lane cap per host" 70 394 265 20 bg=#000000 ink=#e0e0e0
+- "0 min" 345 398 29 12 bg=#000000 ink=#e0e0e0
 - "fixing 2 review findings" 70 416 121 12 bg=#000000 ink=#e0e0e0
 - "mac" 201 416 22 12 bg=#000000 ink=#e0e0e0
-- "0 min" 233 416 29 12 bg=#000000 ink=#e0e0e0
 rounds-fold "" 16 448 358 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
 - "Rounds and waits" 16 454 118 21 bg=#000000 ink=#e0e0e0
 - "▸" 140 454 9 20 bg=#000000 ink=#c0c0c0

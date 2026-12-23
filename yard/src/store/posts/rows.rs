@@ -482,7 +482,8 @@ impl Store {
     }
 
     /// The activations `post` starts: [`post_activations`] under this store's
-    /// routing, with its thread's subscribers as they are now.
+    /// routing, with those of its thread's subscribers, as they are now,
+    /// that the post concerns ([`Store::post_concerns`]).
     pub fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
         let thread = match post.topic {
             Some(root) => Some(root),
@@ -500,6 +501,15 @@ impl Store {
                     subscribers.push(role.clone());
                 }
             }
+        }
+        if let Some(root) = thread {
+            let mut concerned = Vec::new();
+            for name in subscribers {
+                if self.post_concerns(post, root, &name)? {
+                    concerned.push(name);
+                }
+            }
+            subscribers = concerned;
         }
         Ok(post_activations(post, &self.routing, &subscribers))
     }

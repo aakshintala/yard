@@ -25,7 +25,7 @@ fn pasted_images_are_named_in_turn_and_upload_only_on_send_before_the_reply() {
     crate::ui_tests::tap(&mut rt, "send");
     until(&mut rt, sent_back);
     let names: Vec<_> = fake.uploads().into_iter().map(|(url, name, _)| (url, name)).collect();
-    let url = format!("{KEPT}/api/files");
+    let url = format!("{KEPT}/api/files?unnamed=1");
     assert_eq!(names, [(url.clone(), "pasted-1.png".to_owned()), (url, "pasted-2.png".to_owned())]);
     assert_eq!(writes(&fake, 10, "reply")[0]["text"], "See");
     assert_eq!(files_sent(&fake), [serde_json::json!([101, 102])], "one post, once");

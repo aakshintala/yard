@@ -104,11 +104,12 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         }
         c.whole.insert(id, None);
         let origin = c.origin.clone();
+        let named = c.rows.iter().find(|r| r.id == id).and_then(|r| r.text_post());
         let started = crate::ui::run(
             st,
             move |fetch| crate::client::thread::get(fetch, &origin, id),
             move |st, answer, tx| {
-                let root = answer.ok().and_then(|t| t.posts.into_iter().next());
+                let root = answer.ok().and_then(|t| t.entry_post(named));
                 let Some(c) = find(st) else { return };
                 if !c.whole.contains_key(&id) {
                     return;
@@ -394,6 +395,41 @@ mod tests {
         let words = texts(&rt);
         assert!(words.iter().any(|w| w == "the docs"), "the link is drawn by its words: {words:?}");
         assert!(!words.iter().any(|w| w.contains("](") || w.contains("**")), "no mark as typed: {words:?}");
+    }
+
+    #[test]
+    fn show_more_on_a_stand_ups_entry_draws_its_summary_not_its_root() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["root_text"] = "The summary".into();
+        row["root_more"] = true.into();
+        row["standup"] = json!({"post": 501});
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let posts = json!([
+            {"id": 500, "at": 1, "sender": "yardd", "kind": "post", "text": "The reports", "folded": true},
+            {"id": 501, "at": 2, "sender": "flywheel", "kind": "reply", "text": "The summary of the day"},
+            // One role to another after it, in words that start the same.
+            {"id": 502, "at": 3, "sender": "design", "kind": "reply", "text": "The summary left me out"},
+        ]);
+        let thread = json!({"id": 500, "title": "Stand-up", "state": "open", "members": ["flywheel"],
+            "standup": {"summary": {"id": 501, "unread": true}, "folded": 1}, "posts": posts});
+        fake.serve("/api/topics/500", thread.to_string());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.contains(&"The summary of the day".to_owned()), "{words:?}");
+        assert!(!words.contains(&"The reports".to_owned()));
+        assert!(!words.contains(&"The summary left me out".to_owned()));
     }
 
     #[test]

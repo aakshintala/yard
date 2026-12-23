@@ -162,13 +162,15 @@ pub(super) fn post_command(
             (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
             _ => None,
         };
-        Ok::<_, StoreError>((post, minted))
+        // Read with the write, so no run that ends after it changes the answer.
+        let reach = store.post_reach(&post)?;
+        Ok::<_, StoreError>((post, minted, reach))
     });
     // A refused `--seen` stores nothing: not even the post's files (t-606).
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;
     }
-    let (post, minted) = match written {
+    let (post, minted, reach) = match written {
         Err(StoreError::Stale {
             seen,
             newest,
@@ -188,6 +190,17 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    if let Some(reach) = &reach {
+        let list = |names: &[String]| match names.is_empty() {
+            true => "none".to_string(),
+            false => names.join(", "),
+        };
+        notes.push(format!(
+            "starts: {}; reads later: {}",
+            list(&reach.starts),
+            list(&reach.reads_later)
+        ));
+    }
     notes.extend(deprecated);
     notes.extend(plain_text_layout(&post.body));
     // A reply that asks the owner something tags the owner
@@ -211,6 +224,10 @@ pub(super) fn post_command(
     // post's text is its id alone, which a caller passes on as `--reply-to`.
     let text = post.id.to_string();
     let mut value = serde_json::to_value(&post)?;
+    if let Some(reach) = reach {
+        value["starts"] = json!(reach.starts);
+        value["reads_later"] = json!(reach.reads_later);
+    }
     if let Some(name) = minted {
         notes.insert(
             0,

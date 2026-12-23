@@ -127,7 +127,7 @@ fn starting_a_push_does_not_wait_for_the_file_sync() {
         flag.store(true, Ordering::SeqCst);
         drop(std::fs::OpenOptions::new().write(true).open(&pipe));
     });
-    dispatcher.start_push(Timestamp(1_000), PathBuf::from("backups/none.db.gz"));
+    dispatcher.start_push(Timestamp(1_000), PathBuf::from("backups/none.db.zst"));
     assert!(
         !released.load(Ordering::SeqCst),
         "start_push waited for the file sync"

@@ -26,26 +26,26 @@ system-tab-fuel "" 240 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 250 147 22 12 bg=#e0e0e0 ink=#202020
 - "4" 278 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 245 bg=#e0e0e0 ink=#202020 label="Fuel"
+system-panel "" 0 177 390 303 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Fuel" 16 197 28 21 bg=#e0e0e0 ink=#202020
 - "0 of 4 run out before their reset" 52 202 322 12 bg=#e0e0e0 ink=#606060
-- "Claude" 16 227 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 116 231 64 12 bg=#e0e0e0 ink=#202020
-- "now" 190 236 134 12 bg=#e0e0e0 ink=#808080
-- "reset" 324 236 26 12 bg=#e0e0e0 ink=#808080
-- "lasts, 17% to spare" 16 258 97 12 bg=#e0e0e0 ink=#606060
-- "resets Mon 09:00" 123 258 92 12 bg=#e0e0e0 ink=#606060
-- "Codex" 16 278 90 20 bg=#e0e0e0 ink=#202020
-- "31% left" 116 282 64 12 bg=#e0e0e0 ink=#202020
-- "lasts, 19% to spare" 16 308 98 12 bg=#e0e0e0 ink=#606060
-- "resets Fri 00:00" 124 308 82 12 bg=#e0e0e0 ink=#606060
-- "OpenCode" 16 328 90 20 bg=#e0e0e0 ink=#202020
-- "74% left" 116 332 64 12 bg=#e0e0e0 ink=#202020
-- "lasts, 70% to spare" 16 358 99 12 bg=#e0e0e0 ink=#606060
-- "resets in 3 h" 125 358 64 12 bg=#e0e0e0 ink=#606060
-- "Muse" 16 378 90 20 bg=#e0e0e0 ink=#202020
-- "88% left" 116 382 64 12 bg=#e0e0e0 ink=#202020
-- "resets Dec 14" 190 382 70 12 bg=#e0e0e0 ink=#606060
+- "Claude" 16 226 44 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 70 230 92 12 bg=#e0e0e0 ink=#606060
+- "now" 16 260 332 12 bg=#e0e0e0 ink=#808080
+- "reset" 348 260 26 12 bg=#e0e0e0 ink=#808080
+- "58% left" 16 276 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 17% to spare" 70 276 97 12 bg=#e0e0e0 ink=#606060
+- "Codex" 16 300 40 20 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 66 304 82 12 bg=#e0e0e0 ink=#606060
+- "31% left" 16 336 42 12 bg=#e0e0e0 ink=#202020
+- "lasts, 19% to spare" 68 336 98 12 bg=#e0e0e0 ink=#606060
+- "OpenCode" 16 360 67 20 bg=#e0e0e0 ink=#202020
+- "resets in 3 h" 93 364 64 12 bg=#e0e0e0 ink=#606060
+- "74% left" 16 396 43 12 bg=#e0e0e0 ink=#202020
+- "lasts, 70% to spare" 69 396 99 12 bg=#e0e0e0 ink=#606060
+- "Muse" 16 420 34 20 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 60 424 70 12 bg=#e0e0e0 ink=#606060
+- "88% left" 16 444 44 12 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

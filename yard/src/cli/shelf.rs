@@ -1,41 +1,69 @@
-//! `yard shelf`: read a channel's shelf and put, pin, unpin or remove its
-//! items (`docs/design/console-api.md`, The channel's shelf, Contract). The
+//! `yard shelf`: read a channel's or a role's Direct shelf and put, pin,
+//! unpin or remove its items (`docs/design/console-api.md`, The channel's shelf, Contract). The
 //! rows are `crate::store::shelf`'s; `ls` reads the sections the console
 //! reads.
 //!
 //! Edit it for: `yard shelf ls`, `put`, `pin`, `unpin` and `rm`.
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{CliError, Output, escape, named};
+use crate::config::Config;
 use crate::service::console::shelf;
-use crate::store::{ShelfPut, Store, StoreError};
+use crate::store::{ShelfPlace, ShelfPut, Store, StoreError};
+
+/// `--direct <role>` on `ls` and `put`, where it names a shelf; `yard
+/// --direct shelf ...`, before the subcommand, still opens the database.
+#[derive(Debug, Clone, Default, Args, Serialize, Deserialize)]
+pub struct DirectShelf {
+    /// A role's Direct shelf, by the role's name.
+    #[arg(id = "shelf_direct", long = "direct", value_name = "ROLE")]
+    pub role: Option<String>,
+    /// Takes the global `--direct`'s id, so clap does not add that flag here
+    /// under the same name, and still hands this command its value.
+    #[arg(id = "direct", long = "open-database", hide = true)]
+    #[serde(skip)]
+    open_database: bool,
+}
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShelfCommand {
-    /// Print a channel's shelf: Pinned, then Tickets, then From threads,
+    /// Print a channel's or a Direct shelf: Pinned, then Tickets, then From threads,
     /// one item a line with its id.
     Ls {
         /// The channel or piece of work, by slug.
-        #[arg(required_unless_present = "general", conflicts_with = "general")]
+        #[arg(
+            required_unless_present_any = ["general", "shelf_direct"],
+            conflicts_with_all = ["general", "shelf_direct"]
+        )]
         work: Option<String>,
         /// General's shelf.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "shelf_direct")]
         #[serde(default)]
         general: bool,
+        #[command(flatten)]
+        #[serde(default)]
+        direct: DirectShelf,
     },
-    /// Put a ticket, or a link with its title, on a channel's shelf.
+    /// Put a ticket, or a link with its title, on a channel's or a Direct
+    /// shelf.
     Put {
         /// The channel or piece of work, by slug.
-        #[arg(required_unless_present = "general", conflicts_with = "general")]
+        #[arg(
+            required_unless_present_any = ["general", "shelf_direct"],
+            conflicts_with_all = ["general", "shelf_direct"]
+        )]
         work: Option<String>,
         /// General's shelf.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "shelf_direct")]
         #[serde(default)]
         general: bool,
+        #[command(flatten)]
+        #[serde(default)]
+        direct: DirectShelf,
         /// The ticket, `t-<n>`.
         #[arg(long, required_unless_present = "url", conflicts_with_all = ["url", "title"])]
         ticket: Option<String>,
@@ -100,29 +128,47 @@ impl ShelfCommand {
     }
 }
 
-/// The shelf `work` or `general` names: the socket skips clap's
-/// `required_unless_present` and `conflicts_with`, so check it here.
-fn channel(work: &Option<String>, general: bool) -> Result<Option<&str>, CliError> {
-    match (work, general) {
-        (Some(work), false) => Ok(Some(work)),
-        (None, true) => Ok(None),
+/// The shelf `work`, `general` or `direct` names: the socket skips clap's
+/// `required_unless_present_any` and `conflicts_with_all`, so check it here.
+fn place<'a>(
+    work: &'a Option<String>,
+    general: bool,
+    direct: &'a DirectShelf,
+) -> Result<ShelfPlace<'a>, CliError> {
+    match (work, general, &direct.role) {
+        (Some(work), false, None) => Ok(ShelfPlace::Work(work)),
+        (None, true, None) => Ok(ShelfPlace::General),
+        (None, false, Some(role)) => Ok(ShelfPlace::Direct(role)),
         _ => Err(CliError::Usage(
-            "name a channel's slug or give --general, not both".to_string(),
+            "name one of a channel's slug, --general or --direct <role>".to_string(),
         )),
     }
 }
 
-pub(super) fn shelf_command(command: &ShelfCommand, store: &Store) -> Result<Output, CliError> {
+pub(super) fn shelf_command(
+    command: &ShelfCommand,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
     match command {
-        ShelfCommand::Ls { work, general } => {
-            let work = channel(work, *general)?;
-            let Some(read) = shelf::channel(store, work)? else {
-                let slug = work.unwrap_or_default();
-                return Err(StoreError::Shelf {
-                    code: "work",
-                    reason: format!("no channel or piece of work has slug {slug}"),
+        ShelfCommand::Ls {
+            work,
+            general,
+            direct,
+        } => {
+            let read = match place(work, *general, direct)? {
+                ShelfPlace::Direct(role) => shelf::direct(store, &config.role_names(), role)?
+                    .ok_or_else(|| StoreError::Shelf {
+                        code: "role",
+                        reason: format!("no role is named {role}"),
+                    })?,
+                ShelfPlace::General => shelf::channel(store, None)?.unwrap_or_default(),
+                ShelfPlace::Work(slug) => {
+                    shelf::channel(store, Some(slug))?.ok_or_else(|| StoreError::Shelf {
+                        code: "work",
+                        reason: format!("no channel or piece of work has slug {slug}"),
+                    })?
                 }
-                .into());
             };
             let text = ls_text(&read);
             Output::new(read, text)
@@ -130,12 +176,21 @@ pub(super) fn shelf_command(command: &ShelfCommand, store: &Store) -> Result<Out
         ShelfCommand::Put {
             work,
             general,
+            direct,
             ticket,
             url,
             title,
             by,
         } => {
-            let work = channel(work, *general)?;
+            let place = place(work, *general, direct)?;
+            let name = match place {
+                ShelfPlace::General => "General's shelf".to_string(),
+                ShelfPlace::Work(slug) => format!("{slug}'s shelf"),
+                ShelfPlace::Direct(role) => {
+                    shelf::configured(&config.role_names(), role)?;
+                    format!("the Direct shelf of {role}")
+                }
+            };
             let put = match (ticket, url, title) {
                 (Some(ticket), None, None) => ShelfPut::Ticket(ticket.clone()),
                 (None, Some(url), Some(title)) => ShelfPut::Link {
@@ -148,13 +203,8 @@ pub(super) fn shelf_command(command: &ShelfCommand, store: &Store) -> Result<Out
                     ));
                 }
             };
-            let item = store.put_on_shelf(work, &put, named(by)?)?;
-            let text = format!(
-                "{} {} is on {}'s shelf",
-                item.id,
-                item.reference,
-                work.unwrap_or("General")
-            );
+            let item = store.put_on_shelf(place, &put, named(by)?)?;
+            let text = format!("{} {} is on {name}", item.id, item.reference);
             Output::new(shelf::item_json(store, &item)?, text)
         }
         ShelfCommand::Pin { id, by } | ShelfCommand::Unpin { id, by } => {

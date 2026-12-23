@@ -72,22 +72,22 @@ system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 4"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
 - "4" 594 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 182 bg=#000000 ink=#e0e0e0 label="Work"
+system-panel "" 300 192 892 210 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 332 214 35 21 bg=#000000 ink=#e0e0e0
 - "4 running, 2 parked, 3 waiting" 375 218 524 12 bg=#000000 ink=#e0e0e0
 - "Running 4" 920 214 63 20 bg=#000000 ink=#e0e0e0
 - "Parked 2" 1009 214 55 20 bg=#202020 ink=#e0e0e0
 - "Waiting 3" 1090 214 58 20 bg=#000000 ink=#e0e0e0
 - "t-47" 332 252 44 12 bg=#000000 ink=#e0e0e0
-- "Lane cap per host" 386 248 407 20 bg=#000000 ink=#e0e0e0
-- "The builder has questions before it can go on" 803 252 235 12 bg=#000000 ink=#e0e0e0
-- "Surveyor" 1048 252 47 12 bg=#000000 ink=#e0e0e0
+- "Lane cap per host" 386 248 709 20 bg=#000000 ink=#e0e0e0
 - "2 h 43 min" 1105 252 55 12 bg=#000000 ink=#e0e0e0
-- "t-52" 332 282 44 12 bg=#000000 ink=#e0e0e0
-- "Pick the backup disk" 386 278 485 20 bg=#000000 ink=#e0e0e0
-- "Which disk takes the nightly backup" 881 282 187 12 bg=#000000 ink=#e0e0e0
-- "You" 1078 282 20 12 bg=#000000 ink=#e0e0e0
-- "3 h 17 min" 1108 282 52 12 bg=#000000 ink=#e0e0e0
-rounds-fold "" 332 318 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
-- "Rounds and waits" 332 324 118 21 bg=#000000 ink=#e0e0e0
-- "▸" 456 324 9 20 bg=#000000 ink=#c0c0c0
+- "The builder has questions before it can go on" 386 270 235 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 631 270 47 12 bg=#000000 ink=#e0e0e0
+- "t-52" 332 296 44 12 bg=#000000 ink=#e0e0e0
+- "Pick the backup disk" 386 292 712 20 bg=#000000 ink=#e0e0e0
+- "3 h 17 min" 1108 296 52 12 bg=#000000 ink=#e0e0e0
+- "Which disk takes the nightly backup" 386 314 187 12 bg=#000000 ink=#e0e0e0
+- "You" 583 314 20 12 bg=#000000 ink=#e0e0e0
+rounds-fold "" 332 346 828 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 332 352 118 21 bg=#000000 ink=#e0e0e0
+- "▸" 456 352 9 20 bg=#000000 ink=#c0c0c0

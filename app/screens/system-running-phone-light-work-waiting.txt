@@ -33,13 +33,16 @@ system-panel "" 0 177 390 283 bg=#e0e0e0 ink=#202020 label="Work"
 - "Parked 2" 117 228 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 3" 198 228 58 20 bg=#e0e0e0 ink=#202020
 - "t-57" 16 266 44 12 bg=#e0e0e0 ink=#606060
-- "Retry budget per repo" 70 262 304 20 bg=#e0e0e0 ink=#202020
+- "Retry budget per repo" 70 262 241 20 bg=#e0e0e0 ink=#202020
+- "2 h 10 min" 321 266 53 12 bg=#e0e0e0 ink=#606060
 - "box has 4 of 4 lanes in use" 70 284 140 12 bg=#e0e0e0 ink=#606060
 - "t-58" 16 310 44 12 bg=#e0e0e0 ink=#606060
-- "Shorter review prompts" 70 306 304 20 bg=#e0e0e0 ink=#202020
+- "Shorter review prompts" 70 306 242 20 bg=#e0e0e0 ink=#202020
+- "1 h 53 min" 322 310 52 12 bg=#e0e0e0 ink=#606060
 - "box has 4 of 4 lanes in use" 70 328 140 12 bg=#e0e0e0 ink=#606060
 - "t-59" 16 354 44 12 bg=#e0e0e0 ink=#606060
-- "Name the backup host" 70 350 304 20 bg=#e0e0e0 ink=#202020
+- "Name the backup host" 70 350 242 20 bg=#e0e0e0 ink=#202020
+- "1 h 37 min" 322 354 52 12 bg=#e0e0e0 ink=#606060
 - "Not looked at yet" 70 372 88 12 bg=#e0e0e0 ink=#606060
 rounds-fold "" 16 404 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
 - "Rounds and waits" 16 410 118 21 bg=#e0e0e0 ink=#202020

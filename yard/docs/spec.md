@@ -52,7 +52,7 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
 - It runs on the box, started at boot by systemd with no login.
 - It takes its repos from configuration and assumes nothing about Fiber.
 - Store rule: tables hold only what GitHub does not have: tickets, plans, decisions, reviews, runs, jobs, events, slots, dependency edges, claims, messages, role state. A PR's head, checks and merge state are read from GitHub; any cache of them sits in a separate table that can be dropped at any time.
-- Backups: an hourly gzipped copy made with `VACUUM INTO` (a plain file copy of a WAL database can be torn), and a nightly copy pushed one way off the host: to another host over SSH, or to a cloud drive through `rclone` (contracts.md, the store).
+- Backups: an hourly zstd-compressed copy made with `VACUUM INTO` (a plain file copy of a WAL database can be torn), and a nightly copy pushed one way off the host: to another host over SSH, or to a cloud drive through `rclone` (contracts.md, the store).
 - Every conductor pass runs in `yardd`; a lane host runs only a worker (`yard worker`, see `docs/design/worker.md`), which writes no events. A network break does not stop a Mac lane's running jobs: they keep running in the worker's supervisors and their passes resume when the worker reconnects.
 - `yardd` and the conductor report their versions; a version skew between the box and a Mac lane host is an alert.
 - Why SQLite and not Postgres, Dolt or beads: one writer, small data, no extra server, in-memory tests. Dolt and beads need `dolt sql-server` for concurrent writers, have no Rust embedding and change their on-disk format often. Taken from beads: dependency edges, a ready list, and a claim with a lease. Revisit Postgres only if several processes or hosts must write directly.
@@ -193,8 +193,8 @@ Round grants; rulings whose only purpose is to let a tool continue; STOP-AT-TWO;
 
 ## 7. Build
 
-- Order. By 2026-12-19 the parts of all three stages are built; stage 1's switch-over is design/move.md's switch, and Fiber is still on the old tools:
-  1. Store, tickets, CLI, conductor and reviews. Fiber switches over outright, with no trial beside the old tools: its first 5 tickets through yard are the canary (design/move.md, sections 6 and 10).
+- Order. By 2026-12-19 the parts of all three stages are built; stage 1's switch-over is design/move.md's switch, and the first large repo is still on the old tools:
+  1. Store, tickets, CLI, conductor and reviews. A repo switches over after a trial beside the old tools, or outright after a proof run, with its first 5 tickets as the canary (design/move.md, section 6).
   2. Board, yard identities, event-driven roles.
   3. Console, buttons, roles on the box.
 - What comes next is owned elsewhere: moving a repo's tickets onto yard, and the roles trial before it, are design/move.md; roles becoming activations is design/roles.md, "Where roles run today".
