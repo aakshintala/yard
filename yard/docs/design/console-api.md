@@ -1775,7 +1775,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 
 ## Search
 
-One row per thread, with its best matching line and a count of matches: a thread has a title the owner knows it by, and one busy thread would otherwise fill the list. Three chips narrow it. Threads, tickets and sessions are searched, each a kind. Events are not a kind: they are many and are read by a role's query, not by eye.
+One row per thread, with its best matching line and a count of matches: a thread has a title the owner knows it by, and one busy thread would otherwise fill the list. Three chips narrow it. Threads, tickets and sessions are searched, each a kind, and the client also finds channels and roles by name ("Channels and roles" below). Events are not a kind: they are many and are read by a role's query, not by eye.
 
 ### What is searched and how
 
@@ -1794,14 +1794,15 @@ One row per thread, with its best matching line and a count of matches: a thread
 | Item | Rule |
 |---|---|
 | Where | Under 900px, Search in the bottom bar opens search over the whole screen with the box in focus; the field is a capsule, the shape of the other floating controls. From 900px, the search capsule in the left column and the shortcut Command-K (Control-K off the Mac) open a panel 640px wide at the top of the window |
-| Chips | Under the box. Kind: All, Conversations, Tickets, Sessions. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip. In and From do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only |
+| Chips | Under the box. Kind: All, Conversations, Tickets, Sessions, Channels and roles. In: a channel, General or a role's page. From: a role or the owner. In and From describe posts, so with either set only conversations show. Opened from inside a channel or a role's page, In starts set to it; one press clears a chip. In and From do not apply to a session hit: with Sessions the only kind chosen they are not drawn, and with all kinds they narrow threads and tickets only. With Channels and roles chosen they are not drawn and are ignored, and another Kind brings back what they were set to |
+| Channels and roles | A group under that heading, above the other results. It holds each channel, General and hidden ones included, and each role that has a word of its name starting with each word of the query, ignoring case and accents; a channel also matches by its slug, a role by its id. A channel's purpose is not searched. A name equal to the query comes first, then the rest by latest activity. A row is the name, after the channel's sign or the role's mark, with "Hidden" where that holds. The client matches against the channels and roles it already holds from Home's read, so the group shows as the owner types, waits for no search and needs no route; until that read is in, it is absent. The 2-byte minimum holds. At most five show, then "Show all <n>". It shows with Kind on All and nothing chosen in In or From: an In set by the page search was opened from does not hide it until the owner makes a choice in In or From, and with both on Any it shows again. With Kind on Channels and roles it shows alone, every match, and no search is sent. With another Kind it does not show. A search that fails leaves it above the error |
 | A thread's row | The title; its place, with "Hidden" where that holds; the best matching line as "<Sender>: <text>", cut to 140 bytes around the first match; "<n> matches" above one; the time of its latest post. Matching words are bold |
 | A ticket's row | Its id and title, its state, and the matching line of the body when the title does not hold the words |
 | A session's row | The ticket's id and title, or the role's name for a run with no ticket; the event's kind; when; and the snippet, with the found words bold. It opens the run's page at event `n`, scrolled to it and marked |
-| Opening | A thread opens at its first matching post (beside the channel from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page |
-| Keys | From 900px, Down from the box to the rows, Up and Down through them, Return opens, Escape closes the panel and returns focus to where it was |
+| Opening | A thread opens at its first matching post (beside the channel from 900px), with the words marked and a control that steps to the next and the previous match and reads "2 of 4". A ticket opens its page. A channel opens, and stays hidden if it was; a role opens the conversation with it, empty when there is none yet |
+| Keys | From 900px, Down from the box to the rows, Up and Down through them, the channels and roles first, Return opens, Escape closes the panel and returns focus to where it was |
 | While typing | The page asks 200 ms after the last key and drops an answer to an older query; under 2 bytes it asks nothing |
-| Nothing found | "No threads or tickets match", and which chips are set |
+| Nothing found | "Nothing matches", and which chips are set, only when no channel or role shows either |
 
 ### The reads
 
