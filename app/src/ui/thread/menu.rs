@@ -3,7 +3,7 @@
 //! list. A menu on the Mac and a sheet on iPhone (app.md). Threads never close: there is no Mark
 //! done, Reopen, Mute or Close.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use rune::{Cx, El, TextEdit, Tx, col, row, text};
@@ -47,11 +47,18 @@ impl ThreadMenu {
 thread_local! {
     /// The threads whose summary is shown, for the bar's view, which gets no state.
     static SUMMARIES: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+    /// Whether the window, not the thread's own column, is 900 points or wider, likewise.
+    static WIDE_WINDOW: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Keeps what the views draw of the summaries for this frame.
 pub(in crate::ui) fn show(st: &State) {
     SUMMARIES.with(|s| s.borrow_mut().clone_from(&st.acts.thread.summary));
+}
+
+/// Keeps the window's width for the bar's ⋯, as this frame's layout reads it.
+pub(in crate::ui) fn window(width: f32) {
+    WIDE_WINDOW.set(width >= crate::ui::WIDE);
 }
 
 /// Opens the menu, as a sheet on iPhone.
@@ -62,16 +69,24 @@ fn open(st: &mut State, id: u64, title: String, point: Option<[f32; 2]>) {
     }
 }
 
-/// The ⋯ button for the thread's bar.
-pub(in crate::ui) fn trigger(id: u64, title: String, k: &Kit) -> El {
+/// The ⋯ button for the thread's bar. None until the thread is read, since only the read says
+/// whether it is a standing topic, and none when its menu would be empty: a standing topic's
+/// holds Details alone, which is there in a window under 900 points when the rail holds something.
+pub(in crate::ui) fn trigger(
+    id: u64,
+    title: String,
+    thread: Option<&client::Thread>,
+    k: &Kit,
+) -> Option<El> {
+    let th = thread?;
+    if standing(th) && (WIDE_WINDOW.get() || !super::rail::has_details(th)) {
+        return None;
+    }
     let button = icons::glyph(&icons::MORE, "Thread actions")
         .on_press(move |st: &mut State| open(st, id, title.clone(), None))
         .build(k)
         .key("thread-more");
-    Menu::new("thread-menu")
-        .trigger(button)
-        .open(false)
-        .build_trigger(k)
+    Some(Menu::new("thread-menu").trigger(button).open(false).build_trigger(k))
 }
 
 /// Opens the menu for thread `id` at `point`: a long press or a right click on its row in a list.
@@ -95,6 +110,13 @@ fn ready(st: &State, id: u64) -> Option<&client::Thread> {
 /// subscription are the conversation's, so its menu offers none of them (D-998-1).
 fn in_conversation(st: &State, id: u64) -> bool {
     ready(st, id).is_some_and(|th| th.direct_in.is_some())
+}
+
+/// Whether `th` is a role's standing topic itself, the Direct conversation. `yardd`
+/// refuses to move it, and the rest would act on the whole conversation, so its menu holds only
+/// Details (D-1480-1).
+fn standing(th: &client::Thread) -> bool {
+    th.direct_role.is_some() && th.direct_in.is_none() && !th.direct_split
 }
 
 /// What Summarise reads: "Hide summary" while the summary is shown.
@@ -156,17 +178,20 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
             if let Some(details) = super::rail::details_item(st, id) {
                 menu = menu.item(details);
             }
-            let whole = !in_conversation(st, id);
+            let movable = !ready(st, id).is_some_and(standing);
+            let whole = movable && !in_conversation(st, id);
             if whole {
                 menu = menu.item(MenuItem::new("Rename").key("thread-rename").on_select_tx(
                     move |st: &mut State, tx: &mut Tx| start_rename(st, tx, id, &title),
                 ));
             }
-            menu = menu.item(
-                MenuItem::new("Move")
-                    .key("thread-move")
-                    .on_select(move |st: &mut State| start_move(st, id)),
-            );
+            if movable {
+                menu = menu.item(
+                    MenuItem::new("Move")
+                        .key("thread-move")
+                        .on_select(move |st: &mut State| start_move(st, id)),
+                );
+            }
             if whole {
                 menu = menu
                     .item(
@@ -199,13 +224,16 @@ fn actions_sheet(st: &State, id: u64, title: String, k: &Kit, cx: &Cx<State>, la
             super::rail::open_details(st, id)
         }));
     }
-    let whole = !in_conversation(st, id);
+    let movable = !ready(st, id).is_some_and(standing);
+    let whole = movable && !in_conversation(st, id);
     if whole {
         rows = rows.child(sheet_row("thread-rename", "Rename", k, move |st, tx| {
             start_rename(st, tx, id, &title)
         }));
     }
-    rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| start_move(st, id)));
+    if movable {
+        rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| start_move(st, id)));
+    }
     if whole {
         rows = rows
             .child(sheet_row("thread-summarise", summary_label(st, id), k, move |st, _| {
@@ -391,7 +419,19 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::ui::thread::tests::opened;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, WIDE, has, read, rect, texts};
+    use crate::ui_tests::{KEPT, PHONE, WIDE, has, kept, read, rect, runtime, texts, until};
+
+    /// The console's fixtures, with thread 90 an ordinary thread: the fixture's is a role's
+    /// standing topic, whose menu holds none of these actions.
+    fn ordinary() -> Arc<Fake> {
+        let fake = Arc::new(Fake::console());
+        let mut body: Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap())
+                .unwrap();
+        body["direct_role"] = Value::Null;
+        fake.serve("/api/topics/90", body.to_string());
+        fake
+    }
 
     #[test]
     fn a_title_is_one_line_not_empty_and_at_most_120_bytes() {
@@ -424,7 +464,7 @@ mod tests {
 
     #[test]
     fn the_threads_menu_holds_rename_move_summarise_and_unsubscribe_and_never_closes() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
@@ -447,7 +487,7 @@ mod tests {
 
     #[test]
     fn rename_writes_the_title_and_shows_it() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-rename");
         assert!(has(&rt, "thread-title"));
@@ -459,7 +499,7 @@ mod tests {
 
     #[test]
     fn rename_refuses_an_empty_title() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-rename");
         rt.update(|st, _| st.acts.thread.title.text = " ".into());
@@ -472,7 +512,7 @@ mod tests {
 
     #[test]
     fn move_writes_the_place() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-move");
         crate::ui_tests::tap(&mut rt, "thread-move-0");
@@ -481,7 +521,7 @@ mod tests {
 
     #[test]
     fn summarise_and_unsubscribe_write() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-summarise");
         assert_eq!(wrote(&mut rt, &fake, "summary"), json!({}));
@@ -522,6 +562,7 @@ mod tests {
             serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
         body["summary"] = json!({"text": "Short summary", "upto": upto, "at": 1_796_209_900_000_i64,
             "pending": false, "error": null});
+        body["direct_role"] = Value::Null;
         fake.serve("/api/topics/90", body.to_string());
     }
 
@@ -543,7 +584,7 @@ mod tests {
 
     #[test]
     fn summarise_with_a_summary_that_covers_the_newest_post_shows_it_without_asking_and_hides_it() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         summarised(&fake, 91);
         let mut rt = opened(&fake, WIDE, 90);
         assert!(!has(&rt, "thread-summary"));
@@ -570,7 +611,7 @@ mod tests {
     /// shown under the bar sits below the line and not between the header and it.
     #[test]
     fn a_shown_summary_sits_under_the_headers_line_not_above_it() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         summarised(&fake, 91);
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-summarise");
@@ -586,7 +627,7 @@ mod tests {
 
     #[test]
     fn summarise_with_a_summary_behind_the_newest_post_asks_for_a_new_one() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         summarised(&fake, 90);
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-summarise");
@@ -595,7 +636,7 @@ mod tests {
 
     #[test]
     fn a_rename_the_console_refuses_leaves_the_title_as_it_was() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         fake.answer_writes(500, r#"{"error":"no"}"#);
         let mut rt = opened(&fake, WIDE, 90);
         let before = title(&mut rt);
@@ -613,7 +654,7 @@ mod tests {
 
     #[test]
     fn a_rename_the_console_takes_shows_the_title() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-rename");
         rt.update(|st, _| st.acts.thread.title.text = "Touch ID prompt".into());
@@ -631,7 +672,7 @@ mod tests {
 
     #[test]
     fn on_the_iphone_the_threads_menu_is_a_sheet_of_rows() {
-        let fake = Arc::new(Fake::console());
+        let fake = ordinary();
         let mut rt = opened(&fake, PHONE, 90);
         crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
@@ -643,5 +684,68 @@ mod tests {
         }
         crate::ui_tests::tap(&mut rt, "thread-unsubscribe");
         assert_eq!(wrote(&mut rt, &fake, "unsubscribe"), json!({}));
+    }
+
+    #[test]
+    fn no_menu_button_is_drawn_until_the_thread_is_read() {
+        for device in [PHONE, WIDE] {
+            for failed in [false, true] {
+                let fake = ordinary();
+                if failed {
+                    fake.fail_reads("/api/topics/90", Some(500));
+                } else {
+                    fake.hold_reads("/api/topics/90");
+                }
+                let mut rt = runtime(&fake, kept(KEPT), device);
+                rt.update(|st, _| crate::ui::thread::open(st, KEPT.into(), 90, "A thread".into()));
+                until(&mut rt, |st| {
+                    let Screen::Thread(t) = st.top() else { return false };
+                    match failed {
+                        true => matches!(t.read, crate::ui::thread::Read::Failed),
+                        false => matches!(t.read, crate::ui::thread::Read::Loading),
+                    }
+                });
+                rt.frame(1.0 / 60.0);
+                assert!(has(&rt, "thread-bar"), "the bar is drawn");
+                assert!(!has(&rt, "thread-more"), "{device:?}, read failed: {failed}");
+                fake.release_reads();
+            }
+        }
+    }
+
+    #[test]
+    fn a_standing_topics_menu_holds_details_alone_and_is_not_drawn_empty() {
+        for (device, details, menu) in
+            [(WIDE, false, false), (WIDE, true, false), (PHONE, false, false), (PHONE, true, true)]
+        {
+            let fake = Arc::new(Fake::console());
+            let mut body: Value = serde_json::from_str(
+                crate::fixtures::thread::serve("/api/topics/90").unwrap(),
+            )
+            .unwrap();
+            body["direct_role"] = json!("coordinator");
+            body["refs"] = json!([]);
+            for post in body["posts"].as_array_mut().unwrap() {
+                post.as_object_mut().unwrap().remove("question");
+            }
+            if details {
+                body["refs"] = json!([{"id": "t-1", "ref": "t-1", "title": "A ticket",
+                    "state": "open", "made_here": true, "waits_on_owner": true}]);
+            }
+            fake.serve("/api/topics/90", body.to_string());
+            let mut rt = opened(&fake, device, 90);
+            assert_eq!(has(&rt, "thread-more"), menu, "details {details}");
+            if menu {
+                crate::ui_tests::tap(&mut rt, "thread-more");
+                rt.frame(1.0 / 60.0);
+                rt.frame(1.0 / 60.0);
+                assert!(has(&rt, "thread-details"));
+                for key in
+                    ["thread-rename", "thread-move", "thread-summarise", "thread-unsubscribe"]
+                {
+                    assert!(!has(&rt, key), "{key}");
+                }
+            }
+        }
     }
 }

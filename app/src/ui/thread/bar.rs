@@ -103,7 +103,7 @@ pub(super) fn bar(
     let bar = bar
         .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
-        .child(super::menu::trigger(t.id, t.title.clone(), k))
+        .children(super::menu::trigger(t.id, t.title.clone(), thread, k))
         .children((wide && thread.is_some()).then(|| expand(t.id, k)))
         .children(wide.then(|| close(k)));
     // A card's line is the header's own, so it sits right under the bar; the summary, while

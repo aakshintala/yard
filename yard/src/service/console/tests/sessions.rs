@@ -71,6 +71,7 @@ fn the_session_routes_apply_the_readers_by_token() {
     assert_eq!(value["runs"][0]["id"], id);
     let value: Value = serde_json::from_str(body(&owner(&events))).unwrap();
     assert_eq!(value["events"][1]["meta"]["result"], "zebrafile");
+    assert_eq!(value["run"]["host"], "lane-host");
     let value: Value = serde_json::from_str(body(&owner(&format!("{events}?after=0")))).unwrap();
     assert_eq!(value["events"].as_array().unwrap().len(), 1);
     let value: Value = serde_json::from_str(body(&owner(search))).unwrap();
@@ -82,6 +83,9 @@ fn the_session_routes_apply_the_readers_by_token() {
     assert_eq!(status(&answer), "200", "{answer}");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     assert_eq!(value["events"][1]["meta"], json!({"name": "Bash"}));
+    // Nor the run's host and cost, which the owner reads.
+    assert_eq!(value["run"]["host"], Value::Null);
+    assert_eq!(value["run"]["cost_usd"], Value::Null);
     let value: Value = serde_json::from_str(body(&with_bearer(addr, search, BUILD))).unwrap();
     assert_eq!(value["hits"], json!([]));
     // Another ticket's runs are not its to ask for.

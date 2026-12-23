@@ -423,6 +423,11 @@ The read marks such an entry with `direct_role`, and `direct_thread` when the ne
 
 A Needs you row's second line is "<asker> in <place>". Every row whose thread is in a Direct conversation reads "<asker> in Direct", the standing topic and any other Direct thread alike, for example "Flywheel in Direct" (D-1485-1): a row with `direct_role`, or with no `work` and a `place` other than `General`. "in General" is only for a thread really in General.
 
+The standing topic opened or acted on from anywhere else is the Direct conversation too (t-1480, D-1480-1), so a role's conversation has one screen and no action that acts on all of it:
+
+- Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen. Back returns to the sheet on its Threads tab. From 900 points that page is already beside the sheet, so the press changes nothing.
+- Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. It holds Details when there is any; with nothing left the ⋯ button is not drawn. No thread has the button until it is read, since only the read says whether it is a standing topic. A long press or right click on its Inbox or Home row opens no menu.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).

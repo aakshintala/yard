@@ -27,8 +27,10 @@ pub use decisions::{
 pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 use headlines::{first_and_newest, headlines};
 pub use lessons::matched_lessons;
+pub(crate) use lessons::met_line;
 use lessons::{always, commitments, matched};
 pub use owner::{OwnerMessage, Owners};
+pub(crate) use prompts::met_part;
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
 
 use crate::config::authority::AUTHORITY_TITLE;

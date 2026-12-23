@@ -9,6 +9,8 @@
   "host": "box",
   "id": "t-40",
   "intro": null,
+  "sections": [],
+  "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -60,6 +62,7 @@
       }
     ]
   },
+  "jobs_without_session": 0,
   "title": "Keep pane focus after closing a split",
   "summary": null,
   "visible": false,

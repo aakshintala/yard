@@ -76,7 +76,6 @@ thread "" 632 36 560 756 bg=#c0c0c0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#c0c0c0 ink=#202020
 thread-heading "Thread" 648 52 58 21 bg=#c0c0c0 ink=#202020
 thread-place "Coordinator" 714 52 73 20 bg=#c0c0c0 ink=#404040 label="Coordinator"
-thread-more "" 1002 40 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#c0c0c0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#c0c0c0 ink=#202020
