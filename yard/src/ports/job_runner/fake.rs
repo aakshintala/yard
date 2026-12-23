@@ -62,6 +62,8 @@ pub struct FakeJobRunner {
     lost: RefCell<std::collections::HashSet<String>>,
     /// Whether the next `start` fails, and whether its job launched first.
     fail_start: std::cell::Cell<Option<bool>>,
+    /// How many more waits answer before one finds the host gone.
+    host_drop: std::cell::Cell<Option<u32>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
     /// The harnesses this runner's host refuses, read off each list entry's
@@ -177,6 +179,7 @@ impl FakeJobRunner {
             lose_wait: RefCell::new(None),
             lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
+            host_drop: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             refused: RefCell::new(Vec::new()),
@@ -498,6 +501,12 @@ impl FakeJobRunner {
     /// supervisor runs it, so `find` returns none for it from then on.
     pub fn lose_next_wait(&self, error: &str) {
         *self.lose_wait.borrow_mut() = Some(error.to_string());
+    }
+
+    /// Make one `wait_for`, after `skip` more, fail as a worker that
+    /// dropped while its job ran.
+    pub fn drop_host_after_waits(&self, skip: u32) {
+        self.host_drop.set(Some(skip));
     }
 
     /// Make the next `result` fail, as a worker that dropped would.
@@ -868,6 +877,15 @@ impl JobRunner for FakeJobRunner {
         job: &JobHandle,
         _: std::time::Duration,
     ) -> Result<Option<JobState>, PortError> {
+        match self.host_drop.take() {
+            Some(0) => {
+                return Err(PortError::HostDown {
+                    host: "mac".to_string(),
+                });
+            }
+            Some(skip) => self.host_drop.set(Some(skip - 1)),
+            None => {}
+        }
         if let Some(ended) = self.fail_wait.borrow_mut().take() {
             ended();
             return Err(PortError::Failed {

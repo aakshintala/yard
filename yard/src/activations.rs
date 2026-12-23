@@ -519,6 +519,7 @@ fn session_age(
     session: Option<&crate::store::RoleSession>,
     ended_at: Option<crate::types::Timestamp>,
     was: Option<&str>,
+    recorded: Option<&str>,
     name: &str,
 ) -> Result<Verdict, String> {
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
@@ -541,6 +542,7 @@ fn session_age(
                 .and_then(|session| session.last_ended_at)
                 .or(ended_at),
             size,
+            lifetime: crate::session_age::recorded_lifetime(recorded),
         },
         &crate::session_age::NextTurn {
             model: Some(name),
@@ -605,6 +607,10 @@ fn start(
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let name = model.recorded();
     let key = row.job_key();
+    // A Claude Code activation records its role's prompt cache lifetime, `1h`
+    // when the role sets none; another harness records none (roles.md section 1).
+    let prompt_cache = (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
+        .then(|| role.prompt_cache_setting().to_string());
     // The session this one belongs to and the activation of it this one
     // follows, and whether its harness conversation is resumed: only when
     // the session has one (none after `yard session reset`), after
@@ -688,6 +694,7 @@ fn start(
             aged.as_ref(),
             before.ended_at,
             before.model.as_deref(),
+            before.prompt_cache.as_deref(),
             &name,
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
@@ -696,6 +703,7 @@ fn start(
             Some(aged),
             None,
             before.model.as_deref(),
+            before.prompt_cache.as_deref(),
             &name,
         )?),
         _ => None,
@@ -830,6 +838,7 @@ fn start(
                     .as_ref()
                     .map(|before| before.id)
                     .or(adopt.as_ref().map(|(run, _)| run.id)),
+                prompt_cache: prompt_cache.clone(),
             },
         )
         .map_err(|error| error.to_string())?;
@@ -891,6 +900,7 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
+            prompt_cache,
             auto_mode_settings: Some(auto_mode_settings),
             owner_messages,
         }),
@@ -1214,7 +1224,10 @@ fn improve_to_adopt(
     else {
         return Ok(None);
     };
-    let ttl = cache_ttl(config, &model.model);
+    // Five minutes when the run recorded `5m`, whatever the role sets now;
+    // else the harness's (section 1).
+    let ttl = crate::session_age::recorded_lifetime(run.prompt_cache.as_deref())
+        .unwrap_or_else(|| cache_ttl(config, &model.model));
     let past_half = match role.compaction_hooks {
         false => store
             .activation_last_context(run.id)
