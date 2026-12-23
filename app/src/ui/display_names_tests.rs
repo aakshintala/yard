@@ -231,6 +231,7 @@ fn a_roles_sheet_keeps_its_id_under_its_name() {
     fake.serve("/api/nav", nav.to_string());
     let mut rt =
         crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), PHONE);
+    rt.update(|st, _| super::home::refresh(st));
     until(&mut rt, |st| super::home::nav_now(st).is_some());
     rt.update(|st, _| super::sheet::open(st, "flywheel"));
     until(&mut rt, super::sheet::settled);
@@ -247,6 +248,7 @@ fn a_direct_row_reads_with_the_display_name() {
     let fake = named();
     let mut rt =
         crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), PHONE);
+    rt.update(|st, _| super::home::refresh(st));
     until(&mut rt, |st| super::home::nav_now(st).is_some());
     rt.frame(1.0);
     let seen = texts(&rt);
