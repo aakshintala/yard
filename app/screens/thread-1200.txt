@@ -79,11 +79,10 @@ thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 766 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 1006 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1052 56 5 12 bg=#e0e0e0 ink=#806000
-- "Expand" 1077 52 46 20 bg=#e0e0e0 ink=#202020
-thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
+thread-rail "" 995 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1041 56 5 12 bg=#e0e0e0 ink=#806000
+- "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
+thread-more "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
 thread-top "" 648 -1721 528 16 empty
 - "Wed 2 Dec 2026" 868 -1693 88 12 empty
