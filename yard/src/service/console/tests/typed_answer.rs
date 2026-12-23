@@ -5,7 +5,7 @@
 use super::passkey::{Authenticator, enrolled_with, request};
 use super::writes::{card_question, example_card, root};
 use super::*;
-use crate::store::{ActivationState, NewPost, PostKind};
+use crate::store::{ActivationState, NewPost, PostKind, YARDD};
 
 /// A keep-list question with `options`, each a key and a label.
 fn asks(options: &[(&str, &str)]) -> String {
@@ -123,8 +123,15 @@ fn a_reply_naming_no_post_counts_only_with_one_open_question() {
     };
     say(&world, &phone, thread, Some(second), "yes");
     assert!(answered(second) && !answered(first));
-    // One is left open, so a reply that names no post is for it.
+    // The asking role wrote `second` after `first`, so a reply that names no
+    // post stays a reply; the question still open is answered by naming it.
+    let before = replies(&world, thread).len();
     say(&world, &phone, thread, None, "no");
+    let after = replies(&world, thread);
+    assert_eq!(after.len(), before + 1, "{after:?}");
+    assert_eq!(after[before], (PostKind::Post, "no".to_string()));
+    assert!(!answered(first));
+    say(&world, &phone, thread, Some(first), "no");
     assert!(answered(first));
     // Each counts by its own question's `keep_list`, not the root's.
     let answers = world.store.owner_answers("switchyard").unwrap();
@@ -378,4 +385,131 @@ fn a_typed_no_reaches_the_running_sessions_in_the_owners_words() {
     assert_eq!(store.sends_for(&asker).unwrap()[0].text, whole);
     let on_answer = ("switchyard".to_string(), format!("post:{}", answer.id));
     assert_eq!(queued(&store), [on_answer]);
+}
+
+/// A yes that names no post is for the newest thing a role wrote, so an
+/// older question stays open once its role has written again (t-1461).
+#[test]
+fn a_typed_yes_after_a_later_post_leaves_the_question_open() {
+    let (world, phone) = enrolled_with("typed-later-post", false);
+    let question = ask(&world, &asks(&[]));
+    let later = NewPost {
+        sender: "switchyard".to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(question),
+        body: "Shall I also tidy the notes?".to_string(),
+    };
+    world.store.new_post(&later).unwrap();
+    stays_a_reply(&world, &phone, question, None, "yes");
+}
+
+/// A post in `thread` written by `sender` as `kind`, after the question.
+fn later(world: &World, sender: &str, kind: PostKind, thread: i64, body: &str) {
+    let post = NewPost {
+        sender: sender.to_string(),
+        addressee: None,
+        kind,
+        ticket: None,
+        reply_to: Some(thread),
+        body: body.to_string(),
+    };
+    world.store.new_post(&post).unwrap();
+}
+
+#[test]
+fn a_typed_yes_with_the_question_newest_answers_it() {
+    let (world, phone) = enrolled_with("typed-newest", false);
+    let question = ask(&world, &asks(&[]));
+    say(&world, &phone, question, None, "yes");
+    assert!(!world.store.topic(question).unwrap().open);
+}
+
+#[test]
+fn a_typed_yes_after_a_later_post_by_another_role_leaves_the_question_open() {
+    let (world, phone) = enrolled_with("typed-other-role", false);
+    let question = ask(&world, &asks(&[]));
+    later(
+        &world,
+        "design",
+        PostKind::Post,
+        question,
+        "Shall I redo the mock?",
+    );
+    stays_a_reply(&world, &phone, question, None, "yes");
+}
+
+#[test]
+fn a_typed_yes_after_a_later_event_from_yard_answers_the_question() {
+    let (world, phone) = enrolled_with("typed-event", false);
+    let question = ask(&world, &asks(&[]));
+    let event = NewPost {
+        sender: YARDD.to_string(),
+        addressee: None,
+        kind: PostKind::Event,
+        ticket: None,
+        reply_to: Some(question),
+        body: "placed on switchyard".to_string(),
+    };
+    world.store.insert_old_post(&event).unwrap();
+    say(&world, &phone, question, None, "yes");
+    assert!(!world.store.topic(question).unwrap().open);
+}
+
+#[test]
+fn a_typed_yes_after_the_owners_later_post_answers_the_question() {
+    let (world, phone) = enrolled_with("typed-owner-later", false);
+    let question = ask(&world, &asks(&[]));
+    say(&world, &phone, question, None, "Tell me more.");
+    say(&world, &phone, question, None, "yes");
+    assert!(!world.store.topic(question).unwrap().open);
+}
+
+#[test]
+fn a_yes_quoting_the_question_answers_it_after_later_posts() {
+    let (world, phone) = enrolled_with("typed-quoted-later", false);
+    let question = ask(&world, &asks(&[]));
+    later(
+        &world,
+        "switchyard",
+        PostKind::Post,
+        question,
+        "Shall I also tidy the notes?",
+    );
+    later(&world, "design", PostKind::Post, question, "Or the mock?");
+    say(&world, &phone, question, Some(question), "yes");
+    let topic = world.store.topic(question).unwrap();
+    assert!(!topic.open);
+    // It did approve, so the role is not told otherwise.
+    let yes = topic.replies.iter().find(|post| post.body == "yes");
+    assert_eq!(world.store.card_still_open(yes.unwrap()).unwrap(), None);
+}
+
+#[test]
+fn a_typed_yes_after_a_later_post_is_told_the_question_is_still_open() {
+    let (world, phone) = enrolled_with("typed-waiting-note", false);
+    let question = ask(&world, &asks(&[]));
+    later(
+        &world,
+        "switchyard",
+        PostKind::Post,
+        question,
+        "Shall I also tidy the notes?",
+    );
+    say(&world, &phone, question, None, "yes");
+    let reply = world
+        .store
+        .topic(question)
+        .unwrap()
+        .replies
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(reply.body, "yes");
+    let note = format!(
+        "(yard: this reply approves nothing. Question P-{question} is still open: a yes must \
+         quote it or follow it directly to answer it.)"
+    );
+    assert_eq!(world.store.card_still_open(&reply).unwrap(), Some(note));
 }
