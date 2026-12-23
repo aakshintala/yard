@@ -15,9 +15,11 @@ use crate::config::Config;
 use crate::ports::clock::Clock;
 use crate::service::deploy_pick::{Pick, full_hash, pick};
 use crate::service::{Lanes, Shared};
-use crate::store::{Deploy, DeployEnding, DeployStep, DeployStop, OWNER, Store, format_stamp};
+use crate::store::{
+    Deploy, DeployEnding, DeployStep, DeployStop, OWNER, REVIEW_WORKER, Store, format_stamp,
+};
 
-use super::checks::Checks;
+use super::checks::{Checks, review_worker_counts};
 use super::run::{apply_all, back_by, drained_by, not_back, others, running_jobs};
 
 /// What `yard deploy start` was given.
@@ -103,7 +105,8 @@ pub fn start(
 /// The build `host` is on, as far as yardd knows.
 fn build_of(config: &Config, shared: &Shared, host: &str) -> String {
     let own = shared.helpers.build().unwrap_or("unknown".to_string());
-    if host == config.service.host || !config.remote(host) {
+    // The review worker is no host of the config, and always a worker.
+    if host != REVIEW_WORKER && (host == config.service.host || !config.remote(host)) {
         return own;
     }
     if shared.workers.get(host).is_some() {
@@ -126,12 +129,18 @@ pub fn status(
     shared: &Shared,
     clock: &dyn Clock,
 ) -> Result<Output, CliError> {
+    let newest = store.newest_deploy()?;
+    // One the running deploy began with is shown until that deploy ends.
+    let review = review_worker_counts(store)?
+        || matches!(&newest, Some((deploy, None)) if deploy.caps.contains_key(REVIEW_WORKER));
     let hosts: serde_json::Map<String, serde_json::Value> = config
         .hosts
         .keys()
-        .map(|host| (host.clone(), json!(build_of(config, shared, host))))
+        .map(String::as_str)
+        .chain(review.then_some(REVIEW_WORKER))
+        .map(|host| (host.to_string(), json!(build_of(config, shared, host))))
         .collect();
-    let Some((deploy, outcome)) = store.newest_deploy()? else {
+    let Some((deploy, outcome)) = newest else {
         let value = json!({"deploy": null, "hosts": hosts});
         return Ok(output(
             value,

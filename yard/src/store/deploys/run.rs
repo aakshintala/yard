@@ -7,7 +7,7 @@
 use rusqlite::params;
 
 use super::{Deploy, DeployStep};
-use crate::store::{Caps, Store, StoreError};
+use crate::store::{Caps, REVIEW_WORKER, Store, StoreError};
 
 /// What yardd chose to do with the new build once its own host answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,11 +51,18 @@ impl Store {
     /// Move running deploy `id` from the fetch into its drain: keep the caps
     /// `hosts` have now, then set each one's jobs and build slots to 0. Each
     /// host comes with the config's caps, whose lanes hold where `yard caps`
-    /// set none, since the drain leaves the lanes. `false`, and nothing
-    /// changed, when it is not in its fetch.
+    /// set none, since the drain leaves the lanes. A review worker the deploy
+    /// began with stays in its caps: it has none of its own to drain. `false`,
+    /// and nothing changed, when it is not in its fetch.
     pub fn begin_drain(&self, id: i64, hosts: &[(String, Caps)]) -> Result<bool, StoreError> {
         self.atomically(|| {
-            let names: Vec<String> = hosts.iter().map(|(host, _)| host.clone()).collect();
+            let mut names: Vec<String> = hosts.iter().map(|(host, _)| host.clone()).collect();
+            if self
+                .deploy()?
+                .is_some_and(|deploy| deploy.caps.contains_key(REVIEW_WORKER))
+            {
+                names.push(REVIEW_WORKER.to_string());
+            }
             let caps = serde_json::to_string(&self.caps_now(&names)?)?;
             let now = self.now().0;
             let moved = self.conn.execute(
