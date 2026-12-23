@@ -164,6 +164,15 @@ When a failure verdict is newer than the PR's checks, wait_ci may see only its s
 
 A merge made for a rerun is saved to the WIP ref before its head is recorded, so relocation can restore it before any later check or push (t-1293). If a relocation nevertheless returns to the original failed head, the recorded merge attempt still counts: the same failure goes to the fix, not another merge.
 
+The local check before the push has the same rule (contracts.md has the whole path of a failed check). On a branch that lacks main's head, a failed check merges main once and runs again, and what fails again on that merge goes to the repair with no second merge. A failed scan is named like a test, `scan:<name>`, from the line `<script>: failed: scan:<a> scan:<b>` that `repo-checks.sh` and `console/contract.sh` end with (t-1531, P-11557):
+
+- One scan of the same name failing again after the merge is a repeat, whatever the other scans do.
+- A branch that already holds main's head has nothing to merge: the failure goes straight to the repair.
+- A scan main fails too is not the branch's to repair: the scans run on the base, and a failure the base has all of is handled as any failure main has (a host ticket, `check.done`), on a `fixes_main` ticket excepted.
+- The repair's brief carries each scan's own output lines, all of them, not only its name.
+- The base run has the branch's rerun script but the base's own scan scripts, so the rerun script prints the `failed:` line for each scan itself, from the scan's exit: a base older than that line still names what it fails.
+- A failure that names nothing (`check`) goes to the repair, with the end of its log, when it is the third in a row on one ticket. A pass or a named failure starts the count again. `timeout` neither adds to it nor starts it again.
+
 A review's `findings` that leads on to another review is carried to it: a later review that would approve while those findings are open does not send the ticket on to `publish`. The merge guard takes the ticket and sends it to the fix or the verify they are owed. The merge guard's order follows the pipeline: in one that reviews before it publishes, an unreviewed head goes to the review before an unpushed head goes to the push.
 
 `check` `fail` leads to `repair`, a `job` node on the author's session whose `done` leads back to `check`, with `limit = { park = 2, reason = "job_failed" }` per head.
