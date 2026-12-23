@@ -49,58 +49,52 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-51" 368 52 31 21 bg=#e0e0e0 ink=#202020
 - "Blocked" 407 56 42 12 bg=#e0e0e0 ink=#808080
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
-- "Blocked" 324 89 504 29 bg=#e0e0e0 ink=#202020
-ticket-block "" 324 130 504 44 bg=#e0e0e0 ink=#202020
-- "⊖" 336 142 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "Blocked by t-50" 364 142 452 20 bg=#e0e0e0 ink=#202020
-- "Problem" 324 202 55 21 bg=#e0e0e0 ink=#202020
-- "The lease is not renewed by \u{2066}\u{202f}\u{202f}\u{2066}yard wait\u{2069}\u{202f}\u{202f}\u{2069}. See \u{2066}t-38\u{2069} and the doc." 324 231 504 22 bg=#e0e0e0 ink=#202020
-- "•" 324 265 32 22 bg=#e0e0e0 ink=#606060
-- "a lane that stops" 356 265 472 22 bg=#e0e0e0 ink=#202020
-- "•" 324 292 32 22 bg=#e0e0e0 ink=#606060
-- "a lane that moves" 356 292 472 22 bg=#e0e0e0 ink=#202020
-- "read the lease" 356 318 472 22 bg=#e0e0e0 ink=#202020
-- "write the test" 356 344 472 22 bg=#e0e0e0 ink=#202020
-- "After this" 324 375 504 12 bg=#e0e0e0 ink=#606060
-- "A lease that lapses is back within a minute." 324 395 504 22 bg=#e0e0e0 ink=#202020
-- "Done when" 324 445 76 21 bg=#e0e0e0 ink=#202020
-- "0 of 2" 408 450 420 12 bg=#e0e0e0 ink=#606060
-- "☐" 324 474 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 341 474 487 22 bg=#e0e0e0 ink=#202020
-- "☐" 324 505 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "t-39 says so" 341 505 487 22 bg=#e0e0e0 ink=#202020
-- "Activity" 324 555 51 21 bg=#e0e0e0 ink=#202020
-- "1 step, 0 failures" 383 559 445 12 bg=#e0e0e0 ink=#606060
-- "◉" 324 588 9 20 bg=#e0e0e0 ink=#202020 label="now"
-- "Filed" 341 588 30 20 bg=#e0e0e0 ink=#202020
-- "Blocked by t-50" 378 592 361 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 747 592 64 12 bg=#e0e0e0 ink=#808080
-- "▾" 819 588 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 05:40" 348 620 64 20 bg=#e0e0e0 ink=#808080
-- "Filed" 420 620 408 20 bg=#e0e0e0 ink=#606060
-- "Decisions" 324 668 65 21 bg=#e0e0e0 ink=#202020
-- "1" 397 672 431 12 bg=#e0e0e0 ink=#606060
-- "D-51-1" 324 697 504 20 bg=#e0e0e0 ink=#202020
-- "Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 324 719 504 20 cut by the foot ink=#1a1c1fff
-- "Decided by Flywheel" 324 741 504 12 empty
-- "Sessions" 324 781 60 21 empty
-- "0" 392 785 436 12 empty
-- "No sessions yet." 324 810 504 20 empty
-- "Blocks" 324 858 45 21 empty
-- "1 open" 377 862 451 12 empty
-- "Waits on" 324 887 504 12 empty
-- "○" 324 911 12 20 empty label="Ready"
-- "t-50" 344 911 26 20 empty
-- "Copy mode" 378 911 450 20 empty
-- "✓" 324 947 12 20 empty label="Done"
-- "t-39" 344 947 26 20 empty
-- "Base-commit check" 377 947 451 20 empty
-ticket-rail "" 852 89 240 623 bg=#e0e0e0 ink=#202020
-- "State" 868 97 208 12 bg=#e0e0e0 ink=#606060
-- "⊖" 868 111 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "Blocked" 892 111 49 20 bg=#e0e0e0 ink=#202020
-- "Filed" 868 143 208 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 868 157 208 20 bg=#e0e0e0 ink=#202020
-- "t-38" 627 231 28 23 bg=#e0e0e0 ink=#2080e0 label="t-38"
-- "the doc" 687 231 50 23 bg=#e0e0e0 ink=#2080e0 label="the doc"
-- "t-39" 341 505 28 23 bg=#e0e0e0 ink=#2080e0 label="t-39"
+- "Blocked" 340 89 712 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 340 130 712 44 bg=#e0e0e0 ink=#202020
+- "⊖" 352 142 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "Blocked by t-50" 380 142 660 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 340 174 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 340 182 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 350 192 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 414 182 69 32 bg=#e0e0e0 ink=#202020 label="Activity 1"
+- "Activity" 424 192 39 12 bg=#e0e0e0 ink=#202020
+- "1" 469 192 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 487 182 81 32 bg=#e0e0e0 ink=#202020 label="Decisions 1"
+- "Decisions" 497 192 51 12 bg=#e0e0e0 ink=#202020
+- "1" 554 192 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 573 182 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 583 192 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 300 222 792 490 bg=#e0e0e0 ink=#202020
+- "What changes" 340 242 118 23 bg=#e0e0e0 ink=#202020
+- "A lease that lapses is back within a minute." 340 273 712 22 bg=#e0e0e0 ink=#202020
+- "Problem" 340 323 68 23 bg=#e0e0e0 ink=#202020
+- "The lease is not renewed by \u{2066}\u{202f}\u{202f}\u{2066}yard wait\u{2069}\u{202f}\u{202f}\u{2069}. See \u{2066}t-38\u{2069} and the doc." 340 354 712 22 bg=#e0e0e0 ink=#202020
+- "•" 340 388 32 22 bg=#e0e0e0 ink=#606060
+- "a lane that stops" 372 388 680 22 bg=#e0e0e0 ink=#202020
+- "•" 340 414 32 22 bg=#e0e0e0 ink=#606060
+- "a lane that moves" 372 414 680 22 bg=#e0e0e0 ink=#202020
+- "read the lease" 372 440 680 22 bg=#e0e0e0 ink=#202020
+- "write the test" 372 466 680 22 bg=#e0e0e0 ink=#202020
+- "Done when" 340 516 93 23 bg=#e0e0e0 ink=#202020
+- "0 of 2" 441 516 612 22 bg=#e0e0e0 ink=#606060
+- "☐" 340 547 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
+- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 358 547 694 22 bg=#e0e0e0 ink=#202020
+- "☐" 340 577 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
+- "t-39 says so" 358 577 694 22 bg=#e0e0e0 ink=#202020
+- "Details" 340 627 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 340 658 712 150 bg=#e0e0e0 ink=#202020
+- "State" 340 667 112 22 bg=#e0e0e0 ink=#606060
+- "⊖" 464 668 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "Blocked" 488 667 57 22 bg=#e0e0e0 ink=#202020
+- "Filed" 340 708 112 22 cut by the foot ink=#606369ff
+- "2 Dec 05:40" 464 708 588 22 cut by the foot ink=#1a1c1fff
+- "Waits on" 340 749 112 50 empty
+- "○" 464 750 12 20 empty label="Ready"
+- "t-50" 484 749 30 22 empty
+- "Copy mode" 522 749 530 22 empty
+- "✓" 464 778 12 20 empty label="Done"
+- "t-39" 484 777 30 22 empty
+- "Base-commit check" 521 777 531 22 empty
+- "t-38" 664 354 30 22 bg=#e0e0e0 ink=#2080e0 label="t-38"
+- "the doc" 729 354 53 22 bg=#e0e0e0 ink=#2080e0 label="the doc"
+- "t-39" 358 577 30 22 bg=#e0e0e0 ink=#2080e0 label="t-39"
