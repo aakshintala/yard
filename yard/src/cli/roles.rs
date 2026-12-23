@@ -1,6 +1,6 @@
 //! The `yard role` commands `execute_store_on` leaves to the command line: a
-//! charter edit, a role's mark, its picture, and `yard milestone list`'s
-//! lines. A role is added or removed by the service; `role charter apply` is
+//! charter edit, a role's mark, picture and display name, and `yard milestone
+//! list`'s lines. A role is added or removed by the service; `role charter apply` is
 //! in `roles/charter.rs`.
 //!
 //! Edit it for: A change to what `yard role` prints or edits.
@@ -22,7 +22,7 @@ pub fn role_rest(
         } => charter::apply(store, config, role, *decision, named(by)?),
         RoleCommand::Add { .. } => Err(CliError::NeedsService("role add")),
         RoleCommand::Remove { .. } => Err(CliError::NeedsService("role remove")),
-        RoleCommand::Mark { .. } | RoleCommand::Picture { .. } => {
+        RoleCommand::Mark { .. } | RoleCommand::Picture { .. } | RoleCommand::Name { .. } => {
             unreachable!("matched in execute_store_on")
         }
     }
@@ -141,6 +141,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
             command:
                 RoleCommand::Mark { by, .. }
                 | RoleCommand::Picture { by, .. }
+                | RoleCommand::Name { by, .. }
                 | RoleCommand::Charter {
                     command: CharterCommand::Apply { by, .. },
                 },
@@ -235,6 +236,37 @@ pub(super) fn role_mark(
         change.role, change.new.colour, change.new.glyph, change.old.colour, change.old.glyph
     );
     Output::new(change, text)
+}
+
+/// `yard role name`: set `by`'s own display name to `text`, or clear it.
+pub(super) fn role_name(
+    store: &Store,
+    config: &Config,
+    text: Option<&str>,
+    clear: bool,
+    by: Option<&str>,
+) -> Result<Output, CliError> {
+    let role = by.ok_or_else(|| CliError::Usage("give --by".to_string()))?;
+    let roles = config.role_names();
+    if !roles.contains(&role) {
+        return Err(CliError::Usage(format!(
+            "{role} is not a configured role: only a role has a display name"
+        )));
+    }
+    if clear {
+        let had = store.clear_role_name(role)?;
+        let said = match had {
+            true => format!("{role}: name cleared"),
+            false => format!("{role} has no name"),
+        };
+        return Output::new(serde_json::json!({ "role": role, "cleared": had }), said);
+    }
+    let name = text.ok_or_else(|| CliError::Usage("give a name or --clear".to_string()))?;
+    store.set_role_name(role, name, &roles)?;
+    Output::new(
+        serde_json::json!({ "role": role, "name": name }),
+        format!("{role}: name set to {name}"),
+    )
 }
 
 /// `yard role picture`: set `by`'s own picture from `file`, or clear it.

@@ -352,6 +352,29 @@ fn cut(text: &str, max: usize) -> &str {
 /// What post `post` sends, by the rules, before the switches; `None` when
 /// it sends nothing.
 pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
+    named(store, notice_by_id(store, post)?)
+}
+
+/// `notice` with its sender called by its label (console-api.md, "Display
+/// names").
+fn named(store: &Store, notice: Option<Notice>) -> Result<Option<Notice>, StoreError> {
+    let Some(mut notice) = notice else {
+        return Ok(None);
+    };
+    notice.role = store.labels()?.label(&notice.role).to_string();
+    Ok(Some(notice))
+}
+
+/// `title`, of the topic of root `root`, as a notification says it: a
+/// standing topic's title is its role's id, so say the role's label.
+fn labelled_title(store: &Store, root: i64, title: String) -> Result<String, StoreError> {
+    Ok(match store.standing_role(root)? {
+        Some(role) if title == role => store.labels()?.label(&role).to_string(),
+        _ => title,
+    })
+}
+
+fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
     // The one `event` that sends: a role still failing after an hour.
     let reminder = post.kind == PostKind::Event
         && post.sender == YARDD
@@ -401,7 +424,7 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
     // inside one is sent with that thread's headline and opens it.
     let (title, root) = match store.dm_thread(post.id)? {
         Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
-        _ => (topic.title(), root),
+        _ => (labelled_title(store, root, topic.title())?, root),
     };
     let title = if reminder { post.body.clone() } else { title };
     let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
@@ -751,7 +774,7 @@ impl Pusher {
             if self.seen_records.contains(&answer.record.row) {
                 continue;
             }
-            if let Some(notice) = record_notice(store, &answer)? {
+            if let Some(notice) = named(store, record_notice(store, &answer)?)? {
                 self.notify(store, &notice)?;
             }
             self.seen_records.insert(answer.record.row);

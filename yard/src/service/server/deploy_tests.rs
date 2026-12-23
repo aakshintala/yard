@@ -55,17 +55,17 @@ impl Lanes for Asked {
     }
 }
 
-struct World {
-    server: Server,
+pub(super) struct World {
+    pub(super) server: Server,
     lanes: Arc<Asked>,
-    store: Store,
-    deploy: Deploy,
+    pub(super) store: Store,
+    pub(super) deploy: Deploy,
     _dir: crate::testing::TempDir,
 }
 
 /// A server on a store whose deploy is at the workers step, unconfirmed.
 /// Its config has a worker host, `lane-b`, beside its own.
-fn world(name: &str) -> World {
+pub(super) fn world(name: &str) -> World {
     let dir = crate::testing::TempDir::new("deploy", name);
     let text = crate::config::testing::text("yard.db").replacen(
         "\n[service]\n",

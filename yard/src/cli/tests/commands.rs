@@ -842,6 +842,7 @@ fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
                 crate::types::Timestamp(2),
                 1,
                 "switchyard",
+                &Default::default(),
             ),
             ticket: None,
             subject: None,

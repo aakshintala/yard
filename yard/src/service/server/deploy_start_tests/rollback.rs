@@ -1,0 +1,191 @@
+//! `yard deploy rollback` through the server: what it refuses, and the record
+//! it makes.
+
+use super::*;
+
+/// [`world`] after a kept deploy that put in [`RUNNING`] over [`OLDER`].
+fn deployed(name: &str) -> World {
+    let mut world = kept(name);
+    world.connect("lane-b");
+    world
+}
+
+/// [`deployed`] with `lane-b` not connected.
+fn kept(name: &str) -> World {
+    let world = unconnected(name);
+    world.before(Some(OLDER));
+    let deploy = world.store.begin_deploy(RUNNING, &[]).unwrap().unwrap();
+    world.clock.advance(Duration::from_secs(60));
+    // Kept, as a deploy is once every host is back.
+    let conn = rusqlite::Connection::open(world.dir.path().join("yard.db")).unwrap();
+    conn.execute("UPDATE deploys SET step = 'workers'", [])
+        .unwrap();
+    assert!(world.store.confirm_deploy(deploy.id).unwrap());
+    assert!(world.store.end_deploy(deploy.id, "done").unwrap());
+    world
+}
+
+impl World {
+    /// Have the helper on yardd's host keep `commit` as the build before.
+    fn before(&self, commit: Option<&str>) {
+        let state = serde_json::json!({"installed": RUNNING, "previous": commit, "slot": 0});
+        std::fs::write(self.dir.path().join("state.json"), state.to_string()).unwrap();
+    }
+
+    /// `rollback` with `args` is refused in words that hold each of `said`,
+    /// and nothing new is recorded.
+    fn stays(&self, args: &[&str], said: &[&str]) {
+        let args = [&["rollback"], args].concat();
+        let error = self.deploy(&args).unwrap_err();
+        for said in said {
+            assert!(error.contains(said), "{args:?}: {said}: {error}");
+        }
+        assert!(self.store.deploy().unwrap().is_none(), "{args:?}");
+    }
+
+    /// A migration ran in this store since the deploy: it began with one less.
+    fn migrate(&self) {
+        let conn = rusqlite::Connection::open(self.dir.path().join("yard.db")).unwrap();
+        conn.execute("UPDATE deploys SET schema_before = '0/1/0000_baseline'", [])
+            .unwrap();
+    }
+}
+
+#[test]
+fn rollback_records_a_rollback_to_the_build_before() {
+    let world = deployed("rollback");
+    let started = world.deploy(&["rollback"]).unwrap();
+    assert_eq!(started.value["sha"], OLDER);
+    assert_eq!(started.value["rollback"], true);
+    let deploy = world.store.deploy().unwrap().unwrap();
+    assert_eq!(started.value["deploy"], deploy.name());
+    assert_eq!((deploy.commit.as_str(), deploy.rollback), (OLDER, true));
+    assert_eq!(deploy.step, DeployStep::Fetch);
+    let compared = world.repo.compared.lock().unwrap().clone();
+    assert_eq!(compared[1..3], [&RUNNING[..12], OLDER]);
+
+    let status = world.deploy(&["status"]).unwrap();
+    assert_eq!(status.value["rollback"], true);
+    assert!(status.text.contains("a rollback to"), "{}", status.text);
+    let error = world.deploy(&["start"]).unwrap_err();
+    assert!(error.contains("already runs, as a rollback to"), "{error}");
+}
+
+#[test]
+fn rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age() {
+    let world = deployed("rollback-migration");
+    world.migrate();
+    world.stays(&[], &["a migration ran since", "is not in", "INSTALL.md"]);
+
+    // Copies from before the deploy, of it, and from after it was kept.
+    let dir = world.server.config.get().service.backup_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = |stamp: &str| format!("yard-before-202612230100_deploy_rollback-{stamp}.db.gz");
+    // The deploy started at 2027-01-15T08:00:00Z and took a minute.
+    let of = name("20270115T080030Z");
+    for name in [
+        name("20270115T075900Z"),
+        of.clone(),
+        name("20270115T090000Z"),
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    world.stays(&[], &[&of, "made 3 hours ago", "INSTALL.md"]);
+    // The hand step for units does not stand in for the store.
+    world.stays(&["--units-by-hand"], &["a migration ran since"]);
+}
+
+#[test]
+fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
+    let world = deployed("rollback-migration-later");
+    world.migrate();
+    let dir = world.server.config.get().service.backup_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    // A copy of a store that has `migrations`, named as yardd names it.
+    let write = |stamp: &str, migrations: &[&str]| {
+        let last = migrations.iter().max().unwrap();
+        let name = format!("yard-before-{last}-{stamp}.db");
+        let partial = dir.join(format!("{name}.partial"));
+        let conn = rusqlite::Connection::open(&partial).unwrap();
+        conn.execute_batch("CREATE TABLE migrations (name TEXT PRIMARY KEY)")
+            .unwrap();
+        for migration in migrations {
+            conn.execute("INSERT INTO migrations VALUES (?1)", [migration])
+                .unwrap();
+        }
+        drop(conn);
+        crate::store::gzip_copy(&partial).unwrap();
+        format!("{name}.gz")
+    };
+    // From before the deploy, which started at 2027-01-15T08:00:00Z, and two
+    // that hold a migration made since. The second of them ran out of order,
+    // so its copy is named like one without it.
+    let baseline = "0000_baseline";
+    write("20270115T075900Z", &[baseline]);
+    write(
+        "20270115T100000Z",
+        &[baseline, "202612230100_deploy_rollback"],
+    );
+    let late = write("20270115T093000Z", &[baseline, "0000_a_late_one"]);
+    assert!(late.starts_with("yard-before-0000_baseline-"));
+    std::fs::write(
+        dir.join("yard-before-0000_baseline-20270115T091500Z.db.gz"),
+        "cut short",
+    )
+    .unwrap();
+    world.clock.advance(Duration::from_secs(3 * 60 * 60));
+    world.stays(&[], &["is not in `[service] backup_dir`"]);
+
+    // The newest of the unmigrated copies holds the most records.
+    write("20270115T083000Z", &[baseline]);
+    let newest = write("20270115T090000Z", &[baseline]);
+    world.stays(&[], &[&newest, "made 2 hours ago", "INSTALL.md"]);
+    // Each copy unpacked to read its schema is gone again.
+    let files = std::fs::read_dir(&dir).unwrap();
+    let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
+    assert!(names.into_iter().all(|name| name.ends_with(".db.gz")));
+}
+
+#[test]
+fn rollback_refuses_changed_units_unless_the_hand_step_is_done() {
+    let world = deployed("rollback-units");
+    let unit = "yard/deploy/systemd/yardd.service";
+    *world.repo.differ.lock().unwrap() = vec![unit.to_string()];
+    world.stays(&[], &["deploy rollback:", unit, "--units-by-hand"]);
+    world.deploy(&["rollback", "--units-by-hand"]).unwrap();
+    assert!(world.store.deploy().unwrap().unwrap().rollback);
+}
+
+#[test]
+fn rollback_refuses_a_host_it_cannot_leave_out_or_reach() {
+    let world = kept("rollback-hosts");
+    let own = world.server.config.get().service.host.clone();
+    world.stays(&["--without", &own], &["yardd's own host"]);
+    let said = ["lane-b is not connected", "--without lane-b"];
+    world.stays(&[], &said);
+    world.deploy(&["rollback", "--without", "lane-b"]).unwrap();
+    assert_eq!(world.store.deploy().unwrap().unwrap().without, ["lane-b"]);
+}
+
+#[test]
+fn rollback_refuses_with_no_build_before_or_no_deploy_of_the_running_one() {
+    let world = deployed("rollback-none");
+    world.before(None);
+    world.stays(&[], &["keeps no build from before"]);
+    std::fs::remove_file(world.dir.path().join("state.json")).unwrap();
+    world.stays(&[], &["does not say which build was before"]);
+
+    let by_hand = super::world("rollback-by-hand");
+    by_hand.before(Some(OLDER));
+    by_hand.stays(&[], &["no deploy put in the build that runs"]);
+}
+
+#[test]
+fn a_role_that_is_not_the_chief_cannot_roll_back() {
+    let world = deployed("rollback-role");
+    let surveyor = actor::Actor::Identity("role:surveyor".into());
+    let error = world.deploy_as(surveyor, &["rollback"]).unwrap_err();
+    assert!(error.contains("only the chief's role and admin"), "{error}");
+    assert!(world.store.deploy().unwrap().is_none());
+}

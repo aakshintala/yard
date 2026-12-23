@@ -4,15 +4,19 @@
 //! uncompressed file deleted. Copies from before the gzip stay `<name>.db`
 //! and are read and pruned by the same rules.
 //!
-//! Holds: Copy names, gzip and gunzip; the `backup_pushed` events.
+//! Holds: Copy names, gzip and gunzip, a copy's schema; the `backup_pushed`
+//! events.
 //!
 //! Edit it for: A copy's format or name; what a push records.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::types::Timestamp;
+
+use super::StoreError;
 
 /// How many copies taken before a migration (`yard-before-*`) are kept,
 /// apart from the hourly ones.
@@ -79,6 +83,33 @@ pub fn gunzip_copy(from: &Path, to: &Path) -> std::io::Result<()> {
     let mut output = BufWriter::new(File::create_new(to)?);
     std::io::copy(&mut input, &mut output)?;
     output.flush()
+}
+
+/// The schema of the copy at `path`, as [`super::Store::schema`] says it. A
+/// gzipped copy is unpacked beside itself for as long as the read takes,
+/// under a name the next copy before a migration clears after a crash.
+pub(crate) fn copy_schema(path: &Path) -> Result<String, String> {
+    static READS: AtomicU64 = AtomicU64::new(0);
+    let read = |path: &Path| {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+        rusqlite::Connection::open_with_flags(path, flags)
+            .map_err(StoreError::from)
+            .and_then(|conn| super::deploys::schema_of(&conn))
+            .map_err(|error| error.to_string())
+    };
+    if path.extension().is_none_or(|extension| extension != "gz") {
+        return read(path);
+    }
+    let unpacked = path.with_file_name(format!(
+        "yard-before-read-{}-{}.partial",
+        std::process::id(),
+        READS.fetch_add(1, Ordering::Relaxed)
+    ));
+    let schema = gunzip_copy(path, &unpacked)
+        .map_err(|error| error.to_string())
+        .and_then(|()| read(&unpacked));
+    let _ = std::fs::remove_file(&unpacked);
+    schema
 }
 
 #[cfg(test)]

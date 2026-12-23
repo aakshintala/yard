@@ -559,6 +559,12 @@ impl Store {
                     ),
                 )?;
                 if let Some(send) = queued {
+                    // What the session holds is this text, whatever the post
+                    // says once the run has ended.
+                    self.conn.execute(
+                        "UPDATE sends SET revision = ?2 WHERE id = ?1",
+                        [send, post.revision],
+                    )?;
                     sent.push((send, activation.id, activation.again));
                 }
             }
@@ -574,7 +580,13 @@ impl Store {
                 self.send_decision_post(&root)?;
             }
         }
-        self.activate_on_post(post)?;
+        // A typed answer's reply is sent like any other post, but the answer
+        // written next is what starts the thread's roles.
+        let asker = self.answer_follows.borrow().clone();
+        match asker {
+            Some(asker) => self.wake_on_post(post, Some(&asker))?,
+            None => self.activate_on_post(post)?,
+        }
         for (send, activation, was) in sent {
             if was || !self.activation(activation)?.again {
                 continue;
@@ -670,6 +682,10 @@ impl Store {
         correction: bool,
     ) -> Result<String, StoreError> {
         let role = &activation.role;
+        let note = match self.card_still_open(post)? {
+            Some(note) => note + " ",
+            None => String::new(),
+        };
         let replies_to_own = match post.reply_to {
             Some(id) => self.post(id).is_ok_and(|to| to.sender == *role),
             None => false,
@@ -693,12 +709,12 @@ impl Store {
                 (true, Some(replaced)) => format!("corrects your P-{replaced}: "),
                 _ => String::new(),
             };
-            return Ok(format!("{head}{}", post.brief_body().trim_end()));
+            return Ok(format!("{note}{head}{}", post.brief_body().trim_end()));
         }
         let line = post.headline();
         let line = crate::store::fit_headline(&line);
         Ok(format!(
-            "{line} (`yard read --topic {}` for the text)",
+            "{note}{line} (`yard read --topic {}` for the text)",
             Self::root_of(post)
         ))
     }

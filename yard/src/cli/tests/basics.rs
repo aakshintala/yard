@@ -657,6 +657,33 @@ fn role_picture_sets_by_the_bytes_and_refuses_a_bad_file_storing_nothing() {
     assert!(Cli::try_parse_from(args).is_err(), "a file or --clear");
 }
 
+/// `yard role name`: a configured role sets and clears its own display
+/// name; a refused name stores nothing.
+#[test]
+fn role_name_sets_and_clears_and_refuses_with_the_reason() {
+    let world = World::new("role-name");
+    let role = world.config.role_names()[0].to_string();
+    let name = |args: &[&str]| {
+        let mut command = vec!["role", "name", "--by", &role];
+        command.extend(args);
+        world.yard(&command)
+    };
+    let set = name(&["Old Lantern"]).unwrap();
+    assert_eq!(set.value["name"], "Old Lantern", "{}", set.text);
+    let refused = name(&["yardd"]).unwrap_err().to_string();
+    assert!(refused.contains("reserved"), "{refused}");
+    assert_eq!(world.store.role_names().unwrap()[&role], "Old Lantern");
+    let refused = world
+        .yard(&["role", "name", "Lantern", "--by", "owner"])
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not a configured role"), "{refused}");
+    assert_eq!(name(&["--clear"]).unwrap().value["cleared"], true);
+    assert!(world.store.role_names().unwrap().is_empty());
+    let args = ["yard", "--config", "unused.toml", "role", "name"];
+    assert!(Cli::try_parse_from(args).is_err(), "a name or --clear");
+}
+
 /// `YARD_URL` comes first, config or not; `[client] url` next; the socket
 /// last (t-350, D27).
 #[test]

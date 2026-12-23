@@ -38,7 +38,7 @@ impl Dispatcher {
     /// End and start activations (`docs/design/roles.md`, section 3) on
     /// yardd's local owner-side runner, regardless of lane worker connectivity.
     /// With no role that activates, still record the ends of the jobs the
-    /// chief or an `owner` token ran (harness.md, section 1; t-1211).
+    /// chief or an `owner` token ran, and of kept helpers (harness.md, section 1; t-1211).
     pub(super) fn activate(&mut self) {
         // Slot worktrees belong to their build hosts, independently of the
         // service host's connection or the current activation configuration.

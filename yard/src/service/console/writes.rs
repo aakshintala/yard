@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
     QuestionCard, Store, StoreError, SummaryLimits, check_title,
 };
 use crate::types::TicketId;
@@ -636,6 +636,18 @@ fn post_id(id: &str) -> Result<i64, Refusal> {
         .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
 }
 
+/// How the owner makes a write.
+#[derive(Debug, Clone, Copy)]
+pub struct By<'a> {
+    /// The label of the passkey the session signed in with.
+    pub label: &'a str,
+    /// Whether the write itself is signed.
+    pub signed: bool,
+    /// `[console] signed_writes`: with it on, a keep-list approval needs a
+    /// signature, so a typed one is only a reply.
+    pub signed_writes: bool,
+}
+
 /// Make the write `target` names with `body`: the reply, and the post it
 /// wrote.
 pub fn run(
@@ -644,7 +656,7 @@ pub fn run(
     triage: &str,
     target: &Target,
     body: &[u8],
-    signed: bool,
+    by: By<'_>,
     limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
@@ -781,8 +793,8 @@ pub fn run(
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
-        Target::Reply(id) => reply_write(store, id, body),
-        Target::Answer(id) => answer_write(store, id, body, signed),
+        Target::Reply(id) => reply_write(store, id, body, by),
+        Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {
@@ -1093,8 +1105,27 @@ fn place_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     Ok((json!({ "ok": true, "text": event.body }), Some(event.id)))
 }
 
-/// [`run`]'s `Reply` write, in its own frame (t-470).
-fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+/// Write the owner's answer `body` to `question`, which has no card.
+fn write_answer(store: &Store, question: i64, body: String) -> Result<Post, StoreError> {
+    store.new_post(&NewPost {
+        sender: OWNER.to_string(),
+        addressee: None,
+        kind: PostKind::Answer,
+        ticket: None,
+        reply_to: Some(question),
+        body,
+    })
+}
+
+/// [`run`]'s `Reply` write, in its own frame (t-470). A reply of only "yes"
+/// or "no" also answers the open keep-list question it replies to, in the
+/// same transaction, unless `signed_writes` is on (identities.md section 4).
+fn reply_write(
+    store: &Store,
+    id: &str,
+    body: &[u8],
+    by: By<'_>,
+) -> Result<(Value, Option<i64>), Refusal> {
     let Reply {
         text,
         reply_to,
@@ -1130,45 +1161,55 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     };
     // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
     // The quote is stored in the reply's transaction.
-    let post = store.joined(|| -> Result<_, Refusal> {
-        let post = store
-            .new_post_files(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: to,
-                    kind: PostKind::Post,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &files,
-                OWNER,
-                seen,
-            )
-            .map_err(|error| match error {
-                // A reply written against a stale read of its thread.
-                StoreError::Stale { newest, newer, .. } => {
-                    match crate::cli::file::posts_json(store, &newer) {
-                        Ok(newer) => {
-                            let mut refusal = Refusal::new(409, "stale");
-                            refusal.fields.insert("newer".into(), newer);
-                            refusal.fields.insert("seen".into(), json!(newest));
-                            refusal
-                        }
-                        Err(error) => error.into(),
+    let (post, answered) = store.joined(|| -> Result<_, Refusal> {
+        let typed = match by.signed_writes {
+            true => None,
+            false => store.typed_answer(id, quote, &text)?,
+        };
+        let new = NewPost {
+            sender: OWNER.to_string(),
+            addressee: to,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(reply_to),
+            body: text,
+        };
+        let write = || store.new_post_files(&new, &tags, &files, OWNER, seen);
+        let post = match &typed {
+            Some(typed) => store.before_answer(&typed.question.sender, write),
+            None => write(),
+        }
+        .map_err(|error| match error {
+            // A reply written against a stale read of its thread.
+            StoreError::Stale { newest, newer, .. } => {
+                match crate::cli::file::posts_json(store, &newer) {
+                    Ok(newer) => {
+                        let mut refusal = Refusal::new(409, "stale");
+                        refusal.fields.insert("newer".into(), newer);
+                        refusal.fields.insert("seen".into(), json!(newest));
+                        refusal
                     }
+                    Err(error) => error.into(),
                 }
-                error => error.into(),
-            })?;
+            }
+            error => error.into(),
+        })?;
         if let Some(quoted) = quote {
             store.quote_post(&post, quoted)?;
         }
-        Ok(post)
+        let Some(typed) = typed else {
+            return Ok((post, None));
+        };
+        let answer = write_answer(store, typed.question.id, typed.body)?;
+        store.record_owner_write(answer.id, by.label, by.signed)?;
+        Ok((post, Some(answer)))
     })?;
     let reply = json!({
         "ok": true,
-        "text": format!("Reply sent to {}", post.addressee),
+        "text": match answered {
+            Some(answer) => format!("Answered {} with {}", answer.addressee, answer.body),
+            None => format!("Reply sent to {}", post.addressee),
+        },
         "post": post.id,
     });
     Ok((reply, Some(post.id)))
@@ -1245,14 +1286,7 @@ fn answer_write(
         Some(words) => format!("{}. {}\n\n{words}", chosen.key, chosen.label),
         None => format!("{}. {}", chosen.key, chosen.label),
     };
-    let post = store.new_post(&NewPost {
-        sender: OWNER.to_string(),
-        addressee: None,
-        kind: PostKind::Answer,
-        ticket: None,
-        reply_to: Some(question.id),
-        body,
-    })?;
+    let post = write_answer(store, question.id, body)?;
     store.attach_files(post.id, &files, OWNER)?;
     let reply = json!({
         "ok": true,

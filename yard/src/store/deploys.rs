@@ -1,8 +1,11 @@
 //! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
 //! its step, the request yardd last asked its host's updater for, the caps
-//! from before the drain, whether the new build is confirmed, and whether the
-//! chief was told of it and of each host left out. Every place that must not act while it is not confirmed
-//! asks [`Store::unconfirmed_deploy`].
+//! from before the drain, the hosts left out, whether it is a rollback, the
+//! store's schema from before it, whether the new build is confirmed, and
+//! whether the chief was told of it and of each host left out.
+//! Every place that must not act while it is not confirmed asks
+//! [`Store::unconfirmed_deploy`]. The moves yardd's own run of a deploy makes
+//! are in `run.rs`.
 
 use std::collections::BTreeMap;
 
@@ -11,6 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{Caps, NewPost, PostKind, Store, StoreError, YARDD};
 use crate::types::Timestamp;
+
+mod run;
+
+pub use run::{Ending, Stop};
 
 /// A step of a deploy, recorded before it starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,6 +81,21 @@ pub struct Deploy {
     pub started_at: Timestamp,
     /// When the updater's result file said the build is kept.
     pub confirmed_at: Option<Timestamp>,
+    /// The hosts `--without` left out.
+    pub without: Vec<String>,
+    /// When the step began; `None` in the first one.
+    pub step_at: Option<Timestamp>,
+    /// When the drain began.
+    pub drained_at: Option<Timestamp>,
+    /// What yardd chose to do with the new build, once it chose.
+    pub ending: Option<Ending>,
+    /// When the chief was told that the build is still not confirmed.
+    pub told_at: Option<Timestamp>,
+    /// Whether it goes back to the build before.
+    pub rollback: bool,
+    /// [`Store::schema`] as the deploy began; `None` in a row from before it
+    /// was recorded.
+    pub schema_before: Option<String>,
 }
 
 impl Deploy {
@@ -85,6 +107,14 @@ impl Deploy {
     /// The id of the last request asked of the updater.
     pub fn request_id(&self) -> String {
         format!("{}-{}", self.name(), self.request)
+    }
+
+    /// What it is, for a person: a deploy or a rollback, and of which build.
+    pub fn what(&self) -> String {
+        match self.rollback {
+            true => format!("a rollback to {}", self.commit),
+            false => format!("a deploy of {}", self.commit),
+        }
     }
 }
 
@@ -103,6 +133,16 @@ pub(super) fn unconfirmed(conn: &Connection) -> rusqlite::Result<Option<i64>> {
     .optional()
 }
 
+/// [`Store::schema`] of the store, or the copy of one, `conn` has open.
+pub(super) fn schema_of(conn: &Connection) -> Result<String, StoreError> {
+    let (count, newest): (i64, String) =
+        conn.query_row("SELECT count(*), max(name) FROM migrations", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+    let squashes = super::baseline::generation(conn)?;
+    Ok(format!("{squashes}/{count}/{newest}"))
+}
+
 impl Store {
     /// Record a deploy of `commit` at its first step, with the caps `hosts`
     /// have now: `None`, and nothing recorded, while another deploy runs.
@@ -111,33 +151,87 @@ impl Store {
         commit: &str,
         hosts: &[String],
     ) -> Result<Option<Deploy>, StoreError> {
+        self.begin_deploy_without(commit, hosts, &[])
+    }
+
+    /// [`Store::begin_deploy`], with the hosts `without` left out of it.
+    pub fn begin_deploy_without(
+        &self,
+        commit: &str,
+        hosts: &[String],
+        without: &[String],
+    ) -> Result<Option<Deploy>, StoreError> {
+        self.begin(commit, hosts, without, false)
+    }
+
+    /// [`Store::begin_deploy_without`], for a rollback to `commit`, the build
+    /// before.
+    pub fn begin_rollback(
+        &self,
+        commit: &str,
+        hosts: &[String],
+        without: &[String],
+    ) -> Result<Option<Deploy>, StoreError> {
+        self.begin(commit, hosts, without, true)
+    }
+
+    fn begin(
+        &self,
+        commit: &str,
+        hosts: &[String],
+        without: &[String],
+        rollback: bool,
+    ) -> Result<Option<Deploy>, StoreError> {
         self.atomically(|| {
             if self.deploy()?.is_some() {
                 return Ok(None);
             }
-            let mut caps = BTreeMap::new();
-            for host in hosts {
-                let set = self.caps(host)?;
-                caps.insert(
-                    host.clone(),
-                    HostCaps {
-                        lanes: set.map(|caps| caps.lanes),
-                        builds: set.map(|caps| caps.builds),
-                        jobs: self.job_cap(host)?,
-                    },
-                );
-            }
             self.conn.execute(
-                "INSERT INTO deploys (commit_sha, step, caps, started_at) VALUES (?1, ?2, ?3, ?4)",
+                "INSERT INTO deploys (commit_sha, step, caps, without, started_at, rollback, schema_before)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     commit,
                     DeployStep::Fetch.as_str(),
-                    serde_json::to_string(&caps)?,
-                    self.now().0
+                    serde_json::to_string(&self.caps_now(hosts)?)?,
+                    serde_json::to_string(without)?,
+                    self.now().0,
+                    rollback,
+                    self.schema()?
                 ],
             )?;
             self.deploy()
         })
+    }
+
+    /// The store's schema, as text that changes with every migration that
+    /// runs, a squash of them too: how many squashes its baseline holds, how
+    /// many migrations it records, and the last of them by name.
+    pub fn schema(&self) -> Result<String, StoreError> {
+        schema_of(&self.conn)
+    }
+
+    /// The newest deploy that was kept: the one that put in the build that
+    /// runs, unless a build was installed by hand since.
+    pub fn last_kept_deploy(&self) -> Result<Option<Deploy>, StoreError> {
+        let last = self.last_deploy("outcome = 'done'")?;
+        Ok(last.map(|(deploy, _)| deploy))
+    }
+
+    /// Each of `hosts`' caps as `yard caps` has set them.
+    fn caps_now(&self, hosts: &[String]) -> Result<BTreeMap<String, HostCaps>, StoreError> {
+        let mut caps = BTreeMap::new();
+        for host in hosts {
+            let set = self.caps(host)?;
+            caps.insert(
+                host.clone(),
+                HostCaps {
+                    lanes: set.map(|caps| caps.lanes),
+                    builds: set.map(|caps| caps.builds),
+                    jobs: self.job_cap(host)?,
+                },
+            );
+        }
+        Ok(caps)
     }
 
     /// The deploy that runs now, if one does.
@@ -158,8 +252,7 @@ impl Store {
     /// Tell `to` in `body` that `host` is left out for its build, since the
     /// order `request` ended there with `outcome`. `false`, and nothing
     /// posted, when they were told of that before: the record commits with
-    /// the post, so once holds over restarts. The body names the host, which
-    /// the post redactor's host mask would hide.
+    /// the post, so once holds over restarts.
     pub fn alert_host_left_out(
         &self,
         to: &str,
@@ -175,6 +268,15 @@ impl Store {
             if !new {
                 return Ok(false);
             }
+            self.alert_naming_hosts(to, body)?;
+            Ok(true)
+        })
+    }
+
+    /// Alert `to` with `body`, which names hosts the post redactor's host
+    /// mask would hide.
+    pub fn alert_naming_hosts(&self, to: &str, body: String) -> Result<(), StoreError> {
+        self.joined(|| {
             self.keep_hosts.set(true);
             let _reset = super::conditions::ResetFlag(&self.keep_hosts);
             self.new_post(&NewPost {
@@ -185,7 +287,7 @@ impl Store {
                 reply_to: None,
                 body,
             })?;
-            Ok(true)
+            Ok(())
         })
     }
 
@@ -195,7 +297,9 @@ impl Store {
             .conn
             .query_row(
                 &format!(
-                    "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome
+                    "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome,
+                            without, step_at, drained_at, ending, told_at, rollback,
+                            schema_before
                      FROM deploys WHERE {wanted} ORDER BY id DESC LIMIT 1"
                 ),
                 [],
@@ -209,6 +313,11 @@ impl Store {
                     };
                     let step: String = row.get(2)?;
                     let caps: String = row.get(4)?;
+                    let without: String = row.get(8)?;
+                    let ending: Option<String> = row.get(11)?;
+                    let at = |index| -> rusqlite::Result<Option<Timestamp>> {
+                        Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
+                    };
                     let deploy = Deploy {
                         id: row.get(0)?,
                         commit: row.get(1)?,
@@ -218,7 +327,15 @@ impl Store {
                         caps: serde_json::from_str(&caps)
                             .map_err(|error| text(4, error.to_string()))?,
                         started_at: Timestamp(row.get(5)?),
-                        confirmed_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
+                        confirmed_at: at(6)?,
+                        without: serde_json::from_str(&without)
+                            .map_err(|error| text(8, error.to_string()))?,
+                        step_at: at(9)?,
+                        drained_at: at(10)?,
+                        ending: ending.as_deref().and_then(Ending::parse),
+                        told_at: at(12)?,
+                        rollback: row.get(13)?,
+                        schema_before: row.get(14)?,
                     };
                     Ok((deploy, row.get(7)?))
                 },
@@ -230,8 +347,8 @@ impl Store {
     /// recorded, when it does not run.
     pub fn deploy_step(&self, id: i64, step: DeployStep) -> Result<bool, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE deploys SET step = ?2 WHERE id = ?1 AND ended_at IS NULL",
-            params![id, step.as_str()],
+            "UPDATE deploys SET step = ?2, step_at = ?3 WHERE id = ?1 AND ended_at IS NULL",
+            params![id, step.as_str(), self.now().0],
         )? == 1)
     }
 
@@ -390,6 +507,40 @@ mod tests {
         store.set_job_cap("mac", 3).unwrap();
         store.end_deploy(next.id, "stopped").unwrap();
         assert_eq!(store.job_cap("mac").unwrap(), Some(3));
+    }
+
+    #[test]
+    fn a_kept_deploy_keeps_the_schema_from_before_it_and_a_rollback_says_so() {
+        let (store, _) = store();
+        assert_eq!(store.last_kept_deploy().unwrap(), None);
+        let schema = store.schema().unwrap();
+        let first = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        assert_eq!(first.what(), "a deploy of abc123");
+        store.end_deploy(first.id, "done").unwrap();
+        let kept = store.last_kept_deploy().unwrap().unwrap();
+        assert_eq!((kept.id, kept.rollback), (first.id, false));
+        assert_eq!(kept.schema_before.as_ref(), Some(&schema));
+
+        // A migration that sorts before the newest one still changes it.
+        store
+            .conn
+            .execute_batch("INSERT INTO migrations (name, applied_at) VALUES ('0001_late', 0)")
+            .unwrap();
+        let after = store.schema().unwrap();
+        assert_ne!(after, schema);
+        crate::store::baseline::set_generation(&store.conn, 99).unwrap();
+        assert_ne!(store.schema().unwrap(), after, "a squash");
+
+        let without = ["mac".to_string()];
+        let back = store.begin_rollback("def456", &[], &without).unwrap();
+        let back = back.unwrap();
+        assert!(back.rollback);
+        assert_eq!(back.without, without);
+        assert_eq!(back.what(), "a rollback to def456");
+        assert_eq!(store.begin_rollback("def456", &[], &[]).unwrap(), None);
+        store.end_deploy(back.id, "rolled back").unwrap();
+        let kept = store.last_kept_deploy().unwrap().unwrap();
+        assert_eq!(kept.id, first.id);
     }
 
     #[test]

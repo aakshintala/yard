@@ -540,8 +540,13 @@ impl Store {
         // A pending record is the owner's confirm card in Needs you: a report
         // beside it would say it counts, and be a second item.
         if !needs_confirm {
-            let mut card =
-                super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
+            let mut card = super::cards::recorded_answer_card(
+                said.recorded_by,
+                text,
+                said.said_at,
+                now,
+                &self.labels()?,
+            );
             card.detail = Some(decision.name());
             self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
         }

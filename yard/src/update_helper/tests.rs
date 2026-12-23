@@ -167,3 +167,25 @@ fn only_a_previous_that_names_the_wrong_build_falls_back() {
 fn staged_of(id: &str) -> Answer {
     answer(id, "refused", "")
 }
+
+#[test]
+fn the_build_before_is_the_one_the_helpers_state_names() {
+    let dir = crate::testing::TempDir::new("update-helper", "before");
+    let helper = Helper {
+        dir: dir.to_path_buf(),
+        ..Helper::default()
+    };
+    assert!(helper.build_before().is_err(), "no state yet");
+    let state = |state: serde_json::Value| {
+        std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+        helper.build_before().unwrap()
+    };
+    let none = json!({"installed": NEW, "previous": null, "slot": null, "operation": null});
+    assert_eq!(state(none), None);
+    let kept = json!({"installed": NEW, "previous": OLD, "slot": 1, "operation": null});
+    let before = BuildBefore {
+        commit: OLD.to_string(),
+        cli: dir.join("saved-1/yard"),
+    };
+    assert_eq!(state(kept), Some(before));
+}

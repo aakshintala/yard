@@ -15,6 +15,7 @@ mod alerts;
 mod decisions;
 mod headlines;
 mod lessons;
+mod owner;
 mod prompts;
 
 use decisions::decisions;
@@ -27,6 +28,7 @@ pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 use headlines::{first_and_newest, headlines};
 pub use lessons::matched_lessons;
 use lessons::{always, commitments, matched};
+pub use owner::{OwnerMessage, Owners};
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
 
 use crate::config::authority::AUTHORITY_TITLE;
@@ -155,6 +157,9 @@ pub struct Brief {
     /// The newest ticket event the subject part lists, for a park: what a
     /// session started on this brief has been shown of the ticket's events.
     pub shown_event: Option<i64>,
+    /// The owner's posts given after the text as messages of their own
+    /// (roles.md section 10, "The owner's words").
+    pub owners: Owners,
 }
 
 impl Brief {
@@ -443,14 +448,24 @@ pub fn build(
     triage: &Triage,
 ) -> Result<Brief, BriefError> {
     build_carrying(
-        store, name, role, subject, preamble, authority, charter, triage, None,
+        store,
+        name,
+        role,
+        subject,
+        preamble,
+        authority,
+        charter,
+        triage,
+        None,
+        Owners::fresh(store, name, subject)?,
     )
 }
 
 /// [`build`] for an activation whose session is handed off `carried`'s final
 /// text whole (roles.md section 10): the returning-subject block leaves that
 /// activation's final text out, so it is not sent twice. `None` leaves
-/// nothing out.
+/// nothing out. `owners` says which owner posts are given as messages of
+/// their own; the default gives none, each whole in the subject part.
 #[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build_carrying(
     store: &Store,
@@ -462,6 +477,7 @@ pub fn build_carrying(
     charter: &str,
     triage: &Triage,
     carried: Option<i64>,
+    owners: Owners,
 ) -> Result<Brief, BriefError> {
     if subject.kind.own_brief() {
         return Err(BriefError::Improve);
@@ -499,20 +515,28 @@ pub fn build_carrying(
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let mut shown_event = None;
     let subject_part = hold(match &note {
-        Some(note) => triage_subject(store, name, role, subject, note, triage, carried)?,
+        Some(note) => triage_subject(store, name, role, subject, note, triage, carried, &owners)?,
         None => {
-            let (part, shown) = subject_part(store, name, role, subject, &about, Some(carried))?;
+            let (part, shown) =
+                subject_part(store, name, role, subject, &about, Some(carried), &owners)?;
             shown_event = shown;
             part
         }
     });
-    let posts = shown_posts(&subject_part.text);
-    let (lessons, cut) = matched(store, name, role, subject, &subject_part.text)?;
+    let mut posts = shown_posts(&subject_part.text);
+    for message in &owners.below {
+        if !posts.contains(&message.post) {
+            posts.push(message.post);
+        }
+    }
+    // A `tool:` lesson matches the owner's words wherever they are given.
+    let about_text = subject_part.text.clone() + &owners.texts().join("\n");
+    let (lessons, cut) = matched(store, name, role, subject, &about_text)?;
     let ids = |lessons: &[Lesson]| lessons.iter().map(|lesson| lesson.id).collect();
     let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
     parts.push(hold(lessons));
     parts.push(subject_part);
-    parts.push(hold(decisions(store, role, &about, None)?));
+    parts.push(hold(decisions(store, role, &about, None, &owners)?));
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket)?;
@@ -532,8 +556,9 @@ pub fn build_carrying(
     };
     parts.push(hold(journal(store, name, role, key.as_deref())?));
     parts.push(hold(factory(store, name, role, &about)?));
+    let kept = kept_helpers(store, name, subject)?;
     parts.push(match note {
-        Some(_) => triage_ask(subject),
+        Some(_) => triage_ask(subject, &kept),
         None => {
             let repeating = subject.kind == SubjectKind::Due
                 && match (subject.wake, subject.id) {
@@ -541,7 +566,7 @@ pub fn build_carrying(
                     (None, Some(id)) => store.commitment(id)?.repeat,
                     _ => false,
                 };
-            ask(subject, &about, repeating)
+            ask(subject, &about, repeating, &kept)
         }
     });
     Ok(Brief {
@@ -555,6 +580,7 @@ pub fn build_carrying(
         always_cut,
         posts,
         shown_event,
+        owners,
     })
 }
 
@@ -633,7 +659,7 @@ fn restore_subject(
             root = Some(topic.root.id);
             let rest = format!("The rest: `yard read --topic {}`.\n\n", topic.root.id);
             cut_entry(
-                &post_entry(&topic.root, None),
+                &post_entry(&topic.root, None, &Owners::default()),
                 SUBJECT_HEADER_MAX - rest.len(),
             ) + &rest
         }
@@ -676,7 +702,7 @@ fn restore_subject(
     let mut used = head.len();
     let mut newest_left = None;
     for (at, post) in posts.iter().enumerate() {
-        let entry = post_entry(post, None);
+        let entry = post_entry(post, None, &Owners::default());
         // Room for the post and for the note of the older ones it leaves
         // out; the newest post's own omission note is only printed when it
         // does not fit, so it takes no room here.
@@ -902,16 +928,18 @@ pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
     )
 }
 
-fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
+/// `post` as yard's text shows it: its head, then its words, or what stands
+/// for them when `owners` gives them in a message of their own.
+fn post_entry(post: &Post, new_since: Option<Timestamp>, owners: &Owners) -> String {
     let new = match new_since {
         Some(since) if post.at > since => " (new)",
         _ => "",
     };
-    format!(
-        "{}\n{}\n\n",
-        post_head(post, post.revision, new),
-        plain(post.brief_body().trim_end())
-    )
+    let words = match owners.stand_in(post.id) {
+        Some(line) => line.to_string(),
+        None => plain(post.brief_body().trim_end()),
+    };
+    format!("{}\n{words}\n\n", post_head(post, post.revision, new))
 }
 
 pub(crate) fn post_headline_head(post: &Post, revision: i64, age: &str) -> String {
@@ -976,7 +1004,12 @@ fn returning(earlier: &[EarlierActivation], carried: Option<i64>) -> String {
 /// The replies in a park topic, newest kept: as many of the newest as fit
 /// in `max` bytes, each cut to a quarter of it, and a line counting the
 /// older ones left out. Empty when the topic has no reply.
-fn thread_text(topic: &crate::store::Topic, new_since: Option<Timestamp>, max: usize) -> String {
+fn thread_text(
+    topic: &crate::store::Topic,
+    new_since: Option<Timestamp>,
+    max: usize,
+    owners: &Owners,
+) -> String {
     let left_out = |n: usize| match n {
         0 => String::new(),
         n => format!(
@@ -988,7 +1021,7 @@ fn thread_text(topic: &crate::store::Topic, new_since: Option<Timestamp>, max: u
     let entries: Vec<String> = topic
         .replies
         .iter()
-        .map(|post| cut_entry(&post_entry(post, new_since), max / 4))
+        .map(|post| cut_entry(&post_entry(post, new_since, owners), max / 4))
         .collect();
     let mut kept: Vec<&String> = Vec::new();
     let mut used = head.len() + left_out(entries.len()).len();
@@ -1014,6 +1047,7 @@ fn subject_part(
     subject: Subject,
     about: &About,
     with_earlier: Option<Option<i64>>,
+    owners: &Owners,
 ) -> Result<(Part, Option<i64>), BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
@@ -1043,7 +1077,7 @@ fn subject_part(
             let topic = store.topic(id)?;
             let posts: Vec<String> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
-                .map(|post| post_entry(post, since))
+                .map(|post| post_entry(post, since, owners))
                 .collect();
             let state = match topic.open {
                 true => format!("open; subscribed: {}", topic.others("")),
@@ -1058,7 +1092,11 @@ fn subject_part(
         }
         SubjectKind::Post => {
             let post = store.post(id)?;
-            (String::new(), vec![post_entry(&post, since)], String::new())
+            (
+                String::new(),
+                vec![post_entry(&post, since, owners)],
+                String::new(),
+            )
         }
         SubjectKind::Park => {
             let event = park_event(store, id)?;
@@ -1077,7 +1115,7 @@ fn subject_part(
             // The replies in the park's topic, the owner's instruction among
             // them, marked new since the newest earlier activation ended.
             let thread = match store.park_topic(&event)? {
-                Some(root) => thread_text(&store.topic(root)?, since, budget / 4),
+                Some(root) => thread_text(&store.topic(root)?, since, budget / 4, owners),
                 None => String::new(),
             };
             let lead_with = |done_when: &str| {
@@ -1126,6 +1164,10 @@ fn subject_part(
         }
         SubjectKind::Due if subject.wake.is_some() => {
             let (_, text) = store.woken_by(subject)?;
+            let text = match (subject.wake, owners.stand_in(id)) {
+                (Some(Wake::Post), Some(line)) => line.to_string(),
+                _ => text,
+            };
             let written = subject.written_id().unwrap_or_default();
             let lead = cut(
                 &format!("What woke you, {written}:\n{}", plain(&text)),
@@ -1386,6 +1428,7 @@ fn triage_note(store: &Store, name: &str, subject: Subject) -> Result<Option<Pos
 /// work's name and scope, a thread's id and headline); no entry is left out.
 /// A budget that cannot hold every one-line form is an error naming
 /// `subject_max_bytes` (D-125-5).
+#[allow(clippy::too_many_arguments)] // each is one input of the subject, read by the caller
 fn triage_subject(
     store: &Store,
     name: &str,
@@ -1394,6 +1437,7 @@ fn triage_subject(
     note: &Post,
     triage: &Triage,
     carried: Option<i64>,
+    owners: &Owners,
 ) -> Result<Part, BriefError> {
     let budget = role.subject_max_bytes;
     let earlier = store.earlier_activations(name, Some(&subject.to_string()), None)?;
@@ -1409,7 +1453,7 @@ fn triage_subject(
     let rest = budget - head.len() - instructions.len();
     let each = rest / 8;
     let mut text = head;
-    text += &cut_entry(&post_entry(note, since), each);
+    text += &cut_entry(&post_entry(note, since, owners), each);
     text += &cut_entry(&returning(&earlier, carried), each);
     text += &instructions;
     let roles = role_entries(&triage.roles, rest / 2)?;
@@ -1630,8 +1674,41 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
     Ok(groups)
 }
 
+/// What the ask says of the kept helper jobs `role` started for `subject`
+/// (`yard job run --keep`) and has not read, at most
+/// [`crate::store::KEPT_NAMED`]; empty with none. The ones this activation
+/// was started for lead ([`Store::kept_for`]), so they are all named.
+fn kept_helpers(store: &Store, role: &str, subject: Subject) -> Result<String, BriefError> {
+    let mut helpers = store.kept_for(role, subject)?;
+    helpers.truncate(crate::store::KEPT_NAMED);
+    let (ended, running): (Vec<_>, Vec<_>) =
+        helpers.iter().partition(|helper| helper.state.is_some());
+    let mut parts = Vec::new();
+    if !ended.is_empty() {
+        let waits: Vec<String> = ended
+            .iter()
+            .map(|helper| format!("`yard job wait {}`", helper.id.0))
+            .collect();
+        parts.push(format!(
+            "Your kept helper job for this has ended, read it: {} (files: `yard job output <id>`).",
+            waits.join(", ")
+        ));
+    }
+    if !running.is_empty() {
+        let ids: Vec<String> = running
+            .iter()
+            .map(|helper| format!("job {}", helper.id.0))
+            .collect();
+        parts.push(format!(
+            "Still running for this, its end starts you here again: {}.",
+            ids.join(", ")
+        ));
+    }
+    Ok(parts.join("\n"))
+}
+
 /// The ask of a triage brief.
-fn triage_ask(subject: Subject) -> Part {
+fn triage_ask(subject: Subject, kept: &str) -> Part {
     let id = subject.id.unwrap_or_default();
     let body = format!(
         "Triage the owner's new thread P-{id}: place it, or when it repeats one of the owner's \
@@ -1646,12 +1723,16 @@ fn triage_ask(subject: Subject) -> Part {
         }
         _ => body,
     };
+    let body = match kept {
+        "" => body,
+        kept => format!("{body}\n\n{kept}"),
+    };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());
     part
 }
 
-fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
+fn ask(subject: Subject, about: &About, repeating: bool, kept: &str) -> Part {
     let id = subject.id.unwrap_or_default();
     let ticket = about
         .ticket
@@ -1690,6 +1771,10 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
         ),
         SubjectKind::Alerts => alerts::ASK.to_string(),
         SubjectKind::Improve | SubjectKind::Status => String::new(),
+    };
+    let body = match kept {
+        "" => body,
+        kept => format!("{body}\n\n{kept}"),
     };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());

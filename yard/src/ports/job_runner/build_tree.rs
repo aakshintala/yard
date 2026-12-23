@@ -17,8 +17,9 @@
 //! Each cargo run here is made in its manifest's directory, so rustup picks
 //! the toolchain the workspace's build uses (t-1381). A clean is run a second
 //! time under the `RUSTUP_TOOLCHAIN` this process inherited, which the build
-//! may run under; when that one fails, the members' build records are removed
-//! here ([`remove_units`]).
+//! may run under. When either fails (a workspace whose dependencies cannot be
+//! resolved offline, t-1457), the members' build records are removed here
+//! ([`remove_units`]); only when that fails is the directory removed.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -47,7 +48,7 @@ pub enum Prepared {
     /// It last built another tree, or none it recorded: these workspace
     /// crates were cleaned.
     Cleaned(Vec<String>),
-    /// The clean failed, so the whole directory was removed: this build is
+    /// The crates could not be cleaned, so the whole directory was removed: this build is
     /// cold. The reason.
     Removed(String),
     /// `tree_dir` is not a git worktree: no tree to compare, nothing done.
@@ -95,7 +96,9 @@ pub fn pairs(entries: &[String]) -> Vec<(String, String)> {
 /// one `target` records. When they differ, or `target` records none, every
 /// workspace member found under `build_dir` (where the build runs: the
 /// worktree itself, or a copy of it) is cleaned with `cargo clean -p`, run
-/// with `env` added. A clean that fails removes `target` whole. The record is
+/// with `env` added. Crates that can be neither cleaned nor have their build
+/// records removed, or a workspace that cannot be read, remove `target` whole.
+/// The record is
 /// removed, and the tree is kept as pending for [`built`].
 pub fn prepare(
     tree_dir: &Path,
@@ -298,28 +301,34 @@ fn clean_one(
     };
     // The build may run under the toolchain this process was given, and one
     // cargo version's clean can leave another's artifacts behind while
-    // exiting 0, so that toolchain cleans too. When it cannot (it may be too
-    // old to read the tree's dependencies), it may still have built an earlier tree
-    // here, so what it would have cleaned is removed without it.
+    // exiting 0, so that toolchain cleans too.
+    let mut inherited_failed = false;
     if !env.iter().any(|(name, _)| name == "RUSTUP_TOOLCHAIN")
         && let Some(inherited) = std::env::var_os("RUSTUP_TOOLCHAIN")
     {
         let output = clean().env("RUSTUP_TOOLCHAIN", inherited).output();
-        if !output.is_ok_and(|output| output.status.success()) {
-            remove_units(target, members)
-                .map_err(|error| format!("removing the crates' build records: {error}"))?;
-        }
+        inherited_failed = !output.is_ok_and(|output| output.status.success());
     }
     let output = clean()
         .output()
         .map_err(|error| format!("running cargo clean: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "cargo clean in {} exited {}: {}",
-            root.display(),
-            output.status.code().unwrap_or(-1),
-            error_line(&output.stderr)
-        ));
+    // A clean has to resolve the workspace's dependencies, which the host's
+    // offline cache may not hold, and an inherited toolchain may be too old to
+    // read them. Either may still have built an earlier tree here, so what it
+    // would have cleaned is removed without cargo.
+    if inherited_failed || !output.status.success() {
+        remove_units(target, members).map_err(|error| {
+            let mut why = format!("removing the crates' build records: {error}");
+            if !output.status.success() {
+                why += &format!(
+                    ", after cargo clean in {} exited {}: {}",
+                    root.display(),
+                    output.status.code().unwrap_or(-1),
+                    error_line(&output.stderr)
+                );
+            }
+            why
+        })?;
     }
     Ok(())
 }

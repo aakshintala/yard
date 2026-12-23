@@ -759,6 +759,39 @@ fn a_session_chair_is_asked_in_the_topic_and_closes_it_with_no_activation() {
     assert!(h.rows().iter().all(|row| row.role != CHIEF));
 }
 
+/// t-1455: the close command yardd's post gives the chair runs as written.
+#[test]
+fn the_close_command_the_chairs_post_gives_runs() {
+    const CHIEF: &str = "chief";
+    let mut h = build_chaired(
+        &format!(
+            "max_tokens_per_day = 100000000\n\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\n"
+        ),
+        CHIEF,
+    );
+    let (_, _, root) = opened(&mut h);
+    h.jobs.hold(false);
+    h.tick();
+    h.tick();
+    let filter = PostFilter {
+        addressee: CHIEF,
+        after: root.id,
+        kind: None,
+        open_questions: false,
+    };
+    let asked = h.store.read_posts(&filter).unwrap();
+    let command = asked[0]
+        .body
+        .split('`')
+        .find(|part| part.starts_with("yard resolve "))
+        .unwrap();
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    yard(&h, &args);
+    assert!(!h.store.topic(root.id).unwrap().open, "{command}");
+}
+
 /// A change to a figure's wording: the day's figure window covers the UTC
 /// day it ends in.
 #[test]

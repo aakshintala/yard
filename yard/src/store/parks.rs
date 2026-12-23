@@ -1045,7 +1045,12 @@ impl Store {
         moved: Option<&super::cards::Moved>,
         detail: String,
     ) -> Result<super::cards::Card, StoreError> {
-        let stop = self.stop_notice(row, reason)?;
+        // A notice to the owner calls a role by its name; a role reads ids.
+        let labels = match taker == super::OWNER {
+            true => self.labels()?,
+            false => Default::default(),
+        };
+        let stop = self.stop_notice(row, reason, &labels)?;
         // A park a bare continue cannot end offers what can (t-618).
         let controls = match taker == super::OWNER {
             true => self.park_offer(row.ticket)?.owner_controls(),
@@ -1053,7 +1058,7 @@ impl Store {
         };
         let now = self.now();
         Ok(super::cards::park_card(
-            &stop, taker, moved, controls, now, detail,
+            &stop, taker, moved, controls, now, detail, &labels,
         ))
     }
 
@@ -1193,7 +1198,11 @@ impl Store {
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
         let detail = self.park_body(&stop, &reason, count)?;
-        let detail = format!("{detail}\nmoved by {by}{said}");
+        let mover = match to == super::OWNER {
+            true => self.labels()?.label(by).to_string(),
+            false => by.to_string(),
+        };
+        let detail = format!("{detail}\nmoved by {mover}{said}");
         let moved = super::cards::Moved {
             by: by.to_string(),
             why: ruling.unwrap_or_default().to_string(),

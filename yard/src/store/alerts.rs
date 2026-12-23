@@ -24,7 +24,7 @@ use rusqlite::{OptionalExtension, params};
 use super::cards::{Card, POST_MAX_BYTES, cap, duration_words};
 use super::commitments::YARDD;
 use super::posts::{OWNER, Post, PostKind};
-use super::{Store, StoreError};
+use super::{Labels, Store, StoreError};
 use crate::types::TicketId;
 
 /// How long after a `yard wait` returns its name still counts as connected
@@ -93,7 +93,10 @@ pub struct Raise {
     /// name, a token cap's day, a failed activation's subject.
     pub key: String,
     /// The owner's card, by Amendment 14's table, unkeyed. The role's post
-    /// is the same card less the lines written to the owner.
+    /// is the same card less the lines written to the owner. Where it calls
+    /// a role by its label it is built with [`Labels::marks`]: it is worded
+    /// when each post is written, with ids for a role and the display names
+    /// of that moment for the owner.
     pub card: Card,
     pub ticket: Option<TicketId>,
     /// The role the card is about, when it is about one; for a stale park,
@@ -142,12 +145,12 @@ fn row_alert(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoleAlert> {
 }
 
 /// The role's card: the owner's less the lines written to the owner, its
-/// controls and its "Nothing is needed" line.
+/// controls and its "Nothing is needed" line, with roles' ids.
 fn role_card(card: &Card) -> Card {
     Card {
         act: Vec::new(),
         controls: Vec::new(),
-        ..card.clone()
+        ..card.worded(&Labels::default())
     }
 }
 
@@ -165,15 +168,19 @@ impl Store {
             }
             let roles = raise.kind.roles(&self.routing.alerts);
             let (role, copies) = self.alert_taker(&raise, roles);
+            let labels = self.labels()?;
             let opening = match raise.subject.as_deref() == Some(role.as_str()) {
                 true if raise.kind == AlertKind::StalePark => Some(format!(
                     "{} has no backup role to take this first.",
-                    cap(&role)
+                    labels.start(&role)
                 )),
-                true => Some(format!("This is about {role}, which would have had it.")),
+                true => Some(format!(
+                    "This is about {}, which would have had it.",
+                    labels.label(&role)
+                )),
                 false if !self.reachable(&role, raise.away.as_deref())? => Some(format!(
                     "{} would have had this and is not running.",
-                    cap(&role)
+                    labels.start(&role)
                 )),
                 false => None,
             };
@@ -428,7 +435,9 @@ impl Store {
     }
 
     /// Write the owner's card of alert `id`, its "what it means" opening
-    /// with `opening`, and make `handed_by` a member of its topic.
+    /// with `opening`, and make `handed_by` a member of its topic. The card
+    /// has the display names as they stand now, but the ids when a role
+    /// handed it on: that role reads it too.
     fn owner_card_of(
         &self,
         id: i64,
@@ -441,7 +450,11 @@ impl Store {
                 [id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )?;
-        let mut card: Card = serde_json::from_str(&card)?;
+        let labels = match handed_by {
+            Some(_) => Labels::default(),
+            None => self.labels()?,
+        };
+        let mut card = serde_json::from_str::<Card>(&card)?.worded(&labels);
         card.means = match card.means.is_empty() {
             true => opening.to_string(),
             // Its own line: each keeps under the template's line width.
@@ -556,10 +569,11 @@ impl Store {
         })
     }
 
-    /// Close topic `root` from `yardd` with `text` when it is open.
+    /// Close topic `root` from `yardd` with `text` when it is open, worded
+    /// for who reads it ([`Store::worded_for`]).
     pub(super) fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
         if self.refuse_settled(root).is_ok() {
-            self.resolve_topic(root, YARDD, Some(text))?;
+            self.resolve_topic(root, YARDD, Some(&self.worded_for(root, text)?))?;
         }
         Ok(())
     }
@@ -621,7 +635,7 @@ impl Store {
         if now - since < i64::from(minutes) * 60_000 {
             return Ok(None);
         }
-        let role = cap(&alert.role);
+        let role = self.labels()?.start(&alert.role);
         let had = duration_words(now - alert.at);
         let opening = match last {
             Some(last) => format!(
@@ -702,9 +716,10 @@ impl Store {
             "UPDATE role_alerts SET ended_at = ?2, closed_by = ?3 WHERE id = ?1",
             params![alert.id, self.now().0, by],
         )?;
-        let line = text
-            .filter(|text| !text.trim().is_empty())
-            .map_or_else(|| format!("{} closed this", cap(by)), str::to_string);
+        let line = text.filter(|text| !text.trim().is_empty()).map_or_else(
+            || format!("{} closed this", Labels::marks().start(by)),
+            str::to_string,
+        );
         // The primary's topic, when a copy's holder closed the alert. A card
         // for several alerts closes with the last of them.
         let owner = self.owner_card_done(alert.owner)?;

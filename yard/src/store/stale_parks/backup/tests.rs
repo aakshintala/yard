@@ -94,6 +94,89 @@ fn the_owner_has_it_at_once_with_no_backup() {
     );
 }
 
+/// The owner's card calls the taker by its display name; the backup's alert
+/// has the id.
+#[test]
+fn a_stale_park_names_its_taker_to_the_owner_only() {
+    let roles = ["flywheel", "surveyor"];
+    let (alone, clock) = store();
+    let mut routing = routing();
+    routing.ratifiers.clear();
+    routing.alerts = serde_json::from_value(json!({"activation_failed": ["flywheel"]})).unwrap();
+    let alone = alone.with_routing(routing);
+    alone.set_role_name("flywheel", "Lantern", &roles).unwrap();
+    present(&alone, &roles);
+    parked(&alone);
+    clock.advance(HOUR * 4);
+    let [card] = pass(&alone).try_into().unwrap();
+    assert_eq!(card.addressee, OWNER);
+    let said = text(&card);
+    for part in [
+        "; Lantern has not acted\n",
+        "Lantern has not acted on it for",
+        "Lantern last declared",
+    ] {
+        assert!(said.contains(part), "{part} in {said}");
+    }
+    assert!(!said.to_lowercase().contains("flywheel"), "{said}");
+
+    let (backed, clock) = store();
+    backed.set_role_name("flywheel", "Lantern", &roles).unwrap();
+    let (_, alert) = sent_to_backup(&backed, &clock);
+    assert_eq!(alert.addressee, "surveyor");
+    let said = text(&alert);
+    assert!(said.contains("; flywheel has not acted\n"), "{said}");
+    assert!(!said.contains("Lantern"), "{said}");
+}
+
+/// So does the line that clears each: the owner's card has the name, the
+/// backup's alert the id.
+#[test]
+fn the_line_that_clears_a_stale_park_names_its_taker_to_the_owner_only() {
+    let roles = ["flywheel", "surveyor"];
+    let last = |store: &Store, root: i64| {
+        let topic = store.topic(root).unwrap();
+        topic.replies.last().unwrap().body.clone()
+    };
+    let act = |store: &Store, clock: &FakeClock, id: TicketId| {
+        clock.advance(MINUTE);
+        store
+            .record_decision(
+                id,
+                DecisionKind::Role,
+                "Wait.",
+                None,
+                Some("flywheel"),
+                None,
+            )
+            .unwrap();
+        assert!(tick(store).is_empty());
+    };
+    let (alone, clock) = store();
+    let mut routing = routing();
+    routing.ratifiers.clear();
+    routing.alerts = serde_json::from_value(json!({"activation_failed": ["flywheel"]})).unwrap();
+    let alone = alone.with_routing(routing);
+    alone.set_role_name("flywheel", "Lantern", &roles).unwrap();
+    present(&alone, &roles);
+    let (id, _) = parked(&alone);
+    clock.advance(HOUR * 4);
+    let [card] = pass(&alone).try_into().unwrap();
+    assert_eq!(card.addressee, OWNER);
+    act(&alone, &clock, id);
+    assert_eq!(last(&alone, card.id), "Lantern acted on the park.");
+
+    let (backed, clock) = store();
+    backed.set_role_name("flywheel", "Lantern", &roles).unwrap();
+    let (id, alert) = sent_to_backup(&backed, &clock);
+    clock.advance(HOUR);
+    let [card] = tick(&backed).try_into().unwrap();
+    assert_eq!(card.addressee, OWNER);
+    act(&backed, &clock, id);
+    assert_eq!(last(&backed, alert.id), "Flywheel acted on the park.");
+    assert_eq!(last(&backed, card.id), "Lantern acted on the park.");
+}
+
 #[test]
 fn the_owner_has_it_at_once_when_the_backup_is_not_there() {
     let (store, clock) = store();

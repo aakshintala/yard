@@ -7,8 +7,8 @@ or a plist.
 
 A request file starts it, and so does boot: a systemd path unit and a boot unit
 on Linux, one launchd job on macOS. yardd writes the requests on its own
-host and `yard worker` on a lane host, but nothing starts a deploy yet: `yard
-deploy start` is not built. What each does with a refused request is in
+host and `yard worker` on a lane host, once `yard deploy start` has begun a
+deploy. What each does with a refused request is in
 `docs/design/worker.md`, section 9a.
 
 ## Root's one-time setup
@@ -34,8 +34,20 @@ and exits 1 if not. It restarts no service: each asks the gate (below) from its
 next start.
 
 It can be run again. It replaces the program and the units, but never an existing
-config: it says that it kept it and prints how it differs from the one it would
-write.
+config. It adds one thing to it: on Linux, each of
+`yard-review-runner.service` and `yard-review-worker.service` whose unit is
+installed on this host and which `services` does not name. It keeps every other
+key and the order of the services there, writes the file by a rename, prints what
+it added and removes nothing; a second run changes nothing. It then says that it
+kept the config and prints how it differs from the one it would write.
+
+So after adding the review services (INSTALL.md, section 12), run it again on
+their host. The helper then stops and starts them with that host's other
+services, and `yard deploy start` counts `worker:review` as one of its hosts
+while it has a live token and review trust is on. `--without worker:review` leaves
+it out. `--without <lane host>` leaves out that host only: where the review worker
+runs on that machine, name both, or it does not come back on the new build and the
+deploy is undone everywhere.
 
 On macOS `/var` and `/etc` are the system's own links: the helper opens
 `/private/var` and `/private/etc`, then refuses links in every remaining path

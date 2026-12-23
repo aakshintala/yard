@@ -598,7 +598,7 @@ fn two_submissions_of_one_signed_answer_at_once_answer_once() {
 
 #[test]
 fn a_note_goes_only_to_a_role_the_config_names() {
-    use super::super::writes::{Target, run};
+    use super::super::writes::{By, Target, run};
     let (store, _) = crate::store::testing::store();
     let roles = ["coordinator"];
     let note = |name: &str| {
@@ -608,7 +608,11 @@ fn a_note_goes_only_to_a_role_the_config_names() {
             "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
-            false,
+            By {
+                label: "phone",
+                signed: false,
+                signed_writes: false,
+            },
             crate::store::SummaryLimits {
                 reserve: 1,
                 per_day: 1,

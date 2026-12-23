@@ -466,6 +466,10 @@ worker_lease_secs = 7200
 # Optional: how long a host's worker may be gone before yard status shows
 # it down and yardd logs an alert, in seconds. Default 3600.
 host_alert_secs = 3600
+# Optional: the longest `yard deploy start` waits for running jobs to end, in
+# minutes. Jobs still running then are stopped and picked up again after the
+# deploy. Default 45.
+deploy_drain_minutes = 45
 # Optional: how long a placed ticket waits for a lane on its host before
 # yardd moves it to a host with a free one, in seconds. 0 turns the move off;
 # otherwise 300 to 86400. An operating setting (yard set). Default 1800.
@@ -639,7 +643,7 @@ worker_token_days = 30
 # lessons_always_max_bytes = 8000
 # commitments_max_bytes = 8000
 # lessons_matched_max_bytes = 8000
-# subject_max_bytes = 28000
+# subject_max_bytes = 27800
 # decisions_max_bytes = 6000
 # headlines_max_bytes = 3000
 # journal_max_bytes = 4000

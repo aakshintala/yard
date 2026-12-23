@@ -176,7 +176,8 @@ mod tests {
                         "flywheel",
                         vec![],
                         "failed",
-                        "surveyor"
+                        "surveyor",
+                        &Default::default(),
                     ),
                     ticket: None,
                     subject: Some("flywheel".to_string()),

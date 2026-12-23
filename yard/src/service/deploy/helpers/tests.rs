@@ -69,7 +69,8 @@ fn yardds_own_host_fetches_installs_and_puts_back_under_the_deploys_ids() {
         ),
     ];
     for (n, (action, outcome, running)) in actions.iter().enumerate() {
-        let id = helpers.ask_own(&store, deploy.id, action).unwrap().unwrap();
+        let id = store.deploy_request(deploy.id).unwrap().unwrap();
+        helpers.request_own(&id, action).unwrap();
         assert_eq!(id, format!("{}-{}", deploy.name(), n + 1));
         // The store names the request the answer must be to.
         assert_eq!(store.deploy().unwrap().unwrap().request_id(), id);
@@ -78,7 +79,7 @@ fn yardds_own_host_fetches_installs_and_puts_back_under_the_deploys_ids() {
         assert_eq!(answer.running.as_deref(), Some(*running));
     }
     store.end_deploy(deploy.id, "rolled back").unwrap();
-    let asked = helpers.ask_own(&store, deploy.id, &actions[0].0).unwrap();
+    let asked = store.deploy_request(deploy.id).unwrap();
     assert_eq!(asked, None, "an ended deploy asks for nothing");
     assert_eq!(fake.taken().len(), 3);
 }
@@ -96,9 +97,9 @@ fn a_previous_refused_on_yardds_own_host_ends_the_deploy_and_installs_nothing() 
     let deploy = store.begin_deploy(OLD, &[]).unwrap().unwrap();
     store.deploy_step(deploy.id, DeployStep::Yardd).unwrap();
     let commit = OLD.to_string();
-    let id = helpers
-        .ask_own(&store, deploy.id, &Action::Previous { commit })
-        .unwrap()
+    let id = store.deploy_request(deploy.id).unwrap().unwrap();
+    helpers
+        .request_own(&id, &Action::Previous { commit })
         .unwrap();
     let answer = ended(&helpers, &id);
     assert_eq!(answer.outcome, "refused");
@@ -127,7 +128,7 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
     let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
     let tokens = TokenCache::default();
     let refusing =
-        |last: Option<&Answer>| helpers.refusing(&config, &store, &tokens, "lane-host", last);
+        |last: Option<&Answer>| helpers.refusing(&config, &store, &tokens, "lane-b", last);
 
     assert_eq!(refusing(None), (None, None), "no deploy");
     let deploy = store.begin_deploy(NEW, &[]).unwrap().unwrap();
@@ -135,9 +136,9 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
     store.deploy_step(deploy.id, DeployStep::Yardd).unwrap();
     assert_eq!(refusing(None), (None, None), "its helper did nothing yet");
     let commit = NEW.to_string();
-    let id = helpers
-        .ask_own(&store, deploy.id, &Action::Install { commit })
-        .unwrap()
+    let id = store.deploy_request(deploy.id).unwrap().unwrap();
+    helpers
+        .request_own(&id, &Action::Install { commit })
         .unwrap();
     let mut last = ended(&helpers, &id);
     let order = UpdateOrder {
@@ -149,10 +150,12 @@ fn a_refused_worker_is_named_a_build_only_once_yardd_is_on_the_deploys() {
     // yardd as it starts again, over the same store.
     let restarted = |last: &Answer| {
         let helpers = self::helpers(&fake, NEW);
-        helpers.refusing(&config, &store, &tokens, "lane-host", Some(last))
+        helpers.refusing(&config, &store, &tokens, "lane-b", Some(last))
     };
     let named = (Some(order.clone()), None);
     assert_eq!(refusing(None), named);
+    let own = helpers.refusing(&config, &store, &tokens, &config.service.host, None);
+    assert_eq!(own, (None, None), "yardd's own host has its own helper");
     let earlier = Answer {
         id: Some("deploy-999-1".to_string()),
         ..last.clone()

@@ -19,7 +19,15 @@ fn running() -> (Harness, i64) {
 }
 
 fn run(h: &Harness, model: &str) -> Result<Helper, String> {
-    run_helper(&h.store, &h.config, &h.jobs, model, "Read the diff.", None)
+    run_helper(
+        &h.store,
+        &h.config,
+        &h.jobs,
+        model,
+        "Read the diff.",
+        None,
+        false,
+    )
 }
 
 fn wait(h: &Harness, helper: &Helper) -> Helper {
@@ -387,7 +395,7 @@ fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once
         ready: &ready,
     };
     let started = h.jobs.started().len();
-    let helper = run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.").unwrap();
+    let helper = run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.", false).unwrap();
     assert_eq!((helper.parent, helper.state), (Some(id), None));
     assert!(helper.handle.is_some());
     assert_eq!(*made.borrow(), vec![slot_checkout(helper.id)]);
@@ -414,7 +422,8 @@ fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once
         ready: &refuse,
         ..place
     };
-    let error = run_slot_helper(&h.store, &h.config, &refused, "model-a", "Walk.").unwrap_err();
+    let error =
+        run_slot_helper(&h.store, &h.config, &refused, "model-a", "Walk.", false).unwrap_err();
     assert!(
         error.contains("could not start: the remote does not hold main"),
         "{error}"

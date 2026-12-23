@@ -130,6 +130,23 @@ fn the_owner_sets_and_clears_only_their_own_picture_and_a_bad_file_stores_nothin
 }
 
 #[test]
+fn nav_gives_each_roles_display_name_or_none() {
+    let (world, _phone) = enrolled_with("role-name-nav", false);
+    world
+        .store
+        .set_role_name("flywheel", "Lantern", &["flywheel"])
+        .unwrap();
+    let nav = json_of(&world, "/api/nav");
+    for (role, entry) in nav["roles"].as_object().unwrap() {
+        let name = match role.as_str() {
+            "flywheel" => json!("Lantern"),
+            _ => Value::Null,
+        };
+        assert_eq!(entry.get("name"), Some(&name), "{role}");
+    }
+}
+
+#[test]
 fn a_picture_is_served_with_its_headers_to_a_session_only_and_nav_carries_its_hash() {
     let (world, phone) = enrolled_with("pictures-read", false);
     let bytes = jpeg(300, 300);

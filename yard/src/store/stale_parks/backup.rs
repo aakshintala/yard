@@ -12,10 +12,10 @@ use rusqlite::{OptionalExtension, params};
 
 use super::{OwnerWait, STALE_PARK_PREFIX};
 use crate::store::alerts::{AlertKind, Raise, RoleAlert};
-use crate::store::cards::{Card, cap, duration_words};
+use crate::store::cards::{Card, duration_words};
 use crate::store::parks::{PARK_MOVED, stop_reason};
 use crate::store::posts::{OWNER, PostKind};
-use crate::store::{EventRow, Park, Post, Store, StoreError, TicketState};
+use crate::store::{EventRow, Labels, Park, Post, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// How long the backup has before the owner gets the card.
@@ -205,7 +205,7 @@ impl Store {
         }
         Ok(Some(format!(
             "{} has had this for {} and has not acted on the ticket.",
-            cap(&alert.role),
+            self.labels()?.start(&alert.role),
             duration_words(had)
         )))
     }
@@ -323,7 +323,7 @@ impl Store {
     }
 
     /// What the taker's latest activation on this park declared, in words.
-    pub(super) fn last_declared(&self, park: &Park) -> Result<String, StoreError> {
+    pub(super) fn last_declared(&self, park: &Park, labels: &Labels) -> Result<String, StoreError> {
         let declared: Option<(String, Option<String>)> = self
             .conn
             .query_row(
@@ -337,7 +337,7 @@ impl Store {
             .optional()?;
         Ok(match declared {
             None => "nothing".to_string(),
-            Some((word, Some(on))) => format!("{word} on {on}"),
+            Some((word, Some(on))) => format!("{word} on {}", labels.label(&on)),
             Some((word, None)) => word,
         })
     }
@@ -505,16 +505,20 @@ impl Store {
             return Ok(None);
         }
         let age = duration_words(self.now().0 - since);
+        let labels = self.labels()?;
         let card = Card {
             first: format!("{} stopped for {age}", park.ticket),
-            means: format!("{} takes it and it is still parked.", cap(&park.taker)),
+            means: format!(
+                "{} takes it and it is still parked.",
+                labels.start(&park.taker)
+            ),
             act: Vec::new(),
             controls: Vec::new(),
             evidence: vec![format!(
                 "Reason: {}; {} last declared {}.",
                 park.reason,
-                park.taker,
-                self.last_declared(park)?
+                labels.label(&park.taker),
+                self.last_declared(park, &labels)?
             )],
             detail: Some(format!(
                 "Ticket: {} ({})\n\n`yard park move {} --to <role> --why <text>` hands it on; \

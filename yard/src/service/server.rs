@@ -33,7 +33,7 @@ use crate::conductor::ParkReason;
 use crate::config::Enforce;
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
-use crate::types::TicketId;
+use crate::types::{JobId, TicketId};
 
 mod backup;
 mod checks;
@@ -51,6 +51,7 @@ use checks::{
     adds_for_a_role, claimed_name, command_word, command_words, names_a_path, needs_confirmed,
     refuse_reserved, uploads_a_file, wakes_dispatcher,
 };
+use commands::waited_job;
 use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
@@ -157,6 +158,12 @@ impl Server {
     }
 
     fn connection(&self, stream: UnixStream) {
+        let uid = actor::peer_uid(&stream);
+        self.connection_of(stream, uid);
+    }
+
+    /// [`Server::connection`], of the peer whose uid is `uid`.
+    fn connection_of(&self, stream: UnixStream, uid: std::io::Result<u32>) {
         let deadline = Deadline {
             stream: &stream,
             until: Some(Instant::now() + self.request_timeout),
@@ -164,6 +171,7 @@ impl Server {
         let read = read_line_max(&mut BufReader::new(deadline), MAX_REQUEST);
         // The peer is named by its role once its token has been read.
         let mut peer = UNIX.to_string();
+        let mut read_job = None;
         let unread = |reason: String| {
             self.shared.drops.note(UNIX, &reason);
             Response::Error(reason.into())
@@ -174,13 +182,11 @@ impl Server {
                 self.send(&stream, &peer, &json!({ "build": build }));
                 return;
             }
-            Ok(line) => match (
-                serde_json::from_str::<Request>(&line),
-                actor::peer_uid(&stream),
-            ) {
+            Ok(line) => match (serde_json::from_str::<Request>(&line), uid) {
                 (Ok(request), Ok(uid)) => {
                     let gone = &mut || peer_closed(&stream);
-                    let (response, name) = self.respond_named(&request, uid, gone);
+                    let (response, name, job) = self.respond_named(&request, uid, gone);
+                    read_job = job;
                     if let Some(name) = name {
                         peer = format!("{UNIX} ({name})");
                     }
@@ -197,18 +203,40 @@ impl Server {
             }
             Err(error) => unread(format!("reading the request: {error}")),
         };
-        self.send(&stream, &peer, &response);
+        if self.send(&stream, &peer, &response) {
+            self.delivered(read_job);
+        }
     }
 
-    /// Write one JSON line, or log why `peer` did not get it.
-    fn send(&self, stream: &UnixStream, peer: &str, answer: &impl Serialize) {
+    /// The answer was written to its client: `read_job` is the helper job
+    /// whose end it told the job's own role ([`waited_job`]), read only now.
+    pub(super) fn delivered(&self, read_job: Option<JobId>) {
+        let Some(job) = read_job else {
+            return;
+        };
+        let read = Store::open_configured(&self.config.get(), self.clock.clone())
+            .map_err(|error| error.to_string())
+            .and_then(|store| crate::activations::helper_read(&store, job));
+        if let Err(error) = read {
+            eprintln!(
+                "yardd: recording that helper job {} was read: {error}",
+                job.0
+            );
+        }
+    }
+
+    /// Write one JSON line, or log why `peer` did not get it. Whether it was
+    /// written.
+    fn send(&self, stream: &UnixStream, peer: &str, answer: &impl Serialize) -> bool {
         let mut answer = serde_json::to_vec(answer).unwrap_or_default();
         answer.push(b'\n');
-        if let Err(error) = write_by(stream, &answer, Instant::now() + self.response_timeout) {
+        let written = write_by(stream, &answer, Instant::now() + self.response_timeout);
+        if let Err(error) = &written {
             // An OS failure cannot be made on demand: it logs through the limiter `drops::tests` tests.
             let reason = format!("its answer could not be written: {error}");
             self.shared.drops.note(peer, &reason);
         }
+        written.is_ok()
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
@@ -227,26 +255,31 @@ impl Server {
         self.respond_named(request, peer, gone).0
     }
 
-    /// [`Server::respond`], and the caller's name once its token is read.
+    /// [`Server::respond`], the caller's name once its token is read, and
+    /// what [`Server::delivered`] takes once the answer is written.
     fn respond_named(
         &self,
         request: &Request,
         peer: u32,
         gone: &mut dyn FnMut() -> bool,
-    ) -> (Response, Option<String>) {
+    ) -> (Response, Option<String>, Option<JobId>) {
         if let Some(released) = self.release(request, request.token.as_deref()) {
-            return (released, None);
+            return (released, None, None);
         }
         let caller = self.caller(request, peer);
         let name = caller.as_ref().ok().map(|caller| caller.actor.name());
-        (self.respond_as(request, caller, None, gone), name)
+        let waited = caller.as_ref().ok().and_then(|by| waited_job(request, by));
+        let response = self.respond_as(request, caller, None, gone);
+        let read_job = waited.filter(|_| matches!(response, Response::Ok(_)));
+        (response, name, read_job)
     }
 
     /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
     /// the `Authorization: Bearer` token, and `from` the peer's address.
     /// Only a live lane or worker token is accepted, whatever `enforce`
     /// says; anything else is `unauthorized`, with no detail about which.
-    /// The flag is whether the token was accepted.
+    /// The flag is whether the token was accepted, and the job is what
+    /// [`Server::delivered`] takes once the answer is written.
     ///
     /// `gone` tells a waiting command to stop once its client has left.
     pub fn answer_bearer(
@@ -255,9 +288,9 @@ impl Server {
         bearer: &str,
         from: &str,
         gone: &mut dyn FnMut() -> bool,
-    ) -> (bool, Response) {
+    ) -> (bool, Response, Option<JobId>) {
         if let Some(released) = self.release(request, Some(bearer)) {
-            return (true, released);
+            return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
             Store::open_configured(&self.config.get(), self.clock.clone())
@@ -268,16 +301,19 @@ impl Server {
             Ok(None) => {
                 let reason = "refused: its bearer token is not a live lane or worker token";
                 self.shared.drops.note(from_ip(from), reason);
-                return (false, Response::Error("unauthorized".into()));
+                return (false, Response::Error("unauthorized".into()), None);
             }
-            Err(error) => return (true, Response::Error(error.to_string().into())),
+            Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",
             caller.actor.name()
         );
-        (true, self.respond_as(request, Ok(caller), Some(from), gone))
+        let waited = waited_job(request, &caller);
+        let response = self.respond_as(request, Ok(caller), Some(from), gone);
+        let read_job = waited.filter(|_| matches!(response, Response::Ok(_)));
+        (true, response, read_job)
     }
 
     /// `from` is the network peer's address; `None` for the socket.
@@ -761,6 +797,7 @@ impl Server {
                         cwd,
                         slot,
                         output,
+                        keep,
                         edit,
                         repo,
                         base,
@@ -771,6 +808,11 @@ impl Server {
                 if *output && !*slot {
                     return Err(CliError::Usage(
                         "yard job run --output needs --slot".to_string(),
+                    ));
+                }
+                if *keep && *edit {
+                    return Err(CliError::Usage(
+                        "yard job run --keep conflicts with --edit".to_string(),
                     ));
                 }
                 if *slot && *edit {
@@ -881,6 +923,7 @@ impl Server {
                 let (_, github) = self.lanes.move_ports(&repo)?;
                 super::deploy_pick::run(&*github, &repo, sha.as_deref())
             }
+            Command::Deploy { command } => self.deploy_command(command, &caller.actor),
             Command::Review {
                 command: ReviewCommand::AutoMerge,
             } => {
@@ -1136,7 +1179,11 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod deploy_start_tests;
+#[cfg(test)]
 mod deploy_tests;
+#[cfg(test)]
+mod kept_tests;
 #[cfg(test)]
 mod output_tests;
 #[cfg(test)]
