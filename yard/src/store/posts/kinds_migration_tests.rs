@@ -31,19 +31,31 @@ fn old_rows(store: &Store) {
 /// Applies `post_kinds` and the migration that mends it for parks (t-942),
 /// as a store at the build before both meets them.
 fn migrate(store: &Store) {
-    for migration in ["202612161300_post_kinds", "202612171200_closed_parks"] {
-        let (_, sql) = crate::store::MIGRATIONS
-            .iter()
-            .find(|(name, _)| *name == migration)
-            .unwrap();
+    let run = |sql: &str| {
         store
             .conn
             .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
             .unwrap();
+    };
+    let shipped = |migration: &str| {
+        let (_, sql) = crate::store::MIGRATIONS
+            .iter()
+            .find(|(name, _)| *name == migration)
+            .unwrap();
+        run(sql);
+    };
+    // These name `turn`, which the historical table rebuild does not have.
+    run("DROP VIEW topic_page_facts; DROP TRIGGER topic_last_made;
+         DROP VIEW console_live_candidates; DROP TRIGGER live_root_reacted;
+         DROP TRIGGER live_root_subscribed; DROP TRIGGER live_root_read_insert;
+         DROP TRIGGER live_root_read_update;");
+    for migration in ["202612161300_post_kinds", "202612171200_closed_parks"] {
+        shipped(migration);
     }
     // The historical table rebuild predates revisions. Restore the column
     // current Store readers need, without rerunning unrelated migrations.
     store.conn.execute_batch("ALTER TABLE posts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1);").unwrap();
+    shipped("202612231300_turn_messages");
 }
 
 fn kind(store: &Store, id: i64) -> String {

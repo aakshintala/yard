@@ -8,7 +8,7 @@ use std::cmp::Reverse;
 
 use serde_json::{Value, json};
 
-use super::{Thread, cut};
+use super::{Thread, cut, standup};
 use crate::service::console::files::percent_decode;
 use crate::store::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, OWNER, Store, StoreError, TicketHit, TopicHit,
@@ -289,6 +289,14 @@ fn topic_json(
             .match_line(id, words)?
             .unwrap_or_else(|| thread.line_of(best)),
         _ => thread.line_of(best),
+    };
+    // A stand-up reads here as its entry does everywhere (D-1512-1).
+    let (best, text) = match thread.standup {
+        Some(state) => {
+            let (shown, line) = standup::line(state, topic);
+            (shown.unwrap_or(&topic.root), line)
+        }
+        None => (best, text),
     };
     let (text, _) = cut(&text, LINE_MAX);
     Ok(json!({

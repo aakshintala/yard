@@ -107,6 +107,12 @@ pub struct Post {
     /// On the owner's answer by a card's button: `source`, `values`,
     /// `changed` and `signed`. None on every other post.
     pub card_answer: Option<serde_json::Value>,
+    /// A post from `yardd` to one role that only tells it to take a turn:
+    /// a stand-up's ask of its chair, a due promise, a reaction's notice.
+    /// Its writer sets it; the owner's reads count it nowhere and `yard
+    /// read` still gives it (console-api.md, Turn messages).
+    #[serde(skip)]
+    pub turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -776,10 +782,10 @@ pub fn check_question_title(body: &str) -> Result<(), String> {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision, turn";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 23;
+pub(super) const COLUMN_COUNT: usize = 24;
 
 /// A column holding JSON text, or NULL.
 fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
@@ -841,6 +847,7 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         card: json_column(row, 18)?,
         card_text: row.get(19)?,
         card_answer: json_column(row, 20)?,
+        turn: row.get(23)?,
     })
 }
 

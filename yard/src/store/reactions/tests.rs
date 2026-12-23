@@ -164,6 +164,8 @@ fn the_author_gets_one_item_five_seconds_after() {
     assert_eq!(items.len(), 1);
     let item = &items[0];
     assert_eq!(item.sender, YARDD);
+    // The console shows the reaction on the post itself (D-1512-1).
+    assert!(item.turn);
     assert_eq!(item.addressee, "surveyor");
     assert_eq!(item.reply_to, Some(root.id));
     assert_eq!(item.topic, None);
