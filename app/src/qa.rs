@@ -204,6 +204,18 @@ impl Driver {
         Ok((x + w / 2.0, y + h / 2.0))
     }
 
+    /// The showing text input that is the element keyed `key`, or the only one inside it.
+    fn field(&self, key: &str) -> Option<ElementInfo> {
+        let shown = self.shown();
+        let named = shown.iter().find(|e| e.key.as_deref() == Some(key))?;
+        let inside = format!("{}/", named.path);
+        let mut inputs = shown
+            .iter()
+            .filter(|e| is_input(e) && (e.path == named.path || e.path.starts_with(&inside)));
+        let first = inputs.next()?;
+        inputs.next().is_none().then(|| first.clone())
+    }
+
     /// `tap <key>` taps the element's centre; `tap <x> <y>` taps a point.
     fn tap(&mut self, rest: &str) -> Reply {
         let words: Vec<&str> = rest.split_whitespace().collect();
@@ -330,12 +342,24 @@ impl Driver {
         Err(format!("{key:?} did not come fully into view"))
     }
 
-    /// `type <key> <text>`: taps the element, then sends each character as a key; `\n` is
-    /// Return.
+    /// `type <key> <text>`: puts the cursor in the field `key` names, then sends each character
+    /// as a key; `\n` is Return. The field is the text input keyed `key`, or the only one inside
+    /// it; with neither, `key` is tapped, to open a field. A field that has focus already is not
+    /// tapped, so the cursor stays where it is. Refused when no text input then has focus.
     fn type_text(&mut self, rest: &str) -> Reply {
         let (key, text) = rest.split_once(' ').ok_or("type takes a key and text")?;
-        let (x, y) = self.centre(key)?;
-        self.tap_at(x, y);
+        let (mut x, mut y) = self.centre(key)?;
+        let field = self.field(key);
+        if let Some(field) = &field {
+            let [fx, fy, w, h] = self.part(field);
+            (x, y) = (fx + w / 2.0, fy + h / 2.0);
+        }
+        if !field.is_some_and(|f| f.focused) {
+            self.tap_at(x, y);
+        }
+        if !self.shown().iter().any(|e| is_input(e) && e.focused) {
+            return Err(format!("no text field took the focus from {key:?}"));
+        }
         let mut chars = text.chars().peekable();
         while let Some(c) = chars.next() {
             let key = if c == '\\' && chars.peek() == Some(&'n') {
@@ -469,6 +493,11 @@ fn label(e: &ElementInfo) -> Option<String> {
         .flatten()
         .find(|t| !t.is_empty())
         .cloned()
+}
+
+/// Whether `e` takes typed text, by the role Rune's element listing gives a text field.
+fn is_input(e: &ElementInfo) -> bool {
+    matches!(e.role, "textbox" | "searchbox" | "combobox")
 }
 
 fn fields(value: Value) -> Map<String, Value> {
@@ -712,6 +741,79 @@ mod tests {
         assert_eq!(d.line("scroll-to no-such-key")["error"], "not found");
         assert_eq!(d.line("scroll-to settings-foot")["error"], "not found");
         assert_eq!(d.line("scroll nothing 10")["ok"], false);
+    }
+
+    #[test]
+    fn typing_twice_into_the_reply_box_keeps_both_or_refuses() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-type-{}", std::process::id()));
+        let mut d = Driver::start(dir);
+        let slug = ok(&mut d, "store work QA type")["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id = ok(&mut d, &format!("store thread {slug} A thread"))["id"]
+            .as_u64()
+            .unwrap();
+        let channel = format!("channel-{slug}");
+        wait(&mut d, "the channel on Home", |r| keyed(r, &channel));
+        ok(&mut d, &format!("tap {channel}"));
+        let entry = format!("entry-{id}");
+        wait(&mut d, "the thread's entry", |r| keyed(r, &entry));
+        ok(&mut d, &format!("tap {entry}"));
+        wait(&mut d, "the thread", |r| keyed(r, "reply-box"));
+        let draft = |d: &mut Driver| {
+            crate::ui_tests::read(&mut d.rt, |st| match st.top() {
+                crate::ui::Screen::Thread(t) => t.draft.text.clone(),
+                _ => panic!("not on the thread"),
+            })
+        };
+        ok(&mut d, "type reply-box one");
+        assert_eq!(draft(&mut d), "one");
+        let second = d.line("type reply-box two");
+        let kept = if second["ok"] == true {
+            "onetwo"
+        } else {
+            "one"
+        };
+        assert_eq!(draft(&mut d), kept, "{second}");
+    }
+
+    #[test]
+    fn typing_reopens_a_closed_box_and_is_refused_where_there_is_no_field() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-field-{}", std::process::id()));
+        let mut d = Driver::start(dir);
+        let slug = ok(&mut d, "store work QA field")["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id = ok(&mut d, &format!("store thread {slug} A thread"))["id"]
+            .as_u64()
+            .unwrap();
+        let channel = format!("channel-{slug}");
+        wait(&mut d, "the channel on Home", |r| keyed(r, &channel));
+        let none = d.line("type bar-inbox lost");
+        assert_eq!(none["ok"], false);
+        assert!(
+            none["error"].as_str().unwrap().contains("no text field"),
+            "{none}"
+        );
+        ok(&mut d, "back");
+        ok(&mut d, &format!("tap {channel}"));
+        let entry = format!("entry-{id}");
+        wait(&mut d, "the thread's entry", |r| keyed(r, &entry));
+        ok(&mut d, &format!("tap {entry}"));
+        wait(&mut d, "the thread", |r| keyed(r, "reply-box"));
+        ok(&mut d, "type reply one");
+        // A tap on the list closes the box, which then shows the draft in place of the field.
+        ok(&mut d, "tap 195 200");
+        let closed = ok(&mut d, "elements");
+        assert!(!keyed(&closed, "phone-controls"), "{closed}");
+        ok(&mut d, "type reply-box two");
+        let draft = crate::ui_tests::read(&mut d.rt, |st| match st.top() {
+            crate::ui::Screen::Thread(t) => t.draft.text.clone(),
+            _ => panic!("not on the thread"),
+        });
+        assert_eq!(draft, "onetwo");
     }
 
     #[test]
