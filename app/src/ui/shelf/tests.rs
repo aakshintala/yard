@@ -714,8 +714,9 @@ fn an_unbroken_name_on_a_wide_window_leaves_the_counts_and_the_controls_whole() 
             assert!(name.text_cut, "the name is cut with … {at}");
         }
         for key in ["channel-counts", "channel-shelf", "channel-more"] {
-            let [x, _, w, h] = crate::ui_tests::rect(&rt, key);
+            let [x, y, w, h] = crate::ui_tests::rect(&rt, key);
             assert!(x >= 0.0 && x + w <= 1200.0, "{key} is whole in the window {at}: x {x}, w {w}");
+            assert!(y >= 0.0 && y + h <= 800.0, "{key} is whole in the window {at}: y {y}, h {h}");
             assert!(w > 0.0 && h > 0.0, "{key} is drawn {at}");
         }
     }
