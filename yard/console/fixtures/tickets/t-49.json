@@ -5,6 +5,7 @@
   "closed_at": null,
   "decisions": [],
   "done_when": [],
+  "filed_by": null,
   "findings": [],
   "fixes_main": false,
   "fixes_main_by": null,
@@ -15,6 +16,7 @@
   "intro": null,
   "issue": 5290,
   "issue_url": "https://github.com/example/fiber/issues/5290",
+  "jobs_without_session": 0,
   "labels": [],
   "merge_hold": null,
   "milestone": null,
@@ -104,6 +106,7 @@
   "revision": 1,
   "round_causes": [],
   "rounds": 0,
+  "sections": [],
   "shelves": [],
   "spend": {
     "cost_jobs": 0,

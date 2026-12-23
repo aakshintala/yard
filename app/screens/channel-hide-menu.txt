@@ -46,10 +46,9 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 317 52 87 21 bg=#e0e0e0 ink=#202020
-channel-counts "3 threads" 412 56 49 12 bg=#e0e0e0 ink=#808080
-channel-shelf "" 1067 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-- "More" 1131 52 32 20 bg=#e0e0e0 ink=#202020
+- "#Flaky tests" 317 52 98 21 bg=#e0e0e0 ink=#202020
+channel-counts "3 threads" 423 56 49 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 1079 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 379 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 431 29 12 bg=#e0e0e0 ink=#e0e0e0
@@ -70,4 +69,4 @@ channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 compose "" 328 643 836 138 bg=#e0e0e0 ink=#202020
 compose-text "" 330 689 832 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1106 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-- "Hide" 1029 88 28 16 bg=#e0e0e0 ink=#202020
+- "Hide" 1029 98 28 16 bg=#e0e0e0 ink=#202020

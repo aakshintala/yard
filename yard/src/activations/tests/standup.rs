@@ -4,7 +4,7 @@
 use super::*;
 use crate::store::{FigureOf, Outcome, Post};
 
-const OTHER: &str = "surveyor";
+pub(super) const OTHER: &str = "surveyor";
 
 /// A harness where `flywheel` and `surveyor` both activate, with `extra`
 /// added to surveyor's table.
@@ -1054,6 +1054,13 @@ fn opened_after(h: &mut Harness, after: Duration) -> (i64, Post) {
 /// As `opened_after`, but surveyor's run was last run by its harness `lag`
 /// before `yardd` read its end, as after a restart.
 fn opened_late(h: &mut Harness, lag: Duration, after: Duration) -> (i64, Post) {
+    let sur = improve_settled(h, lag);
+    (sur, opens(h, after))
+}
+
+/// Both runs propose, report and end settled, surveyor's last run by its
+/// harness `lag` before `yardd` read its end. Returns surveyor's run.
+pub(super) fn improve_settled(h: &mut Harness, lag: Duration) -> i64 {
     first_runs(h);
     // The first runs end unsettled; they are not resumed here.
     h.jobs.resumable();
@@ -1066,14 +1073,20 @@ fn opened_late(h: &mut Harness, lag: Duration, after: Duration) -> (i64, Post) {
     h.jobs.hold(false);
     h.tick();
     assert_eq!(h.row(sur).end_reason, Some(EndReason::Settled));
+    sur
+}
+
+/// `after` later the stand-up opens and surveyor's turn starts. Returns the
+/// root.
+pub(super) fn opens(h: &Harness, after: Duration) -> Post {
     h.clock.advance(after);
     h.jobs.hold(true);
     h.tick();
-    (sur, root(h))
+    root(h)
 }
 
 /// The stand-up turn of `role` in topic `root`.
-fn turn(h: &Harness, role: &str, root: i64) -> Activation {
+pub(super) fn turn(h: &Harness, role: &str, root: i64) -> Activation {
     h.rows()
         .into_iter()
         .find(|row| row.role == role && row.subject == format!("topic:{root}"))

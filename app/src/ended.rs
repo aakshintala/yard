@@ -228,9 +228,14 @@ fn record_exit(dir: &Path, quit: bool) {
 }
 
 /// The owner quit the app (the Mac's Quit, or the window closed off the Mac and the iPhone): the
-/// process ends as asked, and the next launch has nothing to report.
+/// process ends as asked, and the next launch has nothing to report. The marker is removed here
+/// and not left to `exited`: Rune ends a quitting Mac app with `_exit`, which runs no `atexit`
+/// (t-1482).
 pub fn quitting() {
     QUITTING.store(true, Ordering::SeqCst);
+    if let Some(dir) = DIR.get() {
+        set_front(dir, "", false);
+    }
 }
 
 /// `main`'s run loop returned. On the iPhone that is `UIApplicationMain` giving up, which never
@@ -277,8 +282,12 @@ fn due(last: u64, now: u64) -> bool {
     now.saturating_sub(last) >= EVERY_MS
 }
 
-/// Writes `running` with a reading taken now.
+/// Writes `running` with a reading taken now; nothing once quitting, so a frame or a visibility
+/// change before the process ends does not bring the marker back.
 fn rewrite(dir: &Path) {
+    if QUITTING.load(Ordering::SeqCst) {
+        return;
+    }
     let Some(mark) = MARK.get() else {
         return;
     };
@@ -766,6 +775,39 @@ mod tests {
         assert!(!dir.join(EXIT).exists() && !dir.join(RUNNING).exists());
         collect(&dir);
         assert!(reports(&dir).is_empty());
+    }
+
+    /// Rune ends a quitting desktop app with `_exit`, which runs no `atexit` (t-1482). The test
+    /// runs itself as the child that quits that way.
+    #[test]
+    fn a_quit_that_ends_with_no_atexit_leaves_nothing_to_report() {
+        const CHILD: &str = "YARD_ENDED_FAST_QUIT_DIR";
+        if let Ok(dir) = std::env::var(CHILD) {
+            unsafe extern "C" {
+                fn _exit(status: std::ffi::c_int) -> !;
+            }
+            install(PathBuf::from(dir), "child");
+            quitting();
+            front(true);
+            // Due for a new reading, so the frame tries to write the marker.
+            WRITTEN.store(0, Ordering::SeqCst);
+            tick("Home");
+            // SAFETY: `_exit` ends the process and returns to nothing.
+            unsafe { _exit(0) }
+        }
+        let dir = scratch("proc-fast-quit");
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ended::tests::a_quit_that_ends_with_no_atexit_leaves_nothing_to_report",
+                "--test-threads=1",
+            ])
+            .env(CHILD, &dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        assert!(!dir.join(EXIT).exists());
+        assert!(!dir.join(RUNNING).exists(), "the marker outlives the quit");
     }
 
     #[test]

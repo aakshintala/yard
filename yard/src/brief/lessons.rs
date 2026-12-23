@@ -81,6 +81,20 @@ fn on_subject(commitment: &Commitment, about: &About) -> bool {
     ticket || topic
 }
 
+/// The one line a brief lists a `met` commitment on: what a run's brief
+/// carried is read back from its text by this line.
+pub(crate) fn met_line(commitment: &Commitment) -> String {
+    let text = plain(&commitment.text)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!(
+        "- {} (met, closed by yardd) {}: {text}\n",
+        commitment.name(),
+        commitment.closed_text.as_deref().unwrap_or_default(),
+    )
+}
+
 pub(super) fn commitments(
     store: &Store,
     name: &str,
@@ -96,7 +110,7 @@ pub(super) fn commitments(
             commitment.id,
         )
     });
-    let entries: Vec<String> = list
+    let mut entries: Vec<String> = list
         .iter()
         .map(|commitment| {
             let state = match commitment.state {
@@ -111,6 +125,14 @@ pub(super) fn commitments(
             )
         })
         .collect();
+    // After the fired ones, which are owed: each is told once, so the cut
+    // falls on the open ones, which every brief lists, before these.
+    let fired = list
+        .iter()
+        .filter(|commitment| commitment.state == CommitmentState::Fired)
+        .count();
+    let met: Vec<String> = store.unlisted_met(name)?.iter().map(met_line).collect();
+    entries.splice(fired..fired, met);
     let left_out = |n| format!("{n} commitments left out; `yard commitment list --role {name}`\n");
     Ok(fit(
         "Commitments",

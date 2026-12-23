@@ -74,6 +74,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
     st.width.set(width);
+    thread::menu::window(width);
     let height = cx.window_size().1 - top - bottom.max(cx.keyboard_inset());
     let device = Device {
         pane: [width, height],
@@ -251,7 +252,7 @@ fn wide(
     // A ticket's card is always beside its list; a thread's only while the window has room.
     let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
-            card_width(width - left)
+            st.widths.ticket(width)
         } else if matches!(s, Screen::Sheet(_)) {
             st.widths.sheet(width)
         } else if st.widths.beside(width) && !solo(st) {
@@ -379,8 +380,12 @@ fn wide(
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
         // A sheet narrower than a thread may be has no boundary to drag.
-        if rail.is_some() && st.widths.beside(width) {
-            handles.push(split::thread_handle(k, &st.widths, width, x));
+        if st.widths.beside(width) {
+            handles.push(if rail.is_some() {
+                split::thread_handle(k, &st.widths, width, x)
+            } else {
+                split::ticket_handle(k, &st.widths, width, x)
+            });
         }
     }
     // The handles come last, so they lie over the panes they divide.

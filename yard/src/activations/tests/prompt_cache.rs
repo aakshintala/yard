@@ -1,0 +1,132 @@
+//! A role's `prompt_cache` (roles.md section 1) through the engine: what a
+//! start gives its job and records, and how long the next turn finds the
+//! earlier one's cache warm, the setting reloaded in between or not.
+
+use super::standup::{OTHER, improve_settled, opens, turn, two};
+use super::*;
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// A reload that sets `role`'s `prompt_cache`.
+fn reload(h: &mut Harness, role: &str, setting: Option<&str>) {
+    let roles = h.config.roles.as_mut().unwrap();
+    roles.get_mut(role).unwrap().prompt_cache = setting.map(str::to_string);
+}
+
+/// The role's setting reaches the job and the row of an activation picked
+/// onto Claude Code, `1h` when unset; one picked onto another harness has
+/// none, though the role sets the key for its Claude Code model.
+#[test]
+fn a_start_gives_the_job_and_the_row_the_roles_setting_on_claude_code_only() {
+    let claude = "{ model = \"model-a\", family = \"family-a\" }";
+    let fiber = "{ model = \"fiber/role-model\", family = \"family-a\" }";
+    let mixed = format!("[{claude}, {fiber}]");
+    let fiber_first = format!("[{fiber}, {claude}]");
+    for (models, setting, recorded) in [
+        (claude, None, Some("1h")),
+        (claude, Some("1h"), Some("1h")),
+        (claude, Some("5m"), Some("5m")),
+        (mixed.as_str(), Some("5m"), Some("5m")),
+        (fiber_first.as_str(), Some("5m"), None),
+        (fiber, None, None),
+    ] {
+        let mut h = harness("");
+        let text = format!(
+            "{}\n[roles.{ROLE}]\nmodel = {models}\n",
+            crate::config::testing::text("yard.db")
+        );
+        let listed = Config::parse(&text, Path::new("")).unwrap().role(ROLE);
+        let roles = h.config.roles.as_mut().unwrap();
+        roles.get_mut(ROLE).unwrap().model = listed.model;
+        reload(&mut h, ROLE, setting);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        let [id] = h.tick().try_into().unwrap();
+        let [spec] = h.jobs.started().try_into().unwrap();
+        let job = spec.activation.unwrap();
+        let said = format!("{models} {setting:?}");
+        assert_eq!(job.prompt_cache.as_deref(), recorded, "{said}");
+        assert_eq!(h.row(id).prompt_cache.as_deref(), recorded, "{said}");
+    }
+}
+
+/// Whether a park `minutes` after a settled one of 200,000 tokens, over the
+/// resume limit, resumes its session: only while the cache is warm. The role
+/// ran with `was`, was reloaded to `now`, and claude's `cache_ttl_minutes`
+/// is `ttl`.
+fn resumes(was: Option<&str>, now: Option<&str>, ttl: Option<u64>, minutes: u32) -> bool {
+    let mut h = harness("");
+    h.config
+        .harness
+        .get_mut("claude")
+        .unwrap()
+        .cache_ttl_minutes = ttl;
+    reload(&mut h, ROLE, was);
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.use_usage(Usage {
+        last_context: Some(200_000),
+        ..Usage::default()
+    });
+    h.settled_park(t1);
+    h.jobs.use_usage(Usage::default());
+    reload(&mut h, ROLE, now);
+    h.clock.advance(MINUTE * minutes);
+    h.park(t1);
+    h.jobs.hold(true);
+    let [_] = h.tick().try_into().unwrap();
+    h.jobs.resumed().len() == 1
+}
+
+/// D-1467-1: a resume is judged by what the last activation recorded.
+#[test]
+fn a_session_is_warm_for_the_lifetime_its_last_activation_recorded() {
+    for now in [Some("5m"), Some("1h"), None] {
+        assert!(resumes(Some("5m"), now, None, 4), "{now:?}");
+        assert!(!resumes(Some("5m"), now, None, 6), "{now:?}");
+    }
+    for was in [Some("1h"), None] {
+        assert!(resumes(was, Some("5m"), None, 59), "{was:?}");
+        assert!(!resumes(was, Some("5m"), None, 61), "{was:?}");
+    }
+}
+
+/// A role that sets no key, or `1h`, keeps claude's configured TTL, shorter
+/// or longer than an hour; `5m` is five minutes whatever that is.
+#[test]
+fn a_role_without_five_minutes_keeps_the_harness_s_configured_ttl() {
+    for setting in [None, Some("1h")] {
+        assert!(resumes(setting, setting, Some(10), 9), "{setting:?}");
+        assert!(!resumes(setting, setting, Some(10), 30), "{setting:?}");
+        assert!(resumes(setting, setting, Some(120), 90), "{setting:?}");
+    }
+    assert!(!resumes(Some("5m"), Some("5m"), Some(120), 6));
+}
+
+/// D-1467-1: a stand-up turn goes on from its role's improve run only while
+/// the cache that run recorded is warm, whatever the role sets by then.
+#[test]
+fn a_standup_turn_adopts_the_improve_run_for_the_lifetime_it_recorded() {
+    for (was, now, minutes, adopts) in [
+        (Some("5m"), Some("5m"), 4, true),
+        (Some("5m"), Some("5m"), 6, false),
+        (Some("5m"), Some("1h"), 4, true),
+        (Some("5m"), Some("1h"), 6, false),
+        (Some("1h"), Some("5m"), 6, true),
+        (Some("1h"), Some("5m"), 59, true),
+        (Some("1h"), Some("5m"), 61, false),
+        (None, Some("5m"), 59, true),
+    ] {
+        let said = format!("{was:?} then {now:?}, {minutes} minutes");
+        let mut h = two("");
+        reload(&mut h, OTHER, was);
+        let run = improve_settled(&mut h, Duration::ZERO);
+        let recorded = h.row(run).prompt_cache;
+        assert_eq!(recorded.as_deref(), was.or(Some("1h")), "{said}");
+        reload(&mut h, OTHER, now);
+        let root = opens(&h, MINUTE * minutes);
+        let row = turn(&h, OTHER, root.id);
+        assert_eq!(row.resumed, adopts, "{said}");
+        assert_eq!(row.resumes, adopts.then_some(run), "{said}");
+        assert_eq!(h.jobs.resumed().len(), usize::from(adopts), "{said}");
+    }
+}

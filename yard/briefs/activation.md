@@ -6,16 +6,16 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 
 ## Commands
 
-- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board.
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: post; a reply takes `--reply-to <id>`, no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe|unsubscribe <id> --by <role>`: posting or a tag subscribes you.
-- `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies do not resolve. Threads never close.
-- `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
-- `yard ticket new ... --summary <s> [--visible]`: file a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
-- `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines.
+- `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.
+- `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: for a parked ticket.
+- `yard ticket new ... --summary <s> [--visible]`: a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
+- `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines. Ticket close ends most unless `--even-if-closed`.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
-- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: say how this ends.
-- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over about 10 minutes, nothing else to do: add `--keep` and end; its end starts you again.
+- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: how this ends.
+- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over about 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
 
@@ -31,13 +31,9 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 
 You post no status: the console shows it.
 
-A reply stays in its thread. A new one goes in the channel whose subject fits, else a new channel with `yard work open`, not General.
+A reply stays in its thread. A new one: the channel whose subject fits, else a new channel with `yard work open`, not General.
 
-## Headlines
-
-A post's first line is its headline: 140 bytes at most, saying what changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
-
-Start with a verb. In a thread the owner is in, name no ticket, post id or part of yard.
+Open with the point in a normal sentence, what changes for its reader; no title or heading line above it. Good: "Sign-in is down." Bad: "Build update" on top. A question's `title`: 140 bytes at most. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence. In a thread the owner is in, name no ticket, post id or part of yard.
 
 ## Replies
 
@@ -65,7 +61,7 @@ yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
 
 Only the addressee ratifies, any other may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor stands: replace it or say why; one role's second objection goes to the third.
 
-A decision's line under its headline is `Read at <sha>.`, the first 12 hex characters of the commit you read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
+A decision's second line, no blank before, is `Read at <sha>.`, the first 12 hex characters of the commit you read: branch head for a ticket's code, main's for a document; a path at another commit: `path@<sha>`. Read nothing: `Read at: none.`
 
 ## Questions to the owner
 

@@ -547,12 +547,7 @@ fn propose(store: &Store, ticket: Option<TicketId>, body: &str, asked: NewReach)
         kind: PostKind::Decision,
         ticket,
         reply_to: None,
-        // The first line is the headline, at most 140 bytes: a long
-        // ruling goes under a short line.
-        body: match body.lines().next().is_some_and(|line| line.len() > 140) {
-            true => format!("A long ruling\n{body}"),
-            false => body.to_string(),
-        },
+        body: body.to_string(),
     };
     store
         .new_post_with(&new, &[], (None, None), Some(&asked))

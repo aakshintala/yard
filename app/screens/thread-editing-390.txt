@@ -3,8 +3,7 @@ thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "Design" 124 14 43 20 bg=#e0e0e0 ink=#606060 label="Design"
-thread-more "" 341 12 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 598 bg=#e0e0e0 ink=#202020
 thread-top "" 16 373 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 151 401 88 12 bg=#e0e0e0 ink=#606060

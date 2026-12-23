@@ -453,6 +453,66 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
     );
 }
 
+/// `prompt_cache` is `"5m"` or `"1h"`, unset meaning `1h`, on a role with a
+/// model on Claude Code; another value, or a role with none, fails the load.
+#[test]
+fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
+    let full = testing::text("yard.db");
+    let claude = "model = { model = \"claude-role\", family = \"family-a\" }";
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{claude}\n{more}");
+    let setting = |more: &str| {
+        Config::parse(&table(more), Path::new(""))
+            .unwrap()
+            .role("flywheel")
+            .prompt_cache_setting()
+    };
+    assert_eq!(setting(""), "1h");
+    assert_eq!(setting("prompt_cache = \"1h\"\n"), "1h");
+    assert_eq!(setting("prompt_cache = \"5m\"\n"), "5m");
+
+    let error = Config::parse(&table("prompt_cache = \"10m\"\n"), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[roles.flywheel] prompt_cache is \"10m\""),
+        "{error}"
+    );
+
+    // A role with a Fiber model and one Claude model: the key is accepted,
+    // since one entry runs on Claude Code.
+    let mixed = format!(
+        "{full}\n[roles.flywheel]\nmodel = [{{ model = \"fiber/role-model\", family = \"family-a\" }}, \
+         {{ model = \"claude-role\", family = \"family-a\" }}]\nprompt_cache = \"5m\"\n"
+    );
+    assert_eq!(
+        Config::parse(&mixed, Path::new(""))
+            .unwrap()
+            .role("flywheel")
+            .prompt_cache_setting(),
+        "5m"
+    );
+
+    // A role with no model on Claude Code refuses the key, whatever its value.
+    for value in ["5m", "1h"] {
+        let fiber_only = format!(
+            "{full}\n[roles.flywheel]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n\
+             prompt_cache = \"{value}\"\n"
+        );
+        let error = Config::parse(&fiber_only, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] prompt_cache is set, but no model of its model step runs on Claude Code"),
+            "{error}"
+        );
+    }
+    // Without the key, the same Fiber-only role loads.
+    let fiber_only = format!(
+        "{full}\n[roles.flywheel]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n"
+    );
+    Config::parse(&fiber_only, Path::new("")).unwrap();
+}
+
 #[test]
 fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
     let full = serve_all(&testing::text("yard.db"));

@@ -928,11 +928,24 @@ fn a_pending_record_counts_in_what_needs_the_owner() {
         )
         .unwrap();
     assert_eq!(needs(), (json!(before.0.as_u64().unwrap() + 1), json!(1)));
+    let read = |path: &str| -> Value {
+        let answer = owner_get(&world, path);
+        serde_json::from_str(body(&answer)).unwrap()
+    };
+    // Needs you carries what its confirm card draws: the row System gives.
+    let cards = read("/api/needs-you")["recorded_answers"].clone();
+    assert_eq!(cards, read("/api/system")["recorded_answers"]);
+    assert_eq!(cards[0]["decision"], decision.name());
+    assert_eq!(cards[0]["asked"], "May I rotate the key?");
+    assert_eq!(cards[0]["covers"], "rotating the deploy key");
+    assert_eq!(cards[0]["keep_list"], "credentials");
+    assert_eq!(cards[0]["state"], "pending");
     world
         .store
         .confirm_decision(&decision.name(), "owner")
         .unwrap();
     assert_eq!(needs(), before);
+    assert_eq!(read("/api/needs-you")["recorded_answers"], json!([]));
 }
 
 /// More than 200 recent answers: the response holds every one, newest
@@ -1398,6 +1411,7 @@ mod shelf;
 mod standing;
 mod system;
 mod threads;
+mod ticket_tabs;
 mod tickets;
 mod topics;
 mod typed_answer;

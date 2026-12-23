@@ -82,7 +82,10 @@ const READABLE: &str = "(:all = 1
 
 /// The run columns, as `r.` reads them.
 const COLUMNS: &str = "r.id, r.job, r.session_id, r.ticket, r.role, r.kind, r.side, r.outside, \
-     r.harness, r.model, r.started_at, r.ended_at, r.removed, r.events, r.pruned_at";
+     r.harness, r.model, r.started_at, r.ended_at, r.removed, r.events, r.pruned_at, \
+     (SELECT COALESCE(jobs.slot_host, jobs.host, runs.host) FROM jobs \
+      LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = r.job), \
+     (SELECT jobs.cost_usd FROM jobs WHERE jobs.key = r.job)";
 
 /// [`READABLE`]'s parameters for a reader.
 struct Readable {
@@ -132,9 +135,12 @@ fn for_a_job(mut event: SessionEvent) -> SessionEvent {
 }
 
 /// `run` as a job reads it: the run's count of removed secrets also counts
-/// those in tool results, so it is not shown.
-fn without_removed(mut run: SessionRun) -> SessionRun {
+/// those in tool results, so it is not shown. Nor are its host and cost: a
+/// job reads what a run said and did, never its `usage`.
+fn as_a_job_reads(mut run: SessionRun) -> SessionRun {
     run.removed = 0;
+    run.host = None;
+    run.cost_usd = None;
     run
 }
 
@@ -241,7 +247,7 @@ impl Store {
             )?
             .collect::<Result<Vec<SessionRun>, _>>()?;
         Ok(match reader {
-            SessionReader::Job { .. } => runs.into_iter().map(without_removed).collect(),
+            SessionReader::Job { .. } => runs.into_iter().map(as_a_job_reads).collect(),
             _ => runs,
         })
     }
@@ -280,7 +286,7 @@ impl Store {
             )
             .optional()?;
         let run = run.map(|run| match reader {
-            SessionReader::Job { .. } => without_removed(run),
+            SessionReader::Job { .. } => as_a_job_reads(run),
             _ => run,
         });
         let Some(run) = run else {
