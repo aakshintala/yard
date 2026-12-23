@@ -7,6 +7,7 @@
       "closed_at": null,
       "closed_by": null,
       "closed_post": null,
+      "direct_role": null,
       "from": "switchyard",
       "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "id": 2,
@@ -20,6 +21,7 @@
       "owes": [
         "owner"
       ],
+      "place": "switchyard",
       "reactions": [],
       "repliers": [],
       "replies": 0,
@@ -48,6 +50,7 @@
       "closed_at": null,
       "closed_by": null,
       "closed_post": null,
+      "direct_role": null,
       "from": "owner",
       "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "id": 102,
@@ -59,6 +62,7 @@
       "last_from": "owner",
       "last_id": 102,
       "owes": [],
+      "place": "flywheel",
       "reactions": [],
       "repliers": [],
       "replies": 0,
@@ -87,6 +91,7 @@
       "closed_at": null,
       "closed_by": null,
       "closed_post": null,
+      "direct_role": null,
       "from": "owner",
       "headline": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "id": 103,
@@ -98,6 +103,7 @@
       "last_from": "owner",
       "last_id": 103,
       "owes": [],
+      "place": "switchyard",
       "reactions": [],
       "repliers": [],
       "replies": 0,
@@ -126,6 +132,7 @@
       "closed_at": null,
       "closed_by": null,
       "closed_post": null,
+      "direct_role": null,
       "from": "owner",
       "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
       "id": 100,
@@ -137,6 +144,7 @@
       "last_from": "flywheel",
       "last_id": 211,
       "owes": [],
+      "place": "flywheel",
       "reactions": [],
       "repliers": [
         "flywheel"
@@ -167,6 +175,7 @@
       "closed_at": null,
       "closed_by": null,
       "closed_post": null,
+      "direct_role": null,
       "from": "surveyor",
       "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 1,
@@ -180,6 +189,7 @@
       "owes": [
         "owner"
       ],
+      "place": "surveyor",
       "reactions": [],
       "repliers": [
         "surveyor"
@@ -210,6 +220,7 @@
       "closed_at": null,
       "closed_by": null,
       "closed_post": null,
+      "direct_role": null,
       "from": "flywheel",
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "id": 215,
@@ -223,6 +234,7 @@
       "owes": [
         "owner"
       ],
+      "place": "flywheel",
       "reactions": [],
       "repliers": [],
       "replies": 0,
@@ -251,6 +263,7 @@
       "closed_at": 1796207000000,
       "closed_by": "yardd",
       "closed_post": 204,
+      "direct_role": null,
       "from": "owner",
       "headline": "No: t-58 touches 2 modules, so it gets a plan first. I have asked for one.",
       "id": 101,
@@ -262,6 +275,7 @@
       "last_from": "surveyor",
       "last_id": 203,
       "owes": [],
+      "place": "surveyor",
       "reactions": [],
       "repliers": [
         "surveyor"
@@ -292,6 +306,7 @@
       "closed_at": 1796204000000,
       "closed_by": "owner",
       "closed_post": 199,
+      "direct_role": null,
       "from": "switchyard",
       "headline": "A. Pause on battery",
       "id": 95,
@@ -303,6 +318,7 @@
       "last_from": "owner",
       "last_id": 199,
       "owes": [],
+      "place": "switchyard",
       "reactions": [],
       "repliers": [],
       "replies": 1,

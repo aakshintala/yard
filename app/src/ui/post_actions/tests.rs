@@ -1265,6 +1265,11 @@ fn on_the_mac_a_right_click_on_an_unread_row_opens_the_threads_menu() {
 /// The Inbox at `size`, with the Unread entries and the Needs you topics served in place of the
 /// fixtures, each a JSON list.
 fn inbox_served(size: (f32, f32), unread: &str, topics: &str) -> Runtime<State> {
+    inbox_served_with(size, unread, topics).0
+}
+
+/// As [`inbox_served`], and the fake, for the writes a test makes.
+fn inbox_served_with(size: (f32, f32), unread: &str, topics: &str) -> (Runtime<State>, Arc<Fake>) {
     let fake = Arc::new(Fake::console());
     fake.serve(
         "/api/inbox",
@@ -1279,7 +1284,7 @@ fn inbox_served(size: (f32, f32), unread: &str, topics: &str) -> Runtime<State> 
     until(&mut rt, crate::ui_tests::home_and_beside_settled(size.0));
     inbox(&mut rt);
     frames(&mut rt, 60);
-    rt
+    (rt, fake)
 }
 
 /// An Unread entry: a channel thread (`role` empty), a role's Direct conversation (`thread`
@@ -1375,6 +1380,74 @@ fn on_the_iphone_a_long_press_on_an_unread_row_opens_the_threads_sheet() {
     }
 }
 
+#[test]
+fn on_the_iphone_a_long_press_on_an_unread_thread_inside_a_conversation_offers_move_alone() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let mut rt = inbox_served(PHONE, &unread, "[]");
+    long_press(&mut rt, "unread-42");
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    assert!(
+        !has(&rt, "thread-rename") && !has(&rt, "thread-unsubscribe"),
+        "{:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn on_the_iphone_a_long_press_on_an_unread_conversation_row_opens_no_menu() {
+    let unread = format!("[{}]", unread_entry(41, "design", "null"));
+    let mut rt = inbox_served(PHONE, &unread, "[]");
+    long_press(&mut rt, "unread-41");
+    frames(&mut rt, 2);
+    assert!(
+        !has(&rt, "thread-move") && !has(&rt, "thread-actions-sheet"),
+        "a conversation's row opened a menu: {:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn move_from_an_unread_thread_inside_a_conversation_places_that_thread_not_the_conversation() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let (mut rt, fake) = inbox_served_with(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-42");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/topics/420/place"),
+        vec![(Method::Json, json!({"general": true}))],
+    );
+}
+
+#[test]
+fn a_read_elsewhere_while_the_menu_is_open_keeps_it_on_that_thread() {
+    let unread = format!("[{}]", unread_entry(42, "design", THREAD_IN_DIRECT));
+    let (mut rt, fake) = inbox_served_with(WIDE, &unread, "[]");
+    let [x, y, w, h] = rect(&rt, "unread-42");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "thread-move"), "no menu: {:?}", keys(&rt));
+    // The thread is read elsewhere: the Unread entry leaves the Inbox while its menu is open.
+    fake.serve("/api/inbox", r#"{"needs": [], "unread": []}"#);
+    rt.update(|st, _| crate::ui::home::refresh(st));
+    frames(&mut rt, 120);
+    assert!(!has(&rt, "unread-42"), "the row stayed: {:?}", keys(&rt));
+    assert!(has(&rt, "thread-move"), "the menu closed: {:?}", keys(&rt));
+    crate::ui_tests::tap(&mut rt, "thread-move");
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/topics/420/place"),
+        vec![(Method::Json, json!({"general": true}))],
+    );
+}
+
 /// A Needs you row for `key` in a fresh Inbox with `topics`, right clicked; returns the runtime.
 fn needs_you_right_click(topics: &str, key: &str) -> Runtime<State> {
     let mut rt = inbox_served(WIDE, "[]", topics);
@@ -1436,6 +1509,20 @@ fn on_the_mac_a_right_click_on_a_post_offers_forward_and_opens_the_picker() {
     crate::ui_tests::tap(&mut rt, "menu-forward");
     frames(&mut rt, 2);
     assert!(has(&rt, "forward-list"), "no picker: {:?}", keys(&rt));
+    // The picker is for post 91: the destination's draft quotes and links that post.
+    crate::ui_tests::tap(&mut rt, "forward-general");
+    frames(&mut rt, 4);
+    let text = read(&mut rt, |st| {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Channel(c) => Some(c.draft.edit.text.clone()),
+            _ => None,
+        })
+    })
+    .expect("a channel is open");
+    assert!(
+        text.ends_with("/#inbox/topic/90/post/91)"),
+        "the picker forwarded another post: {text:?}"
+    );
 }
 
 #[test]

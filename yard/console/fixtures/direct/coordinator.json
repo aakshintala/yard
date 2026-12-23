@@ -3,11 +3,13 @@
   "standing": 90,
   "topics": [
     {
+      "direct_role": "coordinator",
       "id": 90,
       "kind": "note",
       "at": 1796214000000,
       "last_at": 1796214180000,
       "from": "owner",
+      "place": "Direct",
       "to": "coordinator",
       "ticket": null,
       "label": "note",

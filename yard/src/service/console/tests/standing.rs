@@ -643,6 +643,13 @@ fn a_standing_topic_and_a_thread_inside_it_show_no_root_note_and_no_general() {
     assert_eq!(row["place"], "Direct", "{row}");
     assert_eq!(row["direct_thread"]["id"], message, "{row}");
     no_boilerplate(&row);
+    // A thread list's row for the conversation says it is Direct and Direct with its role, so
+    // its menu holds no actions; the message is not a row of its own in the list (t-1517).
+    let list = json_of(&world, "/api/topics?all=1");
+    let conversation_row = listed(&list, standing).expect("the conversation is listed");
+    assert_eq!(conversation_row["place"], "Direct", "{list}");
+    assert_eq!(conversation_row["direct_role"], "flywheel", "{list}");
+    assert!(listed(&list, message).is_none(), "{list}");
     // A ticket's page lists the standing topic by its role.
     let page = json_of(&world, &format!("/api/tickets/{filed}"));
     let threads = page["threads"].as_array().unwrap();

@@ -527,6 +527,12 @@ fn threads_tab(out: El, s: &Sheet, threads: Option<&Page>, k: &Kit) -> El {
             .font(k.ty.small)
             .color(k.c.text_muted);
         let row = home::press_row(format!("sheet-thread-{}", t.id), t.title.clone(), open);
+        // A row's menu as the Inbox's (app.md, A row in a list): none for a Direct conversation
+        // itself, Move alone for a Direct thread, the full menu otherwise (t-1517).
+        let row = match t.place.as_deref() {
+            Some("Direct") => row,
+            _ => home::with_thread_menu(row, t.id, t.title.clone(), t.direct_role.is_some()),
+        };
         if stacked {
             row.child(col().w_full().gap(2.0).child(title.wrap()).child(at.wrap()))
         } else {

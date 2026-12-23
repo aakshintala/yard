@@ -230,6 +230,8 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].replies`, `topics[].last` | | As in needs-you | As in needs-you |
 | `topics[].ticket` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
+| `topics[].place` | string | Where the thread sits, as the thread read's `place` (t-1517): `Direct` for a standing topic, `Direct · <role>` for a thread inside one, `#<slug>` for a channel, a role's name for a split, else `General` | works, standing_topics, direct_splits |
+| `topics[].direct_role` | string or null | As `direct_role` in needs-you: the role, when the thread is that role's standing topic or an unchannelled split of one; `null` otherwise (t-1517) | standing_topics, direct_splits |
 | `topics[].headline` | string | The newest post's headline: its first line | posts.body |
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
