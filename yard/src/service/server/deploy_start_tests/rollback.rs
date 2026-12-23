@@ -80,7 +80,7 @@ fn rollback_refuses_after_a_migration_and_names_the_stores_copy_and_its_age() {
     // Copies from before the deploy, of it, and from after it was kept.
     let dir = world.server.config.get().service.backup_dir.clone();
     std::fs::create_dir_all(&dir).unwrap();
-    let name = |stamp: &str| format!("yard-before-202612230100_deploy_rollback-{stamp}.db.gz");
+    let name = |stamp: &str| format!("yard-before-202612230100_deploy_rollback-{stamp}.db.zst");
     // The deploy started at 2027-01-15T08:00:00Z and took a minute.
     let of = name("20270115T080030Z");
     for name in [
@@ -115,8 +115,8 @@ fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
                 .unwrap();
         }
         drop(conn);
-        crate::store::gzip_copy(&partial).unwrap();
-        format!("{name}.gz")
+        let packed = crate::store::compress_copy(&partial).unwrap();
+        packed.file_name().unwrap().to_string_lossy().into_owned()
     };
     // From before the deploy, which started at 2027-01-15T08:00:00Z, and two
     // that hold a migration made since. The second of them ran out of order,
@@ -138,13 +138,24 @@ fn rollback_names_the_copy_of_a_migration_that_ran_after_the_deploy_was_kept() {
     world.stays(&[], &["is not in `[service] backup_dir`"]);
 
     // The newest of the unmigrated copies holds the most records.
-    write("20270115T083000Z", &[baseline]);
+    // One as a build before zstd left it: its schema is read all the same.
+    let old = write("20270115T083000Z", &[baseline]);
+    let unpacked = dir.join("old.db.partial");
+    crate::store::unpack_copy(&dir.join(&old), &unpacked).unwrap();
+    let old_gz = crate::store::gzip_copy(&unpacked).unwrap();
+    std::fs::rename(old_gz, dir.join(old.replace(".zst", ".gz"))).unwrap();
+    std::fs::remove_file(dir.join(&old)).unwrap();
+    world.stays(&[], &[&old.replace(".zst", ".gz"), "INSTALL.md"]);
     let newest = write("20270115T090000Z", &[baseline]);
     world.stays(&[], &[&newest, "made 2 hours ago", "INSTALL.md"]);
     // Each copy unpacked to read its schema is gone again.
     let files = std::fs::read_dir(&dir).unwrap();
     let names = files.map(|file| file.unwrap().file_name().into_string().unwrap());
-    assert!(names.into_iter().all(|name| name.ends_with(".db.gz")));
+    assert!(
+        names
+            .into_iter()
+            .all(|name| name.ends_with(".db.zst") || name.ends_with(".db.gz"))
+    );
 }
 
 #[test]

@@ -1668,8 +1668,8 @@ fn query_of(target: &str) -> &str {
     target.split_once('?').map_or("", |(_, query)| query)
 }
 
-/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.gz` or one
-/// from before gzip, `yard-<ms>.db`.
+/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.zst` or one
+/// from before zstd, `yard-<ms>.db.gz` or `yard-<ms>.db`.
 fn newest_backup(dir: &Path) -> Option<Timestamp> {
     std::fs::read_dir(dir)
         .ok()?
