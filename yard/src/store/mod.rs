@@ -551,6 +551,10 @@ impl Store {
 
     /// A private database in memory, for tests.
     pub fn in_memory(clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        if let Some(store) = template::in_memory(&clock) {
+            return store;
+        }
         Store::prepare(Connection::open_in_memory()?, clock)
     }
 
@@ -835,6 +839,7 @@ pub(crate) mod testing {
                 body: super::headed(headline, body),
                 topic: Some(topic),
                 tags: Vec::new(),
+                fyi: Vec::new(),
                 decision: None,
                 detail: Some(detail.to_string()),
                 card: None,

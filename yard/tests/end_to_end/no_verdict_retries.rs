@@ -1,5 +1,6 @@
 use super::*;
 use crate::job_retries::{count, refused, retries, unpark};
+use yard::ports::job_runner::SessionStop;
 
 #[test]
 fn a_review_that_ends_failed_with_no_verdict_is_retried_once() {
@@ -358,17 +359,225 @@ fn a_job_that_loses_the_hub_twice_parks_naming_both_jobs() {
         };
 
         assert_eq!(report.reason, ParkReason::JobFailed, "{kind}");
-        for job in world.store.jobs(ticket).unwrap() {
-            if job.kind == kind {
-                assert!(
-                    report.seen.contains(&format!("(job {})", job.id.0)),
-                    "{kind}: {}",
-                    report.seen
-                );
-            }
-        }
+        names_each_job(&world, ticket, kind, &report.seen);
         assert_eq!(count(&world, kind), 2, "{kind}");
         // Only the retry waits for the hub.
         assert_eq!(world.jobs.hub_asked(), 1, "{kind}");
     }
+}
+
+/// The park's `seen` names every job of `kind` the ticket ran.
+fn names_each_job(world: &World, ticket: TicketId, kind: JobKind, seen: &str) {
+    for job in world.store.jobs(ticket).unwrap() {
+        if job.kind == kind {
+            assert!(
+                seen.contains(&format!("(job {})", job.id.0)),
+                "{kind}: {seen}"
+            );
+        }
+    }
+}
+
+/// A first job whose session may still run is named in the park too.
+#[test]
+fn a_second_failure_after_a_refused_stop_parks_naming_both_jobs() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        lose_hub(&world, JobKind::Review);
+    }
+    world.jobs.use_session_stop(SessionStop::default());
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert_eq!(retries(&world, ticket)[0]["may_still_run"], "s_0");
+    assert_eq!(count(&world, JobKind::Review), 2);
+    names_each_job(&world, ticket, JobKind::Review, &report.seen);
+}
+
+/// The session the lost job left behind is stopped before its retry runs.
+#[test]
+fn the_retry_of_a_job_that_lost_the_hub_stops_the_lost_job_first() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(world.jobs.stopped().len(), 1, "{:?}", world.jobs.stopped());
+}
+
+#[test]
+fn the_retry_stops_the_session_the_lost_job_named() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.jobs.stopped_sessions(), ["s_0"]);
+    assert!(retries(&world, ticket)[0]["may_still_run"].is_null());
+}
+
+#[test]
+fn a_lost_job_with_no_session_id_stops_nothing_and_is_retried() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let errors = "No answer before the connection was lost. Session unknown gave no verdict\n";
+    world
+        .jobs
+        .script_text(JobKind::Review, JobState::Failed, JobOutput::None, "");
+    world.jobs.script_errors(JobKind::Review, errors);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert!(
+        world.jobs.stopped().is_empty(),
+        "{:?}",
+        world.jobs.stopped()
+    );
+    assert!(retries(&world, ticket)[0]["may_still_run"].is_null());
+}
+
+#[test]
+fn a_refused_stop_still_retries_and_says_the_session_may_still_run() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    world.jobs.use_session_stop(SessionStop::default());
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(retries(&world, ticket)[0]["may_still_run"], "s_0");
+    // The session may still be running; a verdict it gives now is refused.
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    let refusal = world
+        .store
+        .end_job_with_form(
+            ticket,
+            Some(&lost.key),
+            &lost.key,
+            "done",
+            r#"{"findings": []}"#,
+        )
+        .unwrap_err();
+    assert!(refusal.to_string().contains("has ended"), "{refusal}");
+}
+
+#[test]
+fn the_old_sessions_tokens_count_on_the_lost_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    world.jobs.use_session_stop(SessionStop {
+        stopped: true,
+        input_tokens: Some(700),
+        output_tokens: Some(30),
+        ..SessionStop::default()
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    assert_eq!(lost.tokens, Some(730));
+    assert_eq!(lost.usage.input_tokens, Some(700));
+    assert_eq!(lost.usage.output_tokens, Some(30));
+}
+
+/// A world whose store is on a file, so an old session can end through a
+/// second connection as `yard job end` does, and that file.
+fn world_on_file(name: &str) -> (World, std::path::PathBuf) {
+    let dir = passes_dir(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let mut world = World::new();
+    world.store = Store::open(&path, clock.clone()).unwrap();
+    world.clock = clock;
+    (world, path)
+}
+
+/// The ticket's first review gives a verdict with a blocking finding through
+/// `store`: why it is refused.
+fn late_verdict(store: &Store, ticket: TicketId) -> String {
+    let jobs = store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    let form = serde_json::json!({
+        "findings": [{"text": "Late.", "cause": "implementation", "severity": "blocks"}],
+    })
+    .to_string();
+    store
+        .end_job_with_form(ticket, Some(&lost.key), &lost.key, "findings", &form)
+        .unwrap_err()
+        .to_string()
+}
+
+/// A verdict the old session gives while it is being stopped is refused, and
+/// so is one it gives once its job is recorded.
+#[test]
+fn a_late_verdict_from_the_old_session_is_ignored() {
+    let (world, path) = world_on_file("late-verdict");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    let clock = world.clock.clone();
+    world.jobs.on_stop(move || {
+        let store = Store::open(&path, clock.clone()).unwrap();
+        let refusal = late_verdict(&store, ticket);
+        assert!(refusal.contains("lost Fiber's hub"), "{refusal}");
+    });
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(world.jobs.stopped_sessions(), ["s_0"]);
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(count(&world, JobKind::Fix), 0);
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    assert_eq!(lost.state, Some(JobState::Failed));
+    let refusal = late_verdict(&world.store, ticket);
+    assert!(refusal.contains("has ended"), "{refusal}");
+}
+
+/// A pass that dies in the stop, after the old session gave a verdict and
+/// before the job's end is recorded: the next pass takes the job up, does not
+/// read that verdict, and retries.
+#[test]
+fn a_verdict_given_during_the_stop_is_ignored_after_a_restart() {
+    let (world, path) = world_on_file("late-verdict-restart");
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    lose_hub(&world, JobKind::Review);
+    let clock = world.clock.clone();
+    let died = std::cell::Cell::new(false);
+    world.jobs.on_stop(move || {
+        if died.replace(true) {
+            return;
+        }
+        let store = Store::open(&path, clock.clone()).unwrap();
+        let refusal = late_verdict(&store, ticket);
+        assert!(refusal.contains("lost Fiber's hub"), "{refusal}");
+        // lane-a's claim is gone, so it writes nothing more.
+        clock.advance(LEASE);
+        store.claim(ticket, "lane-b", LEASE).unwrap();
+    });
+
+    assert!(claim_lost(world.conductor("lane-a").run(ticket)));
+    let jobs = world.store.jobs(ticket).unwrap();
+    let lost = jobs.iter().find(|job| job.kind == JobKind::Review).unwrap();
+    assert_eq!(lost.state, None);
+    assert!(retries(&world, ticket).is_empty());
+
+    let report = world.conductor("lane-b").run(ticket).unwrap();
+
+    assert_eq!(report, done());
+    assert_eq!(count(&world, JobKind::Review), 2);
+    assert_eq!(count(&world, JobKind::Fix), 0);
+    assert_eq!(retries(&world, ticket).len(), 1);
 }

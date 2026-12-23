@@ -490,6 +490,7 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
+            fyi: Vec::new(),
             detail: None,
             card: None,
             card_text: None,

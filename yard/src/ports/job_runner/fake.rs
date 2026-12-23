@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use super::live;
 use super::{
-    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+    SessionStop, Usage,
 };
 use crate::ports::PortError;
 use crate::types::Tier;
@@ -49,6 +50,10 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    /// The session id of every `stop_session`, oldest first, and what each
+    /// answers when set.
+    session_stops: RefCell<Vec<String>>,
+    session_stop: RefCell<Option<SessionStop>>,
     fail_result: std::cell::Cell<bool>,
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
@@ -178,6 +183,8 @@ impl FakeJobRunner {
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
+            session_stops: RefCell::default(),
+            session_stop: RefCell::default(),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
@@ -462,6 +469,17 @@ impl FakeJobRunner {
     /// The key of every job stopped so far, oldest first.
     pub fn stopped(&self) -> Vec<String> {
         self.stopped.borrow().clone()
+    }
+
+    /// The session id of every session asked to stop, oldest first.
+    pub fn stopped_sessions(&self) -> Vec<String> {
+        self.session_stops.borrow().clone()
+    }
+
+    /// Say what every stop of a session answers from now on; by default it
+    /// stops and reports no tokens.
+    pub fn use_session_stop(&self, stop: SessionStop) {
+        *self.session_stop.borrow_mut() = Some(stop);
     }
 
     /// Say that every ended job can be resumed from now on.
@@ -902,6 +920,25 @@ impl JobRunner for FakeJobRunner {
             self.tokens.set(tokens);
         }
         Ok(())
+    }
+
+    /// The job's key is kept with those `stop` stopped, and
+    /// the hook of a `stop` runs.
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        _: Duration,
+    ) -> Result<SessionStop, PortError> {
+        if let Some(hook) = self.on_stop.borrow().as_ref() {
+            hook();
+        }
+        self.stopped.borrow_mut().push(job.0.clone());
+        self.session_stops.borrow_mut().push(session.to_string());
+        Ok(self.session_stop.borrow().clone().unwrap_or(SessionStop {
+            stopped: true,
+            ..SessionStop::default()
+        }))
     }
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
