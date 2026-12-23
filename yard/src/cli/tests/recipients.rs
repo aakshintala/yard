@@ -497,3 +497,35 @@ fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
             .is_empty()
     );
 }
+
+/// A major decision with no `--to` goes to its default ratifier, here
+/// flywheel for surveyor: a mark on that role would leave the decision
+/// waiting for a role nothing starts.
+#[test]
+fn fyi_is_refused_for_the_default_ratifier_of_a_major_decision() {
+    let mut world = World::new("fyi-ratifier");
+    world.activate_flywheel();
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let decide = |names: &[&str]| {
+        let text = "A rule\nRead at: none.\n\nIt holds.";
+        let base: &[&str] = &["--from", "surveyor", "--kind", "decision", "--major"];
+        post(&world, &[base, &["--text", text], names].concat())
+    };
+    let queued = || world.store.activations(Some("flywheel"), None).unwrap();
+    let refused = decide(&["--fyi", "flywheel"]).unwrap_err().to_string();
+    assert!(
+        refused.contains("flywheel ratifies this decision"),
+        "{refused}"
+    );
+    let unread = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(unread.is_empty(), "{unread}");
+    assert!(queued().is_empty(), "{:?}", queued());
+    // A mark on another role leaves the default ratifier started.
+    let id = decide(&["--fyi", "switchyard"]).unwrap().text;
+    let stored = world.store.post(id.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(stored.fyi, ["switchyard"]);
+    assert_eq!(queued().len(), 1, "{:?}", queued());
+}

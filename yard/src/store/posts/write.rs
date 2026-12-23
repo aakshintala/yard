@@ -316,6 +316,16 @@ impl Store {
             _ => (None, false),
         };
         let new = decided.as_ref().unwrap_or(new);
+        // A major decision with no `--to` goes to its default ratifier,
+        // which `check_fyi` above could not see: it has to be started.
+        if let Some(ratifier) = &new.addressee
+            && fyi.contains(ratifier)
+        {
+            return Err(StoreError::Board(format!(
+                "{ratifier} ratifies this decision, so the post is to it, and --fyi would keep \
+                 it from starting: drop --fyi {ratifier}, or name another ratifier with --to"
+            )));
+        }
         let mut verdict = None;
         let mut tagged = tags.to_vec();
         // The owner's line in a standing topic tags its role: it is sent
