@@ -23,7 +23,7 @@ use crate::ports::github::live::TokenCache;
 use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::remote::Workers;
 use crate::service::Shared;
-use crate::service::deploy_pick::{repo_of, running_build};
+use crate::service::deploy_pick::running_build;
 use crate::store::{DeployStep, OWNER, Store, StoreError, YARDD};
 use crate::update_helper::{
     Action, Answer, BuildBefore, Helper, OrderKind, UNANSWERED, UpdateOrder,
@@ -44,6 +44,9 @@ struct Inner {
     /// the host; `None` while its helper is asked. A restarted yardd asks
     /// again, and each helper answers at once if it has ended.
     installs: BTreeMap<(String, String), Option<Answer>>,
+    /// The repo the last token was for.
+    #[cfg(test)]
+    asked_for: Option<String>,
     /// The token a test's fetches carry; none asks GitHub for one.
     #[cfg(test)]
     token: Option<String>,
@@ -56,6 +59,8 @@ impl Default for Helpers {
                 own: own_helper(),
                 build: running_build().map(str::to_string),
                 installs: BTreeMap::new(),
+                #[cfg(test)]
+                asked_for: None,
                 #[cfg(test)]
                 token: None,
             }),
@@ -185,7 +190,7 @@ impl Helpers {
         if shared.workers.get(host).is_none() {
             return Ok(());
         }
-        let Some(order) = shared.helpers.wanted(config, store, host)? else {
+        let Some((_, order)) = shared.helpers.wanted(config, store, host)? else {
             return Ok(());
         };
         let key = (order.id.clone(), host.to_string());
@@ -223,22 +228,41 @@ impl Helpers {
         self.lock().installs.get(&key).cloned().flatten()
     }
 
-    /// A read-only GitHub token for a helper's fetch.
-    pub fn token(&self, config: &Config, tokens: &TokenCache) -> Result<LaneToken, String> {
+    /// The repo the last token was asked for.
+    #[cfg(test)]
+    pub(crate) fn asked_for(&self) -> Option<String> {
+        self.lock().asked_for.clone()
+    }
+
+    /// A read-only GitHub token for a helper's fetch from yard's own repo:
+    /// `kept`, the one the running deploy began with, else the config's.
+    pub fn token(
+        &self,
+        config: &Config,
+        tokens: &TokenCache,
+        kept: Option<&str>,
+    ) -> Result<LaneToken, String> {
+        let repo = kept.or_else(|| config.own_repo()).ok_or(
+            "yardd serves more than one repo, and [service] own_repo in yard.toml names none as \
+             yard's",
+        )?;
         #[cfg(test)]
-        if let Some(token) = &self.lock().token {
-            return Ok(LaneToken(token.clone()));
+        {
+            let mut inner = self.lock();
+            inner.asked_for = Some(repo.to_string());
+            if let Some(token) = &inner.token {
+                return Ok(LaneToken(token.clone()));
+            }
         }
-        let repo = repo_of(config, None).map_err(|error| error.to_string())?;
         let served = config
             .repos
-            .get(&repo)
+            .get(repo)
             .ok_or_else(|| format!("{repo} is not served"))?;
         live_github(config, &served.base_branch, tokens)
             .map_err(|error| error.to_string())?
             .with_actor(YARDD.to_string())
             .scoped_token(
-                &repo,
+                repo,
                 &json!({"contents": "read", "actions": "read", "checks": "read"}),
             )
             .map(|token| LaneToken(token.token))
@@ -252,12 +276,13 @@ impl Helpers {
     /// that was rolled back, each puts back the build yardd is on again;
     /// after one that was kept, each host it left out gets its build. Never
     /// one for yardd's own host: its binaries come from the helper there.
+    /// With the order comes the repo the deploy began with, while it runs.
     fn wanted(
         &self,
         config: &Config,
         store: &Store,
         host: &str,
-    ) -> Result<Option<UpdateOrder>, StoreError> {
+    ) -> Result<Option<(Option<String>, UpdateOrder)>, StoreError> {
         if host == config.service.host {
             return Ok(None);
         }
@@ -290,7 +315,8 @@ impl Helpers {
                     _ => None,
                 });
             let id = deploy.request_id();
-            return Ok(action.and_then(|action| order(id, action, deploy.commit)));
+            let order = action.and_then(|action| order(id, action, deploy.commit));
+            return Ok(order.map(|order| (deploy.own_repo, order)));
         }
         let Some((deploy, outcome)) = store.deploy_that_changed_builds()? else {
             return Ok(None);
@@ -302,13 +328,15 @@ impl Helpers {
             let left_out = deploy.without.iter().any(|left| left == host);
             return Ok(left_out
                 .then(|| order(id, OrderKind::Previous, deploy.commit))
-                .flatten());
+                .flatten()
+                .map(|order| (None, order)));
         }
         Ok(own
             .answer()
             .ok()
             .and_then(|last| last.running)
-            .and_then(|running| order(id, OrderKind::Previous, running)))
+            .and_then(|running| order(id, OrderKind::Previous, running))
+            .map(|order| (None, order)))
     }
 
     /// yardd refuses the worker of the lane host `host` for its build, and
@@ -324,8 +352,8 @@ impl Helpers {
         host: &str,
         last: Option<&Answer>,
     ) -> (Option<UpdateOrder>, Option<String>) {
-        let mut order = match self.wanted(config, store, host) {
-            Ok(Some(order)) => order,
+        let (kept, mut order) = match self.wanted(config, store, host) {
+            Ok(Some(wanted)) => wanted,
             Ok(None) => return (None, None),
             Err(error) => {
                 eprintln!("yardd: no build is named to {host}: {error}");
@@ -342,7 +370,7 @@ impl Helpers {
         }
         // An install's build was fetched before the deploy began.
         if again && order.action != OrderKind::Install {
-            match self.token(config, tokens) {
+            match self.token(config, tokens, kept.as_deref()) {
                 Ok(token) => order.token = Some(token),
                 Err(error) => eprintln!("yardd: no token for {host} to fetch a build: {error}"),
             }

@@ -73,10 +73,11 @@ system-tab-fuel "" 557 152 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
 - "2" 595 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
-system-panel "" 300 192 892 229 bg=#000000 ink=#e0e0e0 label="Machines"
+system-panel "" 300 192 892 345 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Machines" 332 212 65 21 bg=#000000 ink=#e0e0e0
 - "1 of 2 connected" 405 217 755 12 bg=#000000 ink=#e0e0e0
-- "box" 344 253 384 20 bg=#000000 ink=#e0e0e0
+- "box" 344 253 23 20 bg=#000000 ink=#e0e0e0
+- "connected" 375 257 55 12 bg=#000000 ink=#e0e0e0
 - "Lanes" 344 279 64 12 bg=#000000 ink=#c0c0c0
 - "Builds" 344 297 64 12 bg=#000000 ink=#c0c0c0
 - "Jobs" 344 315 64 12 bg=#000000 ink=#c0c0c0
@@ -86,8 +87,12 @@ system-panel "" 300 192 892 229 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Memory" 344 353 64 14 bg=#000000 ink=#c0c0c0
 - "!" 421 354 3 12 bg=#e0a0a0 ink=#000000
 - "3 GB free" 435 354 49 12 bg=#000000 ink=#e0e0e0
-- "Worker" 344 373 64 12 bg=#000000 ink=#c0c0c0
-- "0.1.0, 4 threads" 416 373 224 12 bg=#000000 ink=#e0e0e0
-- "!" 769 257 3 12 bg=#e0a0a0 ink=#000000
-- "mac" 786 253 26 20 bg=#000000 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 820 257 168 12 bg=#000000 ink=#e0a0a0
+- "!" 349 407 3 12 bg=#e0a0a0 ink=#000000
+- "mac" 366 403 26 20 bg=#000000 ink=#e0e0e0
+- "not connected since 2 Dec 13:15" 400 407 168 12 bg=#000000 ink=#e0a0a0
+- "Worker" 344 429 64 28 bg=#000000 ink=#c0c0c0
+- "0.1.0, 2 threads" 416 429 644 12 bg=#000000 ink=#e0e0e0
+- "!" 421 444 3 12 bg=#e0a0a0 ink=#000000
+- "token expired" 435 444 71 12 bg=#000000 ink=#e0e0e0
+- "Check times by repo" 332 487 137 21 bg=#000000 ink=#e0e0e0
+- "▸" 475 487 9 20 bg=#000000 ink=#c0c0c0

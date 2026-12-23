@@ -54,7 +54,8 @@ impl Console {
     }
 
     /// `POST /api/files`: the body is the file's bytes, its name in
-    /// `X-Yard-File-Name`. It waits an hour for its post.
+    /// `X-Yard-File-Name`. With `?unnamed=1` the sender gave it none: the name
+    /// is the client's own. It waits an hour for its post.
     fn file_upload(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
         let Some(name) = request.file_name.and_then(percent_decode) else {
             return writes::Refusal::new(
@@ -63,13 +64,21 @@ impl Console {
             )
             .answer();
         };
+        let unnamed = name.is_empty()
+            || super::query_of(request.target)
+                .split('&')
+                .any(|pair| pair == "unnamed=1");
         let file = self.config.get();
         let done = Store::open_configured(&file, self.clock.clone())
             .map_err(writes::Refusal::from)
             .and_then(|store| {
                 let limits = crate::settings::file_limits(&file, &store);
                 by.run(&store, || {
-                    let row = store.add_file(&name, request.body, OWNER, &limits)?;
+                    let add = match unnamed {
+                        true => Store::add_unnamed_file,
+                        false => Store::add_file,
+                    };
+                    let row = add(&store, &name, request.body, OWNER, &limits)?;
                     let value = json!({
                         "id": row.id,
                         "name": row.name,

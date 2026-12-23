@@ -58,7 +58,7 @@ fn clock() -> i64 {
 }
 
 /// `body` with `edit` applied to it.
-fn edited(body: &str, edit: impl FnOnce(&mut Value)) -> String {
+pub(super) fn edited(body: &str, edit: impl FnOnce(&mut Value)) -> String {
     let mut v: Value = serde_json::from_str(body).unwrap();
     edit(&mut v);
     v.to_string()
@@ -108,7 +108,7 @@ pub(crate) fn click(rt: &mut Runtime<State>, key: &str) {
     crate::ui_tests::click(rt, key);
 }
 
-fn shows(rt: &Runtime<State>, words: &str) -> bool {
+pub(super) fn shows(rt: &Runtime<State>, words: &str) -> bool {
     texts(rt).iter().any(|t| t == words)
 }
 
@@ -924,11 +924,9 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
     assert!(!has(&rt, "channel-more"), "{:?}", texts(&rt));
     compare(&mut rt, "channel-show-in-sidebar");
     crate::ui_tests::tap(&mut rt, "channel-show");
-    let mut tries = 0;
-    while sent(&fake, "/hidden").is_empty() && tries < 200 {
-        rt.frame(1.0 / 60.0);
-        tries += 1;
-    }
+    // The write leaves on a thread of its own, which a busy host may be slow to run: wait by the
+    // clock, not by a count of frames.
+    until(&mut rt, |_| !sent(&fake, "/hidden").is_empty());
     assert_eq!(
         sent(&fake, "/api/works/flaky-tests/hidden"),
         [json!({ "hidden": false })]
@@ -939,6 +937,8 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
 fn a_host_with_no_job_cap_and_a_worker_with_no_threads_yet_is_drawn() {
     let body = edited(SYSTEM, |v| {
         v["hosts"][0]["jobs"] = Value::Null;
+        // Its version differs from yard's, so the worker's row is drawn.
+        v["hosts"][0]["worker"]["version"] = "0.0.9".into();
         v["hosts"][0]["worker"]["threads"] = Value::Null;
     });
     let (_, mut rt) = system(&body, WIDE);
@@ -955,7 +955,7 @@ fn a_host_with_no_job_cap_and_a_worker_with_no_threads_yet_is_drawn() {
         "{:?}",
         texts(&rt)
     );
-    assert!(shows(&rt, "0.1.0"), "{:?}", texts(&rt));
+    assert!(shows(&rt, "0.0.9"), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -1122,7 +1122,7 @@ fn hovered(rt: &mut Runtime<State>, key: &str) -> Option<String> {
 }
 
 /// The accessible name of the element keyed `key`.
-fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
+pub(super) fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
     crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| !e.exiting && e.key.as_deref() == Some(key))
@@ -1207,52 +1207,6 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
     });
     let (_, rt) = system(&body, WIDE);
     attention_row(&rt, "A job is running longer than it should");
-}
-
-/// Machines' host cards in a window of `size`, scrolled to: each card's frame, and the right edge
-/// of the widest text drawn.
-fn machine_cards(size: (f32, f32)) -> (Vec<[f32; 4]>, f32) {
-    let (_, mut rt) = system(SYSTEM, size);
-    tab(&mut rt, "machines");
-    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
-    rt.frame(1.0 / 60.0);
-    let cards = vec![rect(&rt, "machine-box"), rect(&rt, "machine-mac")];
-    let right = rt
-        .elements()
-        .iter()
-        .filter(|e| !e.exiting && e.text.is_some() && e.rect[2] > 0.0)
-        .map(|e| e.rect[0] + e.rect[2])
-        .fold(0.0, f32::max);
-    (cards, right)
-}
-
-#[test]
-fn machines_is_a_grid_of_host_cards_as_many_across_as_fit_at_300_points() {
-    // Beside the 300-point left column a 900-point window leaves 568 inside the padding: one
-    // card across. 1200 leaves 828: two. The phone's 358: one.
-    assert_eq!(super::system_page::cards(568.0).0, 1);
-    assert_eq!(super::system_page::cards(828.0).0, 2);
-    assert_eq!(super::system_page::cards(358.0).0, 1);
-    for (size, across) in [((900.0, 800.0), false), (WIDE, true), (PHONE, false)] {
-        let (cards, right) = machine_cards(size);
-        let (a, b) = (cards[0], cards[1]);
-        assert!(
-            a[2] >= 300.0 - 0.5 || size == PHONE,
-            "{size:?}: a card {a:?} under 300"
-        );
-        if across {
-            assert!(
-                (a[1] - b[1]).abs() < 0.5,
-                "{size:?}: {a:?} and {b:?} not side by side"
-            );
-            assert!(a[0] + a[2] <= b[0], "{size:?}: {a:?} overlaps {b:?}");
-        } else {
-            assert!(a[1] + a[3] <= b[1], "{size:?}: {b:?} not under {a:?}");
-            assert!((a[0] - b[0]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5);
-        }
-        // Nothing scrolls sideways: no text runs past the window.
-        assert!(right <= size.0 + 0.5, "{size:?}: a text runs to {right}");
-    }
 }
 
 #[test]

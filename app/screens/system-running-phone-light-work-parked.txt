@@ -26,25 +26,25 @@ system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
 - "4" 278 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 261 bg=#e0e0e0 ink=#202020 label="Work"
+system-panel "" 0 177 390 239 bg=#e0e0e0 ink=#202020 label="Work"
 - "Work" 16 197 35 21 bg=#e0e0e0 ink=#202020
 - "4 running, 2 parked, 3 waiting" 59 202 315 12 bg=#e0e0e0 ink=#606060
 - "Running 4" 28 228 63 20 bg=#e0e0e0 ink=#202020
 - "Parked 2" 117 228 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 3" 198 228 58 20 bg=#e0e0e0 ink=#202020
 - "t-47" 16 266 44 12 bg=#e0e0e0 ink=#606060
-- "Lane cap per host" 70 262 304 20 bg=#e0e0e0 ink=#202020
+- "Lane cap per host" 70 262 239 20 bg=#e0e0e0 ink=#202020
+- "2 h 43 min" 319 266 55 12 bg=#e0e0e0 ink=#606060
 - "The builder has questions before it can go on" 70 284 235 12 bg=#e0e0e0 ink=#606060
 - "Surveyor" 315 284 47 12 bg=#e0e0e0 ink=#606060
-- "2 h 43 min" 70 306 55 12 bg=#e0e0e0 ink=#606060
-- "t-52" 16 332 44 12 bg=#e0e0e0 ink=#606060
-- "Pick the backup disk" 70 328 304 20 bg=#e0e0e0 ink=#202020
-- "Which disk takes the nightly backup" 70 350 187 12 bg=#e0e0e0 ink=#606060
-- "You" 267 350 20 12 bg=#e0e0e0 ink=#606060
-- "3 h 17 min" 297 350 52 12 bg=#e0e0e0 ink=#606060
-rounds-fold "" 16 382 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
-- "Rounds and waits" 16 388 118 21 bg=#e0e0e0 ink=#202020
-- "▸" 140 388 9 20 bg=#e0e0e0 ink=#808080
+- "t-52" 16 310 44 12 bg=#e0e0e0 ink=#606060
+- "Pick the backup disk" 70 306 242 20 bg=#e0e0e0 ink=#202020
+- "3 h 17 min" 322 310 52 12 bg=#e0e0e0 ink=#606060
+- "Which disk takes the nightly backup" 70 328 187 12 bg=#e0e0e0 ink=#606060
+- "You" 267 328 20 12 bg=#e0e0e0 ink=#606060
+rounds-fold "" 16 360 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
+- "Rounds and waits" 16 366 118 21 bg=#e0e0e0 ink=#202020
+- "▸" 140 366 9 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

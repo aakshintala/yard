@@ -1,5 +1,6 @@
 //! System's tabs: Overview, Work, Machines and Fuel (console-api.md, "System"). Which of them is
-//! open and whether Work's "Rounds and waits" fold is, both kept while the app runs, what each
+//! open and whether Work's "Rounds and waits" fold and Machines' "Check times by repo" fold are,
+//! all kept while the app runs, what each
 //! tab counts and holds, and the page under the head. The row and the layout are `tabbed.rs`'s.
 
 use rune::{El, Tx, col};
@@ -7,7 +8,7 @@ use rune_kit::Kit;
 
 use super::system::{self, System};
 use super::tabbed::{self, Measure, Page, Pill};
-use super::{Device, Screen, State, system_page};
+use super::{Device, Screen, State, system_page, system_work};
 use crate::client::system as client;
 
 /// The scrolling area's key, the same for every tab.
@@ -48,7 +49,7 @@ impl Tab {
     fn count(self, sys: &client::System) -> Option<usize> {
         let n = match self {
             Tab::Overview => 0,
-            Tab::Work => system_page::work_count(sys),
+            Tab::Work => system_work::work_count(sys),
             Tab::Machines => sys.hosts.len(),
             Tab::Fuel => sys.quota.len(),
         };
@@ -73,6 +74,8 @@ pub(super) struct Kept {
     pub tab: Tab,
     /// Work's "Rounds and waits" fold.
     pub rounds_open: bool,
+    /// Machines' "Check times by repo" fold.
+    pub checks_open: bool,
 }
 
 impl Kept {
@@ -114,6 +117,11 @@ pub(super) fn toggle_rounds(st: &mut State) {
     let open = !st.system_kept.rounds_open;
     keep(st, |kept| kept.rounds_open = open);
     system::read_rounds(st);
+}
+
+/// Opens or shuts Machines' check times fold.
+pub(super) fn toggle_checks(st: &mut State) {
+    keep(st, |kept| kept.checks_open = !kept.checks_open);
 }
 
 /// Opens the tab holding the section keyed `key`, and for a part of the rounds report its fold,

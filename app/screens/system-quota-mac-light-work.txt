@@ -73,22 +73,22 @@ system-tab-fuel "" 557 152 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 3"
 - "Fuel" 567 162 22 12 bg=#e0e0e0 ink=#202020
 - "3" 594 162 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 300 192 892 600 bg=#e0e0e0 ink=#202020
-system-panel "" 300 192 892 182 bg=#e0e0e0 ink=#202020 label="Work"
+system-panel "" 300 192 892 210 bg=#e0e0e0 ink=#202020 label="Work"
 - "Work" 332 214 35 21 bg=#e0e0e0 ink=#202020
 - "2 running, 0 parked, 0 waiting" 375 218 524 12 bg=#e0e0e0 ink=#606060
 - "Running 2" 920 214 63 20 bg=#e0e0e0 ink=#202020
 - "Parked 0" 1008 214 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 0" 1090 214 58 20 bg=#e0e0e0 ink=#202020
 - "t-41" 332 252 44 12 bg=#e0e0e0 ink=#606060
-- "Console 45: System: what is running" 386 248 655 20 bg=#e0e0e0 ink=#202020
-- "building" 1051 252 41 12 bg=#e0e0e0 ink=#606060
-- "box" 1102 252 19 12 bg=#e0e0e0 ink=#606060
+- "Console 45: System: what is running" 386 248 735 20 bg=#e0e0e0 ink=#202020
 - "0 min" 1131 252 29 12 bg=#e0e0e0 ink=#606060
-- "t-49" 332 282 44 12 bg=#e0e0e0 ink=#606060
-- "Console 46: System: the page" 386 278 650 20 bg=#e0e0e0 ink=#202020
-- "in review" 1046 282 46 12 bg=#e0e0e0 ink=#606060
-- "box" 1102 282 19 12 bg=#e0e0e0 ink=#606060
-- "0 min" 1131 282 29 12 bg=#e0e0e0 ink=#606060
-rounds-fold "" 332 318 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
-- "Rounds and waits" 332 324 118 21 bg=#e0e0e0 ink=#202020
-- "▸" 456 324 9 20 bg=#e0e0e0 ink=#808080
+- "building" 386 270 41 12 bg=#e0e0e0 ink=#606060
+- "box" 437 270 19 12 bg=#e0e0e0 ink=#606060
+- "t-49" 332 296 44 12 bg=#e0e0e0 ink=#606060
+- "Console 46: System: the page" 386 292 735 20 bg=#e0e0e0 ink=#202020
+- "0 min" 1131 296 29 12 bg=#e0e0e0 ink=#606060
+- "in review" 386 314 46 12 bg=#e0e0e0 ink=#606060
+- "box" 442 314 19 12 bg=#e0e0e0 ink=#606060
+rounds-fold "" 332 346 828 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
+- "Rounds and waits" 332 352 118 21 bg=#e0e0e0 ink=#202020
+- "▸" 456 352 9 20 bg=#e0e0e0 ink=#808080
