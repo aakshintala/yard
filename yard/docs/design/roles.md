@@ -592,6 +592,11 @@ ahead of one passed over, and at least one is always listed. The alternative,
 listing past the budget, was rejected because the budget bounds the brief. After
 a compaction the list is put back whole (section 10), since no other part has it.
 
+Not built, t-1477: a timed reminder keeps no ticket yet, and the shared brief
+lists each with no ticket facts. That ticket builds item 2 of D-1468-1: `add`
+stores the ticket the adding run was about, `--ticket <id>` names another, and
+the brief gives that ticket's state, step and last event.
+
 Commitments open before this followed the new rules without being added again.
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
