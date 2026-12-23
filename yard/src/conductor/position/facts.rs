@@ -105,6 +105,10 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The failure, with its `command` node when it was a command's, that
+    /// a placement at `check` dropped while the ticket was parked: a ruled
+    /// unpark of that park puts it back, so its repair starts (t-1463).
+    pub placed_over: Option<(CheckFailed, Option<String>)>,
     /// The tests the last failed check named, failed or still running at
     /// its timeout, kept until a check passes: the next check runs them
     /// first (ci-throughput.md section 5, "Order of tests").
@@ -509,6 +513,23 @@ impl Facts {
     pub(super) fn settle_owed(&mut self) {
         self.merge_owed = false;
         self.owed_failure = None;
+    }
+
+    /// A placement at `check`: the failure left standing, its repair and
+    /// the repair an earlier ruling owed are dropped. The repair limits stay
+    /// (`repaired`, `repair_unchanged`, `rerun_unchanged`), and so does the
+    /// ruling of a fix round still to run.
+    pub(super) fn drop_owed_repair(&mut self) {
+        self.check_failed = None;
+        self.command_failed = None;
+        self.recheck = false;
+        self.settle_owed();
+        if !matches!(
+            self.fix_owed,
+            Some(ParkReason::Surveyor | ParkReason::WorkflowEdit)
+        ) {
+            self.answering = None;
+        }
     }
 
     /// What a ruling's repair answers on a check-step `job_failed` park
