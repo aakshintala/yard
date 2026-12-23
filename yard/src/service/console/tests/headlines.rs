@@ -1,16 +1,16 @@
-//! The owner's long first line through the app's send path: stored whole
-//! and fitted on read, where a role's is refused (console-api.md,
-//! Headlines; D-996-1).
+//! A long first line through the app's send path and reads: stored whole
+//! and fitted on read, the owner's and a role's alike (console-api.md,
+//! Headlines; D-996-1, t-1489).
 
 use serde_json::json;
 
 use super::passkey::enrolled_with;
 use super::threads::{ok, post};
 use super::tickets::json_of;
-use crate::store::{PostKind, StoreError, fit_headline};
+use crate::store::{PostKind, fit_headline};
 
 #[test]
-fn an_owners_300_byte_first_line_is_stored_and_a_roles_is_refused() {
+fn a_300_byte_first_line_is_stored_whole_and_fitted_for_the_owner_and_a_role() {
     let (world, phone) = enrolled_with("headlines-owner-long", false);
     let first = "x".repeat(300);
     let text = format!("\n{first}\nThe rest.");
@@ -43,21 +43,13 @@ fn an_owners_300_byte_first_line_is_stored_and_a_roles_is_refused() {
     assert_eq!(summary["title"], json!(fitted), "{summary}");
     assert_eq!(summary["headline"], json!(fitted), "{summary}");
 
-    // A role's post with the same first line is refused, writing nothing.
-    let before = world.store.posts_since(crate::types::Timestamp(0)).unwrap();
-    let refused = world.store.new_post(&post(
-        "surveyor",
-        "owner",
-        PostKind::Post,
-        None,
-        &format!("{first}\nThe rest."),
-    ));
-    match refused {
-        Err(StoreError::Board(why)) => assert!(why.contains("140 bytes"), "{why}"),
-        other => panic!("expected the headline refusal, got {other:?}"),
-    }
-    assert_eq!(
-        world.store.posts_since(crate::types::Timestamp(0)).unwrap(),
-        before
-    );
+    // A role's post with the same first line is stored the same.
+    let body = format!("{first}\nThe rest.");
+    let made = world
+        .store
+        .new_post(&post("surveyor", "owner", PostKind::Post, None, &body))
+        .unwrap();
+    assert_eq!(made.body, body);
+    let read = json_of(&world, &format!("/api/topics/{}", made.id));
+    assert_eq!(read["posts"][0]["headline"], json!(fitted), "{read}");
 }

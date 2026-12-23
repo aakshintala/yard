@@ -46,8 +46,8 @@ home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#c0c0c0 label="Reports"
 side-settings "" 5 676 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
 main "" 300 28 328 692 bg=#c0c0c0 ink=#202020
 channel "" 301 36 318 676 bg=#c0c0c0 ink=#202020
-- "General" 317 52 63 21 bg=#c0c0c0 ink=#202020
-channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#c0c0c0 ink=#606060
+- "#General" 317 52 74 21 bg=#c0c0c0 ink=#202020
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
 channel-shelf "" 559 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
 channel-list "" 301 89 318 426 bg=#c0c0c0 ink=#202020
 - "2 Dec" 445 259 30 12 bg=#c0c0c0 ink=#606060
@@ -70,8 +70,7 @@ thread "" 628 36 464 676 bg=#c0c0c0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#c0c0c0 ink=#202020
 thread-heading "Thread" 644 52 58 21 bg=#c0c0c0 ink=#202020
 thread-place "Design" 710 52 43 20 bg=#c0c0c0 ink=#404040 label="Design"
-thread-more "" 913 50 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
-- "⋯" 925 52 9 20 bg=#c0c0c0 ink=#202020
+thread-more "" 902 40 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#c0c0c0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#c0c0c0 ink=#202020

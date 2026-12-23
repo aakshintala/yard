@@ -1,4 +1,4 @@
-//! The confirm cards in Settings, "Answers recorded for you".
+//! The confirm cards, in Settings, "Answers recorded for you", and in Needs you.
 
 use std::sync::Arc;
 
@@ -6,8 +6,11 @@ use rune::Runtime;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::fixtures::nav::NAV;
+use crate::fixtures::needs_you::NEEDS_YOU;
 use crate::fixtures::system::SYSTEM;
 use crate::fixtures::{Fake, Passkeys};
+use crate::platform::notify::Press;
 use crate::ui_tests::{
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
@@ -30,6 +33,12 @@ fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
     rt
+}
+
+/// Settings, then its Answers section.
+fn open(st: &mut State) {
+    settings::open(st);
+    super::super::section::open(st, Kind::Answers);
 }
 
 /// Settings opened at Answers, read.
@@ -102,21 +111,11 @@ fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
 }
 
 #[test]
-fn needs_you_says_an_answer_waits_and_opens_settings_at_its_confirm_card() {
+fn settings_draws_a_card_for_each_recorded_answer() {
     for (size, name) in [(WIDE, "answers-1200"), (PHONE, "answers-phone")] {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, size);
-        crate::ui_tests::inbox(&mut rt);
-        assert!(
-            shows(
-                &rt,
-                "An answer a role recorded in your name waits for you to confirm."
-            ),
-            "{name}: {:?}",
-            texts(&rt)
-        );
-        crate::ui_tests::tap(&mut rt, "needs-recorded");
-        rt.frame(1.0 / 60.0);
+        rt.update(|st, _| open(st));
         until(&mut rt, settled);
         assert!(
             has(&rt, "section") && !has(&rt, "system"),
@@ -141,6 +140,208 @@ fn needs_you_says_an_answer_waits_and_opens_settings_at_its_confirm_card() {
             "a retracted answer has no button"
         );
         compare(&mut rt, name);
+    }
+}
+
+/// Needs you and the nav as yardd reads them while the records `waiting` wait: the fixture's
+/// D-131-1, and D-132-1 recorded a minute after it.
+fn reads_of(waiting: &[&str]) -> (String, String) {
+    let mut needs: Value = serde_json::from_str(NEEDS_YOU).unwrap();
+    let first = needs["recorded_answers"][0].clone();
+    let mut second = first.clone();
+    second["decision"] = json!("D-132-1");
+    second["text"] = json!("Yes, delete the old bucket.");
+    second["asked"] = json!("May I delete the old release bucket?");
+    second["covers"] = json!("deleting the old release bucket, once");
+    second["keep_list"] = json!("deletion");
+    second["recorded_at"] = json!(1796211120000_i64);
+    needs["recorded_answers"] = [first, second]
+        .into_iter()
+        .filter(|a| waiting.iter().any(|d| a["decision"] == *d))
+        .collect();
+    let mut nav: Value = serde_json::from_str(NAV).unwrap();
+    // The fixture's counts hold its one record.
+    nav["needs_you"] = json!(3 + waiting.len());
+    nav["pending_answers"] = json!(waiting.len());
+    (needs.to_string(), nav.to_string())
+}
+
+const BOTH: [&str; 2] = ["D-131-1", "D-132-1"];
+
+fn serve_waiting(fake: &Fake, waiting: &[&str]) {
+    let (needs, nav) = reads_of(waiting);
+    fake.serve("/api/needs-you", needs);
+    fake.serve("/api/nav", nav);
+}
+
+/// Once `write` is stored, the reads answer with the records `waiting` alone.
+fn after(fake: &Fake, write: &str, waiting: &[&str]) {
+    let (needs, nav) = reads_of(waiting);
+    fake.after_write(write, "/api/needs-you", needs);
+    fake.after_write(write, "/api/nav", nav);
+}
+
+/// Needs you's read is Home's, and no card's write or read of its own is out.
+fn needs_settled(st: &State) -> bool {
+    home_settled(st) && !st.confirms.sending && st.confirms.checking.is_none()
+}
+
+/// Needs you, opened over a settled Home with two records waiting.
+fn needs_with_two(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = home(fake, size);
+    crate::ui_tests::inbox(&mut rt);
+    until(&mut rt, needs_settled);
+    rt
+}
+
+/// Clicks `key` in Needs you once it is scrolled into view.
+fn tap_card(rt: &mut Runtime<State>, key: &str) {
+    assert!(has(rt, key), "no {key}");
+    let target = key.to_string();
+    rt.update(move |_, tx| tx.scroll_into_view_in("needs-list", &target));
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::click(rt, key);
+    rt.frame(1.0 / 60.0);
+    until(rt, needs_settled);
+}
+
+fn counts(rt: &Runtime<State>, needs: usize) -> bool {
+    let start = format!("{needs} need you");
+    texts(rt).iter().any(|t| t.starts_with(&start))
+}
+
+fn drawn(rt: &Runtime<State>, key: &str) -> usize {
+    crate::ui_tests::on_screen(rt)
+        .iter()
+        .filter(|e| e.key.as_deref() == Some(key))
+        .count()
+}
+
+#[test]
+fn needs_you_draws_each_record_that_waits_as_its_card_and_counts_it_once() {
+    for (size, name) in [(WIDE, "needs-confirm-1200"), (PHONE, "needs-confirm-phone")] {
+        let fake = Arc::new(Fake::console());
+        serve_waiting(&fake, &BOTH);
+        let rt = &mut needs_with_two(&fake, size);
+        for d in BOTH {
+            assert_eq!(drawn(rt, &format!("confirm-{d}")), 1, "{name}");
+            assert!(has(rt, &format!("confirm-{d}-yes")), "{name}");
+            assert!(has(rt, &format!("confirm-{d}-no")), "{name}");
+        }
+        let [_, first, _, _] = rect(rt, "confirm-D-131-1");
+        let [_, second, _, _] = rect(rt, "confirm-D-132-1");
+        assert!(first < second, "{name}: the longest waiting is first");
+        assert!(shows(rt, "May I rotate the deploy key for the docs repo?"));
+        assert!(shows(rt, "May I delete the old release bucket?"));
+        assert!(shows(
+            rt,
+            "rotating the docs repo's deploy key, once. Keep list: credentials."
+        ));
+        // The three threads the nav counts beside the two records, each once.
+        assert!(counts(rt, 5), "{name}: {:?}", texts(rt));
+        assert!(
+            !shows(
+                rt,
+                "An answer a role recorded in your name waits for you to confirm."
+            ),
+            "{name}: the cards take the line's place"
+        );
+        compare(rt, name);
+    }
+}
+
+#[test]
+fn confirm_and_not_what_i_said_in_needs_you_ask_again_then_take_the_card_away() {
+    for size in [WIDE, PHONE] {
+        let fake = Arc::new(Fake::console());
+        serve_waiting(&fake, &BOTH);
+        after(&fake, "POST /api/decisions/D-131-1/confirm", &["D-132-1"]);
+        after(&fake, "POST /api/decisions/D-132-1/retract", &[]);
+        let rt = &mut needs_with_two(&fake, size);
+        tap_card(rt, "confirm-D-131-1-yes");
+        assert!(shows(rt, "Is this what you said?"));
+        tap_card(rt, "confirm-cancel-D-131-1");
+        assert!(!shows(rt, "Is this what you said?"));
+        assert!(sent(&fake, "/api/decisions/D-131-1/confirm").is_empty());
+        tap_card(rt, "confirm-D-131-1-yes");
+        tap_card(rt, "confirm-send-D-131-1");
+        assert_eq!(sent(&fake, "/api/decisions/D-131-1/confirm"), [json!({})]);
+        assert!(!has(rt, "confirm-D-131-1") && has(rt, "confirm-D-132-1-yes"));
+        assert!(counts(rt, 4), "{:?}", texts(rt));
+        tap_card(rt, "confirm-D-132-1-no");
+        assert!(shows(rt, "Not what you said?"));
+        tap_card(rt, "confirm-send-D-132-1");
+        assert_eq!(sent(&fake, "/api/decisions/D-132-1/retract"), [json!({})]);
+        assert!(!has(rt, "confirm-D-132-1"));
+        assert!(counts(rt, 3), "{:?}", texts(rt));
+    }
+}
+
+#[test]
+fn a_write_that_fails_in_needs_you_keeps_the_card_and_says_why() {
+    for size in [WIDE, PHONE] {
+        for button in ["yes", "no"] {
+            // Refused.
+            let fake = Arc::new(Fake::console());
+            serve_waiting(&fake, &BOTH);
+            fake.answer_writes(409, r#"{"error":"it is no longer pending"}"#);
+            let rt = &mut needs_with_two(&fake, size);
+            tap_card(rt, &format!("confirm-D-131-1-{button}"));
+            tap_card(rt, "confirm-send-D-131-1");
+            assert!(error_under(rt).is_some(), "{:?}", texts(rt));
+            assert!(has(rt, "confirm-D-131-1") && has(rt, "confirm-D-132-1"));
+            assert!(counts(rt, 5), "{:?}", texts(rt));
+            // Never arrived: the read that follows shows it still waits.
+            let fake = Arc::new(Fake::console());
+            serve_waiting(&fake, &BOTH);
+            fake.lose_writes(false);
+            let rt = &mut needs_with_two(&fake, size);
+            tap_card(rt, &format!("confirm-D-131-1-{button}"));
+            tap_card(rt, "confirm-send-D-131-1");
+            assert_eq!(
+                error_under(rt).as_deref(),
+                Some("Not sent: Yard did not answer")
+            );
+            assert!(has(rt, "confirm-D-131-1") && counts(rt, 5));
+        }
+    }
+}
+
+#[test]
+fn a_confirm_from_needs_you_whose_reply_was_lost_takes_the_card_once_a_read_shows_it_taken() {
+    let fake = Arc::new(Fake::console());
+    serve_waiting(&fake, &BOTH);
+    fake.lose_writes(true);
+    after(&fake, "POST /api/decisions/D-131-1/confirm", &["D-132-1"]);
+    let rt = &mut needs_with_two(&fake, PHONE);
+    tap_card(rt, "confirm-D-131-1-yes");
+    tap_card(rt, "confirm-send-D-131-1");
+    assert!(!has(rt, "confirm-D-131-1") && has(rt, "confirm-D-132-1"));
+    assert!(error_under(rt).is_none(), "{:?}", texts(rt));
+    assert!(counts(rt, 4), "{:?}", texts(rt));
+}
+
+#[test]
+fn a_press_on_the_notification_of_a_record_opens_needs_you_on_its_card() {
+    for size in [WIDE, PHONE] {
+        let fake = Arc::new(Fake::console());
+        serve_waiting(&fake, &BOTH);
+        let mut rt = home(&fake, size);
+        rt.update(|st, _| {
+            let press = Press {
+                thread: None,
+                confirm: Some("D-132-1".into()),
+            };
+            super::super::notify::pressed(st, press);
+        });
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Needs(_))
+                && needs_settled(st)
+                && st.confirms.reveal.is_none()
+        });
+        rt.frame(1.0 / 60.0);
+        let [_, y, _, height] = rect(&rt, "confirm-D-132-1-yes");
+        assert!(y >= 0.0 && y + height <= size.1, "{size:?}: {y} {height}");
     }
 }
 
@@ -498,6 +699,7 @@ fn a_confirm_with_no_reply_stays_uncertain_while_the_read_that_checks_it_fails()
     rt.update(|st, _| {
         super::sent(
             st,
+            At::Settings,
             "D-131-1".into(),
             Act::Confirm,
             String::new(),
@@ -767,6 +969,7 @@ fn an_end_with_no_reply_is_settled_by_the_read_that_follows() {
     rt.update(|st, _| {
         super::sent(
             st,
+            At::Settings,
             "D-131-1".into(),
             Act::End,
             String::new(),
@@ -796,3 +999,6 @@ fn the_why_hook_is_none_with_no_answers_open() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     assert!(why(&mut rt.state).is_none());
 }
+
+#[path = "answers_press_tests.rs"]
+mod press_tests;

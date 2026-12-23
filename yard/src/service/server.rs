@@ -1187,6 +1187,8 @@ mod kept_tests;
 #[cfg(test)]
 mod output_tests;
 #[cfg(test)]
+mod own_stop_tests;
+#[cfg(test)]
 mod post_edit_tests;
 #[cfg(test)]
 mod reserve_tests;

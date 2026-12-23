@@ -12,7 +12,7 @@ Ending with no write is the usual end and is not `unsettled`. Do not acknowledge
 
 An objection gives the proposing role one activation to answer, and the objector one to withdraw with `WITHDRAWN LC-<n>` as the first line, or hold. There is no third exchange.
 
-Reply with `yard post`, `--kind post` and `--reply-to` the root's id, the first line the headline, such as:
+Reply with `yard post`, `--kind post` and `--reply-to` the root's id, such as:
 
 ```
 yard post --from surveyor --kind post --reply-to 412 --text-file reply.md

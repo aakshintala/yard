@@ -182,9 +182,9 @@ pub fn conditions(body: &str) -> &str {
 }
 
 /// Whether `body` carries the `Read at` line every decision from an
-/// activation has: `Read at <12 hex>.` or `Read at: none.`, the line under
-/// its headline (the first line is the headline, console-api.md, The
-/// board). A decision written with the line first is taken too.
+/// activation has: `Read at <12 hex>.` or `Read at: none.`, the line right
+/// under its one-line opening paragraph. A decision written with the line
+/// first is taken too.
 pub fn reads_at(body: &str) -> bool {
     read_at_line(body).is_some()
 }
@@ -295,8 +295,8 @@ impl Store {
     ) -> Result<(NewPost, bool), StoreError> {
         if self.activation_of(&new.sender).is_some() && !reads_at(&new.body) {
             return Err(refused(
-                "a decision's line under its headline is `Read at <12 hex characters of the commit>.`, \
-                 or `Read at: none.` when you read no code",
+                "the line right under a decision's opening paragraph, with no blank line between, is \
+                 `Read at <12 hex characters of the commit>.`, or `Read at: none.` when you read no code",
             ));
         }
         let charter = self.charter_of(&new.body);
@@ -918,6 +918,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(verdict.as_deref(), Some("ratified"));
+    }
+
+    #[test]
+    fn verdict_replies_are_read_by_their_first_line_however_long_what_follows_is() {
+        let store = roles_store();
+        let long = "x".repeat(300);
+        let root = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
+        let ratify = format!("RATIFIED P-{}\n{long}", root.id);
+        let ratified = reply(&store, "flywheel", root.id, &ratify).unwrap();
+        assert_eq!(conditions(&ratified.body), long);
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
+        let root = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
+        let object = format!("\nOBJECTION {}\n{long}", root.id);
+        let objected = reply(&store, "switchyard", root.id, &object).unwrap();
+        assert_eq!(objected.body, object.trim_start());
+        assert_eq!(
+            verdict_line(&objected.body),
+            Some(Ok((DecisionVerdict::Objection, DecisionRef::Post(root.id))))
+        );
+        // The first line stays exact: words after the id are refused.
+        let error = refusal(reply(
+            &store,
+            "flywheel",
+            root.id,
+            &format!("RATIFIED {} {long}", root.id),
+        ));
+        assert!(error.contains("must be exactly `RATIFIED"), "{error}");
     }
 
     /// D-1010-1: a `DECISION-<word>-<n>` verdict binds to the thread's root

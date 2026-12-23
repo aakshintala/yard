@@ -514,6 +514,17 @@ impl Facts {
                     facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
+                    // A role named the check node, so it runs next (t-1463).
+                    if node == "check" {
+                        // Placed while parked: a ruled unpark still to
+                        // come starts the repair.
+                        if last_park.is_some()
+                            && let Some(failed) = &facts.check_failed
+                        {
+                            facts.placed_over = Some((failed.clone(), facts.command_failed.clone()));
+                        }
+                        facts.drop_owed_repair();
+                    }
                     facts.placed_plan_base = (
                         facts.node_runs.get("plan").copied().unwrap_or(0),
                         facts.plan_verdicts.len(),
@@ -1117,6 +1128,8 @@ impl Facts {
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::CheckWorktreeMade { .. } => {}
+                // The host check reads these itself.
+                Event::HostCheckLost { .. } | Event::HostCheckCompleted { .. } => {}
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
@@ -1278,6 +1291,7 @@ impl Facts {
                         (None, Some(_)) => unrecorded,
                         (failure, _) => failure,
                     };
+                    let placed_over = facts.placed_over.take();
                     let step = park_step.take();
                     if step == Some(Step::Park) {
                         facts.park_releases += 1;
@@ -1359,6 +1373,17 @@ impl Facts {
                             facts.answering = Some(ruling.clone());
                         }
                         _ => {}
+                    }
+                    // This ruling came after the placement, so it still
+                    // starts the repair of the failure the placement dropped.
+                    if let Some((failure, command)) = placed_over
+                        && ruling.is_some()
+                        && !recheck
+                        && facts.check_failed.is_none()
+                        && !facts.merge_owed
+                    {
+                        facts.check_failed = Some(failure);
+                        facts.command_failed = command;
                     }
                     let brakes = [
                         ParkReason::FindingStuck,
