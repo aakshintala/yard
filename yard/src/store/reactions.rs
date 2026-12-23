@@ -25,7 +25,7 @@ use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::commitments::YARDD;
-use super::{NewPost, OWNER, Post, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
+use super::{OWNER, Post, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
 
 /// How long after the first reaction to a post its author's item is sent.
 pub const WINDOW_MS: i64 = 5_000;
@@ -261,14 +261,29 @@ impl Store {
                 }
             }
             if !reactors.is_empty() {
-                let sent = self.new_post(&NewPost {
+                // In no thread, and marked as it is stored: the owner sees
+                // the reaction on the post itself (D-1512-1).
+                let sent = self.insert_post(Post {
+                    id: 0,
+                    at: self.now(),
                     sender: YARDD.to_string(),
-                    addressee: Some(post.sender.clone()),
+                    addressee: post.sender.clone(),
                     kind: PostKind::Post,
                     ticket: post.ticket,
                     reply_to: Some(post.id),
                     body: item_text(&reactors, &post),
+                    topic: None,
+                    tags: Vec::new(),
+                    decision: None,
+                    detail: None,
+                    card: None,
+                    card_text: None,
+                    card_answer: None,
+                    turn: true,
+                    revision: 1,
+                    edited: false,
                 })?;
+                self.fire_on_post(&sent)?;
                 // A role with no daily budget is started only by the owner
                 // (roles.md section 3): here, by the owner's reaction.
                 let owner_reacted = reactors.iter().any(|(name, _)| name == OWNER);

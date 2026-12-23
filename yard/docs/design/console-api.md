@@ -232,6 +232,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line | posts.body |
 | `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
+| `topics[].standup` | object or null | For a stand-up's thread, what its entry and thread show (Stand-ups); `null` off a stand-up | standups, posts |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -280,6 +281,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
 | `posts[].tags` | string[] | Names tagged by this post | posts.tags |
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
+| `posts[].folded` | bool | In a stand-up's thread, the post goes under the row "What the roles wrote" (Stand-ups); `false` on every other post | standups, posts |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
 | `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread (D-998-1) | posts.reply_to, read |
@@ -1027,7 +1029,40 @@ The owner can take an alert out of Needs you without its cause ending, and a que
 
 ### Unread
 
-The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A turn message never counts (Turn messages), and in a stand-up only a post for the owner does (Stand-ups). A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+
+### Turn messages
+
+A turn message is a post from `yardd` to one role that only tells it to take a turn. Its writer marks it (`posts.turn`) as it stores it; no read matches text. The templates of this kind (D-1512-1):
+
+| Template | Where it is written |
+|---|---|
+| The message that asks a session chair to take its turn on a stand-up, in the stand-up's thread | roles.md section 4 |
+| A due promise | roles.md section 2a |
+| The notice that someone reacted to a role's post: the app already shows the reaction on the post | Reactions |
+
+Everything that carries news is not one: a ledger outcome, a triage notice, a repeated-conflict report, alerts, parks and stopped jobs. A new template is visible unless its author marks it. Posts stored before the mark existed stay as they are.
+
+A turn message counts nowhere the owner looks: not in a thread's posts, `replies`, newest post, unread mark, list position or preview, not in search or a summary, and it sends no notification. A thread whose every post is a turn message is in no list, and `GET /api/topics/{id}` answers 404 for it; a link to a turn message in any other thread opens that thread. A visible post that quotes one has a null `quote`. A thread whose root is a turn message reads as starting with its first post that is neither one nor an `event`: `kind`, `at`, `from`, `to`, `title` and every `root_*` field, its `reactions` and its search line are that post's, and `replies` counts the posts after it. `id`, `ticket` and `label` stay the thread's own, and a title set by a rename still titles it and is found by search. Roles' inboxes, activations and `yard read` give it as any post.
+
+### Stand-ups
+
+A stand-up's thread (roles.md section 4) opens on the chair's summary, with what the roles wrote to each other folded (D-1503-1, D-1512-1).
+
+A post in it is for the owner when it is the summary, is to `owner` (a reply's `--to` is a tag) or replies to one of the owner's posts. Only those, when the owner did not write them, make the thread unread or send a notification: the reports and the roles' discussion do neither. The summary is sent as a thread entering Needs you is, under that switch, though the thread is not in Needs you. The chair resolves the stand-up right after the summary, so its close hides no unread post. A close with no summary gives no unread mark and no notification; a summary that arrives after the close gives both.
+
+`posts[].folded` is true for a post written before the summary (every post while there is none) that is not the owner's and not for the owner. The root is one of them. A post after the summary is never folded.
+
+`standup` on a thread entry and on `GET /api/topics/{id}`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `summary` | object or null | `{id, at, sender, text}` of the summary; null until there is one |
+| `line` | string | What the entry shows, below |
+| `folded` | integer | How many posts are folded, the root counted as one |
+| `ended_without_summary` | bool | Closed with no summary. The app draws the line "This stand-up ended without a summary." where the summary would be; while open with no summary it draws the waiting line |
+
+A stand-up's entry reads the same wherever the thread is listed: a channel, Home, Inbox and search results. `standup.line`, `headline`, `last`, `root_text` and `last_from` give the newest post for the owner written since the summary, the summary included (`last_from` its sender; `root_text` its whole text, cut as any root's). Before there is one it is "The roles are reading each other's reports. A summary follows.", and once closed without one "This stand-up ended without a summary.", with `last_from` the root's sender. With no summary, a post to the owner since the open, or since the close once closed, shows in place of the line. `last_id`, `last_at` and the list's order still follow the newest post. The rest of the thread is shaped as any other; `fixtures/standup.json` is one.
 
 ### Channels
 
@@ -1521,7 +1556,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. The thread's bar keeps Expand there: pressing it changes only the button, to "Collapse thread", and the thread stays by itself when the window widens. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 
@@ -1576,7 +1611,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
+| From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. In the app, a thread inside a Direct conversation also has Move, before ⋯ (app.md, Direct). The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
 | The place | A thread with work shows its piece of work. A role's standing topic, a thread inside one (`direct_in` set), and an unchannelled split (`direct_split` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed, and never General; inside or split out of a conversation its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
@@ -1951,6 +1986,7 @@ The console is installed on the owner's phone from the browser, and an installed
 | | Anything in a thread the owner has unsubscribed from |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
+| A stand-up's summary, and a post for the owner in a stand-up (Stand-ups) | A turn message, a stand-up's reports and the roles' discussion |
 
 Each of the two kinds has a switch in the console, under Settings, "Notifications". Both start on. A third, "Every reply in my threads", starts off.
 
