@@ -1475,7 +1475,7 @@ There is no home page. The console and the app open to the place the owner last 
 | Moving about | The thread card keeps its thread while the owner picks another place on the left. It changes only when another thread is opened or it is closed |
 | The address | The place and the open thread are both in the address, so a reload or a link restores both |
 | System | Fills the window beside the left column. An open thread is not drawn while System shows; its thread is kept, in the address too (`#system/topic/10`, with `?solo=1` when it was by itself, so a reload of System keeps it), and the thread is back, in that state, when the owner picks another place |
-| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
+| A narrow window | When the left column, 320px of channel and 460px of thread do not fit, the thread card covers the channel and the left column stays. The thread's bar keeps Expand there: pressing it changes only the button, to "Collapse thread", and the thread stays by itself when the window widens. A role's sheet stays beside its conversation instead ([A role's sheet](#a-roles-sheet)). Below 900px the thread covers the screen |
 
 The widths, the rail's hidden state and the thread-by-itself state are the device's, not the server's: no write carries them.
 

@@ -104,7 +104,7 @@ pub(super) fn bar(
         .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
         .child(super::menu::trigger(t.id, t.title.clone(), k))
-        .children((wide && thread.is_some() && (split::solo() || split::fits())).then(|| expand(t.id, k)))
+        .children((wide && thread.is_some()).then(|| expand(t.id, k)))
         .children(wide.then(|| close(k)));
     // A card's line is the header's own, so it sits right under the bar; the summary, while
     // "Summarise" has it shown, goes under both.
@@ -119,9 +119,11 @@ pub(super) fn bar(
         .children(summary)
 }
 
-/// Expand, while the thread fits beside its channel: the thread covers the channel, and the
-/// button reads "Collapse thread" and puts the channel back (console-api.md, Expand). It lasts
-/// until the thread is closed; the app keeps no address, so nothing else keeps it.
+/// Expand, from 900 points: the thread covers the channel, and the button reads "Collapse
+/// thread" and puts the channel back (console-api.md, Expand). Where the thread covers it
+/// already for want of room, it stays by itself once the window has room (console-api.md, "A
+/// narrow window"). It lasts until the thread is closed; the app keeps no address, so nothing
+/// else keeps it.
 fn expand(id: u64, k: &Kit) -> El {
     let solo = split::solo();
     Button::new(if solo { "Collapse thread" } else { "Expand" })
@@ -326,15 +328,26 @@ mod tests {
     }
 
     /// Under 1096 points the channel and the thread do not fit side by side: the thread covers
-    /// the channel already, so the bar has no Expand (app.md, Expand).
+    /// the channel already, and the bar still ends ⋯, Expand, Close. Expanded there, it stays
+    /// by itself when the window widens, until Collapse thread.
     #[test]
-    fn where_the_thread_covers_the_channel_the_bar_ends_more_close_with_no_expand() {
+    fn where_the_thread_covers_the_channel_the_bar_still_ends_more_expand_close() {
         let fake = Arc::new(Fake::console());
         for width in [900.0, 1000.0] {
             let mut rt = opened(&fake, (width, 800.0), 10);
             assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "it covers at {width}");
-            assert!(!has(&rt, "thread-expand"), "nothing to expand over at {width}");
-            assert!(rect(&rt, "thread-more")[0] < rect(&rt, "thread-close")[0]);
+            let keys = ["thread-more", "thread-expand", "thread-close"];
+            let left = keys.map(|k| rect(&rt, k)[0]);
+            assert!(left.is_sorted_by(|a, b| a < b), "{width}: {keys:?} {left:?}");
+            rt.click("thread-expand");
+            rt.frame(1.0 / 60.0);
+            assert!(bar_texts(&rt).contains(&"Collapse thread".to_owned()));
+            rt.set_viewport((1400.0, 800.0), 2.0);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "still by itself");
+            rt.click("thread-expand");
+            rt.frame(1.0 / 60.0);
+            assert!(rect(&rt, "rail")[0] > rect(&rt, "main")[0], "beside the channel");
             rt.click("thread-close");
             rt.frame(1.0 / 60.0);
             assert!(!has(&rt, "thread-bar"), "Close closes the thread at {width}");
