@@ -681,6 +681,11 @@ impl Console {
             answer.allow = Some("GET, HEAD");
             return answer;
         }
+        // Held until the answer is built (`heavy`).
+        let turn = heavy::turn(path);
+        if turn.is_some() {
+            timing::mark("turn");
+        }
         match path {
             "/" => Answer::asset("text/html; charset=utf-8", HOME),
             APP_SITE_ASSOCIATION => self.app_site_association(),
@@ -1945,6 +1950,7 @@ mod activity;
 mod builds;
 mod files;
 mod fuel;
+mod heavy;
 mod passkey;
 mod phases;
 mod post_edits;

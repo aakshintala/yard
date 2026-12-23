@@ -128,9 +128,12 @@ fn same(socket: &Response, http: &Response) -> bool {
 }
 
 /// An answer as [`same`] compares it: its JSON, with each run of 13 digits
-/// or more as `#`.
+/// or more as `#`, and no figure of the process's own memory, which `status`
+/// reads anew at each ask.
 fn flat(response: &Response) -> String {
-    let text = serde_json::to_string(response).unwrap();
+    let mut json = serde_json::to_value(response).unwrap();
+    hide_memory(&mut json);
+    let text = json.to_string();
     let mut flat = String::new();
     let mut run = String::new();
     for c in text.chars().chain(std::iter::once(' ')) {
@@ -148,6 +151,19 @@ fn flat(response: &Response) -> String {
     }
     flat.pop();
     flat
+}
+
+fn hide_memory(json: &mut Value) {
+    match json {
+        Value::Object(fields) => {
+            if fields.contains_key("now_bytes") {
+                fields.clear();
+            }
+            fields.values_mut().for_each(hide_memory);
+        }
+        Value::Array(items) => items.iter_mut().for_each(hide_memory),
+        _ => {}
+    }
 }
 
 /// When the two answers to `at` are not [`same`], what a failure prints to
