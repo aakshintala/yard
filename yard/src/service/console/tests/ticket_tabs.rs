@@ -267,7 +267,10 @@ fn runs_give_host_and_cost_and_the_ticket_counts_jobs_without_one() {
         ]
     );
     let build = json_of(&world, &format!("/api/sessions/{}/events", runs[1]["id"]));
-    assert_eq!(build["run"], runs[1]);
+    // The run's own read adds its ticket's repo (D-1570-1), and nothing else.
+    let mut whole = runs[1].clone();
+    whole["repo"] = json!("example/yard");
+    assert_eq!(build["run"], whole);
 
     // An activation's run has no job row: neither is known.
     let said = json!({"kind": "said", "at": 3, "text": "on it"});
