@@ -204,16 +204,20 @@ impl Driver {
         Ok((x + w / 2.0, y + h / 2.0))
     }
 
-    /// The showing text input that is the element keyed `key`, or the only one inside it.
+    /// The showing text input that is the element keyed `key`, or the only one inside it. A
+    /// field's own parts that are inputs too (a text area's inner one) are not counted apart.
     fn field(&self, key: &str) -> Option<ElementInfo> {
         let shown = self.shown();
         let named = shown.iter().find(|e| e.key.as_deref() == Some(key))?;
-        let inside = format!("{}/", named.path);
-        let mut inputs = shown
+        let inputs: Vec<&ElementInfo> = shown
             .iter()
-            .filter(|e| is_input(e) && (e.path == named.path || e.path.starts_with(&inside)));
-        let first = inputs.next()?;
-        inputs.next().is_none().then(|| first.clone())
+            .filter(|e| is_input(e) && within(e, named))
+            .collect();
+        let mut outer = inputs
+            .iter()
+            .filter(|e| !inputs.iter().any(|o| o.path != e.path && within(e, o)));
+        let first = outer.next()?;
+        outer.next().is_none().then(|| (*first).clone())
     }
 
     /// `tap <key>` taps the element's centre; `tap <x> <y>` taps a point.
@@ -354,7 +358,11 @@ impl Driver {
             let [fx, fy, w, h] = self.part(field);
             (x, y) = (fx + w / 2.0, fy + h / 2.0);
         }
-        if !field.is_some_and(|f| f.focused) {
+        let focused = field.as_ref().is_some_and(|f| {
+            let shown = self.shown();
+            shown.iter().any(|e| e.focused && within(e, f))
+        });
+        if !focused {
             self.tap_at(x, y);
         }
         if !self.shown().iter().any(|e| is_input(e) && e.focused) {
@@ -493,6 +501,13 @@ fn label(e: &ElementInfo) -> Option<String> {
         .flatten()
         .find(|t| !t.is_empty())
         .cloned()
+}
+
+/// Whether `e` is `holder` or inside it.
+fn within(e: &ElementInfo, holder: &ElementInfo) -> bool {
+    e.path
+        .strip_prefix(holder.path.as_str())
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// Whether `e` takes typed text, by the role Rune's element listing gives a text field.
@@ -744,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn typing_twice_into_the_reply_box_keeps_both_or_refuses() {
+    fn typing_twice_into_the_reply_box_keeps_both() {
         let dir = std::env::temp_dir().join(format!("yard-qa-type-{}", std::process::id()));
         let mut d = Driver::start(dir);
         let slug = ok(&mut d, "store work QA type")["slug"]
@@ -767,15 +782,21 @@ mod tests {
                 _ => panic!("not on the thread"),
             })
         };
-        ok(&mut d, "type reply-box one");
-        assert_eq!(draft(&mut d), "one");
-        let second = d.line("type reply-box two");
-        let kept = if second["ok"] == true {
-            "onetwo"
-        } else {
-            "one"
-        };
-        assert_eq!(draft(&mut d), kept, "{second}");
+        // Once the box is open, each key, and each change of key, adds to the draft.
+        let mut typed = String::new();
+        for (key, text) in [
+            ("reply-box", "one"),
+            ("reply-box", "two"),
+            ("reply", "three"),
+            ("reply", "four"),
+            ("reply-box", "five"),
+        ] {
+            ok(&mut d, &format!("type {key} {text}"));
+            typed.push_str(text);
+            assert_eq!(draft(&mut d), typed, "after type {key} {text}");
+            let open = ok(&mut d, "elements");
+            assert!(keyed(&open, "phone-controls"), "{open}");
+        }
     }
 
     #[test]
