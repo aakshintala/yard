@@ -2,6 +2,8 @@
 //! by job key, not by a synthetic ticket, and never write to a remote.
 
 use super::*;
+use crate::ports::git::Git;
+use crate::ports::git::live::LiveGit;
 use crate::worker::protocol::JobGitCall;
 
 impl Runner {

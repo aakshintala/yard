@@ -687,3 +687,56 @@ fn a_standing_topic_and_a_thread_inside_it_show_no_root_note_and_no_general() {
     // Needs you holds no standing topic: its root is no question or alert
     // to the owner, and a question is a root of its own.
 }
+
+/// The standing topic's root is never drawn, so it makes nothing unread
+/// (t-1440): not in the thread list, the role's count, the page or the Inbox.
+#[test]
+fn a_standing_topic_is_unread_only_for_a_post_the_owner_can_see() {
+    let (world, phone) = enrolled_with("threads-standing-new", false);
+    world
+        .store
+        .open_standing_topics(&world.config.role_names())
+        .unwrap();
+    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
+    // (thread list, role's count, page's count, in the Inbox)
+    let unread = || {
+        let list = json_of(&world, "/api/topics?role=flywheel");
+        let nav = json_of(&world, "/api/nav");
+        let role = nav["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["role"] == "flywheel")
+            .unwrap();
+        (
+            listed(&list, standing).unwrap()["unread"].clone(),
+            role["unread"].clone(),
+            json_of(&world, "/api/direct/flywheel")["unread"]["count"].clone(),
+            json_of(&world, "/api/inbox")["unread"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == json!(standing)),
+        )
+    };
+    let read = (json!(false), json!(0), json!(0), false);
+    assert_eq!(unread(), read);
+
+    let reply = world
+        .store
+        .new_post(&NewPost {
+            addressee: None,
+            ..post("flywheel", "all", PostKind::Post, Some(standing), "Hello.")
+        })
+        .unwrap()
+        .id;
+    assert_eq!(unread(), (json!(true), json!(1), json!(1), true));
+
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{standing}/seen"),
+        json!({"post": reply}),
+    );
+    assert_eq!(unread(), read);
+}

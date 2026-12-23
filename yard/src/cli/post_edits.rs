@@ -29,6 +29,7 @@ pub struct PostEditArgs {
 
 pub(super) fn edit(
     store: &Store,
+    config: &Config,
     args: &PostEditArgs,
     stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
@@ -41,7 +42,9 @@ pub(super) fn edit(
             ));
         }
     };
-    match store.edit_post(args.post, args.at, named(&args.by)?, &text) {
+    let by = named(&args.by)?;
+    super::post_refs::check(store, config, by, &text)?;
+    match store.edit_post(args.post, args.at, by, &text) {
         Ok(post) => {
             let text = format!("{}: edited, revision {}", post.id, post.revision);
             Output::new(post, text)
@@ -115,11 +118,16 @@ mod tests {
         ]) else {
             panic!()
         };
-        let output = edit(&store, &args, &mut "changed".as_bytes()).unwrap();
+        let config = Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new(""),
+        )
+        .unwrap();
+        let output = edit(&store, &config, &args, &mut "changed".as_bytes()).unwrap();
         assert_eq!(output.value["body"], "changed");
         assert_eq!(output.value["revision"], 2);
         assert_eq!(output.value["edited"], true);
-        let conflict = edit(&store, &args, &mut "retry".as_bytes()).unwrap();
+        let conflict = edit(&store, &config, &args, &mut "retry".as_bytes()).unwrap();
         assert_eq!(conflict.code, 3);
         assert_eq!(conflict.value["revision"], 2);
         assert_eq!(conflict.value["text"], "changed");

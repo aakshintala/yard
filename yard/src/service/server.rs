@@ -25,9 +25,9 @@ use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
-    BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand, JobCommand,
-    LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand, TicketCommand,
-    ToolsCommand, adopted, named, set_by, stop_jobs, variant_args::*,
+    BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
+    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
+    TicketCommand, ToolsCommand, adopted, named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -35,6 +35,7 @@ use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
+mod backup;
 mod checks;
 mod client;
 mod commands;
@@ -870,6 +871,9 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 super::tools::show(&store, crate::types::JobId(*job))
             }
+            Command::Backup {
+                command: BackupCommand::Now,
+            } => backup::now(&self.config.get(), self.clock.clone(), &self.shared),
             Command::Tools {
                 command: ToolsCommand::Deploy { sha, by },
             } => {

@@ -400,6 +400,9 @@ pub struct Store {
     /// store opened by the CLI itself, whose caller is not known. Pick-ups
     /// by the caller are recorded for it (console-api.md, ticket 23).
     caller: Option<String>,
+    /// The role with `chief = true`, set from the config: the one caller
+    /// that writes a journal line outside an activation.
+    chief: Option<String>,
     /// The job key the caller's token was minted for, when it names one:
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
@@ -489,6 +492,7 @@ impl Store {
         };
         let store = store
             .try_with_routing(routing)?
+            .with_chief(config.chief())
             .with_environment_hints(config)
             .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
@@ -572,6 +576,7 @@ impl Store {
             last_settings: Default::default(),
             activation: None,
             caller: None,
+            chief: None,
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),

@@ -716,7 +716,7 @@ impl Thread {
     /// too when anyone but the owner reacted to the owner's post after the
     /// owner's last look, or ever when there is no `reads` row (D-448-1).
     /// In a standing topic, a thread's post counts against its thread's
-    /// mark (D-998-1).
+    /// mark (D-998-1), and its root, which is never shown, never counts.
     fn unread(&self) -> bool {
         !self.unread_roots().is_empty()
     }
@@ -737,7 +737,11 @@ impl Thread {
             .map_or((0, 0), |event| (event.id, event.at.0));
         let mut roots = std::collections::BTreeSet::new();
         for post in std::iter::once(&self.topic.root).chain(&self.topic.replies) {
-            if post.sender != OWNER && post.id > self.seen(post.id, read) && post.id > after {
+            if !self.hides(post)
+                && post.sender != OWNER
+                && post.id > self.seen(post.id, read)
+                && post.id > after
+            {
                 let thread = self.dm.as_ref().and_then(|dm| dm.tops.get(&post.id));
                 roots.insert(thread.copied().unwrap_or(self.topic.root.id));
             }
@@ -764,7 +768,10 @@ impl Thread {
         std::iter::once(&self.topic.root)
             .chain(&self.topic.replies)
             .filter(|post| {
-                post.sender != OWNER && post.id > self.seen(post.id, read) && post.id > after
+                !self.hides(post)
+                    && post.sender != OWNER
+                    && post.id > self.seen(post.id, read)
+                    && post.id > after
             })
             .max_by_key(|post| post.id)
     }

@@ -64,6 +64,7 @@ mod activation;
 mod args;
 mod board;
 mod post_edits;
+mod post_refs;
 pub use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
@@ -484,6 +485,11 @@ pub enum Command {
     /// stack has little room left for.
     #[command(flatten)]
     Build(BuildCommand),
+    /// Back the store up now and push the copy off the host. yardd only.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
@@ -1782,6 +1788,7 @@ pub fn execute_store_on(
         Command::Job { .. } => Err(CliError::NeedsService("job")),
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
+        Command::Backup { .. } => Err(CliError::NeedsService("backup now")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
         Command::Deploy { .. } => Err(CliError::NeedsService("deploy pick")),
         Command::Host {
@@ -1878,7 +1885,7 @@ pub fn execute_store_on(
                 text,
             )
         }
-        Command::Edit(args) => post_edits::edit(store, args, stdin),
+        Command::Edit(args) => post_edits::edit(store, config, args, stdin),
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {
