@@ -48,6 +48,13 @@ impl Find {
     }
 }
 
+/// Whether the field still holds the bar's words, the ones the last search was sent for. An answer
+/// that lands while it does not is for words no longer in the field, and is dropped (D-1516-1):
+/// its marks and its state both.
+pub(super) fn asks_field(f: &Find) -> bool {
+    f.field.text.trim() == f.words
+}
+
 /// A search answer for the bar's words has landed (`ok`: it found the thread). Its answer, or
 /// its failure, is the bar's now: a failure clears the marks and the bar says why. Words the
 /// field no longer holds never reach here, since their answer is stale (see `landed`).
@@ -447,14 +454,56 @@ mod tests {
         until(&mut rt, answered);
         let before = count(&rt);
         assert!(!before.is_empty() && before != "Couldn't search", "box finds: {before}");
+        let landed_before = read(&mut rt, |st| st.ran);
         fake.release_reads();
-        // The held read goes on to fail: the answer lands, and must be dropped by its sequence.
-        for _ in 0..200 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
+        // The held read goes on to fail, and its answer lands: it is dropped by its sequence.
+        until(&mut rt, |st| st.ran > landed_before);
         assert_eq!(fake.blocked(), 0);
         assert_eq!(count(&rt), before, "the late failure for the old words changes nothing");
+        assert!(!has(&rt, "find-retry"));
+    }
+
+    /// Holds a search for "the", edits the field to "box" without sending it, and lets the held
+    /// answer land: `st.ran` counts the landed reads, so it moves once that answer has.
+    fn edit_while_the_search_is_held(fake: &Fake, rt: &mut Runtime<State>) {
+        fake.hold_reads("/api/topics/30?q=the");
+        search(rt, "the");
+        rt.frame(1.0 / 60.0);
+        for _ in 0..3 {
+            press(rt, Key::Backspace);
+        }
+        for c in "box".chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+        let landed_before = read(rt, |st| st.ran);
+        fake.release_reads();
+        until(rt, |st| st.ran > landed_before);
+    }
+
+    #[test]
+    fn an_answer_for_words_the_field_no_longer_holds_sets_no_marks() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_on(&fake, open_thread);
+        edit_while_the_search_is_held(&fake, &mut rt);
+        assert_eq!(fake.blocked(), 0);
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| f.matches.is_empty()))),
+            "the answer for the old words must not mark the posts"
+        );
+        assert!(!has(&rt, "find-retry"));
+        press(&mut rt, Key::Enter);
+        until(&mut rt, |st| answered(st) && matches!(st.top(), Screen::Thread(t) if t.find.as_ref().is_some_and(|f| !f.matches.is_empty())));
+        assert!(count(&rt).starts_with("1 of "), "box finds its posts: {}", count(&rt));
+    }
+
+    #[test]
+    fn a_failure_for_words_the_field_no_longer_holds_shows_no_error() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_on(&fake, open_thread);
+        fake.fail_reads("/api/topics/30?q=the", Some(500));
+        edit_while_the_search_is_held(&fake, &mut rt);
+        assert_eq!(fake.blocked(), 0);
+        assert_ne!(count(&rt), "Couldn't search", "the failure for the old words is not the bar's");
         assert!(!has(&rt, "find-retry"));
     }
 

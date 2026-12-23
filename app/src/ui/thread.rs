@@ -581,12 +581,15 @@ fn landed(
     }
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
-    if let Some(f) = t.find.as_mut() {
+    // An answer for words the find bar's field no longer holds sets no marks and no state
+    // (D-1516-1); the posts it brings still land.
+    let find_current = t.find.as_ref().is_some_and(finder::asks_field);
+    if let Some(f) = t.find.as_mut().filter(|_| find_current) {
         finder::answered(f, landed_read);
     }
     let (first, answered) = match answer {
         Some(thread) => {
-            let (first, answered) = land(t, thread);
+            let (first, answered) = land(t, thread, find_current);
             (first.or_else(|| post_link::arrive(t, now, tx)), answered)
         }
         None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
@@ -642,8 +645,13 @@ fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
 /// Returns the first match when the thread opened from search has yet to go to it, and what the
-/// option answers it shows taken had sent besides their option.
-fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Submitted>) {
+/// option answers it shows taken had sent besides their option. The find bar takes the marks only
+/// when `find_current`: its field holds the words the read searched.
+fn land(
+    t: &mut Thread,
+    thread: client::Thread,
+    find_current: bool,
+) -> (Option<u64>, Vec<cards::Submitted>) {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -653,7 +661,7 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
         t.seen = newest;
     }
     let mut first = None;
-    if let Some(f) = t.find.as_mut() {
+    if let Some(f) = t.find.as_mut().filter(|_| find_current) {
         f.matches = thread.matches.clone();
         f.at = f.at.min(f.matches.len().saturating_sub(1));
         if !f.placed
