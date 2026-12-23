@@ -34,7 +34,9 @@ pub fn back(st: &mut State) {
         drop(st.nav.pop_at(st.clock));
         places::returned(st);
     }
-    if let Some((_, page)) = watch.filter(|(form, _)| st.screens.iter().all(|(i, _)| i != form)) {
+    // The popped form stays in `screens` while its exit animation runs (`prune`), so the stack
+    // is what says it has closed.
+    if let Some((_, page)) = watch.filter(|(form, _)| !st.nav.entries().contains(form)) {
         super::ticket::refresh(st, page);
     }
 }
