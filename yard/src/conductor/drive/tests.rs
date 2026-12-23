@@ -352,7 +352,7 @@ fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
         diagnosis: Some(path.display().to_string()),
         ..Facts::default()
     };
-    let brief = with_diagnosis("Fix it".to_string(), &facts, None);
+    let brief = with_diagnosis("Fix it".to_string(), &facts, None, false);
     let _ = std::fs::remove_file(&path);
     assert!(brief.contains("the cause is the widget"), "{brief}");
 }

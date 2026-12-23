@@ -395,7 +395,22 @@ What the conductor does with it. After a `confirmed` verdict with `written`, the
 - Otherwise the diff is recorded on `diagnose.done` as `test_patch`, and the job's wip save (parks.md section 3, `save_wip`) pushes it to `refs/yard/wip/<branch>`, so a worktree made later on another host starts with the test. The diagnose step makes this save.
 - When that save fails (`wip.failed`), the diagnosis fails the parse too: the test would not reach another host, and a failed save with no `test_patch` recorded is the same loss.
 
-The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it." The build commits it with the fix.
+The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it. It is committed already, by itself: your fix goes on top."
+
+**The test is committed by itself.** A repo's CI may require a bug's first commit to fail without the fix, as Fiber's does, so yard commits `test_patch` alone before the build starts, in every repo, with no setting (t-1532). The message is `Test for t-<n>: fails until the fix`. The build step does this on the host that runs the build, and the commit is pushed with the branch.
+- On a branch with no commits of its own it is the first commit after the merge base: it comes before the build's merge of main and before `build.baseline` (pipeline.md). Later merges of main keep the branch's line as first parent.
+- On a branch with commits already (a second diagnosis, or a build that ran again) it goes on top. History is never rewritten or force-pushed.
+- When the patch is already committed, nothing is added, even where the build has since edited the test.
+- When it does not apply, the ticket parks `job_failed` with git's reason, and no build starts without the test.
+
+**When the diagnosis wrote no test**, on a `bug` ticket (D-1532-1):
+
+| The diagnosis gave | The build's brief |
+|---|---|
+| A `test` already in the repo | Says it already fails, and asks for no commit of a test alone |
+| Only a `command`, or no verdict | Asks for a failing test in a commit of its own before any fix, quoting the command as the way to see the bug: a command that shows a bug says nothing about whether a test could |
+
+The build may decide that no test can show the bug. It then makes no test commit, and never an empty one or one of a test that passes without the fix. It says why in one or two sentences on a line of its form's `left_out` that starts `Why no test:`, which the PR body shows under "Why no test" (section 4). The review reads that reason as it reads any claim. Yard checks none of this; the repo's CI does.
 
 What it does not check. The conductor does not check that the diff touches only tests: in a repo whose tests sit beside the code (Rust's `#[cfg(test)]` modules), a path rule cannot tell them apart. The review reads the test with the fix, as it reads any test, and the brief's rule stands.
 

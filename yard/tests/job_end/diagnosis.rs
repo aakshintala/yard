@@ -591,3 +591,91 @@ fn a_blocked_job_raises_todays_parks() {
         assert_eq!(world.started(JobKind::Build), 1);
     }
 }
+
+/// t-1532: the diagnosis's test is committed by itself before the build, so
+/// a repo whose CI wants it failing without the fix finds it in the
+/// branch's first commit.
+#[test]
+fn a_written_test_is_committed_alone_before_the_fix() {
+    let (world, ticket, report) = diagnosed("test-first", confirmed_form(true), ONE_TEST);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let messages = world.git.commit_messages();
+    assert_eq!(
+        messages.first().map(String::as_str),
+        Some(format!("Test for {ticket}: fails until the fix").as_str()),
+        "{messages:?}"
+    );
+    assert_eq!(messages.len(), 2, "the test, then the fix: {messages:?}");
+}
+
+/// The build's brief for a bug whose diagnosis wrote no test, by what the
+/// diagnosis reproduced it with (D-1532-1).
+#[test]
+fn a_build_is_asked_for_a_test_commit_only_when_no_test_shows_the_bug() {
+    let brief = |name: &str, form: String, diff: &str| {
+        let (world, _, report) = diagnosed(name, form, diff);
+        assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+        world
+            .jobs
+            .started()
+            .into_iter()
+            .find(|spec| spec.kind == JobKind::Build)
+            .unwrap()
+            .brief
+    };
+
+    let patch = brief("ask-patch", confirmed_form(true), ONE_TEST);
+    assert!(patch.contains("It is committed already"), "{patch}");
+    assert!(!patch.contains("The diagnosis wrote no test"), "{patch}");
+
+    let existing = brief("ask-existing", confirmed_form(false), "");
+    assert!(existing.contains("this test already fails"), "{existing}");
+    assert!(
+        !existing.contains("The diagnosis wrote no test"),
+        "{existing}"
+    );
+
+    let mut form: serde_json::Value = serde_json::from_str(&confirmed_form(false)).unwrap();
+    form["reproduce"]["test"] = json!(null);
+    form["reproduce"]["command"] = json!("widget push 4");
+    let command = brief("ask-command", form.to_string(), "");
+    assert!(
+        command.contains("The diagnosis wrote no test. `widget push 4` shows the bug."),
+        "{command}"
+    );
+    assert!(command.contains("commit it alone"), "{command}");
+    assert!(command.contains("`Why no test:`"), "{command}");
+    assert!(!command.contains("keep it as a test"), "{command}");
+}
+
+/// A test that no longer applies parks the ticket: no build starts without
+/// it.
+#[test]
+fn a_test_that_does_not_apply_parks_before_the_build() {
+    let world = World::new("test-conflict");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.git.set_worktree_diff(ONE_TEST);
+    world
+        .git
+        .refuse_patch("error: patch failed: src/widget.rs:50");
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.step, Step::Build);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("src/widget.rs:50"), "{}", park.seen);
+    assert!(
+        world
+            .jobs
+            .started()
+            .iter()
+            .all(|spec| spec.kind != JobKind::Build),
+        "a build started without the test"
+    );
+}

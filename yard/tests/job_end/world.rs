@@ -260,6 +260,7 @@ pub(crate) fn real_worktree(world: &World) -> (PathBuf, PathBuf) {
     git_in(&checkout, &["add", "lib.rs"]);
     git_in(&checkout, &["commit", "--quiet", "-m", "first"]);
     git_in(&checkout, &["push", "--quiet", "origin", "main"]);
+    git_in(&checkout, &["checkout", "--quiet", "-b", "yard/t-1"]);
     let worktree = Worktree {
         path: checkout.clone(),
         branch: "yard/t-1".to_string(),

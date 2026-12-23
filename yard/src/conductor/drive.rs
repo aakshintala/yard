@@ -91,6 +91,7 @@ mod ci_verdict;
 pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
 mod conditions;
+mod diagnosis_test;
 mod dispatch;
 mod filing;
 mod fix_cancel;

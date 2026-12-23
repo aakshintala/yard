@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile,
-    WorkflowFiles, Worktree, WorktreeState,
+    MovedLines, OnMain, PatchCommit, Remerged, Renumber, Renumbered, Resolution, Start, Undone,
+    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -39,6 +39,9 @@ pub struct FakeGit {
     /// A real checkout `worktree_diff` and `save_wip` read and save instead
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
+    /// Each patch `commit_patch` committed, and the reason it refuses with.
+    patches: RefCell<Vec<String>>,
+    patch_refused: RefCell<Option<String>>,
     fail_commit: Cell<bool>,
     fail_take_main: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
@@ -297,6 +300,8 @@ impl FakeGit {
             commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             real: RefCell::new(None),
+            patches: RefCell::new(Vec::new()),
+            patch_refused: RefCell::new(None),
             refuse_workflow_push: Cell::new(false),
             fail_push: Cell::new(false),
             fail_commit: Cell::new(false),
@@ -413,7 +418,13 @@ impl FakeGit {
         self.branches.borrow().get(branch).cloned()
     }
 
-    /// The message of every commit `commit` made, oldest first.
+    /// Every later `commit_patch` answers that the patch does not apply.
+    pub fn refuse_patch(&self, reason: &str) {
+        *self.patch_refused.borrow_mut() = Some(reason.to_string());
+    }
+
+    /// The message of every commit `commit` and `commit_patch` made, oldest
+    /// first.
     pub fn commit_messages(&self) -> Vec<String> {
         self.commit_messages.borrow().clone()
     }
@@ -1638,6 +1649,33 @@ impl Git for FakeGit {
         }
         *self.head.borrow_mut() = Some(head.clone());
         Ok(head)
+    }
+
+    fn commit_patch(
+        &self,
+        _worktree: &Worktree,
+        patch: &str,
+        message: &str,
+    ) -> Result<PatchCommit, PortError> {
+        if let Some(reason) = self.patch_refused.borrow().as_ref() {
+            return Ok(PatchCommit::DoesNotApply(reason.clone()));
+        }
+        if self.patches.borrow().iter().any(|made| made == patch) {
+            return Ok(PatchCommit::AlreadyIn);
+        }
+        let head = match self.real.borrow().as_ref() {
+            Some((git, real)) => match git.commit_patch(real, patch, message)? {
+                PatchCommit::Committed(head) => head,
+                other => return Ok(other),
+            },
+            None => self.new_commit(),
+        };
+        self.patches.borrow_mut().push(patch.to_string());
+        self.commit_messages.borrow_mut().push(message.to_string());
+        let parent = self.branch_head();
+        self.parents.borrow_mut().insert(head.clone(), parent);
+        *self.head.borrow_mut() = Some(head.clone());
+        Ok(PatchCommit::Committed(head))
     }
 
     fn current_head(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {

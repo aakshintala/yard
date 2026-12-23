@@ -1108,6 +1108,23 @@ impl Store {
             .optional()?)
     }
 
+    /// The newest `done` handoff of a build whose job did not fail.
+    pub fn newest_build_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {HANDOFF_COLUMNS} FROM handoffs
+                     WHERE ticket = ?1 AND outcome = 'done' AND node = 'build'
+                       AND job NOT IN (SELECT id FROM jobs WHERE state = 'failed')
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                [ticket.0],
+                handoff_from,
+            )
+            .optional()?)
+    }
+
     /// The fields a handoff's configured form marks for the reviewer, when
     /// its job's node named a `[forms.<name>]` that config still holds.
     pub fn configured_reviewer_fields(&self, handoff: &Handoff) -> Option<Vec<String>> {

@@ -90,7 +90,12 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
-        let brief = with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?);
+        let brief = with_diagnosis(
+            brief,
+            facts,
+            self.diagnosis_report(ticket.id)?,
+            ticket.kind == TicketKind::Bug,
+        );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
         // is this build's job, its `build.done` lost: a record from
@@ -125,20 +130,26 @@ impl Conductor<'_> {
             None => {
                 // Never touch a worktree an unfinished or retrying build may
                 // still own. A fresh build refreshes main before its baseline.
-                if build_baseline(&events).is_none()
-                    && self
-                        .store
-                        .unfinished_job(ticket.id, JobKind::Build)?
-                        .is_none()
-                {
-                    // An open overlap wait owns this merge until it ends.
-                    // Check it before touching the worktree or recording
-                    // another preflight head.
-                    if let Some(Position::Wait { step, on }) =
+                let idle = self
+                    .store
+                    .unfinished_job(ticket.id, JobKind::Build)?
+                    .is_none();
+                let fresh = idle && build_baseline(&events).is_none();
+                // An open overlap wait owns this merge until it ends.
+                // Check it before touching the worktree or recording
+                // another preflight head.
+                if fresh
+                    && let Some(Position::Wait { step, on }) =
                         self.overlap_holds(ticket.id, step)?
-                    {
-                        return Err(Halt::Wait(step, on));
-                    }
+                {
+                    return Err(Halt::Wait(step, on));
+                }
+                // Before the refresh and the baseline, so the test is the
+                // branch's first commit on a branch with none.
+                if idle {
+                    self.commit_diagnosis_test(at, worktree)?;
+                }
+                if fresh {
                     let before = self.git.current_head(worktree)?;
                     match self.git.merge_main(worktree)? {
                         MergeMain::Merged(commit) => {

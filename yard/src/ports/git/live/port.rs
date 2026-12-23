@@ -409,6 +409,15 @@ impl Git for LiveGit {
         self.head(path)
     }
 
+    fn commit_patch(
+        &self,
+        worktree: &Worktree,
+        patch: &str,
+        message: &str,
+    ) -> Result<PatchCommit, PortError> {
+        self.apply_commit(worktree, patch, message)
+    }
+
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         self.head(&worktree.path)
     }

@@ -96,7 +96,8 @@ pub enum Event {
     /// the file, line and reproduction and that the reproduction must pass
     /// (review-rounds.md, section 2a), and the `test_patch` with "The diagnosis
     /// wrote this test and saw it fail. Keep it and make it pass; do not weaken
-    /// it." (section 2e), then the form's `symptoms`, `cause`, `ruled_out` and
+    /// it." (section 2e), after the conductor commits that patch by itself, then
+    /// the form's `symptoms`, `cause`, `ruled_out` and
     /// `rejected`.
     #[serde(rename = "diagnose.done")]
     Diagnosed {
