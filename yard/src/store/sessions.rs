@@ -35,7 +35,8 @@ pub struct RoleSession {
     pub role: String,
     /// `ticket`, `topic`, `post`, `dm`, `due` or `improve`.
     pub kind: String,
-    /// `ticket:<id>`, `topic:<root>`, `post:<id>`, `dm:<role>` or
+    /// `ticket:<id>`, `topic:<root>`, `topic:<root>:owner` (the ordinary
+    /// runs on a stand-up's topic), `post:<id>`, `dm:<role>` or
     /// `activation:<id>`: the key a journal line's `session_id` holds.
     pub key: String,
     /// The harness conversation's handle; None before the first activation
@@ -261,12 +262,15 @@ fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
 
 impl Store {
     /// [`session_key`] for `role`, with its standing topic with the owner
-    /// its one `dm` session (roles.md section 10).
+    /// its one `dm` session (roles.md section 10). On a stand-up's topic a
+    /// run that is no stand-up `turn` has a session of its own, so the
+    /// role's turn never waits for it (D-1511-1).
     fn session_key_of(
         &self,
         role: &str,
         subject: Subject,
         ticket: Option<TicketId>,
+        turn: bool,
         activation: i64,
     ) -> Result<(&'static str, String, Option<String>), StoreError> {
         if ticket.is_none()
@@ -276,20 +280,27 @@ impl Store {
         {
             return Ok(("dm", format!("dm:{role}"), None));
         }
+        if !turn
+            && ticket.is_none()
+            && let Some(root) = self.standup_root_of(subject)?
+        {
+            return Ok(("topic", format!("topic:{root}:owner"), None));
+        }
         Ok(session_key(subject, ticket, activation))
     }
 
     /// Give activation `id` of `role` its session by the table of section
-    /// 10, adding the session when the subject has none yet. For the
-    /// caller's transaction.
+    /// 10, adding the session when the subject has none yet. `turn` is
+    /// whether it is a stand-up's. For the caller's transaction.
     pub(super) fn assign_session(
         &self,
         id: i64,
         role: &str,
         subject: Subject,
         ticket: Option<TicketId>,
+        turn: bool,
     ) -> Result<i64, StoreError> {
-        let (kind, key, other) = self.session_key_of(role, subject, ticket, id)?;
+        let (kind, key, other) = self.session_key_of(role, subject, ticket, turn, id)?;
         let found: Option<i64> = self
             .conn
             .query_row(
@@ -315,14 +326,17 @@ impl Store {
     }
 
     /// The session `role`'s activations on `subject` share, if it has one
-    /// already: none for a subject that is its own session. Reads only.
+    /// already: none for a subject that is its own session. `turn` picks
+    /// between a stand-up topic's two: its turns' or its ordinary runs'.
+    /// Reads only.
     pub fn find_session(
         &self,
         role: &str,
         subject: Subject,
         ticket: Option<TicketId>,
+        turn: bool,
     ) -> Result<Option<RoleSession>, StoreError> {
-        let (kind, key, other) = self.session_key_of(role, subject, ticket, 0)?;
+        let (kind, key, other) = self.session_key_of(role, subject, ticket, turn, 0)?;
         if matches!(kind, "due" | "improve" | "alerts") {
             return Ok(None);
         }

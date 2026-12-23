@@ -20,6 +20,7 @@
   "fixes_main_by": null,
   "fixes_main_why": null,
   "group": "done",
+  "has_done_when": true,
   "host": "box",
   "id": "t-39",
   "intro": "Why.",

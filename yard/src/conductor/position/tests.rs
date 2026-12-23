@@ -108,6 +108,7 @@ fn a_check_result_that_is_not_a_loss_ends_the_streak_of_lost_checks() {
         tests: Vec::new(),
         log: String::new(),
         running: None,
+        named: false,
     };
     for between in [main_red, failed] {
         let events = [built("c1"), lost("c1"), lost("c1"), between, lost("c1")];

@@ -449,7 +449,8 @@ fn run_into(args: &Args, check: bool, target_dir: Option<String>) -> io::Result<
         false => File::create(args.dir.join("stderr"))?,
     };
     // A check that builds into a cargo target directory first cleans the
-    // workspace's crates there when it last built another tree (D-1171-1).
+    // workspace's crates there when it last built another tree, or at another
+    // path (D-1171-1).
     let target = check_target(args, check, target_dir);
     if let (Some(target), Some(cwd)) = (&target, &args.cwd) {
         // This process's environment is the check's: cleared, then what

@@ -16,7 +16,7 @@ use crate::cli::{
     ActivationCommand, Command, ExportArgs, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
     ResolveArgs, TicketCommand,
 };
-use crate::store::{OWNER, PostKind, Store, standup_name};
+use crate::store::{PostKind, Store, standup_name};
 
 /// The stand-up's text, in the briefs dir.
 pub const BRIEF_FILE: &str = "standup.md";
@@ -88,8 +88,8 @@ pub fn adopt_prompt(run: i64, brief: &Brief) -> String {
 
 /// Why `role`'s `standup` activation in stand-up `standup` may not run
 /// `command`, if it may not (section 4): reads, and a reply in the
-/// stand-up's topic; for the chair also `yard ledger`, the summary (a
-/// report to `owner`) and the close of the topic.
+/// stand-up's topic; for the chair also `yard ledger` and the close of the
+/// topic. The chair's summary is one of its replies.
 pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Option<String> {
     let topic = store.standup_topic(standup).ok().flatten();
     let in_topic = |id: i64| {
@@ -146,14 +146,6 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             reach: None,
             ..
         }) => in_topic(*id),
-        Command::Post(PostArgs {
-            kind: PostKind::Post,
-            to,
-            reply_to: None,
-            reach: None,
-            tags,
-            ..
-        }) => chair && to.len() == 1 && to[0] == OWNER && tags.is_empty(),
         Command::Resolve(ResolveArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,
@@ -200,7 +192,7 @@ mod tests {
             "OBJECTION LC-<n>",
             "WITHDRAWN LC-<n>",
             "yard ledger measure",
-            "600 bytes",
+            "1,500 bytes",
         ] {
             assert!(text.contains(needed), "{needed}");
         }

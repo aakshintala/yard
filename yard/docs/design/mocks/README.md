@@ -36,3 +36,4 @@ The mocks predate the board's rules (console-api.md, The board). Build these fro
 - The rail's control sits after the subscribers and before ⋯ in the thread's bar (The thread's rail).
 - The phone mock still shows titles in some places. Titles appear only in search results and notifications.
 - "Done" on tickets (the Done tab, "N of M done") is a ticket's state and still holds; only threads lost done.
+- The ticket page's one long column and its rail of facts (`mac/mock-ticket.html`) are gone. The page has a head and four tabs, and the facts are Overview's Details (The ticket page).

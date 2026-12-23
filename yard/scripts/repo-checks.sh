@@ -28,7 +28,8 @@
 #                crate above it. The fix: turn the feature on in
 #                [dependencies] too.
 # It prints each failure as `<file>:<line>: <what>`, then each check's result
-# and time, and exits 1 naming the checks that failed (2 on a usage error).
+# and time, and exits 1 naming each check that failed as `scan:<check>` on its
+# last line, which yardd reads as the failure's name (2 on a usage error).
 #
 # `leak_scan` and `migration_clashes` are functions here, which
 # harness/scripts/leak-scan.sh and scripts/merge-check.sh source (with
@@ -837,7 +838,7 @@ for name in $checks; do
   result=ok
   if [ "$status" -ne 0 ]; then
     result="FAILED (exit $status)"
-    failed="$failed $name"
+    failed="$failed scan:$name"
   fi
   printf 'repo-checks.sh: %s: %s, %d.%02d s\n' "$name" "$result" $((ms / 1000)) $((ms % 1000 / 10))
 done

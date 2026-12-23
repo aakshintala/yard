@@ -265,6 +265,11 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
     Some(Popover::new("thread-rail-panel").trigger(trigger).open(open).build_trigger(k))
 }
 
+/// Whether `thread`'s rail holds anything for "Thread details" to show.
+pub(super) fn has_details(thread: &client::Thread) -> bool {
+    !Rail::of(thread, false).is_empty()
+}
+
 /// The first line of thread `id`'s ⋯ under 900 points, "Thread details" with the count of
 /// "Waiting on you": nothing from 900, or when the rail would be empty.
 pub(super) fn details_label(st: &State, id: u64) -> Option<String> {

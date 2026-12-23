@@ -13,8 +13,9 @@
 //! - [`request`]: the request to the push host the device's `environment`
 //!   names. Apple's servers carry its payload unencrypted, so it holds the
 //!   role's name, one of two fixed lines, the thread's id, the name of a
-//!   record to confirm and the Needs you count as the badge, and nothing
-//!   else: never a title, a post's text or a command.
+//!   record to confirm, the id of the registration it is sent to and the
+//!   Needs you count as the badge, and nothing else: never a title, a post's
+//!   text or a command.
 //! - [`check_key`], [`seal`]: a device that registered a key (app.md,
 //!   Encrypted notifications; D-311-1) is also sent `{title, card_id,
 //!   origin}` encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
@@ -337,16 +338,20 @@ pub fn line(notice: &Notice) -> &'static str {
 }
 
 /// The bytes Apple carries to the device: the role's name, the fixed line,
-/// the Needs you count as the badge, the thread's id when there is one and,
-/// for a record to confirm, its name as `confirm`, and nothing else in the
-/// clear. A press with `confirm` opens that card in Needs you; one with
-/// neither opens the app at home. The id is a string: the app reads a press through `rune-notify`,
-/// which keeps only the string values of a notification's user info.
-/// With `sealed`, the encrypted title and card id ride along as `ct` and
-/// `enc` with `mutable-content`.
-pub fn payload(notice: &Notice, badge: usize, sealed: Option<&Sealed>) -> Vec<u8> {
+/// the Needs you count as the badge, `device`, the id of the registration it
+/// is sent to, the thread's id when there is one and, for a record to confirm,
+/// its name as `confirm`, and nothing else in the clear. A press with
+/// `confirm` opens that card in Needs you; one with neither that nor a thread
+/// opens the app at home. By `device` the app tells a press on this console's
+/// notification from another's: a thread's id or a record's name means
+/// something only to the console that sent it. Both ids are strings: the app
+/// reads a press through `rune-notify`, which keeps only the string values of
+/// a notification's user info. With `sealed`, the encrypted title and card id
+/// ride along as `ct` and `enc` with `mutable-content`.
+pub fn payload(notice: &Notice, badge: usize, device: i64, sealed: Option<&Sealed>) -> Vec<u8> {
     let mut payload = json!({
         "aps": { "alert": { "title": notice.role, "body": line(notice) }, "badge": badge },
+        "device": device.to_string(),
     });
     if let Some(thread) = notice.thread {
         payload["thread"] = json!(thread.to_string());
@@ -366,6 +371,9 @@ pub fn payload(notice: &Notice, badge: usize, sealed: Option<&Sealed>) -> Vec<u8
 pub struct To<'a> {
     /// The device's token, in hex.
     pub device: &'a str,
+    /// The id of the device's registration (`push_subscriptions.id`), which
+    /// the app was given when it registered.
+    pub id: i64,
     /// `sandbox` or `production`, as the device registered.
     pub environment: &'a str,
     /// The device's key, when it registered one: the title is sealed to it.
@@ -419,6 +427,6 @@ pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u
             .ok()
     });
     builder
-        .body(payload(notice, to.badge, sealed.as_ref()))
+        .body(payload(notice, to.badge, to.id, sealed.as_ref()))
         .map_err(|error| format!("building the push: {error}"))
 }

@@ -26,6 +26,7 @@ use rune_kit::{
 };
 
 use super::card;
+use super::display_names;
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
 use super::post_actions::{SWIPE_COMMIT, swipe_commit, swipe_commits, swipe_haptic};
@@ -734,7 +735,7 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
                 "" => u.title.clone(),
                 r => r.to_owned(),
             };
-            (u.place.clone(), root, Box::new(open))
+            (display_names::place(&u.place), root, Box::new(open))
         }
     };
     // A thread's row is named by its title; a Direct row by what it shows.

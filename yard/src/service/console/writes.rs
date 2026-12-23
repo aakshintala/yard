@@ -4,7 +4,8 @@
 //! writes, unpark and park-move, are `yard unpark` and `yard park move` by
 //! `owner`, through the same store calls. Retract takes back an owner answer
 //! a role recorded from its session (`docs/design/identities.md`, section
-//! 4a).
+//! 4a). The one post here that is not the owner's is the app's report, which
+//! is `yardd`'s.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -20,6 +21,8 @@ use crate::types::TicketId;
 /// A write endpoint, with the id or name its path carries, unparsed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
+    /// `POST /api/app-reports`: the app's report of how it ended.
+    AppReport,
     /// `POST /api/topics`: start a thread.
     Open,
     /// `POST /api/works`: open a channel, with or without a keeper.
@@ -100,6 +103,7 @@ impl Target {
         let rest = path.strip_prefix("/api/")?;
         match rest {
             "topics" => return Some(Target::Open),
+            "app-reports" => return Some(Target::AppReport),
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
@@ -345,6 +349,15 @@ struct Reply {
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
+}
+
+/// The body of `POST /api/app-reports`. It names no sender and no reader:
+/// the route sets both.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppReport {
+    id: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -688,6 +701,7 @@ pub fn run(
             Err(Refusal::new(405, "Method Not Allowed"))
         }
         Target::Open => open_write(store, roles, triage, body),
+        Target::AppReport => app_report_write(store, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
         Target::Summary(id) => {
@@ -951,6 +965,38 @@ fn decision_refusal(error: StoreError) -> Refusal {
 }
 
 /// [`run`]'s `Open` write, in its own frame (t-470).
+/// The longest id a report may carry.
+const APP_REPORT_ID_MAX: usize = 64;
+
+/// The app's report of a launch that ended badly (console-api.md, "The
+/// app's reports"): a post from `yardd`, so nothing in it is the owner's
+/// message, answer or approval.
+fn app_report_write(store: &Store, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let AppReport { id, text } = parse(body)?;
+    if id.is_empty() || id.len() > APP_REPORT_ID_MAX {
+        return Err(Refusal::new(
+            400,
+            format!("`id` is 1 to {APP_REPORT_ID_MAX} bytes"),
+        ));
+    }
+    if text.trim().is_empty() {
+        return Err(Refusal::new(400, "`text` is empty"));
+    }
+    let Some(role) = store.app_reports_role() else {
+        return Err(Refusal::new(
+            409,
+            "[console] app_reports is not set: it names the role that gets the app's reports",
+        ));
+    };
+    let topic = store.post_app_report(&id, &text, role)?;
+    // No post id goes back to the session's write: the record of the
+    // owner's writes must not hold this one.
+    Ok((
+        json!({"ok": true, "text": "Report taken", "topic": topic}),
+        None,
+    ))
+}
+
 fn open_write(
     store: &Store,
     roles: &[&str],

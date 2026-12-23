@@ -5,6 +5,7 @@
   "decisions": [],
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": "ready",
   "host": null,
   "id": "t-56",
