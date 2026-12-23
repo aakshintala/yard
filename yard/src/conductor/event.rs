@@ -283,7 +283,8 @@ pub enum Event {
     /// guard still reads the head, so it makes no unreviewed head merge. When
     /// the open park is `pipeline_changed` the same transaction appends
     /// `unparked` by `by` (`docs/design/pipeline.md`, "How the position is
-    /// derived").
+    /// derived"). At the node `check` it also drops the failed check standing
+    /// before it, so the check runs next (t-1463).
     #[serde(rename = "ticket.placed")]
     TicketPlaced {
         node: String,
@@ -1314,7 +1315,10 @@ pub enum Event {
     /// configured role, else surveyor; `workflow_edit` to the first role in
     /// config order holding the `workflows` grant, else `owner`). A second park
     /// with the same reason while the park's topic is open keeps the topic and
-    /// its taker as `for`; a different reason recomputes it.
+    /// its taker as `for`; a different reason recomputes it. A `stopped` park
+    /// after a role's `yard job stop` or `yard lane stop` also carries
+    /// `stopped_by`, that role, and starts no run of it (parks.md section 2,
+    /// "A role's own stop").
     #[serde(rename = "parked")]
     Parked(ParkReport),
     /// A role (`by`) has seen the round alert (`yard ack`, to acknowledge

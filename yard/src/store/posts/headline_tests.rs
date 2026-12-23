@@ -40,22 +40,31 @@ fn a_posts_first_line_is_its_headline() {
 }
 
 #[test]
-fn a_first_line_over_140_bytes_or_blank_is_refused_and_nothing_is_written() {
+fn a_roles_or_lanes_long_first_line_is_stored_whole_and_its_headline_fitted() {
     let (store, _clock) = store();
-    // Roles and lanes are held to it; the owner's are fitted instead.
-    for sender in ["surveyor", "lane-t-3"] {
-        let long = format!("{}\nThe rest.", "x".repeat(141));
-        refused(store.new_post(&note(sender, "owner", &long)), "140 bytes");
-    }
+    let long = format!("{}\nThe rest.", "x".repeat(141));
     // 141 bytes in 47 characters: counted in bytes, over.
-    refused(
-        store.new_post(&note("surveyor", "owner", &"…".repeat(47))),
-        "140 bytes",
-    );
-    refused(
-        store.new_post(&note("surveyor", "owner", "\n\nDone")),
-        "blank",
-    );
+    let wide = "…".repeat(47);
+    for sender in ["surveyor", "lane-t-3"] {
+        for body in [&long, &wide] {
+            let made = store.new_post(&note(sender, "owner", body)).unwrap();
+            let stored = store.post(made.id).unwrap();
+            assert_eq!(&stored.body, body, "the body is stored whole");
+            let first = body.lines().next().unwrap();
+            assert_eq!(stored.headline(), fit_headline(first));
+            assert!(stored.headline().len() <= HEADLINE_MAX);
+            assert!(stored.headline().ends_with('…'));
+        }
+    }
+}
+
+#[test]
+fn a_blank_post_is_refused_and_nothing_is_written() {
+    let (store, _clock) = store();
+    for sender in ["surveyor", "lane-t-3", "owner"] {
+        let blank = store.new_post(&note(sender, "owner", " \n\t\n"));
+        assert!(matches!(blank, Err(StoreError::BlankPost)), "{blank:?}");
+    }
     assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
 }
 
@@ -151,18 +160,16 @@ fn an_owners_post_with_a_300_byte_first_line_is_stored_not_refused() {
 }
 
 #[test]
-fn an_owners_leading_blank_lines_are_dropped_so_the_first_non_blank_line_heads_it() {
+fn a_posts_leading_blank_lines_are_dropped_so_the_first_non_blank_line_heads_it() {
     let (store, _clock) = store();
-    let made = store
-        .new_post(&note(
-            "owner",
-            "surveyor",
-            "\n  \nMerge it\n\nThen tell me.\n\n",
-        ))
-        .unwrap();
-    assert_eq!(made.body, "Merge it\n\nThen tell me.\n\n");
-    assert_eq!(made.headline(), "Merge it");
-    assert_eq!(store.post(made.id).unwrap().headline(), "Merge it");
+    for (sender, to) in [("owner", "surveyor"), ("surveyor", "owner")] {
+        let made = store
+            .new_post(&note(sender, to, "\n  \nMerge it\n\nThen tell me.\n\n"))
+            .unwrap();
+        assert_eq!(made.body, "Merge it\n\nThen tell me.\n\n");
+        assert_eq!(made.headline(), "Merge it");
+        assert_eq!(store.post(made.id).unwrap().headline(), "Merge it");
+    }
 }
 
 #[test]

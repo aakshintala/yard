@@ -414,8 +414,13 @@ impl Store {
         if self.routing.activating.is_empty() {
             return Ok(());
         }
+        // A role's own stop starts no run of it (parks.md section 2).
+        let stopper = event.payload["stopped_by"]
+            .as_str()
+            .filter(|_| crate::store::parks::is_stop_event(&event.name));
         if crate::store::parks::is_stop_event(&event.name)
             && let Some(taker) = event.payload["for"].as_str()
+            && stopper != Some(taker)
             && self.activating(taker).is_some()
         {
             self.queue_activation(
@@ -449,9 +454,10 @@ impl Store {
             }
         }
         for (role, activating) in &self.routing.activating {
-            let woken = activating.wake_on.iter().any(|written| {
-                WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, Some(event), None))
-            });
+            let woken = stopper != Some(role.as_str())
+                && activating.wake_on.iter().any(|written| {
+                    WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, Some(event), None))
+                });
             if woken {
                 let subject = Subject {
                     kind: SubjectKind::Due,

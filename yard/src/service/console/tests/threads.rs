@@ -2477,6 +2477,24 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     assert_eq!(work_of(in_work), "eval");
     assert_eq!(work_of(in_stream), "flaky-tests");
     assert_eq!(work_of(in_general), Value::Null);
+    // Each row carries its thread's place (D-1485-1): with no work, the role
+    // of a Direct thread, and "General" only for a thread in General.
+    let shared = asked(None, None, "With two roles?");
+    reply(&world, "flywheel", shared, "I am in this too.");
+    let needs = json_of(&world, "/api/needs-you");
+    let place_of = |id: i64| {
+        needs["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is owed: {needs}"))["place"]
+            .clone()
+    };
+    assert_eq!(place_of(in_work), "#eval");
+    assert_eq!(place_of(in_stream), "#flaky-tests");
+    assert_eq!(place_of(in_general), "surveyor");
+    assert_eq!(place_of(shared), "General");
 
     // The surveyor's questions to the owner outside any work are Direct
     // threads; the flywheel has none.

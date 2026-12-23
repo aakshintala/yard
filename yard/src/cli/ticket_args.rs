@@ -169,19 +169,20 @@ pub struct PostArgs {
     /// an answer one in a question's topic.
     #[arg(long, value_parser = lessons::parse_post)]
     pub reply_to: Option<i64>,
-    /// The body, in Markdown. Its first line is the headline, at most 140
-    /// bytes and not blank; `--headline` is gone. A diagram, a table
-    /// aligned by spaces or a command goes inside a ``` fence.
+    /// The body, in Markdown, not blank. Open with the point in a normal
+    /// sentence; write no title or heading line above the message. A
+    /// diagram, a table aligned by spaces or a command goes inside a ```
+    /// fence.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin. The body is Markdown and
-    /// its first line is the headline, at most 140 bytes and not blank;
-    /// `--headline` is gone. A diagram, a table aligned by spaces or a
-    /// command goes inside a ``` fence.
+    /// A file holding the body, or `-` for stdin. The body is Markdown,
+    /// not blank. Open with the point in a normal sentence; write no title
+    /// or heading line above the message. A diagram, a table aligned by
+    /// spaces or a command goes inside a ``` fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,

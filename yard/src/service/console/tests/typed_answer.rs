@@ -513,3 +513,92 @@ fn a_typed_yes_after_a_later_post_is_told_the_question_is_still_open() {
     );
     assert_eq!(world.store.card_still_open(&reply).unwrap(), Some(note));
 }
+
+#[test]
+fn a_typed_yes_picks_the_option_that_starts_with_it() {
+    let (world, phone) = enrolled_with("typed-prefix", false);
+    let options = [("A", "Yes, delete it"), ("B", "No, keep it")];
+    let question = ask(&world, &asks(&options));
+    say(&world, &phone, question, Some(question), "yes");
+    let answer = (PostKind::Answer, "A. Yes, delete it".to_string());
+    assert_eq!(replies(&world, question).get(1), Some(&answer));
+}
+
+/// What the role is told of the owner's last reply in `thread`.
+fn told(world: &World, thread: i64) -> Option<String> {
+    let topic = world.store.topic(thread).unwrap();
+    let posts = topic.replies.iter();
+    let reply = posts.rev().find(|post| post.kind == PostKind::Post);
+    world.store.card_still_open(reply.unwrap()).unwrap()
+}
+
+#[test]
+fn a_typed_word_picks_a_label_that_goes_on_after_a_mark() {
+    let (world, phone) = enrolled_with("typed-marks", false);
+    for label in [
+        "YES. Delete it",
+        "Yes: delete it",
+        "Yes - delete it",
+        "Yes — delete it",
+        "Yes—delete it",
+        "Yes – delete it",
+        "Yes–delete it",
+    ] {
+        let question = ask(&world, &asks(&[("A", label), ("B", "Not now")]));
+        say(&world, &phone, question, None, "yes");
+        let answer = (PostKind::Answer, format!("A. {label}"));
+        assert_eq!(replies(&world, question)[1], answer, "{label}");
+    }
+    let question = ask(
+        &world,
+        &asks(&[("A", "Yes, delete it"), ("B", "No, keep it")]),
+    );
+    say(&world, &phone, question, None, "No.");
+    let answer = (PostKind::Answer, "B. No, keep it".to_string());
+    assert_eq!(replies(&world, question)[1], answer);
+}
+
+#[test]
+fn a_word_no_single_option_fits_is_told_to_the_role() {
+    let (world, phone) = enrolled_with("typed-unfit", false);
+    for (word, first, second) in [
+        ("yes", "Yes, now", "Yes, tonight"),
+        ("yes", "Yes", "Yes, but later"),
+        ("yes", "Yesterday's build", "Yes delete it"),
+        ("no", "Not now", "No-op for now"),
+    ] {
+        for named in [false, true] {
+            let question = ask(&world, &asks(&[("A", first), ("B", second)]));
+            stays_a_reply(&world, &phone, question, named.then_some(question), word);
+            let note = told(&world, question).expect(first);
+            assert!(note.contains("No single option"), "{note}");
+            assert!(note.contains(&format!("P-{question}")), "{note}");
+            assert!(note.contains("is still open"), "{note}");
+        }
+    }
+}
+
+#[test]
+fn a_quoted_question_inside_a_thread_is_told_no_option_fit() {
+    let (world, phone) = enrolled_with("typed-unfit-inside", false);
+    let thread = root(&world, "switchyard", "owner", PostKind::Post, "Backups.");
+    let options = [("A", "Delete them"), ("B", "Keep them")];
+    let first = ask_inside(&world, thread, &asks(&options));
+    ask_inside(&world, thread, &asks(&options));
+    stays_a_reply(&world, &phone, thread, Some(first), "yes");
+    let note = told(&world, thread).expect("told");
+    assert!(note.contains(&format!("P-{first} matched")), "{note}");
+}
+
+#[test]
+fn a_longer_reply_or_a_card_is_told_nothing_of_options() {
+    let (world, phone) = enrolled_with("typed-unfit-other", false);
+    let body = asks(&[("A", "Delete them"), ("B", "Keep them")]);
+    let question = ask(&world, &body);
+    stays_a_reply(&world, &phone, question, Some(question), "yes, delete");
+    assert_eq!(told(&world, question), None);
+    let card = card_question(&world, "switchyard", &body, &example_card());
+    stays_a_reply(&world, &phone, card, Some(card), "yes");
+    let note = told(&world, card).expect("told of the card");
+    assert!(note.contains("only a button"), "{note}");
+}

@@ -48,8 +48,8 @@ home-reports "" 0 751 300 36 empty label="Reports"
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
-- "General" 317 52 63 21 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#e0e0e0 ink=#808080
+- "#General" 317 52 74 21 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 1031 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
 - "2 Dec" 681 370 30 12 bg=#e0e0e0 ink=#808080
