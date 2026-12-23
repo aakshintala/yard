@@ -18,6 +18,9 @@ pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
 const GENERAL: &str = "general";
+/// `POST /api/seen?in=inbox` is the Inbox's, so no channel is opened with this slug. A store
+/// may hold one from before it was refused.
+const INBOX: &str = "inbox";
 
 /// The most bytes a name or scope may have.
 pub const LINE_MAX_BYTES: usize = 140;
@@ -135,6 +138,9 @@ impl Store {
         check_slug(&new.slug)?;
         if new.slug == GENERAL {
             return Err(StoreError::Board(format!("{GENERAL} is General's name")));
+        }
+        if new.slug == INBOX {
+            return Err(StoreError::Board(format!("{INBOX} is the Inbox's name")));
         }
         check_line("name", &new.name)?;
         check_line("scope", &new.scope)?;
@@ -484,6 +490,7 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
+            fyi: Vec::new(),
             detail: None,
             card: None,
             card_text: None,
@@ -990,6 +997,16 @@ mod tests {
             "general is General's name",
         );
         assert!(store.work("general").is_err(), "nothing was written");
+    }
+
+    #[test]
+    fn opening_a_channel_with_the_slug_inbox_is_refused() {
+        let (store, _clock) = store();
+        refused(
+            store.open_work(&work("inbox", "flywheel")),
+            "inbox is the Inbox's name",
+        );
+        assert!(store.work("inbox").is_err(), "nothing was written");
     }
 
     #[test]

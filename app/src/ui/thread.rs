@@ -8,6 +8,8 @@
 //!
 //! Opened from search (app.md, ticket 20) it is read with the words, opens at the first post
 //! that holds them, marks them, and shows the find bar above the reply box.
+//!
+//! A stand-up's thread is laid out, and opens, by `standup`.
 
 use crate::ui::Fit as _;
 use std::cell::Cell;
@@ -28,6 +30,7 @@ pub(super) mod menu;
 pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
+mod standup;
 mod unsure;
 pub(super) mod edit;
 pub(super) mod history;
@@ -40,7 +43,7 @@ pub(super) use finder::open as find_in;
 use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, post_actions, rich};
+use super::{Device, Screen, State, about, cards, home, image, links, mac_box, mark, post_actions, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -110,6 +113,8 @@ pub struct Thread {
     seen: u64,
     /// Long posts opened with "Show more".
     more: HashSet<u64>,
+    /// In a stand-up, "What the roles wrote" is open.
+    roles_open: bool,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
     /// Ticks whose words a long press has opened.
@@ -339,6 +344,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         away: false,
         seen: 0,
         more: HashSet::new(),
+        roles_open: false,
         detail: HashSet::new(),
         ticks: HashSet::new(),
         rail_open: false,
@@ -581,9 +587,16 @@ fn landed(
     }
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
+    let opening = !matches!(t.read, Read::Ready(_));
+    // An answer for words the find bar's field no longer holds sets no marks and no state
+    // (D-1516-1); the posts it brings still land.
+    let find_current = t.find.as_ref().is_some_and(finder::asks_field);
+    if let Some(f) = t.find.as_mut().filter(|_| find_current) {
+        finder::answered(f, landed_read);
+    }
     let (first, answered) = match answer {
         Some(thread) => {
-            let (first, answered) = land(t, thread);
+            let (first, answered) = land(t, thread, find_current);
             (first.or_else(|| post_link::arrive(t, now, tx)), answered)
         }
         None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
@@ -592,8 +605,10 @@ fn landed(
             (None, Vec::new())
         }
     };
-    if let Some(post) = first {
-        tx.scroll_into_view(format!("post-{post}"));
+    match first {
+        Some(post) => tx.scroll_into_view(format!("post-{post}")),
+        None if opening => standup::open_at_head(t, tx),
+        None => {}
     }
     let origin = t.origin.clone();
     if sent && let Some(u) = t.unsure.take() {
@@ -639,8 +654,13 @@ fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
 /// Returns the first match when the thread opened from search has yet to go to it, and what the
-/// option answers it shows taken had sent besides their option.
-fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Submitted>) {
+/// option answers it shows taken had sent besides their option. The find bar takes the marks only
+/// when `find_current`: its field holds the words the read searched.
+fn land(
+    t: &mut Thread,
+    thread: client::Thread,
+    find_current: bool,
+) -> (Option<u64>, Vec<cards::Submitted>) {
     let posts = &thread.posts;
     if t.first.is_none() {
         t.first = posts.get(posts.len().saturating_sub(WINDOW)).map(|p| p.id);
@@ -650,7 +670,7 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
         t.seen = newest;
     }
     let mut first = None;
-    if let Some(f) = t.find.as_mut() {
+    if let Some(f) = t.find.as_mut().filter(|_| find_current) {
         f.matches = thread.matches.clone();
         f.at = f.at.min(f.matches.len().saturating_sub(1));
         if !f.placed
@@ -673,12 +693,17 @@ fn land(t: &mut Thread, thread: client::Thread) -> (Option<u64>, Vec<cards::Subm
 /// Moves the window to hold `post`, which the view then goes to, and opens it whole: a match
 /// past the fold of a long post is drawn and marked. A post outside the window starts a new
 /// one, [`WINDOW`] posts from it, so a match early in a long thread never draws every post
-/// since; the posts after it are read with "Newer posts" and "Newest".
+/// since; the posts after it are read with "Newer posts" and "Newest". In a stand-up, a post
+/// under "What the roles wrote" opens the row instead.
 fn show(t: &mut Thread, post: u64) {
     t.more.insert(post);
     let Read::Ready(thread) = &t.read else {
         return;
     };
+    if let Some(folded) = standup::apart(thread, post) {
+        t.roles_open |= folded;
+        return;
+    }
     let posts = &thread.posts;
     let Some(at) = posts.iter().position(|p| p.id == post) else {
         return;
@@ -773,7 +798,9 @@ fn drawn(t: &Thread) -> u64 {
 }
 
 /// Runs each frame: when the thread drawn is scrolled to its top and older posts are left,
-/// shows the next [`WINDOW`] above and keeps the post that was at the top where it is.
+/// shows the next [`WINDOW`] above and keeps the post that was at the top where it is. A
+/// stand-up's head is above its window, so there every older post shows, under the head, and the
+/// head is what keeps its place.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     let Screen::Thread(t) = st.top_mut() else {
         return false;
@@ -798,12 +825,13 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
     if from == 0 {
         return false;
     }
-    let top = thread.posts.get(from).map(|p| p.id);
-    t.first = Some(thread.posts[from.saturating_sub(WINDOW)].id);
+    let (first, kept) = match &thread.standup {
+        Some(_) => (0, standup::TOP.to_owned()),
+        None => (from.saturating_sub(WINDOW), format!("post-{}", thread.posts[from].id)),
+    };
+    t.first = Some(thread.posts[first].id);
     t.armed = false;
-    if let Some(top) = top {
-        tx.keep_on_screen(format!("post-{top}"));
-    }
+    tx.keep_on_screen(kept);
     true
 }
 
@@ -1453,13 +1481,13 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     if let Some(c) = super::owner_cards::controls(t, p, k) {
         said = said.child(c);
     }
-    if let Some(files) = image::on_post(&t.origin, &p.files, k) {
+    let at = at(t, p);
+    if let Some(files) = image::on_post(&t.origin, at, &p.files, k) {
         said = said.child(files);
     }
     if tick::carries(p) && !ticked {
         said = said.child(tick::own_line(t, p, k));
     }
-    let at = at(t, p);
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
     }
@@ -1480,8 +1508,16 @@ fn at(t: &Thread, p: &Post) -> post_actions::At {
     }
 }
 
-/// The posts in the window, with a line for each day and runs of one writer grouped.
-fn posts(t: &Thread, shown: &[Post], k: &Kit, phone: bool) -> El {
+/// The posts of `shown` that `keep` takes, with a line for each day and runs of one writer
+/// grouped. `above` is the time of the post drawn before these, and is left at the last one's.
+fn posts(
+    t: &Thread,
+    shown: &[Post],
+    keep: impl Fn(&Post) -> bool,
+    above: &mut Option<i64>,
+    k: &Kit,
+    phone: bool,
+) -> El {
     let mut out = col().w_full().gap(2.0);
     let mut last: Option<&Post> = None;
     // An answer that chose an option shows on its question's card, not as a post.
@@ -1489,8 +1525,8 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit, phone: bool) -> El {
         Read::Ready(thread) => cards::folded(thread, shown),
         _ => HashSet::new(),
     };
-    for p in shown.iter().filter(|p| !folded.contains(&p.id)) {
-        let new_day = last.is_none_or(|l| day(l.at) != day(p.at));
+    for p in shown.iter().filter(|p| keep(p) && !folded.contains(&p.id)) {
+        let new_day = above.replace(p.at).is_none_or(|at| day(at) != day(p.at));
         if new_day {
             out = out.child(
                 row()
@@ -1558,10 +1594,10 @@ fn more_newer(st: &mut State, id: u64) {
     t.last = (end < posts.len()).then(|| posts[end - 1].id);
 }
 
-/// The first block of the scroll: "About <ticket>." and the "Continues" and "Continued in" lines.
+/// The first block of the scroll: "About <ticket>: <title>", a link, and the "Continues" and "Continued in" lines.
 /// No title and no members: a thread on screen draws no title, and the subscribers are not in
 /// this block (console-api.md, The thread's bar; D-734-1).
-fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
+fn top(thread: Option<&client::Thread>, k: &Kit, phone: bool) -> El {
     let mut out = col().key("thread-top").w_full().gap(4.0).pt(12.0).pb(4.0);
     let Some(thread) = thread else {
         return out;
@@ -1574,7 +1610,12 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
             .key(key)
     };
     if let Some(ticket) = &thread.ticket {
-        out = out.child(line(format!("About {ticket}."), "thread-about"));
+        out = out.child(match about::words(Some(ticket), thread.ticket_title.as_deref()) {
+            Some(words) => {
+                about::link("thread-about".into(), ticket.clone(), words, true, k, phone)
+            }
+            None => line(format!("About {ticket}."), "thread-about"),
+        });
     }
     if let Some(c) = &thread.continues {
         out = out.child(line(format!("Continues {}.", c.title), "thread-continues"));
@@ -1690,11 +1731,16 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .children(t.pull_busy.then(|| row().w_full().justify_center().py(8.0).child(
             rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("thread-pull-spinner"),
         )))
-        .child(top(ready, k));
+        .child(top(ready, k, device.phone));
     content = match &t.read {
-        Read::Ready(thread) => content
-            .child(posts(t, window(t, &thread.posts), k, device.phone))
-            .children(newer(t, k)),
+        Read::Ready(thread) => {
+            let shown = window(t, &thread.posts);
+            let drawn = match &thread.standup {
+                Some(s) => standup::view(t, thread, s, shown, k, device.phone),
+                None => posts(t, shown, |_| true, &mut None, k, device.phone),
+            };
+            content.child(drawn).children(newer(t, k))
+        }
         Read::Loading => content.child(
             text("Loading")
                 .font(k.ty.ui)

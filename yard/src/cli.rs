@@ -442,7 +442,7 @@ pub enum Command {
         #[command(subcommand)]
         command: EntryCommand,
     },
-    /// Read a channel's shelf, and put, pin, unpin or remove its items
+    /// Read a channel's or a role's Direct shelf, and put, pin, unpin or remove its items
     /// (console-api.md, The channel's shelf).
     Shelf {
         #[command(subcommand)]
@@ -1749,7 +1749,7 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
-        Command::Shelf { command } => shelf::shelf_command(command, store),
+        Command::Shelf { command } => shelf::shelf_command(command, store, config),
         Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {
@@ -2145,7 +2145,11 @@ pub fn execute_store_on(
             let by = named(by)?;
             ruling_given(config, by, "park move", ruling.is_some())?;
             let row = store.move_park(*ticket, to, by, ruling.as_deref(), guard)?;
-            let text = event_line(&row);
+            let mut text = event_line(&row);
+            if let Some(trigger) = row.payload["dropped_until"].as_str() {
+                text +=
+                    &format!("\nthe stop's `--until {trigger}` is dropped: the new taker decides");
+            }
             Output::new(row, text)
         }
         // The bundle is written by the runner on the ticket's host, which

@@ -839,6 +839,33 @@ fn a_connect_error_other_than_a_refusal_is_not_retried() {
     assert_eq!(calls, 1);
 }
 
+/// Set the five-second read timeout on a client socket. The peer may already
+/// have written its answer and closed; on macOS a timeout set then fails with
+/// EINVAL, which is `InvalidInput`, while the answer is still there to read
+/// (t-1573). The read returns at once, so that error needs no timeout and is
+/// let through. Any other error fails the test.
+fn set_client_read_timeout(client: &UnixStream) {
+    match client.set_read_timeout(Some(Duration::from_secs(5))) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {}
+        Err(error) => panic!("set_read_timeout: {error}"),
+    }
+}
+
+/// t-1573: a read timeout set after the peer has written and closed does not
+/// fail, and the text it wrote is read in full on macOS and Linux.
+#[test]
+fn a_read_timeout_set_after_the_peer_closed_still_reads_what_it_wrote() {
+    use std::io::{Read, Write};
+    let (mut client, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(b"busy; try again\n").unwrap();
+    drop(peer);
+    set_client_read_timeout(&client);
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert_eq!(answer, "busy; try again\n");
+}
+
 /// t-825: a connection past the cap on the socket is answered busy and
 /// logged, once a window.
 #[test]
@@ -861,7 +888,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     // cap is answered, the others are open.
     for _ in 0..2 {
         let mut over = connect_retrying(&path);
-        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        set_client_read_timeout(&over);
         let mut answer = String::new();
         over.read_to_string(&mut answer).unwrap();
         assert!(answer.contains("connections open; try again"), "{answer}");
@@ -874,7 +901,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     );
     shared.drops.skip(crate::service::drops::WINDOW);
     let mut over = connect_retrying(&path);
-    over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    set_client_read_timeout(&over);
     let mut answer = String::new();
     over.read_to_string(&mut answer).unwrap();
     let lines = shared.drops.lines();
@@ -1020,6 +1047,13 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     let shared = Shared::new(1);
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert_eq!(value["dropped_events"], 0);
+    // `yard doctor` prints these (`cli::doctor::memory`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(
+        value["memory"]["now_bytes"].as_u64() > Some(0)
+            && value["memory"]["peak_bytes"].as_u64() > Some(0),
+        "{value}"
+    );
     assert!(!text.contains("dropped unparseable"), "{text}");
 
     let id = crate::store::testing::ticket(&store, "bad", &[]).id;

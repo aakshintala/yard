@@ -1,0 +1,60 @@
+channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 5 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "# identities and the planning of every rollout across every team in the company" 68 0 202 42 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 68 42 202 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 278 5 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-list "" 0 55 390 656 bg=#e0e0e0 ink=#202020
+- "2 Dec" 180 -67 30 12 empty
+- "Reply" 23 -4 29 12 cut by the top
+mark-owner "" 16 -43 28 28 empty
+- "Y" 26 -35 8 12 empty
+- "You" 54 -43 24 20 empty
+- "needs you" 92 -39 55 12 empty
+- "11:10" 160 -39 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 54 -19 320 45 cut by the top
+- "8 replies" 66 32 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 183 32 83 12 bg=#e0e0e0 ink=#202020
+- "Reply" 23 89 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 62 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 70 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 62 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 86 66 26 12 bg=#e0e0e0 ink=#202020
+- "If I answer in two places, which counts?" 54 86 320 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 54 115 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 126 115 80 12 bg=#e0e0e0 ink=#808080
+- "29 Nov" 176 149 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 200 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 173 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 181 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 173 24 20 bg=#e0e0e0 ink=#202020
+- "18:20" 86 177 28 12 bg=#e0e0e0 ink=#808080
+- "The sign-in page reads like a legal notice." 54 197 320 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 54 225 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 18:40" 126 225 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 180 259 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 483 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 283 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 291 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 283 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 86 287 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there." 54 307 320 45 bg=#e0e0e0 ink=#202020
+- "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 54 364 320 157 bg=#e0e0e0 ink=#202020
+- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…" 54 533 320 134 bg=#e0e0e0 ink=#202020
+- "Show more" 66 673 70 20 bg=#e0e0e0 ink=#202020
+new-replies "" 71 67 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 83 69 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 226 69 81 20 bg=#e0e0e0 ink=#202020
+phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 16 719 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 31 730 15 22 bg=#e0e0e0 ink=#202020
+compose-text "" 64 724 310 34 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

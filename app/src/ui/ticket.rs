@@ -65,7 +65,9 @@ pub struct Ticket {
     tab: Tab,
     /// "For the builder" is unfolded.
     builder: bool,
-    room: tabs::Room,
+    /// The decisions whose question is shown, by id.
+    asked: Vec<String>,
+    room: super::tabbed::Room,
     /// Opened from the Tickets list as the second card beside it, not as a page.
     card: bool,
 }
@@ -140,7 +142,8 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         sought: None,
         tab,
         builder: false,
-        room: tabs::Room::default(),
+        asked: Vec::new(),
+        room: super::tabbed::Room::default(),
         card,
     };
     super::push(st, Screen::Ticket(page));
@@ -353,6 +356,16 @@ fn toggle_builder(at: u64) -> impl Fn(&mut State) + 'static {
     }
 }
 
+fn toggle_asked(at: u64, id: String) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        let Some(t) = find(st, at) else { return };
+        match t.asked.iter().position(|a| *a == id) {
+            Some(i) => drop(t.asked.remove(i)),
+            None => t.asked.push(id.clone()),
+        }
+    }
+}
+
 fn sheet(at: u64, which: Which) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
         let Some(t) = find(st, at) else { return };
@@ -491,8 +504,8 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     let body = match t.tab {
         Tab::Overview => overview::overview(t, d, at, k),
         Tab::Activity => activity::activity(t, d, at, k),
-        Tab::Decisions => decisions::decisions(t, d, k),
-        Tab::Runs => runs::runs(t, d, k),
+        Tab::Decisions => decisions::decisions(t, d, at, k),
+        Tab::Runs => runs::runs(t, d, (device.now)(), k),
     };
     page.children(super::card::on(device).then(|| super::card::rule(device, k)))
         .child(tabs::page(t, d, head::head(t, d, at, k), body, device, k))
@@ -570,3 +583,7 @@ mod tests;
 #[cfg(test)]
 #[path = "ticket/tab_tests.rs"]
 mod tab_tests;
+
+#[cfg(test)]
+#[path = "ticket/ruling_tests.rs"]
+mod ruling_tests;

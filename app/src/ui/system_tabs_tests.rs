@@ -1,0 +1,232 @@
+//! System's four tabs and Work's "Rounds and waits" fold (console-api.md, "System"): each tab in
+//! each state of Yard, what is kept, when the rounds report is read, and where links open.
+
+use rune::Runtime;
+use serde_json::{Value, json};
+
+use super::State;
+use super::system::{self, find};
+use super::system_tests::{click, settled, system, tab};
+use crate::fixtures::Fake;
+use crate::fixtures::rounds::ROUNDS;
+use crate::fixtures::system::{PAUSED, SYSTEM};
+use crate::ui_tests::{PHONE, WIDE, has, on_screen, texts, until};
+
+const TABS: [(&str, &str, &str); 4] = [
+    ("overview", "Overview", "system-version"),
+    ("work", "Work", "system-work"),
+    ("machines", "Machines", "system-machines"),
+    ("fuel", "Fuel", "system-fuel"),
+];
+
+fn shows(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t == words)
+}
+
+/// The name of the tab whose content is drawn.
+fn open_tab(rt: &Runtime<State>) -> Option<String> {
+    on_screen(rt)
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("system-panel"))
+        .and_then(|e| e.label)
+}
+
+fn edited(body: &str, edit: impl FnOnce(&mut Value)) -> String {
+    let mut v: Value = serde_json::from_str(body).unwrap();
+    edit(&mut v);
+    v.to_string()
+}
+
+fn refresh(rt: &mut Runtime<State>) {
+    rt.update(|st, _| system::refresh(st));
+    until(rt, settled);
+    rt.frame(1.0 / 60.0);
+}
+
+/// How often the rounds report was asked for.
+fn report_reads(fake: &Fake) -> usize {
+    fake.asked()
+        .iter()
+        .filter(|url| url.contains("/api/rounds"))
+        .count()
+}
+
+/// Opens or shuts the fold and waits for what that reads.
+fn fold(rt: &mut Runtime<State>) {
+    click(rt, "rounds-fold");
+    until(rt, settled);
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn each_tab_in_each_state_of_yard_on_the_phone_and_the_mac() {
+    let deploying = edited(SYSTEM, |v| v["draining"] = json!({"jobs": 6}));
+    for (state, body) in [
+        ("running", SYSTEM),
+        ("paused", PAUSED),
+        ("deploying", deploying.as_str()),
+        ("not answering", SYSTEM),
+    ] {
+        for size in [PHONE, WIDE] {
+            let (fake, mut rt) = system(body, size);
+            let silent = state == "not answering";
+            if silent {
+                fake.fall_silent();
+                rt.update(|st, _| system::refresh(st));
+                until(&mut rt, |st| {
+                    st.open().any(|s| {
+                        matches!(s, super::Screen::System(s) if s.failed_at.is_some() && !s.busy())
+                    })
+                });
+                rt.frame(1.0 / 60.0);
+            }
+            assert_eq!(open_tab(&rt).as_deref(), Some("Overview"), "{state}");
+            assert_eq!(has(&rt, "system-attention"), !silent, "{state}");
+            if state == "deploying" {
+                assert!(
+                    texts(&rt).iter().any(|t| t.starts_with("Deploying")),
+                    "{:?}",
+                    texts(&rt)
+                );
+            }
+            for (name, label, section) in TABS {
+                tab(&mut rt, name);
+                let at = format!("{state} {} {label}", size.0);
+                assert_eq!(open_tab(&rt).as_deref(), Some(label), "{at}");
+                assert!(has(&rt, section), "{at}: {:?}", texts(&rt));
+                for (.., other) in TABS.into_iter().filter(|t| t.2 != section) {
+                    assert!(!has(&rt, other), "{at}: also draws {other}");
+                }
+                assert!(
+                    has(&rt, "system-sentence") && has(&rt, "system-vitals"),
+                    "{at}"
+                );
+                assert_eq!(has(&rt, "system-resume"), state == "paused", "{at}");
+                assert_eq!(has(&rt, "system-start"), silent, "{at}");
+                assert_eq!(
+                    texts(&rt).iter().any(|t| t.contains("as of ")),
+                    silent,
+                    "{at}: {:?}",
+                    texts(&rt)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_tab_with_nothing_says_so_and_the_fold_stays_under_an_empty_list() {
+    let body = edited(SYSTEM, |v| {
+        v["running"] = json!([]);
+        v["waiting"] = json!([]);
+        v["hosts"] = json!([]);
+        v["quota"] = json!([]);
+    });
+    let (_, mut rt) = system(&body, PHONE);
+    for (name, line) in [
+        ("work", "Nothing is running."),
+        ("machines", "No machines."),
+        ("fuel", "Not known"),
+    ] {
+        tab(&mut rt, name);
+        assert!(shows(&rt, line), "{name}: {:?}", texts(&rt));
+    }
+    tab(&mut rt, "work");
+    for (list, line) in [
+        ("work-parked", "Nothing is parked."),
+        ("work-waiting", "Nothing waits for a lane."),
+    ] {
+        click(&mut rt, list);
+        assert!(shows(&rt, line), "{list}: {:?}", texts(&rt));
+        assert!(has(&rt, "rounds-fold"), "{list}");
+    }
+    fold(&mut rt);
+    assert!(has(&rt, "rounds-causes"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn the_report_is_read_only_while_its_fold_is_open_on_work() {
+    for size in [PHONE, WIDE] {
+        let (fake, mut rt) = system(SYSTEM, size);
+        tab(&mut rt, "work");
+        refresh(&mut rt);
+        assert_eq!(report_reads(&fake), 0, "read while the fold is shut");
+        assert!(has(&rt, "rounds-fold") && !has(&rt, "rounds-causes"));
+        fold(&mut rt);
+        assert_eq!(report_reads(&fake), 1);
+        assert!(has(&rt, "rounds-causes"), "{:?}", texts(&rt));
+        refresh(&mut rt);
+        assert_eq!(report_reads(&fake), 2, "not read again while open");
+        tab(&mut rt, "fuel");
+        refresh(&mut rt);
+        assert_eq!(report_reads(&fake), 2, "read with another tab open");
+        // Back on Work the last report draws at once, and is read anew.
+        tab(&mut rt, "work");
+        assert!(has(&rt, "rounds-causes"));
+        until(&mut rt, settled);
+        assert_eq!(report_reads(&fake), 3);
+        fold(&mut rt);
+        refresh(&mut rt);
+        assert_eq!(report_reads(&fake), 3, "read after it was shut");
+    }
+}
+
+#[test]
+fn a_first_read_that_fails_offers_try_again() {
+    for size in [PHONE, WIDE] {
+        let (fake, mut rt) = system(SYSTEM, size);
+        fake.serve("/api/rounds", "not json");
+        tab(&mut rt, "work");
+        fold(&mut rt);
+        assert!(has(&rt, "rounds-error") && !has(&rt, "rounds-causes"));
+        fake.serve("/api/rounds", ROUNDS);
+        click(&mut rt, "rounds-try-again");
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rounds-causes"), "{:?}", texts(&rt));
+        assert!(!has(&rt, "rounds-error"));
+    }
+}
+
+#[test]
+fn the_open_tab_and_fold_are_kept_on_leaving_system_and_coming_back() {
+    let (_, mut rt) = system(SYSTEM, PHONE);
+    tab(&mut rt, "work");
+    fold(&mut rt);
+    tab(&mut rt, "machines");
+    tab(&mut rt, "work");
+    assert!(has(&rt, "rounds-causes"), "the fold shut on a tab switch");
+    tab(&mut rt, "machines");
+    crate::ui_tests::click(&mut rt, "back");
+    until(&mut rt, |st| !matches!(st.top(), super::Screen::System(_)));
+    rt.update(|st, _| system::open(st));
+    until(&mut rt, settled);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(open_tab(&rt).as_deref(), Some("Machines"));
+    tab(&mut rt, "work");
+    assert!(has(&rt, "rounds-causes"), "the fold shut on leaving System");
+}
+
+#[test]
+fn a_link_to_a_section_opens_its_tab() {
+    for (key, label, size) in [
+        ("system-machines", "Machines", PHONE),
+        ("system-fuel", "Fuel", WIDE),
+        ("system-work", "Work", PHONE),
+        ("rounds", "Work", PHONE),
+        ("rounds", "Work", WIDE),
+    ] {
+        let (_, mut rt) = system(SYSTEM, size);
+        rt.update(move |st, _| find(st).unwrap().to_section = Some(key));
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(open_tab(&rt).as_deref(), Some(label), "{key}");
+        assert!(has(&rt, key), "{key}: {:?}", texts(&rt));
+        assert_eq!(
+            has(&rt, "rounds-causes"),
+            key == "rounds",
+            "{key}: the fold"
+        );
+    }
+}

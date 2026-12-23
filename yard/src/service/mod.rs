@@ -105,6 +105,8 @@ pub struct Shared {
     pub sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    /// The console's heavy reads being answered now.
+    heavy: console::heavy::Reads,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub tokens: TokenCache,
@@ -423,6 +425,7 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
+            heavy: console::heavy::Reads::default(),
             tokens: TokenCache::default(),
             helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
@@ -485,6 +488,16 @@ impl Shared {
     #[cfg(test)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
         self.state.try_lock().ok()
+    }
+
+    /// Take `key` out of every host's build queue for good
+    /// ([`gate::BuildSlots::withdraw`]); whether a slot is held under it.
+    pub fn withdraw_build(&self, key: &str) -> bool {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.values().fold(false, |held, slots| {
+            slots.withdraw(key);
+            held || slots.number(key).is_some()
+        })
     }
 
     /// The build slots of `host`.

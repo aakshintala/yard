@@ -69,7 +69,10 @@ ticket-tab-runs "" 577 196 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 ticket-main "" 300 236 792 476 bg=#e0e0e0 ink=#202020
 - "D-44-2" 340 266 712 20 bg=#e0e0e0 ink=#606060
 - "Replay sends events oldest first, one batch per 200 events." 340 288 712 20 bg=#e0e0e0 ink=#606060
-- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 340 310 712 12 bg=#e0e0e0 ink=#606060
-- "D-44-3" 340 343 712 20 bg=#e0e0e0 ink=#202020
-- "Replay sends events oldest first, one batch per 500 events." 340 365 712 20 bg=#e0e0e0 ink=#202020
-- "Decided by Flywheel, ratified by Switchyard" 340 387 712 12 bg=#e0e0e0 ink=#606060
+- "Decided by Flywheel · 2 Dec 08:26 · ratified by Switchyard · replaced by D-44-3" 340 310 712 12 bg=#e0e0e0 ink=#606060
+- "Hide the question" 340 334 92 12 bg=#e0e0e0 ink=#202020
+- "▾" 438 334 7 12 bg=#e0e0e0 ink=#808080
+- "In what order does replay send the events, and how many at a time?" 340 358 712 20 bg=#e0e0e0 ink=#202020
+- "D-44-3" 340 399 712 20 bg=#e0e0e0 ink=#202020
+- "Replay sends events oldest first, one batch per 500 events." 340 421 712 20 bg=#e0e0e0 ink=#202020
+- "Decided by Flywheel · 2 Dec 09:26 · ratified by Switchyard" 340 443 712 12 bg=#e0e0e0 ink=#606060

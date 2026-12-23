@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::store::OWNER;
 use crate::store::{
     ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
-    QuestionCard, Store, StoreError, SummaryLimits, check_title,
+    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, check_title,
 };
 use crate::types::TicketId;
 
@@ -88,6 +88,9 @@ pub enum Target {
     /// `POST /api/works/{slug}/shelf`, or with `None` `/api/general/shelf`:
     /// put a ticket or a link on a channel's shelf. A session write.
     Shelve(Option<String>),
+    /// `POST /api/direct/{role}/shelf`: put a ticket or a link on a role's
+    /// Direct shelf. A session write.
+    ShelveDirect(String),
     /// `POST /api/shelf/{id}/pin`: pin or unpin an item. A session write.
     ShelfPin(String),
     /// `/api/shelf/{id}`, which only `DELETE` writes: the route makes a
@@ -127,6 +130,7 @@ impl Target {
         match (base, action) {
             ("works", "hidden") => Some(Target::Hidden(id)),
             ("works", "shelf") => Some(Target::Shelve(Some(id))),
+            ("direct", "shelf") => Some(Target::ShelveDirect(id)),
             ("shelf", "pin") => Some(Target::ShelfPin(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
@@ -298,7 +302,7 @@ impl From<StoreError> for Refusal {
             StoreError::Shelf { code, reason } => {
                 let status = match *code {
                     "duplicate" => 409,
-                    "work" | "missing" => 404,
+                    "work" | "role" | "missing" => 404,
                     _ => 400,
                 };
                 return Refusal::coded(status, code, reason);
@@ -470,6 +474,13 @@ struct Seen {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
+/// `POST /api/seen?in=inbox`: the newest post id the Inbox read held.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Through {
+    through: i64,
+}
+
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -515,6 +526,19 @@ pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
         return Err(bad_body("it must be an object".into()));
     }
     from_value(value)
+}
+
+/// Whether `POST /api/seen?in=<slug>` with this body is a channel's Mark all
+/// read: no body or an empty object, and a channel has the slug.
+fn marks_a_channel(store: &Store, slug: &str, body: &[u8]) -> Result<bool, Refusal> {
+    if !body.iter().all(u8::is_ascii_whitespace) && parse::<Nothing>(body).is_err() {
+        return Ok(false);
+    }
+    match store.work(slug) {
+        Ok(_) => Ok(true),
+        Err(StoreError::Board(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A body already read as an object, as `T`.
@@ -728,7 +752,11 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
-        Target::Shelve(work) => super::shelf::put(store, work.as_deref(), body),
+        Target::Shelve(work) => super::shelf::put(store, work.as_deref().into(), body),
+        Target::ShelveDirect(role) => {
+            super::shelf::configured(roles, role)?;
+            super::shelf::put(store, ShelfPlace::Direct(role), body)
+        }
         Target::ShelfPin(id) => super::shelf::pin(store, id, body),
         Target::Unshelve(id) => super::shelf::remove(store, id, body),
         Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
@@ -791,6 +819,21 @@ pub fn run(
             }
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        // The Inbox's Unread. A channel with that slug, opened before it was
+        // refused, keeps its own Mark all read, which sends no `through`.
+        Target::SeenIn(name) if name == "inbox" && !marks_a_channel(store, name, body)? => {
+            let Through { through } = parse(body)?;
+            let newest = store.last_post_id()?;
+            if through > newest {
+                return Err(Refusal::new(
+                    400,
+                    format!("through {through} is past the newest post, {newest}"),
+                ));
+            }
+            let marked = super::topics::inbox::mark(store, through)?;
+            let text = format!("Marked {marked} threads read");
+            Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
         Target::SeenIn(name) => {
             // The body is none; an empty object is taken too.

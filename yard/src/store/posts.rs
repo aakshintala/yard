@@ -90,6 +90,10 @@ pub struct Post {
     /// The names the post tagged: each is subscribed to its thread.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The roles `--fyi` named: each is subscribed and sent the post, and
+    /// the post starts no run of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fyi: Vec<String>,
     /// A decision's reach, document and what it replaces; none on posts of
     /// other kinds. In JSON its fields sit beside the post's.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -271,6 +275,10 @@ pub struct Topic {
     /// The title a rename stored on the root, if any. Read [`Topic::title`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_title: Option<String>,
+    /// The current title of the root's ticket, for the console's line naming
+    /// it: `None` for a thread with no ticket, or one the store has no row for.
+    #[serde(skip)]
+    pub ticket_title: Option<String>,
     /// Whether `yardd` resolved the alert at its root: an `event` from it
     /// with detail [`RESOLVED_DETAIL`]. Kept here, so a reader that drops
     /// the thread's events still knows it.
@@ -309,6 +317,7 @@ impl Topic {
             subscribers,
             subscribed_at,
             stored_title: None,
+            ticket_title: None,
             resolved,
             dismissed,
             settled_by,
@@ -801,10 +810,10 @@ pub fn check_question_title(body: &str) -> Result<(), String> {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision, turn";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision, turn, fyi";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 24;
+pub(super) const COLUMN_COUNT: usize = 25;
 
 /// A column holding JSON text, or NULL.
 fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
@@ -861,6 +870,7 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         body: row.get(7)?,
         topic: row.get(8)?,
         tags: names(9)?,
+        fyi: names(24)?,
         decision: super::reach::row_reach(row, 11, kind == PostKind::Decision)?,
         detail: row.get(17)?,
         card: json_column(row, 18)?,
@@ -884,8 +894,8 @@ pub enum PostActivation {
 
 /// The one place that decides which activations `post` starts: one for
 /// its addressee, each name it tags, and each of `subscribers`, the
-/// thread's subscribers once it is written, other than its writer, among
-/// the roles `yardd` activates (console-api.md, The board, "Who gets a
+/// thread's subscribers once it is written, other than its writer and the
+/// names its `--fyi` marks, among the roles `yardd` activates (console-api.md, The board, "Who gets a
 /// post"). A report, a close and `yardd`'s own `due`, `park`, `event` and
 /// `action` posts start none here (a park and a fired commitment start
 /// theirs from the record, not the post). A role with no daily budget is
@@ -911,7 +921,11 @@ pub fn post_activations(
         .chain(&post.tags)
         .chain(subscribers)
     {
-        if *name != post.sender && routing.starting.contains(name) && !names.contains(&name) {
+        if *name != post.sender
+            && !post.fyi.contains(name)
+            && routing.starting.contains(name)
+            && !names.contains(&name)
+        {
             names.push(name);
         }
     }
@@ -1013,6 +1027,7 @@ mod pages;
 pub(crate) use pages::TopicPage;
 mod rows;
 mod topics;
+mod unstarted;
 mod write;
 
 #[cfg(test)]

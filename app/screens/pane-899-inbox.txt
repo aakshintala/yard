@@ -22,29 +22,33 @@ confirm-D-131-1-no "" 110 266 116 24 bg=#e0e0e0 ink=#202020 label="Not what I sa
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 318 725 20 bg=#e0e0e0 ink=#202020
 - "Switchyard in Direct" 50 340 725 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 785 329 64 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 840 379 41 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 840 386 41 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 368 728 20 bg=#e0e0e0 ink=#202020
 - "Surveyor in Direct" 50 390 728 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 788 379 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 840 429 41 12 bg=#e0e0e0 ink=#808080
-swipe-215-content "" 0 410 899 50 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 50 418 728 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 50 440 728 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 788 429 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 460 899 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 0 488 899 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 16 496 867 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 510 867 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 552 867 12 bg=#e0e0e0 ink=#606060
-- "General" 16 580 867 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 16 594 867 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 16 616 867 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 16 644 867 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 16 658 867 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 16 680 867 12 bg=#e0e0e0 ink=#606060
-- "Direct" 16 708 867 12 bg=#e0e0e0 ink=#808080
-- "Design" 16 722 867 20 under the bar
-- "Design: Filed t-1166: the Inbox row." 16 744 867 12 under the bar
+owed-about-1 "About t-49: Renamed panes" 50 404 728 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 788 386 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 840 450 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 0 424 899 64 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 50 432 728 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 50 454 728 12 bg=#e0e0e0 ink=#606060
+owed-about-215 "About t-38: Split the panes" 50 468 728 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 788 450 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 0 502 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 786 496 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 798 498 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 0 520 899 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 528 867 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 542 867 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 584 867 12 bg=#e0e0e0 ink=#606060
+- "General" 16 612 867 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 16 626 867 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 16 648 867 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 16 676 867 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 16 690 867 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 16 712 867 12 bg=#e0e0e0 ink=#606060
+- "Direct" 16 740 867 12 under the bar
+- "Design" 16 754 867 20 under the bar
+- "Design: Filed t-1166: the Inbox row." 16 776 867 12 under the bar
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#606060

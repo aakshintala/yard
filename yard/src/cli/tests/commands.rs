@@ -341,6 +341,7 @@ fn by_is_optional_and_still_parses() {
         &["ticket", "close", "t-1", "--note", "x"],
         &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
+        &["ticket", "reopen", "t-1"],
         &["card", "withdraw", "1", "--why", "Moot"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
@@ -708,6 +709,7 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         topic: Some(3),
         decision: None,
         tags: Vec::new(),
+        fyi: Vec::new(),
         detail: None,
         card: None,
         card_text: None,

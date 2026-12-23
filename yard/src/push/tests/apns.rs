@@ -1,7 +1,8 @@
 //! Sends to the Yard app through Apple's push service (app.md,
 //! Notifications; D-301-1), against the fake push service: what each
 //! notification carries, the host the device's environment picks, the key
-//! file's mode, the token's renewal, and the settings that turn it off.
+//! file's mode, the token's renewal, and the settings that turn it off. What
+//! is sealed of a post's message is in `text.rs`.
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -11,11 +12,11 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, EcdsaKeyPair, KeyPair as _, Unpar
 use super::*;
 use crate::push::apns::{self, Settings, TOKEN_RENEW};
 
-const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+pub(super) const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const SANDBOX_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
 /// An Apple push key, as the `.p8` file holds it, and its public half.
-fn p8() -> (String, Vec<u8>) {
+pub(super) fn p8() -> (String, Vec<u8>) {
     let rng = ring::rand::SystemRandom::new();
     let der = EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .unwrap();
@@ -39,18 +40,18 @@ fn p8() -> (String, Vec<u8>) {
 }
 
 /// Write `pem` to `AuthKey.p8` in `dir` with `mode`.
-fn key_file(dir: &Path, pem: &str, mode: u32) -> PathBuf {
+pub(super) fn key_file(dir: &Path, pem: &str, mode: u32) -> PathBuf {
     let path = dir.join("AuthKey.p8");
     std::fs::write(&path, pem).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     path
 }
 
-const SETTINGS: &str =
+pub(super) const SETTINGS: &str =
     "apns_key_id = \"KEY123\"\napns_team_id = \"TEAM456\"\napns_topic = \"dev.yard.app\"\n";
 
 /// A bench whose four settings are set and whose key file is `mode`.
-fn app_bench(name: &str, mode: u32) -> (Bench, String, Vec<u8>) {
+pub(super) fn app_bench(name: &str, mode: u32) -> (Bench, String, Vec<u8>) {
     let (pem, public) = p8();
     let held = pem.clone();
     let bench = bench_with(name, move |dir| {
@@ -68,7 +69,7 @@ impl Bench {
         self.keyed_app(token, environment, None)
     }
 
-    fn keyed_app(&self, token: &str, environment: &str, key: Option<&str>) -> i64 {
+    pub(super) fn keyed_app(&self, token: &str, environment: &str, key: Option<&str>) -> i64 {
         self.store
             .add_apns_device(token, environment, key, "Phone app", &self.bound(), OWNER)
             .unwrap()
@@ -77,7 +78,7 @@ impl Bench {
 
 /// A device key pair, as the app would make it: the private half and the
 /// public half as the app sends it, raw X9.63 in base64.
-fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
+pub(super) fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
     use hpke::{Kem as _, Serializable as _};
     let (private, public) = apns::Kem::gen_keypair();
     (private, STANDARD.encode(public.to_bytes()))
@@ -85,7 +86,7 @@ fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
 
 /// `ct` and `enc` of `sent` opened with `private`, as the app's extension
 /// will.
-fn open(sent: &Value, private: &<apns::Kem as hpke::Kem>::PrivateKey) -> Value {
+pub(super) fn open(sent: &Value, private: &<apns::Kem as hpke::Kem>::PrivateKey) -> Value {
     use hpke::Deserializable as _;
     let enc = STANDARD.decode(sent["enc"].as_str().unwrap()).unwrap();
     let ct = STANDARD.decode(sent["ct"].as_str().unwrap()).unwrap();
@@ -150,9 +151,15 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     // In the clear: the app reads it without the extension.
     assert_eq!(sent["device"], json!(id.to_string()));
     assert_eq!(clear_text(&sent), "surveyor needs you");
+    // The message is the title again, so no subtitle is sealed.
     assert_eq!(
         open(&sent, &private),
-        json!({ "title": "Ship the docs today?", "card_id": root.to_string(), "origin": null })
+        json!({
+            "title": "Ship the docs today?",
+            "card_id": root.to_string(),
+            "origin": null,
+            "text": "Ship the docs today?",
+        })
     );
 
     // The test has no thread: a null card id, no category.
@@ -179,6 +186,7 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
             "title": "Needs you to confirm an answer: May I rotate the key?",
             "card_id": null,
             "origin": null,
+            "text": "May I rotate the key?",
         })
     );
 }
@@ -232,7 +240,7 @@ fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
     }
 }
 
-fn payload(got: &Got) -> Value {
+pub(super) fn payload(got: &Got) -> Value {
     serde_json::from_slice(&got.body).unwrap()
 }
 

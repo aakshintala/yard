@@ -135,9 +135,32 @@ pub struct Row {
     pub repliers: Vec<String>,
     #[serde(default)]
     pub unread: bool,
+    /// On a stand-up's thread, where its text is from (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub standup: Option<RowStandup>,
+    /// The ticket its root is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
+}
+
+/// The `standup` of a stand-up's entry.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RowStandup {
+    /// The post `root_text` is from; none while it is a fixed line.
+    #[serde(default)]
+    pub post: Option<u64>,
 }
 
 impl Row {
+    /// The post its text is from, when the read names one: a stand-up's entry does, and any
+    /// other's is its thread's first.
+    pub fn text_post(&self) -> Option<u64> {
+        self.standup.as_ref().and_then(|s| s.post)
+    }
+
     /// The owner owes in it.
     pub fn needs_you(&self) -> bool {
         self.owes.iter().any(|o| o == "owner")
@@ -154,6 +177,14 @@ impl Row {
 pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
     let url = format!("{origin}/api/seen?in={}", escape(within));
     picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
+}
+
+/// `POST <origin>/api/seen?in=inbox`: marks every thread of the Inbox's Unread list read, up
+/// to the post `through`.
+pub fn seen_inbox(fetch: &dyn Fetch, origin: &str, through: u64) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in=inbox");
+    let body = serde_json::json!({ "through": through }).to_string();
+    picture::write(fetch, Method::Json, &url, body.as_bytes()).map(|_| ())
 }
 
 /// `to` of a new thread: one role, or several.

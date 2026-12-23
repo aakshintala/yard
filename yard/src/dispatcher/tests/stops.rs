@@ -145,6 +145,7 @@ impl Rig {
                     node: node.to_string(),
                     by: "role".to_string(),
                     decision: "D-1".to_string(),
+                    after_job: None,
                 },
             ];
             for event in record {

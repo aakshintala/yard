@@ -317,7 +317,7 @@ pub enum DecisionCommand {
     /// Record an answer the owner gave in this role's session as the
     /// owner's (kind `owner_session`), on a ticket or a board topic. Of two
     /// owner answers on one subject, the one the owner said later holds.
-    /// yardd reports each record to the owner, who can retract it.
+    /// The owner can retract it under Settings on the console.
     Record {
         /// The owner's words, quoted, with nothing added.
         #[arg(long)]
@@ -409,6 +409,11 @@ pub enum JobCommand {
         /// Why: recorded on `job.stopped` and sent to the role that takes the park.
         #[arg(long)]
         why: String,
+        /// Unpark the ticket, with no run, when this one-shot trigger fires:
+        /// any form of `yard commit`'s. Not the owner's.
+        #[arg(long, value_name = "TRIGGER")]
+        #[serde(default)]
+        until: Option<String>,
     },
     /// Move a running job to another tools version: the host's current one,
     /// or `--to`. Appends `tools.changed` and reports to flywheel.

@@ -90,7 +90,12 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
-        let brief = with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?);
+        let brief = with_diagnosis(
+            brief,
+            facts,
+            self.diagnosis_report(ticket.id)?,
+            ticket.kind == TicketKind::Bug,
+        );
         let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
         // is this build's job, its `build.done` lost: a record from
@@ -125,20 +130,26 @@ impl Conductor<'_> {
             None => {
                 // Never touch a worktree an unfinished or retrying build may
                 // still own. A fresh build refreshes main before its baseline.
-                if build_baseline(&events).is_none()
-                    && self
-                        .store
-                        .unfinished_job(ticket.id, JobKind::Build)?
-                        .is_none()
-                {
-                    // An open overlap wait owns this merge until it ends.
-                    // Check it before touching the worktree or recording
-                    // another preflight head.
-                    if let Some(Position::Wait { step, on }) =
+                let idle = self
+                    .store
+                    .unfinished_job(ticket.id, JobKind::Build)?
+                    .is_none();
+                let fresh = idle && build_baseline(&events).is_none();
+                // An open overlap wait owns this merge until it ends.
+                // Check it before touching the worktree or recording
+                // another preflight head.
+                if fresh
+                    && let Some(Position::Wait { step, on }) =
                         self.overlap_holds(ticket.id, step)?
-                    {
-                        return Err(Halt::Wait(step, on));
-                    }
+                {
+                    return Err(Halt::Wait(step, on));
+                }
+                // Before the refresh and the baseline, so the test is the
+                // branch's first commit on a branch with none.
+                if idle {
+                    self.commit_diagnosis_test(at, worktree)?;
+                }
+                if fresh {
                     let before = self.git.current_head(worktree)?;
                     match self.git.merge_main(worktree)? {
                         MergeMain::Merged(commit) => {
@@ -244,33 +255,10 @@ impl Conductor<'_> {
                 }));
             }
         }
-        // A placement at a repair node on a head whose check passed: a
-        // repair on the placement's decision alone; a head with no check
-        // result is checked first (t-1037).
-        let shape = self.shape(ticket);
-        let placed = (facts.check_failed.is_none()
-            && facts.checked.as_ref() == Some(commit)
-            && shape
-                .pipeline
-                .placed_job_decision(shape, facts, step)
-                .is_some())
-        .then(|| placed_repair(commit));
-        // The head's job is sent back to repair a failed check.
-        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
-            let authors = authors.to_vec();
-            return self.repair(
-                ticket,
-                run,
-                facts,
-                worktree,
-                failure,
-                brief,
-                authors.to_vec(),
-            );
-        }
         // The repair ended blocked on a red main: wait for main, then
-        // merge it in, which the check runs on.
-        if facts.check_main_red.as_ref() == Some(commit) {
+        // merge it in, which the check runs on, or first the repair a
+        // placement still asks for (t-1534).
+        if facts.check_failed.is_none() && facts.check_main_red.as_ref() == Some(commit) {
             // Only a main that is not red ends the wait: one still
             // running its checks has not shown the failure gone, and
             // one whose failed checks are all outside `main_checks`
@@ -293,6 +281,35 @@ impl Conductor<'_> {
             )? {
                 return Ok(());
             }
+        }
+        // A placement at a repair node: its repair runs next, whether the
+        // head's check passed (t-1037) or has no result (t-1534).
+        let shape = self.shape(ticket);
+        let placed = (facts.check_failed.is_none()
+            && shape
+                .pipeline
+                .placed_job_decision(shape, facts, step)
+                .is_some())
+        .then(|| {
+            let checked = facts.checked.as_ref() == Some(commit);
+            placed_repair(commit, checked, facts.last_check_failed.as_ref())
+        });
+        let brief = match placed.is_some() && facts.checked.as_ref() != Some(commit) {
+            true => unchecked_head(commit, facts.last_check_failed.as_ref(), brief),
+            false => brief,
+        };
+        // The head's job is sent back to repair a failed check.
+        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
+            let authors = authors.to_vec();
+            return self.repair(
+                ticket,
+                run,
+                facts,
+                worktree,
+                failure,
+                brief,
+                authors.to_vec(),
+            );
         }
         // A merge of main a pass made and died before recording is
         // recorded as such, so it keeps its repair grant.
@@ -504,6 +521,7 @@ impl Conductor<'_> {
                 &lacks,
                 need(&facts.pushed, "a pushed commit")?,
                 &lacks,
+                &[],
             )?;
         }
         if lacks.is_empty()
@@ -642,8 +660,10 @@ impl Conductor<'_> {
         // included: that ticket opens again, not a new one.
         let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
         let lacks = self.lacks_fix(ticket, &commit, &failed)?;
+        // A branch's own repeated failure is only noted there (D-1520-1).
+        let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
         self.store
-            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks)?;
+            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks, &excepted)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {

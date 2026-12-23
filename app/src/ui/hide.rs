@@ -1,8 +1,8 @@
 //! A channel's header (console-api.md, Channels, Hide and Finding it, and The channel's shelf):
-//! the Shelf glyph from 900 points, "Shelf" as More's first line under 900; "Hide" under More on
-//! a piece of work or stream that shows in the sidebar, "Show in sidebar" on one that is hidden.
-//! A role's page has none of them. Both send `POST /api/works/{slug}/hidden`, a session
-//! write.
+//! the Shelf glyph at every width, before ⋯; "Hide" under More on a piece of work or stream that
+//! shows in the sidebar, and no More where there is nothing for it; "Show in sidebar" on one that
+//! is hidden. A role's page has none of them. Both send `POST /api/works/{slug}/hidden`, a
+//! session write.
 
 use rune::{El, Tx};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem};
@@ -30,28 +30,26 @@ fn work(c: &Channel) -> Option<(&str, bool)> {
     Some((slug, hidden))
 }
 
-/// The header: Back, the title, then from 900 points the Shelf glyph, pressed while the shelf
-/// is on top; then More, whose menu holds Shelf under 900 points and Hide on a work that shows,
-/// or "Show in sidebar" on one that is hidden; and the line a refused write leaves.
+/// The header: Back, the title, then the Shelf glyph at every width, pressed while the shelf is
+/// on top (under 900 points a press pushes the shelf as a screen of its own); then More, whose
+/// menu holds Hide on a work that shows and which is left out where it holds nothing, then
+/// "Show in sidebar" on a work that is hidden; and the line a refused write leaves.
 pub(super) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
     let mut bar = super::channel::head(c, back, k, device);
     let Place::Channel(channel, name) = &c.place else {
         return bar;
     };
-    let in_card = super::card::on(device);
-    if in_card {
-        let (channel, name) = (channel.clone(), name.clone());
-        bar = bar.child(
-            icons::glyph(&icons::SHELF, "Shelf")
-                .pressed(c.shelf_open)
-                .on_press(move |st: &mut State| shelf::toggle(st, channel.clone(), name.clone()))
-                .build(k)
-                .key("channel-shelf"),
-        );
-    }
+    let (channel, name) = (channel.clone(), name.clone());
+    bar = bar.child(
+        icons::glyph(&icons::SHELF, "Shelf")
+            .pressed(c.shelf_open)
+            .on_press(move |st: &mut State| shelf::toggle(st, channel.clone(), name.clone()))
+            .build(k)
+            .key("channel-shelf"),
+    );
     let hidden = work(c).map(|(slug, hidden)| (slug.to_owned(), hidden));
-    // Under 900 points More holds Shelf; from 900 only Hide, on a work that shows.
-    if !in_card || matches!(hidden, Some((_, false))) {
+    // More holds Hide, on a work that shows, and nothing else: with no Hide there is no ⋯.
+    if matches!(hidden, Some((_, false))) {
         let more = icons::glyph(&icons::MORE, "More")
             .disabled(c.hiding)
             .on_press(|st: &mut State| st.channel_more = !st.channel_more)
@@ -87,43 +85,31 @@ fn shown(st: &State) -> Option<&Channel> {
         .last()
 }
 
-/// More's menu, over the channel: Shelf under 900 points, then Hide on a work that shows.
+/// More's menu, over the channel: Hide on a work that shows. A channel with nothing for More has
+/// no menu, and its ⋯ is not drawn (`head`).
 pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     if !st.channel_more {
         return;
     }
     let Some(c) = shown(st) else { return };
-    let Place::Channel(channel, name) = &c.place else {
+    let Some(slug) = work(c)
+        .filter(|(_, hidden)| !hidden)
+        .map(|(slug, _)| slug.to_owned())
+    else {
         return;
     };
-    let narrow = st.width.get() < super::WIDE;
-    let hide = work(c)
-        .filter(|(_, hidden)| !hidden)
-        .map(|(slug, _)| slug.to_owned());
-    if !narrow && hide.is_none() {
-        return;
-    }
-    let mut menu = Menu::new("channel-menu")
+    Menu::new("channel-menu")
         .open(true)
-        .on_close(|st: &mut State| st.channel_more = false);
-    if narrow {
-        let (channel, name) = (channel.clone(), name.clone());
-        menu = menu.item(MenuItem::new("Shelf").key("channel-menu-shelf").on_select(
-            move |st: &mut State| {
-                st.channel_more = false;
-                shelf::toggle(st, channel.clone(), name.clone());
-            },
-        ));
-    }
-    if let Some(slug) = hide {
-        menu = menu.item(MenuItem::new("Hide").key("channel-hide").on_select(
-            move |st: &mut State| {
-                st.channel_more = false;
-                set(st, slug.clone(), true, false);
-            },
-        ));
-    }
-    menu.build_overlay(k, layer);
+        .on_close(|st: &mut State| st.channel_more = false)
+        .item(
+            MenuItem::new("Hide")
+                .key("channel-hide")
+                .on_select(move |st: &mut State| {
+                    st.channel_more = false;
+                    set(st, slug.clone(), true, false);
+                }),
+        )
+        .build_overlay(k, layer);
 }
 
 /// Marks `slug`'s write as out, or not, on the fence and on each open channel of it.

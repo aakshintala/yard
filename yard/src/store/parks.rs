@@ -1068,6 +1068,7 @@ impl Store {
             body: super::headed(&self.redacted(headline), body),
             topic,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail,
             card: None,
@@ -1235,6 +1236,10 @@ impl Store {
         });
         if let Some(ruling) = ruling {
             payload["ruling"] = serde_json::Value::String(ruling.to_string());
+        }
+        // The new taker decides: a stop's `--until` goes with the old one.
+        if let Some(trigger) = self.drop_until(ticket)? {
+            payload["dropped_until"] = serde_json::Value::String(trigger);
         }
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}{said}");

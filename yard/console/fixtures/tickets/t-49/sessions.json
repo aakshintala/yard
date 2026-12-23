@@ -18,7 +18,8 @@
       "events": 3,
       "pruned_at": null,
       "host": "box",
-      "cost_usd": null
+      "cost_usd": null,
+      "outcome": null
     },
     {
       "id": 12,
@@ -37,7 +38,8 @@
       "events": 6,
       "pruned_at": null,
       "host": "box",
-      "cost_usd": 1.84
+      "cost_usd": 1.84,
+      "outcome": "done"
     }
   ]
 }

@@ -35,29 +35,33 @@ confirm-D-132-1-no "" 110 481 116 24 bg=#e0e0e0 ink=#202020 label="Not what I sa
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 533 250 60 bg=#e0e0e0 ink=#202020
 - "Switchyard in Direct" 50 595 250 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 310 564 64 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 331 654 41 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 661 41 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 623 253 60 bg=#e0e0e0 ink=#202020
 - "Surveyor in Direct" 50 685 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 654 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 331 734 41 12 bg=#e0e0e0 ink=#808080
-swipe-215-content "" 0 705 390 70 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 50 713 253 40 bg=#e0e0e0 ink=#202020
-- "Flywheel in Direct" 50 755 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 734 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 0 775 390 28 under the bar
-unread-50 "" 0 803 390 84 under the bar label="Socket test fails on the box only"
-- "#console" 16 811 358 12 under the bar
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 825 358 40 under the bar
-- "Surveyor: Found it: the runner keeps /run between jobs." 16 867 358 12 empty
-- "General" 16 895 358 12 empty
-- "Moving the merge queue to the box." 16 909 358 20 empty
-- "Switchyard: The queue runs on the box from tonight." 16 931 358 12 empty
-- "Flywheel" 16 959 358 12 empty
-- "Should every answer ask for Touch ID?" 16 973 358 20 empty
-- "You: Only for the signed writes." 16 995 358 12 empty
-- "Direct" 16 1023 358 12 empty
-- "Design" 16 1037 358 20 empty
-- "Design: Filed t-1166: the Inbox row." 16 1059 358 12 empty
+owed-about-1 "About t-49: Renamed panes" 50 699 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 661 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 755 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 0 719 390 84 under the bar
+- "t-38 parked twice on the same step: merge conflict after updating from main." 50 727 253 40 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 50 769 253 12 under the bar
+owed-about-215 "About t-38: Split the panes" 50 783 253 12 under the bar
+- "2 Dec 13:55" 313 755 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 0 819 70 12 under the bar
+inbox-mark-all-read "" 277 803 105 44 under the bar label="Mark all read"
+- "Mark all read" 289 815 81 20 under the bar
+unread-50 "" 0 847 390 84 empty label="Socket test fails on the box only"
+- "#console" 16 855 358 12 empty
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 869 358 40 empty
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 911 358 12 empty
+- "General" 16 939 358 12 empty
+- "Moving the merge queue to the box." 16 953 358 20 empty
+- "Switchyard: The queue runs on the box from tonight." 16 975 358 12 empty
+- "Flywheel" 16 1003 358 12 empty
+- "Should every answer ask for Touch ID?" 16 1017 358 20 empty
+- "You: Only for the signed writes." 16 1039 358 12 empty
+- "Direct" 16 1067 358 12 empty
+- "Design" 16 1081 358 20 empty
+- "Design: Filed t-1166: the Inbox row." 16 1103 358 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

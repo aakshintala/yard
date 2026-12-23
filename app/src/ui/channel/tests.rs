@@ -195,6 +195,10 @@ fn a_channel_draws_one_entry_per_thread_in_started_order() {
         compare(&mut rt, "channel-phone");
     } else {
         crate::access_tests::check(&mut rt, "channel-phone");
+        // Linux compares no drawing here, but the render still goes out as a PNG with the others.
+        if let Some(dir) = crate::shots::dir() {
+            crate::shots::write(&mut rt, &dir, "channel-phone");
+        }
     }
 
     // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
@@ -1085,7 +1089,8 @@ fn copy_is_reached_by_tab_and_pressed_by_space() {
     typed(&mut rt, "@sur");
     assert!(has(&rt, "copy-surveyor"));
     let mut reached = false;
-    for _ in 0..8 {
+    // The header's Shelf glyph is one more stop before the list (t-1506).
+    for _ in 0..9 {
         press(&mut rt, Key::Tab);
         let on = crate::ui_tests::on_screen(&rt)
             .into_iter()
@@ -1382,6 +1387,8 @@ fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id()
     );
     assert_eq!(fake.uploads().len(), 1);
     assert_eq!(fake.uploads()[0].1, "pasted-1.png");
+    let url = &fake.uploads()[0].0;
+    assert!(url.ends_with("/api/files?unnamed=1"), "{url}");
     let all = sent(&fake);
     assert_eq!(all.len(), 1);
     assert_eq!(all[0]["files"], json!([101]));
