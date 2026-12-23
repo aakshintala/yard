@@ -28,7 +28,7 @@ pub const NOT_THE_PREVIOUS: &str = "that is not the build before this one";
 
 /// The helper's reason for refusing a `fetch` of a build it still holds and
 /// would install.
-const ALREADY_STAGED: &str = "build already staged";
+pub const ALREADY_STAGED: &str = "build already staged";
 
 /// The outcome a worker reports for an order its helper never answered. The
 /// helper itself writes no such outcome.

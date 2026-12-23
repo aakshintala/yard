@@ -115,7 +115,8 @@ pub enum TicketCommand {
 /// them gets a frame of its own (see `a_ticket_command_parses_in_a_bounded_stack`).
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ReactArgs {
-    /// The post reacted to.
+    /// The post reacted to, `P-<n>` or `<n>`.
+    #[arg(value_parser = lessons::parse_post)]
     pub post: i64,
     /// One emoji, or `+1`.
     pub emoji: String,
@@ -159,7 +160,7 @@ pub struct PostArgs {
     pub ticket: Option<TicketId>,
     /// The post it replies to. A reply must name a post in a topic, and
     /// an answer one in a question's topic.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     pub reply_to: Option<i64>,
     /// The body, in Markdown. Its first line is the headline, at most 140
     /// bytes and not blank; `--headline` is gone. A diagram, a table
@@ -217,7 +218,7 @@ pub struct PostArgs {
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else
     /// is there.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     pub seen: Option<i64>,
     /// A file to put on the post: an image or PDF, or UTF-8 text such as
     /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
@@ -246,7 +247,7 @@ pub struct PostArgs {
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
     pub quote: Option<i64>,
 }
@@ -372,8 +373,8 @@ pub struct ReadArgs {
     /// The name reading.
     #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by", "owner"])]
     pub for_name: Option<String>,
-    /// Only posts with an id above this.
-    #[arg(long)]
+    /// Only posts with an id above this, `P-<n>` or `<n>`; 0 is the start.
+    #[arg(long, value_parser = lessons::parse_post_cursor)]
     pub after: Option<i64>,
     /// Only posts of this kind.
     #[arg(long, value_parser = parse_post_kind)]
@@ -450,8 +451,8 @@ pub struct ReadArgs {
     /// or at or after a time, `YYYY-MM-DDTHH:MMZ`.
     #[arg(long, requires = "by", value_parser = parse_since_or_at)]
     pub since: Option<Since>,
-    /// One post by id, unfiltered.
-    #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
+    /// One post by id, `P-<n>` or `<n>`, unfiltered.
+    #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
     pub id: Option<i64>,
     /// Earlier texts of --id, oldest first, with revision, editor and time.
     #[arg(long, requires = "id", conflicts_with_all = ["for_name", "topic", "work", "ticket", "repo", "by", "owner", "after", "kind", "open_questions", "open_topics", "decisions", "all", "since"])]
@@ -464,7 +465,7 @@ pub struct ReadArgs {
     /// session, whoever asked and whichever role recorded it, newest
     /// recorded first, one line each, at the time the owner gave it and
     /// marked `holds` or `replaced`. Takes no `--for`.
-    #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+    #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
     pub topic: Option<i64>,
 }
 

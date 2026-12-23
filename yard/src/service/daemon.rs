@@ -562,6 +562,7 @@ pub fn main() -> Result<(), ServiceError> {
     };
     std::thread::spawn(move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
+    start_deploys(&current, &args.config, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {
@@ -595,6 +596,24 @@ pub(super) fn start_pusher(
     .following(current.clone());
     std::thread::spawn(move || pusher.run());
     Ok(())
+}
+
+/// Start the engine that runs a deploy of yard itself, on a thread of its
+/// own since a step waits minutes for the hosts: its own function so
+/// `main`'s frame stays small (t-470).
+pub(super) fn start_deploys(
+    current: &crate::config::Live,
+    config: &Path,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+) {
+    let engine = crate::service::deploy::Engine::new(
+        current.clone(),
+        config.to_path_buf(),
+        clock.clone(),
+        shared.clone(),
+    );
+    std::thread::spawn(move || engine.run());
 }
 
 /// Start the deployer, which pins worker builds and deploys tools: its own

@@ -6,7 +6,8 @@
 //! Holds: the reader of the result file, the check each dispatcher tick
 //! makes of it, which confirms the deploy, ends it or goes on waiting, and
 //! what the chief is told. `helpers` holds what yardd asks of its own host's
-//! updater and of the lane hosts'.
+//! updater and of the lane hosts', `run` the steps of a deploy, and `start`
+//! the commands that start, show and stop one.
 //!
 //! Edit it for: What yardd does on the updater's result.
 
@@ -20,11 +21,22 @@ use crate::types::Timestamp;
 use crate::update_helper::{Answer, read};
 
 mod helpers;
+mod run;
+mod start;
 pub use helpers::Helpers;
+pub use run::{Engine, apply_all};
+pub use start::{Start, start, status, stop};
 
 /// Where the updater (`deploy/yard-update.py`) writes the state of the
 /// request it last took.
 pub const RESULT_FILE: &str = "/var/lib/yard-update/result.json";
+
+/// [`RESULT_FILE`]; the restart suite names a file of its own in
+/// `YARD_TEST_UPDATE_RESULT`, since the real one is the host's. Never set
+/// outside tests/restarts.rs.
+pub fn result_file() -> PathBuf {
+    std::env::var_os("YARD_TEST_UPDATE_RESULT").map_or_else(|| RESULT_FILE.into(), PathBuf::from)
+}
 
 /// How long after yardd first found a deploy unconfirmed it tells the chief
 /// that no end has come: past the updater's own 15 minutes.

@@ -108,7 +108,7 @@ pub struct AdoptArgs {
 /// The flags of `yard resolve`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ResolveArgs {
-    /// The thread's root, or any post in it: `P-<n>` or `<n>`.
+    /// The thread's root, or any post in it, `P-<n>` or `<n>`.
     #[arg(value_parser = lessons::parse_post)]
     pub id: i64,
     /// Who resolves it: the role an alert was sent to, or a stand-up's
@@ -122,7 +122,7 @@ pub struct ResolveArgs {
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic`): the resolve is refused, exit 3, while a newer post
     /// by someone else is there.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     pub seen: Option<i64>,
 }
 
@@ -132,8 +132,8 @@ pub struct WaitArgs {
     /// The name waiting.
     #[arg(long = "for")]
     pub for_name: String,
-    /// Only posts with an id above this.
-    #[arg(long)]
+    /// Only posts with an id above this, `P-<n>` or `<n>`; 0 is the start.
+    #[arg(long, value_parser = lessons::parse_post_cursor)]
     pub after: i64,
     /// Seconds to wait. Default: none, so it blocks.
     #[arg(long)]
@@ -262,7 +262,7 @@ pub struct ExportArgs {
     pub command: Option<ExportCommand>,
     /// Print this thread as Markdown: its root, or any post in it. A
     /// read, open to whoever may `yard read --topic` it.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
     pub topic: Option<i64>,
     /// With `--topic`: write the Markdown to this file, not stdout.

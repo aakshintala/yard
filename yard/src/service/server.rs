@@ -881,6 +881,7 @@ impl Server {
                 let (_, github) = self.lanes.move_ports(&repo)?;
                 super::deploy_pick::run(&*github, &repo, sha.as_deref())
             }
+            Command::Deploy { command } => self.deploy_command(command, &caller.actor),
             Command::Review {
                 command: ReviewCommand::AutoMerge,
             } => {
@@ -1135,6 +1136,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
     closed
 }
 
+#[cfg(test)]
+mod deploy_start_tests;
 #[cfg(test)]
 mod deploy_tests;
 #[cfg(test)]

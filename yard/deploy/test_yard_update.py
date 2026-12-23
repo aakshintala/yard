@@ -131,6 +131,8 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(metadata["artifact"], 123)
         self.assertEqual(metadata["commit"], COMMIT)
         self.assertGreater(metadata["fetched_at"], 0)
+        # yardd's user runs its config check from here.
+        self.assertEqual(stat.S_IMODE(build.stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE((build / "yard").stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE((self.root / "result.json").stat().st_mode), 0o644)
 
