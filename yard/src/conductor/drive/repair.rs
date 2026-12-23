@@ -228,7 +228,10 @@ impl Conductor<'_> {
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
         // A job ended before the runner started it (a restart while it waited
-        // for a slot) ran nothing: a new job runs in its place.
+        // for a slot) ran nothing: a new job runs in its place. A job someone
+        // stopped judged nothing either: a new one carries on with the merge
+        // (parks.md section 2).
+        let stopped = self.stopped_jobs(ticket.id)?;
         let newest = self
             .store
             .jobs(ticket.id)?
@@ -240,7 +243,10 @@ impl Conductor<'_> {
         let finished = match newest {
             _ if mechanical => None,
             Some(job)
-                if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
+                if job.state.is_some()
+                    && !job.never_started()
+                    && !stopped.iter().any(|(id, _)| *id == job.id)
+                    && !self.asked_question(job.id) =>
             {
                 let events = self.events(ticket.id)?;
                 let retry_pending = events.iter().any(

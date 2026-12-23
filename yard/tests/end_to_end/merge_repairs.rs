@@ -1389,3 +1389,73 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
     assert!(started.iter().any(|spec| spec.kind == JobKind::Review));
     assert!(world.store.live_tokens().unwrap().is_empty());
 }
+
+/// t-1510: a merge repair a role stopped is not a repair that failed: the
+/// unpark starts a new one.
+#[test]
+fn a_stopped_merge_repair_gets_a_new_job_after_the_unpark() {
+    stopped_merge_repair(None);
+}
+
+/// t-1510: the same, with the ticket placed at fix after the unpark.
+#[test]
+fn a_stopped_merge_repair_placed_at_fix_gets_a_new_job() {
+    stopped_merge_repair(Some("fix"));
+}
+
+/// Stop a merge repair, unpark, place the ticket at `node` if one is given,
+/// and run it while the conflict remains.
+fn stopped_merge_repair(node: Option<&str>) {
+    let world = World::new();
+    let ticket = ci_failed_after_main_moved(&world);
+    conflict_against(&world, 1);
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    let repairing = std::cell::Cell::new(false);
+    let started = |kind| {
+        repairing.set(kind == JobKind::Fix);
+        Ok(())
+    };
+    let wait = || {
+        if repairing.replace(false) {
+            let by = Some("admin".to_string());
+            yard::cli::stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
+                Ok(yard::cli::JobStop::Stopped)
+            })
+            .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &wait,
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Stopped);
+
+    world.store.unpark(ticket, "flywheel", || Ok(())).unwrap();
+    if let Some(node) = node {
+        world
+            .store
+            .place_ticket(ticket, node, "flywheel", "D-1-1", |_| Ok(()))
+            .unwrap();
+    }
+    conflict_against(&world, 1);
+    let report = world.run(ticket);
+    assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
+    // The stopped repair and the new one, then the placement's own fix.
+    let jobs = 2 + usize::from(node.is_some());
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), jobs);
+    assert_eq!(times(&world, ticket, "merge.repaired"), 1);
+}
