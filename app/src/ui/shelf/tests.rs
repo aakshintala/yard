@@ -72,7 +72,7 @@ fn serve_edited(fake: &Fake, edit: impl FnOnce(&mut Value)) {
 }
 
 /// The ids in each of the open shelf's sections, once it is read.
-fn sections(st: &State) -> Option<[Vec<u64>; 3]> {
+pub(super) fn sections(st: &State) -> Option<[Vec<u64>; 3]> {
     st.open().find_map(|s| match s {
         Screen::Shelf(s) => match &s.read {
             Read::Ready(r) => Some(

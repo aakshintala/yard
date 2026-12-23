@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::{Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 
-use super::tests::{frames, png, wrote};
+use super::tests::{frames, png, sections, wrote};
 use super::*;
 use crate::client::Method;
 use crate::fixtures::Fake;
@@ -83,6 +83,64 @@ fn a_roles_empty_shelf_says_so() {
     }
 }
 
+/// design's Direct shelf as served, changed by `edit`, served from now on.
+fn serve_edited(fake: &Fake, shelf: &mut Value, edit: impl FnOnce(&mut Value)) {
+    edit(shelf);
+    fake.serve("/api/direct/design/shelf", shelf.to_string());
+}
+
+#[test]
+fn a_roles_shelf_draws_its_tickets_and_its_menu_writes_read_it_again() {
+    let fake = Arc::new(Fake::console());
+    let mut served: Value = serde_json::from_str(crate::fixtures::shelf::DESIGN).unwrap();
+    serve_edited(&fake, &mut served, |s| {
+        s["tickets"] = json!([{
+            "id": 23, "kind": "ticket", "ref": "t-44", "title": "Replay a Mac lane's events",
+            "by": "design", "at": 1796211000000u64, "topic": null, "pinned_by": null,
+            "pinned_at": null, "state": "running", "lane": "mac"
+        }]);
+    });
+    let mut rt = shelf(&fake, WIDE, "design");
+    assert!(texts(&rt).contains(&"Tickets".to_owned()), "{:?}", texts(&rt));
+    assert!(has(&rt, "shelf-row-23"));
+
+    rt.click("shelf-more-22");
+    frames(&mut rt, 2);
+    serve_edited(&fake, &mut served, |s| {
+        let mut file = s["items"][0].take();
+        file["pinned_by"] = "owner".into();
+        s["pinned"].as_array_mut().unwrap().push(file);
+        s["items"] = json!([]);
+    });
+    rt.click("shelf-pin");
+    assert_eq!(wrote(&mut rt, &fake, "/api/shelf/22/pin"), [(Method::Json, json!({"pinned": true}))]);
+    until(&mut rt, |st| sections(st).is_some_and(|[p, _, _]| p == [21, 22]));
+    frames(&mut rt, 2);
+
+    rt.click("shelf-more-21");
+    frames(&mut rt, 2);
+    serve_edited(&fake, &mut served, |s| {
+        let mut link = s["pinned"].as_array_mut().unwrap().remove(0);
+        link["pinned_by"] = Value::Null;
+        s["items"] = json!([link]);
+    });
+    rt.click("shelf-pin");
+    assert_eq!(wrote(&mut rt, &fake, "/api/shelf/21/pin"), [(Method::Json, json!({"pinned": false}))]);
+    until(&mut rt, |st| sections(st).is_some_and(|[p, _, i]| p == [22] && i == [21]));
+    frames(&mut rt, 2);
+
+    rt.click("shelf-more-23");
+    frames(&mut rt, 2);
+    serve_edited(&fake, &mut served, |s| s["tickets"] = json!([]));
+    rt.click("shelf-remove");
+    let removed = wrote(&mut rt, &fake, "/api/shelf/23");
+    assert_eq!(removed.len(), 1);
+    assert_eq!(removed[0].0, Method::Delete);
+    until(&mut rt, |st| sections(st).is_some_and(|[_, t, _]| t.is_empty()));
+    frames(&mut rt, 2);
+    assert!(!has(&rt, "shelf-row-23"), "the removed ticket is gone");
+}
+
 /// Asks where to put t-44 from wherever `rt` is, and gives the picker's groups and row keys.
 fn ask_from(rt: &mut Runtime<State>) -> Vec<(&'static str, Vec<String>)> {
     rt.update(|st, tx| ask(st, Put::Ticket("t-44".into()), None, tx));
@@ -137,6 +195,39 @@ fn from_a_direct_conversation_the_picker_starts_with_its_role() {
     assert_eq!(groups[1].1[0], "shelf-to-general");
     enter(&mut rt);
     assert_eq!(wrote(&mut rt, &fake, "/api/direct/flywheel/shelf"), ticket_put());
+}
+
+/// The picker's rows as drawn, top first.
+fn drawn_rows(rt: &Runtime<State>) -> Vec<String> {
+    let mut rows: Vec<(f32, String)> = on_screen(rt)
+        .into_iter()
+        .filter_map(|e| Some((e.rect[1], e.key.filter(|k| k.starts_with("shelf-to-"))?)))
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, key)| key).collect()
+}
+
+#[test]
+fn a_search_keeps_the_direct_first_order_and_return_picks_the_first_match() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = page(&fake, WIDE, "surveyor");
+    let groups = ask_from(&mut rt);
+    for c in "y".chars() {
+        rt.key(KeyEvent {
+            key: Key::Text(c.to_string()),
+            mods: Mods::default(),
+        });
+    }
+    frames(&mut rt, 2);
+    let rows = drawn_rows(&rt);
+    let unfiltered: Vec<String> = groups.into_iter().flat_map(|(_, rows)| rows).collect();
+    let kept: Vec<&String> = unfiltered.iter().filter(|key| rows.contains(*key)).collect();
+    assert_eq!(rows.iter().collect::<Vec<_>>(), kept);
+    // Direct's matches, the current role before one that sorts ahead of it, then a channel.
+    assert_eq!(rows[..2], ["shelf-to-@surveyor", "shelf-to-@flywheel"], "{rows:?}");
+    assert!(rows.iter().any(|key| !key.starts_with("shelf-to-@")), "{rows:?}");
+    enter(&mut rt);
+    assert_eq!(wrote(&mut rt, &fake, "/api/direct/surveyor/shelf"), ticket_put());
 }
 
 #[test]
