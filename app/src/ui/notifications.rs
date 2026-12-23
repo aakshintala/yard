@@ -340,7 +340,7 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui::settings::tests::{reach, settings, settled};
-    use crate::ui_tests::{KEPT, click, compare, has, texts};
+    use crate::ui_tests::{KEPT, PHONE, click, compare, has, rect, texts};
 
     /// `GET /api/push` with push to the app on: the fixture's two pages and one app device.
     fn push_on() -> Value {
@@ -401,13 +401,22 @@ mod tests {
                     break;
                 }
             }
-            let drawing = crate::ui_tests::drawing(&mut rt);
-            let off = drawing
-                .lines()
-                .find(|l| l.starts_with("notifications-switch-replies "))
-                .expect("the off switch is drawn");
-            let colour = |name: &str| off.split_whitespace().find_map(|w| w.strip_prefix(name));
-            assert_ne!(colour("ink="), colour("bg="), "dark={dark}: {off}");
+            let [x, y, w, h] = rect(&rt, "notifications-switch-replies");
+            let (pw, _, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .expect("the screen renders with no window")
+                .to_rgba()
+                .expect("the render has pixels");
+            let scale = pw as f32 / PHONE.0;
+            let at = |x: f32| {
+                let i = ((y + h / 2.0) * scale) as usize * pw as usize + (x * scale) as usize;
+                [rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]
+            };
+            // Off, the thumb is at the left: its middle, the track right of it, the page beside.
+            let (thumb, track, page) = (at(x + h * 0.75), at(x + w - h * 0.4), at(x - h * 0.4));
+            let apart = |a: [u8; 3], b: [u8; 3]| (0..3).any(|i| a[i].abs_diff(b[i]) >= 0x20);
+            assert!(apart(track, page), "dark={dark}: track {track:?}, page {page:?}");
+            assert!(apart(track, thumb), "dark={dark}: track {track:?}, thumb {thumb:?}");
         }
     }
 
