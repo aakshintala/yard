@@ -127,7 +127,7 @@ pub mod theme;
 use layout::{CARD_GAP, narrow_target};
 pub use layout::{open_about, view};
 pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
-use nav::{card_width, rail, rail_covers, solo, thread, ticket_card};
+use nav::{rail, rail_covers, solo, thread, ticket_card};
 
 #[cfg(test)]
 mod find_lint_tests;

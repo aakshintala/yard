@@ -326,6 +326,35 @@ fn from_900_the_card_sits_beside_the_list_and_never_covers_it() {
 }
 
 #[test]
+fn dragging_the_cards_edge_resizes_the_ticket() {
+    let mut rt = listed(WIDEST);
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| ticket_ready(st, "t-55"));
+    rt.frame(1.0);
+    let [x, y, w, h] = rect(&rt, "card");
+    // The boundary is the room just before the card, as the thread's is.
+    let x = x - crate::ui::CARD_GAP / 2.0;
+    rt.pointer_down(x, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(x - 40.0, y + h / 2.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x - 40.0, y + h / 2.0);
+    rt.frame(1.0);
+    assert_eq!(rect(&rt, "card")[2], w + 40.0);
+}
+
+#[test]
+fn the_ticket_beside_the_list_draws_with_its_boundary() {
+    let mut rt = listed((1400.0, 800.0));
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| ticket_ready(st, "t-55"));
+    for _ in 0..4 {
+        rt.frame(1.0);
+    }
+    compare(&mut rt, "tickets-card-wide");
+}
+
+#[test]
 fn the_folds_follow_the_width_the_list_is_drawn_in() {
     // A window of 1100 with the left column at 300 draws the list, a card with 8 points of room
     // at its right, 792 wide: the menus fold.
