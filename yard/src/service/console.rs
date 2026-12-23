@@ -1359,28 +1359,8 @@ impl Console {
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
             .recorded_answers(since)?
-            .into_iter()
-            .map(|answer| {
-                let (decision, record) = (&answer.decision, &answer.record);
-                json!({
-                    "decision": decision.name(),
-                    "text": decision.text,
-                    "role": decision.recorded_by,
-                    "said_at": decision.said_at.map(|at| at.0),
-                    "recorded_at": decision.at.0,
-                    "topic": decision.topic,
-                    "retracted": decision.retracted_at.is_some(),
-                    "holds": answer.state == crate::store::LifeState::Holds,
-                    "asked": record.asked,
-                    "covers": record.covers,
-                    "life": record.life.word(),
-                    "until": record.until.map(|at| at.0),
-                    "ends_when": record.ends_when,
-                    "keep_list": record.keep_list.map(|item| item.word()),
-                    "state": answer.state.word(),
-                    "for": record.for_roles,
-                })
-            })
+            .iter()
+            .map(recorded_row)
             .collect();
         timing::mark("recorded answers");
         let conditions: Vec<Value> = store
@@ -1589,6 +1569,30 @@ fn routed(path: &str) -> bool {
 /// Whether `name` is one non-empty path segment.
 fn one_segment(name: &str) -> bool {
     !name.is_empty() && !name.contains('/')
+}
+
+/// One recorded answer as `GET /api/system`'s and `GET /api/needs-you`'s
+/// `recorded_answers` give it: what a confirm card draws.
+fn recorded_row(answer: &crate::store::SessionAnswer) -> Value {
+    let (decision, record) = (&answer.decision, &answer.record);
+    json!({
+        "decision": decision.name(),
+        "text": decision.text,
+        "role": decision.recorded_by,
+        "said_at": decision.said_at.map(|at| at.0),
+        "recorded_at": decision.at.0,
+        "topic": decision.topic,
+        "retracted": decision.retracted_at.is_some(),
+        "holds": answer.state == crate::store::LifeState::Holds,
+        "asked": record.asked,
+        "covers": record.covers,
+        "life": record.life.word(),
+        "until": record.until.map(|at| at.0),
+        "ends_when": record.ends_when,
+        "keep_list": record.keep_list.map(|item| item.word()),
+        "state": answer.state.word(),
+        "for": record.for_roles,
+    })
 }
 
 /// The query string of a request target: what follows `?`, before `#`.

@@ -649,6 +649,7 @@ pub(crate) fn open_needs(st: &mut State) {
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
     let mut screen = needs::Needs::new(owed, nav);
+    screen.recorded = n.recorded_answers.clone();
     screen.unread = lists.unread.clone();
     screen.unread_pending = home.unread_pending;
     super::open_place(st, Screen::Needs(screen));

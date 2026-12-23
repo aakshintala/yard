@@ -3,8 +3,9 @@
 //! Each record carries the owner's words, the role that recorded it and when
 //! the owner said it. It counts as an owner answer, with the same weight as
 //! a console answer: on one subject the answer the owner gave later holds,
-//! whichever way it came. `yardd` reports each record to the owner, who can
-//! retract it from the console.
+//! whichever way it came. `yardd` reports each record that counts at once to
+//! the owner, who can retract it from the console; one that waits to be
+//! confirmed is its confirm card instead.
 
 use rusqlite::params;
 use serde::Serialize;
@@ -261,8 +262,9 @@ impl Store {
         found.into_iter().next().ok_or_else(missing)
     }
 
-    /// Record `said` with `yard decision record --owner-said`, and report it
-    /// to the owner, in one transaction.
+    /// Record `said` with `yard decision record --owner-said`, in one
+    /// transaction, and report it to the owner unless it waits to be
+    /// confirmed.
     pub fn record_owner_said(&self, said: &OwnerSaid<'_>) -> Result<Decision, StoreError> {
         self.record_owner_said_with(said, &super::Terms::default())
     }
@@ -298,8 +300,8 @@ impl Store {
                     &[],
                     title,
                 )?;
-                // The thread holds the owner's words to confirm: the owner
-                // is subscribed, so its record reaches them.
+                // The thread holds the owner's words: the owner is
+                // subscribed, so what is said in it reaches them.
                 self.subscribe(root.id, super::OWNER)?;
                 titled = OwnerSaid {
                     topic: Some(root.id),
@@ -535,10 +537,14 @@ impl Store {
             reference: None,
             url: None,
         };
-        let mut card =
-            super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
-        card.detail = Some(decision.name());
-        self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
+        // A pending record is the owner's confirm card in Needs you: a report
+        // beside it would say it counts, and be a second item.
+        if !needs_confirm {
+            let mut card =
+                super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
+            card.detail = Some(decision.name());
+            self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
+        }
         if let Some(root) = &root {
             let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
             self.topic_event(root, None, body)?;
@@ -1040,6 +1046,27 @@ mod tests {
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
         assert_eq!(report.headline(), "Surveyor recorded an answer as yours");
+    }
+
+    /// A record that waits to be confirmed is its confirm card in Needs
+    /// you, so no report says beside it that it counts.
+    #[test]
+    fn a_pending_record_writes_no_report_post() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let asked = question(&store, Some(id));
+        store
+            .record_owner_said(&said(Some(id), Some(asked), store.now()))
+            .unwrap();
+        assert_eq!(store.pending_answers().unwrap().len(), 1);
+        let reports: Vec<String> = store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.kind == PostKind::Post)
+            .map(|p| p.body)
+            .collect();
+        assert!(reports.is_empty(), "{reports:?}");
     }
 
     /// A question from surveyor to the owner, on `ticket`, and its id.

@@ -14,6 +14,10 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<NeedsYou, ReadError> {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct NeedsYou {
     pub topics: Vec<Owed>,
+    /// The answers roles recorded in the owner's name that wait to be confirmed, the longest
+    /// waiting first: each is a confirm card (console-api.md, "Confirm what you said").
+    #[serde(default)]
+    pub recorded_answers: Vec<super::system::Recorded>,
 }
 
 /// One thread the owner owes.

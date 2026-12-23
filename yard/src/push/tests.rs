@@ -334,7 +334,7 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
         phone.open(&got[0]),
         json!({
             "role": "surveyor",
-            "title": "Spending",
+            "title": "Needs you to confirm an answer",
             "thread": record.topic,
         })
     );
@@ -1112,8 +1112,7 @@ fn an_error_loses_neither_the_post_nor_the_tests() {
     assert!(bench.tick().is_empty());
 }
 
-/// A record to confirm the owner's words in the topic it opened is sent with
-/// the title it was given.
+/// A record on `ticket` that waits for the owner to confirm it.
 fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Decision {
     bench
         .store
@@ -1135,8 +1134,9 @@ fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Dec
         .unwrap()
 }
 
-/// A record on a ticket in no topic is sent too: with the role, a title that
-/// names the ticket and no thread; never the owner's words.
+/// A record on a ticket in no topic is sent too: with the role, that the
+/// owner is asked to confirm an answer, the question asked and no thread;
+/// never the owner's words.
 #[test]
 fn a_record_in_no_thread_is_sent_with_no_thread() {
     let mut bench = bench("record-no-topic");
@@ -1149,11 +1149,45 @@ fn a_record_in_no_thread_is_sent_with_no_thread() {
         phone.open(&got[0]),
         json!({
             "role": "surveyor",
-            "title": format!("Confirm the answer recorded on {ticket}"),
+            "title": "Needs you to confirm an answer: May I rotate the key?",
             "thread": null,
         })
     );
+    assert!(!phone.open(&got[0]).to_string().contains("Yes, rotate"));
     assert!(bench.tick().is_empty(), "once");
+}
+
+/// A long question asked is put on one line and cut to a title's bytes, at
+/// a character's edge.
+#[test]
+fn a_long_question_asked_is_cut_to_fit_the_push() {
+    let mut bench = bench("record-long");
+    let phone = bench.device(1);
+    let asked = format!("May I\n\nrotate {}?", "é".repeat(100));
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(crate::store::testing::ticket(&bench.store, "one", &[]).id),
+                topic: None,
+                text: "Yes.",
+                recorded_by: "surveyor",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                asked: Some(&asked),
+                keep_list: Some(crate::store::KeepItem::Credentials),
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    let got = bench.tick();
+    let sent = phone.open(&got[0]);
+    let title = sent["title"].as_str().unwrap();
+    let lead = "Needs you to confirm an answer: May I rotate é";
+    assert!(title.starts_with(lead), "{title}");
+    assert!(title.ends_with('é'), "{title}");
+    assert!(title.len() <= TITLE_MAX_BYTES && title.len() > TITLE_MAX_BYTES - 2);
 }
 
 /// Two records to confirm that come out of the order they were written in

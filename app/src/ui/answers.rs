@@ -1,8 +1,9 @@
 //! The confirm card (app.md, Cards; console-api.md, "Confirm what you said"): each answer a role
 //! recorded in the owner's name, drawn in Settings under "The record", "Answers recorded for
-//! you", and not on System. Needs you opens it there when one waits (D-300-1 (3)). Its state is
-//! the Answers section's (`section.rs`), read with the rest of Settings and again on Home's
-//! schedule while it is open.
+//! you", and in Needs you while it waits to be confirmed (t-1450), and not on System. In
+//! Settings its state is the Answers section's (`section.rs`), read with the rest of Settings
+//! and again on Home's schedule while it is open; in Needs you it is `State`'s, whose records
+//! come with Home's read of Needs you (`needs.rs`).
 
 use std::sync::Arc;
 
@@ -38,8 +39,15 @@ impl Act {
     }
 }
 
+/// Where a card is drawn, which is where its state is kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum At {
+    Settings,
+    Needs,
+}
+
 /// What the owner is doing with the cards.
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq)]
 pub struct Cards {
     /// A Confirm, "Not what I said" or End pressed and waiting for its second press: the
     /// decision, and the write.
@@ -53,8 +61,8 @@ pub struct Cards {
     checking: Option<(String, Act)>,
     /// The write last sent: which action `error` belongs to.
     acting: Act,
-    /// Opened from Needs you: scroll to the card that waits once the read is drawn.
-    to_pending: bool,
+    /// The card a press on a notification asked for: scrolled to once Needs you draws it.
+    reveal: Option<String>,
 }
 
 impl Cards {
@@ -69,14 +77,28 @@ impl Cards {
     /// that got no reply is known not to have been taken only when its card still waits. A read
     /// that fails leaves it unknown, so it keeps checking with the next.
     pub(super) fn landed(&mut self, sys: Option<&System>) {
-        let Some(sys) = sys else { return };
+        if let Some(sys) = sys {
+            self.landed_on(&sys.recorded_answers);
+        }
+    }
+
+    /// [`Cards::landed`], on the records a read holds.
+    pub(super) fn landed_on(&mut self, records: &[Recorded]) {
         let checking = self.checking.take();
         // A card still waits for the action while its state takes it.
         let waits = |d: &str, act: Act| {
-            sys.recorded_answers
+            records
                 .iter()
                 .any(|a| a.decision == d && act.takes(&a.state))
         };
+        // A card asked for that no longer waits is never drawn.
+        if self
+            .reveal
+            .as_ref()
+            .is_some_and(|d| !waits(d, Act::Confirm))
+        {
+            self.reveal = None;
+        }
         if self.asking.as_ref().is_some_and(|(d, c)| !waits(d, *c)) {
             self.asking = None;
         }
@@ -106,35 +128,30 @@ fn find(st: &mut State) -> Option<&mut Section> {
         })
 }
 
-/// Needs you's line: Settings opened at "Answers recorded for you", scrolled to the card that
-/// waits.
-pub(super) fn open(st: &mut State) {
-    settings::open(st);
-    super::section::open(st, Kind::Answers);
-    if let Screen::Section(s) = st.top_mut() {
-        s.cards.to_pending = true;
-    }
+/// A press on a notification of a record that waits: its card is scrolled to once drawn.
+pub(super) fn show(st: &mut State, decision: String) {
+    st.confirms.reveal = Some(decision);
 }
 
-/// Runs each frame: scrolls an Answers section opened from Needs you to the card that waits,
-/// once the read is drawn.
+/// The owner went somewhere else before the card asked for was drawn.
+pub(super) fn forget(st: &mut State) {
+    st.confirms.reveal = None;
+}
+
+/// Runs each frame: scrolls Needs you to the card a notification asked for, once it is drawn.
 pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
-    let Screen::Section(s) = st.top_mut() else {
+    let Some(decision) = st.confirms.reveal.clone() else {
         return false;
     };
-    if s.kind != Kind::Answers || !s.cards.to_pending {
+    let drawn = matches!(
+        st.top(),
+        Screen::Needs(n) if n.recorded.iter().any(|a| a.decision == decision)
+    );
+    if !drawn {
         return false;
     }
-    let Some(sys) = s.system() else { return false };
-    let to = sys
-        .recorded_answers
-        .iter()
-        .find(|a| a.state == "pending")
-        .map(|a| format!("confirm-{}", a.decision));
-    s.cards.to_pending = false;
-    if let Some(to) = to {
-        tx.scroll_center_in_instant("section-list", to);
-    }
+    st.confirms.reveal = None;
+    tx.scroll_center_in_instant("needs-list", format!("confirm-{decision}"));
     true
 }
 
@@ -148,48 +165,65 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
-fn ask(decision: String, act: Act) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| {
-        if let Some(s) = find(st) {
-            s.cards.asking = Some((decision.clone(), act));
-            s.cards.why = TextEdit::default();
-            s.cards.error = None;
-        }
+/// The state of the cards drawn `at`, or `None` once no Answers section is open.
+fn cards(st: &mut State, at: At) -> Option<&mut Cards> {
+    match at {
+        At::Settings => find(st).map(|s| &mut s.cards),
+        At::Needs => Some(&mut st.confirms),
     }
 }
 
-/// End's "Why" box, or `None` once no Answers section is open.
+/// Changes the cards drawn `at`, and hands Needs you's to the screens that draw them.
+fn change(st: &mut State, at: At, f: impl FnOnce(&mut Cards)) {
+    if let Some(c) = cards(st, at) {
+        f(c);
+    }
+    super::needs::sync(st);
+}
+
+fn ask(at: At, decision: String, act: Act) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        change(st, at, |c| {
+            c.asking = Some((decision.clone(), act));
+            c.why = TextEdit::default();
+            c.error = None;
+        })
+    }
+}
+
+/// End's "Why" box, or `None` once no Answers section is open. Only Settings draws End.
 fn why(st: &mut State) -> Option<&mut TextEdit> {
     find(st).map(|s| &mut s.cards.why)
 }
 
-fn cancel(st: &mut State) {
-    if let Some(s) = find(st) {
-        s.cards.asking = None;
-    }
+fn cancel(at: At) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| change(st, at, |c| c.asking = None)
 }
 
 /// Sends the write asked for: Confirm, "Not what I said" or End, with End's why.
-fn send(st: &mut State) {
-    let Some(s) = find(st) else { return };
-    let Some((decision, act)) = s.cards.asking.clone() else {
-        return;
-    };
-    let why = s.cards.why.text.trim().to_owned();
-    submit(st, decision, act, why, false);
+fn send(at: At) -> impl Fn(&mut State) + 'static {
+    move |st: &mut State| {
+        let Some(c) = cards(st, at) else { return };
+        let Some((decision, act)) = c.asking.clone() else {
+            return;
+        };
+        let why = c.why.text.trim().to_owned();
+        submit(st, at, decision, act, why, false);
+    }
 }
 
 /// Sends the write of `decision`; `again` when it is the one sent by itself after sign-in,
 /// which is not sent a third time.
-fn submit(st: &mut State, decision: String, act: Act, why: String, again: bool) {
+fn submit(st: &mut State, at: At, decision: String, act: Act, why: String, again: bool) {
     let Some(origin) = st.kept() else { return };
-    let Some(s) = find(st) else { return };
-    if s.cards.sending {
+    let Some(c) = cards(st, at) else { return };
+    if c.sending {
         return;
     }
-    s.cards.sending = true;
-    s.cards.acting = act;
-    s.cards.error = None;
+    c.sending = true;
+    c.acting = act;
+    c.error = None;
+    super::needs::sync(st);
     let passkey = Arc::clone(&st.passkey);
     let on = decision.clone();
     let said = why.clone();
@@ -201,50 +235,60 @@ fn submit(st: &mut State, decision: String, act: Act, why: String, again: bool) 
     let named = decision.clone();
     let kept = why.clone();
     let started = super::run(st, work, move |st, answer, _: &mut Tx| {
-        sent(st, named, act, kept, answer, again)
+        sent(st, at, named, act, kept, answer, again)
     });
     if !started {
-        sent(st, decision, act, why, Err(WriteError::NoAnswer), again);
+        sent(st, at, decision, act, why, Err(WriteError::NoAnswer), again);
     }
 }
 
 fn sent(
     st: &mut State,
+    at: At,
     decision: String,
     act: Act,
     why: String,
     answer: Result<(), WriteError>,
     again: bool,
 ) {
-    let Some(s) = find(st) else { return };
-    s.cards.sending = false;
+    let Some(c) = cards(st, at) else { return };
+    c.sending = false;
     match answer {
         Ok(()) => {
-            s.cards.asking = None;
-            settings::load(st);
+            c.asking = None;
+            match at {
+                At::Settings => settings::load(st),
+                At::Needs => super::needs::answered(st, &decision),
+            }
             home::refresh(st);
         }
         // Nothing answered: the console may have it. The read that follows says.
         Err(WriteError::NoAnswer) => {
-            s.cards.error = Some((
+            c.error = Some((
                 decision.clone(),
                 "Yard did not answer. Checking whether it took this".into(),
             ));
-            s.cards.checking = Some((decision, act));
-            settings::load(st);
+            c.checking = Some((decision, act));
+            match at {
+                At::Settings => settings::load(st),
+                At::Needs => home::refresh(st),
+            }
         }
         Err(WriteError::SignIn) if !again => {
             let then: super::signin::Again = Box::new(move |st, signed| {
                 if signed {
-                    submit(st, decision, act, why, true);
-                } else if let Some(s) = find(st) {
-                    s.cards.error = Some((decision, WriteError::SignIn.line()));
+                    submit(st, at, decision, act, why, true);
+                } else {
+                    change(st, at, |c| {
+                        c.error = Some((decision, WriteError::SignIn.line()));
+                    });
                 }
             });
             super::signin::refused(st, then);
         }
-        Err(e) => s.cards.error = Some((decision, e.line())),
+        Err(e) => c.error = Some((decision, e.line())),
     }
+    super::needs::sync(st);
 }
 
 /// How long it lasts, in the page's words.
@@ -310,7 +354,7 @@ fn fact(name: &str, value: String, k: &Kit) -> El {
 
 /// The second press: what the write does, and the button that sends it. End has an optional
 /// "Why" box, and its button reads "Ending…" while the write is out.
-fn asked(c: &Cards, a: &Recorded, act: Act, k: &Kit) -> El {
+fn asked(c: &Cards, a: &Recorded, at: At, act: Act, inert: bool, k: &Kit) -> El {
     let d = &a.decision;
     let (q, line, label) = if act == Act::Confirm {
         let names: Vec<String> = a.roles.iter().map(|r| home::name(r)).collect();
@@ -384,15 +428,16 @@ fn asked(c: &Cards, a: &Recorded, act: Act, k: &Kit) -> El {
                     } else {
                         ButtonVariant::Danger
                     })
-                    .disabled(c.sending)
-                    .on_press(send)
+                    .disabled(c.sending || inert)
+                    .on_press(send(at))
                     .build(k)
                     .key(format!("confirm-send-{d}")),
             )
             .child(
                 Button::new("Cancel")
                     .variant(ButtonVariant::Ghost)
-                    .on_press(cancel)
+                    .disabled(inert)
+                    .on_press(cancel(at))
                     .build(k)
                     .key(format!("confirm-cancel-{d}")),
             ),
@@ -402,8 +447,9 @@ fn asked(c: &Cards, a: &Recorded, act: Act, k: &Kit) -> El {
 /// The confirm card: what was asked leads; then the owner's words as recorded, what it covers,
 /// how long it lasts and the role that recorded it. Pending, Confirm and "Not what I said"; one
 /// that holds, its tag, "Not what I said" and End (console-api.md, `recorded_answers[].state`;
-/// D-1099-1); any other, its tag and no button.
-pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
+/// D-1099-1); any other, its tag and no button. Its buttons do nothing while `inert`, as in
+/// Needs you's Select.
+pub(super) fn card(c: &Cards, a: &Recorded, at: At, inert: bool, k: &Kit) -> El {
     let d = &a.decision;
     let pending = a.state == "pending";
     let mut out = col()
@@ -474,14 +520,15 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
         return out;
     }
     match &c.asking {
-        Some((on, act)) if on == d => out = out.child(asked(c, a, *act, k)),
+        Some((on, act)) if on == d => out = out.child(asked(c, a, at, *act, inert, k)),
         _ => {
             // The second button goes under the first when the two do not fit side by side.
             let mut pair = row().flex_wrap().gap(8.0);
             if pending {
                 pair = pair.child(
                     Button::new("Confirm")
-                        .on_press(ask(d.clone(), Act::Confirm))
+                        .disabled(inert)
+                        .on_press(ask(at, d.clone(), Act::Confirm))
                         .build(k)
                         .key(format!("confirm-{d}-yes"))
                         .label(format!("Confirm: {}", a.text)),
@@ -490,7 +537,8 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
             pair = pair.child(
                 Button::new("Not what I said")
                     .variant(ButtonVariant::Outline)
-                    .on_press(ask(d.clone(), Act::Retract))
+                    .disabled(inert)
+                    .on_press(ask(at, d.clone(), Act::Retract))
                     .build(k)
                     .key(format!("confirm-{d}-no"))
                     .label(format!("Not what I said: {}", a.text)),
@@ -499,7 +547,7 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
                 pair = pair.child(
                     Button::new("End")
                         .variant(ButtonVariant::Outline)
-                        .on_press(ask(d.clone(), Act::End))
+                        .on_press(ask(at, d.clone(), Act::End))
                         .build(k)
                         .key(format!("confirm-{d}-end"))
                         .label(format!("End: {}", a.text)),
@@ -518,6 +566,16 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
         );
     }
     out
+}
+
+/// Needs you's cards, one for each record that waits, the longest waiting first (t-1450).
+pub(super) fn waiting(c: &Cards, records: &[Recorded], inert: bool, k: &Kit) -> El {
+    col()
+        .w_full()
+        .px(16.0)
+        .py(8.0)
+        .gap(12.0)
+        .children(records.iter().map(|a| card(c, a, At::Needs, inert, k)))
 }
 
 /// The section's body: what it holds and how many wait, then a card for each.
@@ -542,7 +600,7 @@ pub(super) fn list(c: &Cards, sys: &System, k: &Kit) -> El {
         out = out.child(text("None in 30 days").font(k.ty.ui).color(k.c.text_muted));
     }
     for a in answers {
-        out = out.child(card(c, a, k));
+        out = out.child(card(c, a, At::Settings, false, k));
     }
     out
 }

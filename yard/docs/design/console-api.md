@@ -102,7 +102,7 @@ A new read, or a change to one, adds an index or a maintained table when its fil
 
 ### GET /api/needs-you
 
-What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
+What waits on the owner, the answers to confirm, then alerts. Fixture: `fixtures/needs-you.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -122,6 +122,22 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `topics[].work` | string or null | The slug of the channel the topic's root is placed in; `null` for General. As `topics[].work` in the thread list | works, posts.work |
 | `topics[].activity` | array | As in the thread list | activations, post_pickups |
 | `topics[].direct_role`, `topics[].direct_thread` | string or null, object or null | As `needs[].direct_role` and `needs[].direct_thread` in `GET /api/inbox`, so Home's and Inbox's Needs you rows of a standing topic read as its Direct conversation (app.md, Inbox rows; t-1169). Null on a park | standing_topics, posts.reply_to |
+| `recorded_answers[].decision` | string | The record's name, as the confirm and retract endpoints take it. The list holds every answer recorded in the owner's name that is `pending`, the longest waiting first; `[]` with none. Each is one confirm card in Needs you and no thread in `topics` | decisions, decision_events |
+| `recorded_answers[].text` | string | As in `GET /api/system`'s `recorded_answers[]`, and so are the fields below | decisions.text |
+| `recorded_answers[].role` | string | The role that recorded it | decisions.recorded_by |
+| `recorded_answers[].said_at` | ms | When the owner said it | decisions.said_at |
+| `recorded_answers[].recorded_at` | ms | When the role recorded it | decisions.at |
+| `recorded_answers[].topic` | integer or null | The topic it answers | decisions.topic |
+| `recorded_answers[].retracted` | bool | Always `false` here | decisions.retracted_at |
+| `recorded_answers[].holds` | bool | Always `false` here | decisions, decision_events |
+| `recorded_answers[].asked` | string or null | What the owner was asked | decisions.asked |
+| `recorded_answers[].covers` | string or null | What the answer covers | decisions.covers |
+| `recorded_answers[].life` | string | `once`, `until` or `standing` | decisions.life |
+| `recorded_answers[].until` | ms or null | The time an `until` record holds to | decisions.until_at |
+| `recorded_answers[].ends_when` | string or null | The event that ends a `standing` record | decisions.ends_when |
+| `recorded_answers[].keep_list` | string or null | The keep-list item it approves once confirmed | decisions.keep_list |
+| `recorded_answers[].state` | string | Always `pending` here | decisions, decision_events |
+| `recorded_answers[].for` | array of strings | The roles that must act on it | decisions.for_roles |
 | `alerts[].at` | ms | When it was raised | posts.at |
 | `alerts[].kind` | `alert` | An alert post | posts.kind |
 | `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of the last 24 hours is `open` |
@@ -155,8 +171,8 @@ The left column. Fixture: `fixtures/nav.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `needs_you` | integer | The entries in Needs you, plus `pending_answers` | topics, parks, decisions |
-| `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it on System (identities.md section 4a), and Needs you links there | decisions, decision_events |
+| `needs_you` | integer | The entries in Needs you, each `pending` recorded answer (`pending_answers` of them) counted once | topics, parks, decisions |
+| `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it (identities.md section 4a), as its confirm card in Needs you or in Settings | decisions, decision_events |
 | `merged_today` | integer | Tickets merged today | events |
 | `open_tickets` | integer | Tickets not closed, in every repo, blocked and held ones included: the count Home draws beside Tickets, so it need not read `GET /api/tickets` (t-1095) | tickets.state |
 | `works[].slug`, `works[].name` | string | The channels | works |
@@ -934,7 +950,7 @@ A post's first line is its headline: at most 140 bytes, and a role's or a lane's
 | `alert`, main red | Main is red, so merges are held |
 | A post that main is green again | Main is green again |
 | `alert` to a role: the owner retracted an answer it recorded | The owner took back an answer you recorded |
-| A post to the owner: a role recorded the owner's answer in session | {Role} recorded an answer as yours |
+| A post to the owner: a role recorded the owner's answer in session, and it counts at once | {Role} recorded an answer as yours |
 | The notice to the `stopped` park's taker: `yard job stop` or `yard lane stop` stopped a job | `<ticket> was stopped by <actor>: <reason>`, such as `t-312 was stopped by admin: duplicate of t-318`. A role's notice, so the id stays. `<reason>` is the first non-empty line of `--why`, trimmed; a first line over 140 bytes has the reason cut at a character boundary and ended with "…", so the whole is at most 140 bytes. The body holds the full `--why`, every line. A stop by the owner (the console's Stop) carries no `--why` |
 | A report to a role: a ticket has had a number of conflicts with main repaired | `<ticket> has had <n> conflicts with main repaired`. A role's report, so the id stays. The body gives the diff against main and the files per repair, and ends with `Ticket: <full title>`, never cut |
 | `alert` to a role: a failed check outside the repo's `main_checks` | ``The check `<name>` failed on main of <repo> on <day> (UTC), but it does not make main red``. The body names the run. The words before the comma are the key that sends it at most once a check a day |
@@ -976,11 +992,11 @@ A role that wants the owner to see a thread names the owner in `--to`.
 
 ### Needs you
 
-Needs you holds questions to the owner with no answer (and not dismissed or withdrawn), parks the owner takes, and alerts to the owner whose cause is open and that the owner has not dismissed. Every other post is unread in its thread, and the thread list marks it.
+Needs you holds questions to the owner with no answer (and not dismissed or withdrawn), parks the owner takes, alerts to the owner whose cause is open and that the owner has not dismissed, and each `pending` owner answer a role recorded in session, as its confirm card (identities.md section 4a). Every other post is unread in its thread, and the thread list marks it.
 
 | Mark | Means | Clears |
 |---|---|---|
-| Needs you | Something waits on the owner, as above | When the question is answered, dismissed, or withdrawn by its role or with its ticket, the park released, or the alert's cause ends or the owner dismisses it |
+| Needs you | Something waits on the owner, as above | When the question is answered, dismissed, or withdrawn by its role or with its ticket, the park released, the alert's cause ends or the owner dismisses it, or the recorded answer is confirmed or retracted |
 | Unread | A post the owner has not seen | On opening the thread |
 
 Needs you is Inbox's first section ("Screens", Inbox). An item in a hidden channel is in Needs you and sends its notification, as from any channel.
@@ -1129,7 +1145,7 @@ The cards, by that rule:
 | A role asks to merge past a failing check | None of `yardd`'s: the role's question is the card. A `ci_failed` park goes to the role that takes it and to nobody else: the owner gets no card, no Inbox entry and no notification for it, and the park shows on the ticket and in System as any park does. Only a role that judges a merge past the check warranted asks the owner, with an ordinary question (`yard post --from <role> --to owner --kind question --ticket <id>`) | The role's reasons and the checks, linked: why the failure is not the change's fault, why waiting for a fix is worse, and the pull request. Under any question to the owner whose ticket's last record is a `ci_failed` park, the console adds "Yard will not merge it. Merging past it is yours alone, on GitHub", with the pull request's link (`GET /api/topics/{id}` gives `ci_failed`: `{pr, pr_url}` while that is so, else null; the words are the console's). The owner answers by replying in the thread; there is no merge control, since yard never merges past red CI |
 | A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The evidence names the cap as the link `[max_tokens_per_day](#settings)`. "Ask <role>" is carried for the capped role |
 | An activation ended badly twice | "<Role> failed twice on <what it was doing>, not restarted", such as "Coordinator failed twice on t-924, not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
-| Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." and "Ask <role>" for the role that recorded it |
+| Recorded as your answer (a record that counts at once; a `pending` one writes no post and is its confirm card, "Confirm what you said") | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." and "Ask <role>" for the role that recorded it |
 
 The host, GitHub, queued-check, token-cap and failed-activation cards go first to a role ("Alerts a role acts on" below); this table is what the owner reads when one reaches the owner.
 
@@ -1314,7 +1330,7 @@ The templates, each fixed by a test to the budget:
 | Main is red | "Main is red on <repo>: <check> failed" |
 | Token cap | "<Role> has used its tokens for today" |
 | Activation failed twice | "<Role> failed twice on <id or what it was doing>, not restarted" |
-| Answer recorded as the owner's | "<Role> recorded an answer as yours" |
+| Answer recorded as the owner's, counting at once | "<Role> recorded an answer as yours" |
 | Activation compacted | "<Role> was compacted on <id or what it was doing>, started again fresh" |
 | Stale park | "<id> stopped for <duration>; <taker> has not acted" |
 | A park, a stop's notice | "<id> stopped in <step>: <cause>" ("A stop's notice") |
@@ -1522,7 +1538,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "<Role>") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
+| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). A `pending` recorded answer is its confirm card ("Confirm what you said"), not a thread's entry. An entry is drawn in full, with its place ("#console", "<Role>") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
 | Unread | The second section, headed "Unread": every other thread the owner is subscribed to that holds an unread post, the latest post first. An entry is its root cut at two lines, then one quiet line of the latest post, "<Name>: <its first line>". Opening the thread marks it read, and it leaves the section at the next read. With none it reads "All read." |
 | Its count | The count beside Inbox, in the left column and in the phone's bar, is the Needs you section's alone. Unread threads make Inbox bold and add no number |
 
@@ -1624,7 +1640,7 @@ Sheets are for move, pause, resume when it warns, unpark and park-move.
 
 | Card | Rule |
 |---|---|
-| Confirm what you said | The card for a `pending` record of identities.md section 4a, from `recorded_answers[]`, with five facts and no separate title: what was asked (`asked`), which leads the card; the owner's words as recorded (`text`); what it covers (`covers`); how long it lasts (`life`, with `until` or `ends_when`); and the role that recorded it (`role`). When the record has `keep_list`, the covers line ends with it: "<covers>. Keep list: <item>."; with none, nothing is drawn for it. "Confirm" and "Not what I said", which retracts the record |
+| Confirm what you said | The card for a `pending` record of identities.md section 4a, from `recorded_answers[]`, with five facts and no separate title: what was asked (`asked`), which leads the card; the owner's words as recorded (`text`); what it covers (`covers`); how long it lasts (`life`, with `until` or `ends_when`); and the role that recorded it (`role`). When the record has `keep_list`, the covers line ends with it: "<covers>. Keep list: <item>."; with none, nothing is drawn for it. "Confirm" and "Not what I said", which retracts the record. It is drawn in Needs you, one card a record, the longest waiting first, and under Settings, "The record". A card leaves Needs you once either button's write succeeds; a failed write keeps it and says so under its buttons |
 
 ### A post's actions
 
@@ -1893,14 +1909,14 @@ Each of the two kinds has a switch in the console, under Settings, "Notification
 
 | Item | Rule |
 |---|---|
-| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes: a standing topic's is its role's name, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
-| Opening | A press opens the thread. A notification has no buttons |
+| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes: a standing topic's is its role's name, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). A record to confirm is sent as "Needs you to confirm an answer: <the question asked>", on one line and cut the same way (with no question asked, the words before the colon), whether or not it names a thread. The post's text, a card's fields and the owner's words are never in a notification, the question a record asks being the one exception: a lock screen is read by whoever holds the phone |
+| Opening | A press opens the thread; a press of a record to confirm opens Needs you on its card (app.md, Notifications). A notification has no buttons |
 | One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |
 | Count on the icon | The installed console sets its icon's badge to the Needs you count (`nav.needs_you`), and clears it at zero |
 | After the fact | A notification is not taken back when the owner answers on another device |
 | Quiet times | None of yard's own. The phone's focus and schedule settings do this already |
-| The payload | The role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread: its title names its ticket, never the owner's words. A record in a thread is sent with the title that thread was opened with |
+| The payload | The role, the title and the thread's id, and nothing else. The id is an identifier, not content: it is the notification's tag, so a newer one for a thread replaces the older, and its link, so a press opens the thread. An alert to all, which is in no thread, is sent with its headline and no id. So is a record to confirm that names no thread. The app is also given a record's name (app.md, Server) |
 | A test | "Send a test" sends one notification to every listed device and skips every rule: the switches, subscription, the 60-second rule and the in-view rule. Its role is `yard`, its title "Test notification", and it has no thread id |
 
 ### How
