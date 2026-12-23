@@ -1,0 +1,41 @@
+session "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Session 21" 68 14 306 21 bg=#e0e0e0 ink=#202020
+session-events "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+session-totals "" 16 48 358 24 bg=#e0e0e0 ink=#202020
+- "2 h 37 min · 3 commands, 1 failed" 16 52 358 20 bg=#e0e0e0 ink=#202020
+session-facts "" 16 84 358 44 bg=#e0e0e0 ink=#202020
+session-ticket "t-49" 16 88 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
+- "review · codex/gpt-6-luna on fiber · started 10 Dec 15:30 · ended 10 Dec 18:06 · 3 events" 49 88 325 40 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:30" 16 140 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 16 156 358 22 bg=#e0e0e0 ink=#202020
+command-1 "" 16 190 358 32 bg=#e0e0e0 ink=#202020 label="Edited src/parser.rs"
+- "10 Dec 15:30" 16 200 66 12 bg=#e0e0e0 ink=#808080
+- "Edited src/parser.rs" 90 196 267 20 bg=#e0e0e0 ink=#202020
+- "▾" 365 196 9 20 bg=#e0e0e0 ink=#808080
+- "src/parser.rs" 16 226 358 18 bg=#e0e0e0 ink=#202020
+- "− let n = 1;\n− let m = n;" 16 248 358 44 bg=#e0e0e0 ink=#a04040
+- "+ let n = 2;" 16 296 358 26 bg=#e0e0e0 ink=#008020
+- "The file src/parser.rs has been updated." 16 326 358 18 bg=#e0e0e0 ink=#606060
+command-2 "" 16 356 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
+- "10 Dec 15:30" 16 366 66 12 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 90 362 223 20 bg=#e0e0e0 ink=#202020
+- "Failed" 321 362 36 20 bg=#e0e0e0 ink=#a04040
+- "▾" 365 362 9 20 bg=#e0e0e0 ink=#808080
+- "cargo test parser" 16 392 358 18 bg=#e0e0e0 ink=#202020
+- "running 3 tests\ntest parser::empty ... FAILED" 16 414 358 36 bg=#e0e0e0 ink=#606060
+- "1,412 more bytes were not kept" 16 454 358 12 bg=#e0e0e0 ink=#606060
+command-3 "" 16 478 358 32 bg=#e0e0e0 ink=#202020 label="Grep {\"pattern\":\"fn parse\",\"path\":\"…"
+- "10 Dec 15:30" 16 488 66 12 bg=#e0e0e0 ink=#808080
+- "Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}" 90 484 267 20 bg=#e0e0e0 ink=#202020
+- "▸" 365 484 9 20 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
