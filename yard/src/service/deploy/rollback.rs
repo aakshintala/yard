@@ -82,8 +82,9 @@ pub fn rollback(
             checks.refused("the update helper on yardd's host keeps no build from before this one")
         })?;
     let sha = before.commit;
-    let repo = checks.repo()?;
-    checks.units(&repo, running.as_deref(), &sha)?;
+    // A rollback must work without `[service] own_repo`: a build from before
+    // that key refuses a config that holds it.
+    checks.units(config.own_repo(), running.as_deref(), &sha)?;
     let deploy = checks.begin(&sha, Store::begin_rollback)?;
     let text = format!(
         "{} started, a rollback to {sha}\n`yard deploy status` shows its steps",
