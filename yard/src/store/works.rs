@@ -18,7 +18,8 @@ pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
 const GENERAL: &str = "general";
-/// `POST /api/seen?in=inbox` is the Inbox's, so no channel has this slug.
+/// `POST /api/seen?in=inbox` is the Inbox's, so no channel is opened with this slug. A store
+/// may hold one from before it was refused.
 const INBOX: &str = "inbox";
 
 /// The most bytes a name or scope may have.

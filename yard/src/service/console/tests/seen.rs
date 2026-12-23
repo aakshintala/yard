@@ -589,3 +589,35 @@ fn mark_all_read_in_the_inbox_refuses_a_bad_through_and_a_write_with_no_session(
     assert_ne!(code, "200");
     assert_eq!(inbox_unread(&world), [only], "nothing was marked");
 }
+
+#[test]
+fn a_channel_already_named_inbox_keeps_its_own_mark_all_read() {
+    let (world, phone) = enrolled_with("seen-inbox-channel", false);
+    // `open_work` refuses the slug, so the fixture is a direct insert.
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO works (slug, name, scope, opened_by, keeper, at, last_at)
+             VALUES ('inbox', 'Inbox', 'Scope', 'surveyor', NULL, 0, 0)",
+            [],
+        )
+        .unwrap();
+    open_work(&world, "eval");
+    let held = post(&world, Some("inbox"), "In the channel");
+    let other = post(&world, Some("eval"), "Elsewhere");
+
+    // As the app sends a channel's: no body. The channel alone is marked.
+    let answer = send_with_no_body(&world, &phone.session, "/api/seen?in=inbox");
+    assert_eq!(status(&answer), "200", "{answer}");
+    let value: Value = serde_json::from_str(body(&answer)).unwrap();
+    assert_eq!(value["marked"], 1, "{value}");
+    assert_eq!(world.store.read_of(held).unwrap().unwrap().0, held);
+    assert_eq!(inbox_unread(&world), [other]);
+    let (code, value) = seen(&world, Some(&phone.session), "inbox", "{}");
+    assert_eq!((code.as_str(), &value["marked"]), ("200", &json!(0)));
+
+    // With `through` it is still the Inbox's.
+    let (code, value) = mark_inbox(&world, &phone.session, other);
+    assert_eq!((code.as_str(), &value["marked"]), ("200", &json!(1)));
+    assert!(inbox_unread(&world).is_empty());
+}

@@ -511,6 +511,19 @@ pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
     from_value(value)
 }
 
+/// Whether `POST /api/seen?in=<slug>` with this body is a channel's Mark all
+/// read: no body or an empty object, and a channel has the slug.
+fn marks_a_channel(store: &Store, slug: &str, body: &[u8]) -> Result<bool, Refusal> {
+    if !body.iter().all(u8::is_ascii_whitespace) && parse::<Nothing>(body).is_err() {
+        return Ok(false);
+    }
+    match store.work(slug) {
+        Ok(_) => Ok(true),
+        Err(StoreError::Board(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// A body already read as an object, as `T`.
 fn from_value<T: DeserializeOwned>(value: Value) -> Result<T, Refusal> {
     serde_json::from_value(value).map_err(|error| bad_body(error.to_string()))
@@ -785,8 +798,9 @@ pub fn run(
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
         }
-        // The Inbox's Unread, not a channel: no channel can have the slug.
-        Target::SeenIn(name) if name == "inbox" => {
+        // The Inbox's Unread. A channel with that slug, opened before it was
+        // refused, keeps its own Mark all read, which sends no `through`.
+        Target::SeenIn(name) if name == "inbox" && !marks_a_channel(store, name, body)? => {
             let Through { through } = parse(body)?;
             let newest = store.last_post_id()?;
             if through > newest {
