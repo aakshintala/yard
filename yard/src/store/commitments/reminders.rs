@@ -48,7 +48,8 @@ impl Store {
 
     /// Run the latest fixed clock boundary, as the alert sweep does: the
     /// reminders waiting since it or before go to one batch and one run per
-    /// role. A boundary with a batch takes no more members.
+    /// role, the longest waiting first. A boundary with a batch takes no more
+    /// members.
     pub fn sweep_reminders(&self) -> Result<(), StoreError> {
         let boundary = self.now().0.div_euclid(600_000) * 600_000;
         self.joined(|| {
@@ -58,7 +59,7 @@ impl Store {
                  AND NOT EXISTS (SELECT 1 FROM reminder_batch_members m
                    JOIN reminder_batches b ON b.id = m.batch
                    WHERE m.commitment = c.id AND b.ended_at IS NULL)
-                 ORDER BY c.role, c.id",
+                 ORDER BY c.role, c.waiting_since, c.id",
             )?;
             let waiting = statement
                 .query_map(
@@ -124,9 +125,31 @@ impl Store {
         Ok(current)
     }
 
+    /// Take `reminders` out of `batch`, whose run has not started and has no
+    /// room for them: they wait for the next sweep, ahead of what began
+    /// waiting after this one, and this run is not counted as theirs.
+    pub fn leave_to_next_sweep(&self, batch: i64, reminders: &[i64]) -> Result<(), StoreError> {
+        self.joined(|| {
+            for id in reminders {
+                self.conn.execute(
+                    "UPDATE commitments SET waiting_since =
+                         (SELECT sweep_at FROM reminder_batches WHERE id = ?2)
+                     WHERE id = ?1",
+                    params![id, batch],
+                )?;
+                self.conn.execute(
+                    "DELETE FROM reminder_batch_members WHERE batch = ?2 AND commitment = ?1",
+                    params![id, batch],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// In the order the sweep took them.
     fn reminder_members(&self, batch: i64) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT commitment FROM reminder_batch_members WHERE batch = ?1 ORDER BY commitment",
+            "SELECT commitment FROM reminder_batch_members WHERE batch = ?1 ORDER BY rowid",
         )?;
         Ok(statement
             .query_map([batch], |row| row.get(0))?

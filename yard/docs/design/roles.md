@@ -566,8 +566,7 @@ and membership rules, in batches of their own (`reminder_batches`,
 queues one `due` activation per role for the reminders that began waiting at or
 before it. The batch is frozen: one that falls due later waits for the next
 sweep. Immediately before launch, members marked done or dropped are left out,
-and nothing launches when none remain. The brief's subject lists only the
-batch's reminders. Each batch has its own session, never resumed, and no run of
+and nothing launches when none remain. Each batch has its own session, never resumed, and no run of
 a timed reminder is resumed or restarted, an `--on-time` one included.
 
 The run closes each reminder with `done` or `drop`; a repeating one stays open.
@@ -581,6 +580,17 @@ What a run leaves returns by these rules, each reminder on its own:
 - An `every:` fire a clean run carried is delivered; the next period fires it
   again.
 - An `--on-time` one left open or failed joins the next sweep.
+
+The whole brief, not only its subject, gives no live reminder but the batch's.
+Its Commitments part has only the met ones not yet listed, and its headlines
+leave out the open and fired ones the role added.
+
+A run counts as a delivery only of what it was shown. Before the brief is built,
+reminders that do not fit `subject_max_bytes` whole leave the batch and wait for
+the next sweep. The longest waiting are listed first, so a newer one never goes
+ahead of one passed over, and at least one is always listed. The alternative,
+listing past the budget, was rejected because the budget bounds the brief. After
+a compaction the list is put back whole (section 10), since no other part has it.
 
 Commitments open before this followed the new rules without being added again.
 
@@ -919,7 +929,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 1 | `briefs/activation.md` | 8,500, fixed | 2,125 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
-| 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
+| 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`". A reminder batch's brief has only the met ones (section 2a, Reminder sweeps) |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
 | 6 | Subject, returning-subject block included | 27,800 (`subject_max_bytes`) | 6,950 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a major decision its ratifier has not ratified (section 2b): it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
@@ -1215,7 +1225,7 @@ The harness compacts a session when its context nears `compact_window_tokens` (d
 Evidence: twelve compactions of one long session on Claude Code. Each of the eleven automatic ones kept the newest 23 to 106 messages, 63 to 83 KB of text, and left 24,000 to 35,000 tokens of context. In a test of four automatic compactions in one headless session (Claude Code 2.1.336), two kept the newest 4 or 5 messages and two kept none. So `restore` supplies the newest part of the session itself.
 
 - Before a compaction, `yard activation compact-note` gives the harness its instruction for the summary: leave out what is between the fixed-state lines, keep the id of every record named, and keep every item the session said it is holding.
-- After it, `yard activation restore` prints the brief as it would be built now, with a subject header in place of part 6, and the harness adds that to the session. The header is what the summary loses first, being the oldest: the ticket's id, title, state and done-when list, or a topic's root post, within 4,000 bytes, with the command for the rest. After it come the subject's newest posts, whole, within `restore_posts_max_bytes` (default 12,000), so that the words a session was answering are never only a summary's paraphrase. What the session read or ran in the activation itself is not put back: the journal is where a session keeps what it must not lose, and the rest is in its log.
+- After it, `yard activation restore` prints the brief as it would be built now, with a subject header in place of part 6, and the harness adds that to the session. The header is what the summary loses first, being the oldest: the ticket's id, title, state and done-when list, or a topic's root post, within 4,000 bytes, with the command for the rest; a reminder batch's list is whole, within `subject_max_bytes`. After it come the subject's newest posts, whole, within `restore_posts_max_bytes` (default 12,000), so that the words a session was answering are never only a summary's paraphrase. What the session read or ran in the activation itself is not put back: the journal is where a session keeps what it must not lose, and the rest is in its log.
 - `restore` adds a row to `compactions` (`session_id`, `activation`, `at`) and adds one to `sessions.compactions`. The row is added once the text has been printed, by the command itself, so a restore that never reached the harness is not counted as one that did. It also stores the record of the fixed part its text carried as the session's `fixed_hash`, so a charter or lesson that changes back before the next activation is sent again. A compaction is told apart by the harness's id for it, or by the transcript's size when no boundary line is there yet, so a hook that runs twice for one compaction counts once. A compaction no turn followed before the job ended counts as unrestored unless `restore` recorded it. A self-improvement run has no subject: its brief as built now is what `restore` puts back. A post too large for the budget is left out whole, with `yard read --id <post>`, never cut.
 
 ### The standing topic with the owner

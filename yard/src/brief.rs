@@ -29,10 +29,11 @@ pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 use headlines::{first_and_newest, headlines};
 pub use lessons::matched_lessons;
 pub(crate) use lessons::met_line;
-use lessons::{always, commitments, matched};
+use lessons::{always, commitments, live_commitments, matched};
 pub use owner::{OwnerMessage, Owners};
 pub(crate) use prompts::met_part;
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
+pub use reminders::reminders_over;
 
 use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
@@ -514,7 +515,7 @@ pub fn build_carrying(
         hold(always_part),
     ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
-    parts.push(hold(commitments(store, name, role, &about)?));
+    parts.push(hold(commitments(store, name, role, subject, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let mut shown_event = None;
     let subject_part = hold(match &note {
@@ -543,7 +544,15 @@ pub fn build_carrying(
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket)?;
-    let none = std::collections::BTreeSet::new();
+    // A reminder batch lists its members in its subject and names no other
+    // live reminder, one the role lately added included.
+    let skip = match subject.wake {
+        Some(Wake::Reminders) => live_commitments(store, name)?
+            .iter()
+            .map(|commitment| commitment.name())
+            .collect(),
+        _ => std::collections::BTreeSet::new(),
+    };
     parts.push(hold(headlines(
         store,
         name,
@@ -551,7 +560,7 @@ pub fn build_carrying(
         &about,
         session.as_ref().map(|session| session.id),
         None,
-        &none,
+        &skip,
     )?));
     let key = match &session {
         Some(session) => Some(session.key.clone()),
@@ -635,6 +644,11 @@ fn restore_subject(
         _ => None,
     };
     let mut root = None;
+    // A reminder batch's list is in no other part, so it is put back whole.
+    let header_max = match subject.wake {
+        Some(Wake::Reminders) => role.subject_max_bytes,
+        _ => SUBJECT_HEADER_MAX,
+    };
     let header = match (about.ticket, about.topic) {
         (Some(ticket), _) => {
             let ticket = store.ticket(ticket)?;
@@ -673,7 +687,7 @@ fn restore_subject(
                 .find(|part| part.name == "Subject")
                 .map_or("", |part| part.text.as_str());
             let body = part.strip_prefix(&heading("Subject")).unwrap_or(part);
-            cut_entry(body, SUBJECT_HEADER_MAX)
+            cut_entry(body, header_max)
         }
     };
     let budget = role.restore_posts_max_bytes;
@@ -735,7 +749,7 @@ fn restore_subject(
     let text = format!("{}\n\n", text.trim_end());
     Ok(Part {
         name: "Subject",
-        budget: SUBJECT_HEADER_MAX + budget + heading("Subject").len(),
+        budget: header_max + budget + heading("Subject").len(),
         text,
     })
 }
@@ -1166,9 +1180,11 @@ fn subject_part(
             )
         }
         SubjectKind::Due if subject.wake == Some(Wake::Reminders) => (
-            format!("Timed reminders due, sweep batch {id}.\n\n"),
+            reminders::lead(id),
             reminders::entries(store, id)?,
-            "reminders left out; `yard commitment list`".to_string(),
+            // A start leaves these to the next sweep first
+            // (`reminders_over`), so only a preview prints this.
+            "reminders left out; they wait for the next sweep".to_string(),
         ),
         SubjectKind::Due if subject.wake.is_some() => {
             let (_, text) = store.woken_by(subject)?;

@@ -81,6 +81,12 @@ fn on_subject(commitment: &Commitment, about: &About) -> bool {
     ticket || topic
 }
 
+/// The commitments of role `name` that are open or fired.
+pub(super) fn live_commitments(store: &Store, name: &str) -> Result<Vec<Commitment>, StoreError> {
+    let live = [CommitmentState::Open, CommitmentState::Fired];
+    store.commitments(Some(name), &live)
+}
+
 /// The one line a brief lists a `met` commitment on: what a run's brief
 /// carried is read back from its text by this line.
 pub(crate) fn met_line(commitment: &Commitment) -> String {
@@ -95,14 +101,20 @@ pub(crate) fn met_line(commitment: &Commitment) -> String {
     )
 }
 
+/// The role's open and fired commitments, and the met ones not yet listed.
+/// A batch of timed reminders is only about its members, which its subject
+/// lists: its brief has the met ones alone here.
 pub(super) fn commitments(
     store: &Store,
     name: &str,
     role: &Role,
+    subject: Subject,
     about: &About,
 ) -> Result<Part, BriefError> {
-    let live = [CommitmentState::Open, CommitmentState::Fired];
-    let mut list = store.commitments(Some(name), &live)?;
+    let mut list = match subject.wake {
+        Some(Wake::Reminders) => Vec::new(),
+        _ => live_commitments(store, name)?,
+    };
     list.sort_by_key(|commitment| {
         (
             commitment.state != CommitmentState::Fired,

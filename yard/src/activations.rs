@@ -22,7 +22,7 @@ use crate::service::actor::Kind;
 use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, EndReason, Ended, Exit, Started, Store, StoreError, Subject,
-    SubjectKind, TicketKind,
+    SubjectKind, TicketKind, Wake,
 };
 use crate::types::{TicketId, Tier};
 
@@ -774,6 +774,15 @@ fn start(
         (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
         _ => (String::new(), None),
     };
+    // A batch's run is counted as having delivered each of its reminders, so
+    // those its brief has no room for leave the batch before it is built.
+    if let (Some(Wake::Reminders), Some(batch)) = (subject.wake, subject.id) {
+        let over =
+            crate::brief::reminders_over(store, &role, batch).map_err(|error| error.to_string())?;
+        store
+            .leave_to_next_sweep(batch, &over)
+            .map_err(|error| error.to_string())?;
+    }
     // The fixed part between its two lines, as after every compaction.
     let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
     let brief = activation_brief(store, config, row, charter_path, subject, carried, owners)?;

@@ -136,6 +136,120 @@ fn an_on_time_reminder_left_open_joins_the_next_sweep() {
     assert!(h.row(shared).subject.starts_with("due:R-"));
 }
 
+/// The whole brief, not only its subject, gives no reminder but the batch's;
+/// a met one not yet listed is still told.
+#[test]
+fn a_batch_brief_names_no_live_reminder_outside_the_batch() {
+    let mut h = harness("");
+    let spent = add(&h, "in:2m", "exhausted words");
+    assert!(later(&h, 4).is_empty());
+    for minutes in [6, 10] {
+        assert_eq!(later(&h, minutes).len(), 1);
+        assert!(h.tick().is_empty());
+    }
+    let closing = ticket(&h.store, "one", &[]).id;
+    let open = ticket(&h.store, "two", &[]).id;
+    let met = add(&h, &format!("ticket:{closing}:parked"), "met words");
+    let event = add(&h, &format!("ticket:{open}:closed"), "event words");
+    // One the role itself added in an earlier run is a headline elsewhere.
+    let earlier = h.rows()[0].id;
+    h.writing(Some(earlier));
+    let future = add(&h, "in:5h", "future words");
+    h.writing(None);
+    h.store
+        .append_event(closing, "merge.done", &json!({"pr": 1, "commit": "c"}))
+        .unwrap();
+    h.store.close_ticket(closing).unwrap();
+    let due = add(&h, "in:2m", "due words");
+    assert!(later(&h, 4).is_empty());
+    let [_] = later(&h, 6).try_into().unwrap();
+
+    let whole = h.jobs.started().last().unwrap().brief.clone();
+    assert!(section(&whole, "Subject").contains("due words"), "{whole}");
+    assert!(whole.contains(&format!("{} when", due.name())), "{whole}");
+    assert!(
+        section(&whole, "Commitments").contains(&format!("- {} (met", met.name())),
+        "{whole}"
+    );
+    for (other, words) in [
+        (&spent, "exhausted words"),
+        (&event, "event words"),
+        (&future, "future words"),
+    ] {
+        assert!(!whole.contains(words), "{words}: {whole}");
+        assert!(
+            !whole.contains(&format!("{} ", other.name())),
+            "{}: {whole}",
+            other.name()
+        );
+    }
+}
+
+/// Reminders a brief has no room for leave the batch: each is shown whole in
+/// a later run, and only the runs that showed it count as its deliveries.
+#[test]
+fn reminders_over_the_subject_budget_wait_for_the_next_sweep_uncounted() {
+    let h = harness("subject_max_bytes = 512\n");
+    let text = |n: usize| format!("{n}{}", "x".repeat(299));
+    let every = h
+        .store
+        .add_repeating_commitment(ROLE, "every:4h", &text(0), 30, Some(4))
+        .unwrap();
+    h.clock.advance(238 * MINUTE);
+    let shots = [1, 2].map(|n| add(&h, "in:2m", &text(n)));
+    let all = [&shots[0], &shots[1], &every];
+    let mut shown = [0; 3];
+    for sweep in 0..8 {
+        let started = later(&h, if sweep == 0 { 12 } else { 10 });
+        if started.is_empty() {
+            continue;
+        }
+        assert_eq!(started.len(), 1);
+        let brief = brief(&h);
+        let listed: Vec<usize> = (0..3)
+            .filter(|n| brief.contains(&format!("{} ", all[*n].name())))
+            .collect();
+        assert_eq!(listed.len(), 1, "{brief}");
+        assert!(brief.contains(&all[listed[0]].text), "{brief}");
+        assert!(!brief.contains("left out"), "{brief}");
+        shown[listed[0]] += 1;
+        if sweep < 3 {
+            // All three are shown once before any is shown again.
+            assert_eq!(shown[listed[0]], 1, "{shown:?}");
+        }
+        assert!(h.tick().is_empty());
+    }
+    // An `at:` or `in:` one returns once after a clean run; an `every:` fire
+    // is delivered by its first.
+    assert_eq!(shown, [2, 2, 1]);
+}
+
+/// After a compaction the batch's list is put back whole: no other part of
+/// the brief has it.
+#[test]
+fn restore_puts_a_batch_back_whole() {
+    let h = harness("");
+    let all: Vec<Commitment> = (0..15)
+        .map(|n| add(&h, "in:2m", &format!("{n}{}", "x".repeat(380))))
+        .collect();
+    h.jobs.hold(true);
+    assert!(later(&h, 4).is_empty());
+    let [run] = later(&h, 6).try_into().unwrap();
+    let text = h.restore(run, "m1");
+    for one in &all {
+        assert!(
+            text.contains(&format!(
+                "{} when {}: {}",
+                one.name(),
+                one.trigger,
+                one.text
+            )),
+            "{}: {text}",
+            one.name()
+        );
+    }
+}
+
 /// D-1476-1: `--on-time` is for `at:` and `in:`; a refusal stores nothing.
 #[test]
 fn on_time_is_refused_on_every_and_on_an_event() {
