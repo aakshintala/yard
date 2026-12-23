@@ -286,6 +286,10 @@ impl Store {
         if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(None);
         }
+        // The clock waits for a stop's `--until` to end.
+        if self.pending_until(park.ticket)?.is_some() {
+            return Ok(None);
+        }
         let wait = self.owner_wait(park)?;
         if wait.open {
             return Ok(None);
@@ -306,6 +310,9 @@ impl Store {
             false => i64::from(absent_minutes) * 60_000,
         };
         let started = self.clock_start(park, &wait, declared_wait.as_ref())?;
+        let started = self
+            .until_never_at(park.ticket)?
+            .map_or(started, |ended| ended.max(started));
         let failing_ended = self.failing_ended(&park.taker)?;
         let started = failing_ended.map_or(started, |ended| ended.max(started));
         let quiet_ms = now - started;

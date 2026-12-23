@@ -867,8 +867,12 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    let unparks = store.pending_until(id)?;
     if let Some(park) = store.open_park(id)? {
         text += &format!("\n\n{}", post_text(&park));
+    }
+    if let Some(trigger) = &unparks {
+        text += &format!("\nunparks when {trigger}");
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -879,6 +883,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     let mut value = serde_json::to_value(ticket)?;
     value["note"] = serde_json::to_value(&note)?;
+    value["unparks"] = json!(unparks);
     value["saved_work"] = match saved {
         Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
         None => Value::Null,

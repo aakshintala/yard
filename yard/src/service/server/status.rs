@@ -280,7 +280,8 @@ fn serving(
 /// tickets, `parked` (the ids this host holds that are stopped; the text
 /// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
-/// when; the text line `parked: <n>` counts them), builds and
+/// when, and `unparks`, the trigger a stop's `--until` left, or null; the
+/// text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
 /// tickets waiting, whether it alerted, and what its alert names),
 /// `dropped_events` (event rows a lenient read dropped since start; the text
@@ -592,6 +593,11 @@ pub fn status(
             (entry.repo.as_str(), line)
         })
         .collect();
+    // What each park's stop left to unpark it, one entry for each of `parks`.
+    let unparks = parks
+        .iter()
+        .map(|park| store.pending_until(park.ticket))
+        .collect::<Result<Vec<_>, _>>()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -605,11 +611,12 @@ pub fn status(
         })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
-        "parks": parks.iter().map(|park| json!({
+        "parks": parks.iter().zip(&unparks).map(|(park, unparks)| json!({
             "ticket": park.ticket,
             "reason": park.reason,
             "taker": park.taker,
             "since": park.since,
+            "unparks": unparks,
         })).collect::<Vec<_>>(),
         "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
             "ticket": ticket,
@@ -763,7 +770,7 @@ pub fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    for park in &parks {
+    for (park, unparks) in parks.iter().zip(&unparks) {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(
             "\npark: {}\t{}\t{}\t{}",
@@ -772,6 +779,9 @@ pub fn status(
             park.taker,
             age(minutes)
         );
+        if let Some(trigger) = unparks {
+            text += &format!("\tunparks when {trigger}");
+        }
     }
     for (key, ticket) in &state.unstopped {
         text += &stuck_stop_line(&store, now, key, *ticket, state.stuck_stops.get(key))?;

@@ -1376,7 +1376,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             .open_park(read.ticket.id)?
             .map_or(Value::Null, |topic| json!(topic.addressee)))
     };
-    Ok(match stop(read) {
+    let mut park = match stop(read) {
         Some(Event::Parked(ParkReport {
             step, reason, seen, ..
         })) => json!({
@@ -1392,7 +1392,14 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             "who": who()?,
         }),
         _ => Value::Null,
-    })
+    };
+    // Only a park a `yard job stop --until` holds carries it.
+    if park.is_object()
+        && let Some(trigger) = store.pending_until(read.ticket.id)?
+    {
+        park["unparks"] = json!(format!("unparks when {trigger}"));
+    }
+    Ok(park)
 }
 
 /// `blocked_by[]` or `blocks[]`: each ticket as `{ticket, title, state}`,
