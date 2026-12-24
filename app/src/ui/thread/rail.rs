@@ -880,6 +880,23 @@ mod tests {
     }
 
     #[test]
+    fn a_question_closed_with_a_note_does_not_wait_on_the_owner() {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["state"] = "closed".into();
+        thread["owes"] = serde_json::json!([]);
+        thread["resolution"] = "Closed by the owner with a note".into();
+        thread["refs"] = serde_json::json!([]);
+        let posts = thread["posts"].as_array_mut().unwrap();
+        let ask = posts.iter_mut().find(|p| p["id"] == 34).unwrap();
+        ask["to"] = "owner".into();
+        ask["answered"] = serde_json::Value::Null;
+        let thread: client::Thread = serde_json::from_value(thread).unwrap();
+        assert_eq!(Rail::of(&thread, false).waiting, 0);
+    }
+
+    #[test]
     fn a_thread_with_nothing_for_its_rail_has_no_control_at_either_width() {
         let fake = Arc::new(Fake::console());
         let bare = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
