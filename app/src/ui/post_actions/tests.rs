@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rune::{Key, Runtime, TouchPhase};
+use rune::{Color, Key, Runtime, TouchPhase};
 use serde_json::{Value, json};
 
 use super::*;
@@ -1039,6 +1039,88 @@ fn the_floating_quote_is_opaque_and_its_hint_stays_off_the_selection() {
         fill.is_some_and(|c| c.a == 1.0) && tip.is_none_or(|r| r[1] + r[3] <= selection),
         "fill {fill:?}; hint {hint:?} at {tip:?}, the selection starts at {selection}"
     );
+}
+
+/// The fill drawn on the floating Quote once it has settled.
+fn quote_fill(rt: &mut Runtime<State>) -> Color {
+    frames(rt, 60);
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("quote-702"))
+        .and_then(|e| e.effective_fill)
+        .expect("Quote has a fill")
+}
+
+#[test]
+fn the_floating_quote_is_opaque_at_rest_hovered_and_pressed_in_light_and_dark() {
+    let mut rests = Vec::new();
+    for (size, dark) in [(WIDE, false), (WIDE, true), (PHONE, false), (PHONE, true)] {
+        let fake = Arc::new(Fake::console());
+        ordinary(&fake, 700, "Root", &long());
+        let mut rt = opened(&fake, size, 700);
+        rt.set_system_dark(dark);
+        frames(&mut rt, 2);
+        drag_in_the_middle(&mut rt, 702);
+        let [x, y, w, h] = rect(&rt, "quote-702");
+        let (body, quote) = (rect(&rt, "body-702"), [x, y, w, h]);
+        assert!(
+            quote[1] > body[1] && quote[1] + quote[3] < body[1] + body[3],
+            "Quote {quote:?} is not over the text {body:?}"
+        );
+        // The pointer is still where the drag ended, off the button.
+        let rest = quote_fill(&mut rt);
+        hover(&mut rt, "quote-702");
+        let hovered = quote_fill(&mut rt);
+        rt.pointer_down(x + w / 2.0, y + h / 2.0);
+        let pressed = quote_fill(&mut rt);
+        for (state, fill) in [("rest", rest), ("hovered", hovered), ("pressed", pressed)] {
+            assert_eq!(fill.a, 1.0, "{size:?} dark={dark} {state}: {fill:?}");
+        }
+        assert_ne!(hovered, rest, "{size:?} dark={dark}: no hover tint");
+        assert_ne!(pressed, rest, "{size:?} dark={dark}: no press tint");
+        rests.push(rest);
+    }
+    assert_ne!(rests[0], rests[1], "the dark theme was not drawn");
+    assert_ne!(rests[2], rests[3], "the dark theme was not drawn");
+}
+
+#[test]
+fn hovering_the_floating_quote_draws_nothing_over_the_selected_line() {
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", &long());
+    let mut rt = opened(&fake, WIDE, 700);
+    drag_in_the_middle(&mut rt, 702);
+    hover(&mut rt, "quote-702");
+    rt.frame(rt.help_delay);
+    frames(&mut rt, 60);
+    // The one selected line starts where `quote_float` places Quote above, and runs the width
+    // of the body.
+    let [x, _, w, _] = rect(&rt, "body-702");
+    let top = rect(&rt, "quote-702")[1] + QUOTE_H + QUOTE_GAP;
+    let foot = top + 20.0;
+    let over_line: Vec<[f32; 4]> = rt
+        .drawn_above("body-702")
+        .into_iter()
+        .map(|o| o.rect)
+        .filter(|[ox, oy, ow, oh]| *ox < x + w && ox + ow > x && *oy < foot && oy + oh > top)
+        .collect();
+    assert!(over_line.is_empty(), "drawn over the line: {over_line:?}");
+    assert_eq!(name(&rt, "quote-702").as_deref(), Some("Quote"));
+    let described = rt.accessibility_tree().nodes.iter().any(|(_, n)| {
+        n.label() == Some("Quote") && n.description() == Some("Quote the selection in the reply")
+    });
+    assert!(described, "Quote has no description");
+}
+
+#[test]
+fn the_floating_quote_is_drawn_over_a_paragraph() {
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", &"word ".repeat(150));
+    let mut rt = opened(&fake, WIDE, 700);
+    drag_in_the_middle(&mut rt, 702);
+    let (body, quote) = (rect(&rt, "body-702"), rect(&rt, "quote-702"));
+    assert!(quote[1] > body[1], "Quote {quote:?} is not over {body:?}");
+    crate::ui_tests::compare(&mut rt, "quote-over-text");
 }
 
 #[test]
