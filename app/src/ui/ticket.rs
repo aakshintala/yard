@@ -586,5 +586,9 @@ mod tests;
 mod tab_tests;
 
 #[cfg(test)]
+#[path = "ticket/activity_tests.rs"]
+mod activity_tests;
+
+#[cfg(test)]
 #[path = "ticket/ruling_tests.rs"]
 mod ruling_tests;
