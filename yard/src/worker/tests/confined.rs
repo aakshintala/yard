@@ -307,7 +307,7 @@ fn a_confined_runner_starts_only_with_the_token_unreadable_and_the_lease_unwrita
 }
 
 /// The command's one-line output.
-fn line_of(program: &str, args: &[&str]) -> String {
+pub(super) fn line_of(program: &str, args: &[&str]) -> String {
     let output = crate::testing::command(program).args(args).output();
     String::from_utf8_lossy(&output.unwrap().stdout)
         .trim()

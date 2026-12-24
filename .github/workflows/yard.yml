@@ -283,9 +283,10 @@ jobs:
       # test binary `cargo test` built and only that runs under sudo.
       # The lib's two-user worker test (src/worker/tests.rs) needs the same
       # lane user and starts the runner with `sudo -n -u <lane> -g <this
-      # user's group>`; a sudoers line allows exactly that, and the lib test
-      # binary runs that one test with the lane user set, as the run above
-      # skipped it too.
+      # user's group>`; a sudoers line allows exactly that. The two-user role
+      # runner test (src/worker/tests/role.rs) starts a role's runner the
+      # same way. The lib test binary runs those two with the lane user set,
+      # as the run above skipped them too.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         run: |
           me="$(id -un)"
@@ -309,7 +310,8 @@ jobs:
             sudo -E -u "$me" env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
             "$lib" --exact --nocapture \
-            worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment
+            worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment \
+            worker::tests::role::a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one
       # Past 80% of the limit, the warning again with the job's whole time.
       - if: ${{ always() }}
         shell: bash

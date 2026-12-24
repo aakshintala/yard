@@ -2,11 +2,14 @@
 //! reach, and a role session through it across a restart.
 
 use std::fs;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 
+use super::confined::line_of;
 use super::*;
 use crate::ports::job_runner::builtin;
-use crate::ports::job_runner::live::HarnessOrder;
+use crate::ports::job_runner::live::{HarnessOrder, Order};
 use crate::worker::read;
 use crate::worker::runner::RoleRunner;
 
@@ -25,6 +28,45 @@ fn role_config(dir: &Path, uid: u32) -> WorkerConfig {
         worker_tokens: Vec::new(),
     });
     config
+}
+
+/// A harness at `program` that replays each message it is given, appending it
+/// to `read_log`, and never ends.
+fn replaying_harness(program: &Path, read_log: &Path) {
+    fs::write(
+        program,
+        format!(
+            "#!/bin/sh\nIFS= read -r prompt\n\
+             printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}'\n\
+             while IFS= read -r m; do\n\
+             printf '%s\\n' \"$m\" >> {read_log:?}\n\
+             printf '%s\\n' \"$m\" | sed 's/^{{/{{\"isReplay\":true,/'\n\
+             done\n"
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A role session in `home` under the harness at `program`.
+fn activation_order(home: &Path, program: &Path) -> Order {
+    let mut order = check_order(home);
+    order.kind = JobKind::Activation;
+    order.ticket = None;
+    order.check = None;
+    order.prompt = Some("Do the work.".to_string());
+    order.model = Some("m".to_string());
+    order.harness = Some(HarnessOrder {
+        name: "claude".to_string(),
+        program: program.display().to_string(),
+        model: "m".to_string(),
+        effort: None,
+        idle_secs: 60,
+        tool_idle_secs: 60,
+        session_log: Default::default(),
+        carries_env: true,
+    });
+    order
 }
 
 /// A role runner serving on its socket, confined as its unit starts it.
@@ -164,45 +206,16 @@ fn a_role_runner_refuses_to_start_while_it_reads_the_store_or_a_key() {
 
 #[test]
 fn a_role_session_and_a_helper_are_run_across_a_runner_restart() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("role-session");
     let home = dir.join("home");
     fs::create_dir_all(&home).unwrap();
-    // A harness that replays each message it is given and never ends.
     let program = dir.join("harness.sh");
     let read_log = dir.join("read");
-    fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\nIFS= read -r prompt\n\
-             printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"s\"}}'\n\
-             while IFS= read -r m; do\n\
-             printf '%s\\n' \"$m\" >> {read_log:?}\n\
-             printf '%s\\n' \"$m\" | sed 's/^{{/{{\"isReplay\":true,/'\n\
-             done\n"
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    replaying_harness(&program, &read_log);
     let mut config = role_config(&dir, own_uid());
     // A role has no worker to renew a lease: a missing one holds nothing back.
     config.lease = Some(dir.join("no-lease"));
-    let mut order = check_order(&home);
-    order.kind = JobKind::Activation;
-    order.ticket = None;
-    order.check = None;
-    order.prompt = Some("Do the work.".to_string());
-    order.model = Some("m".to_string());
-    order.harness = Some(HarnessOrder {
-        name: "claude".to_string(),
-        program: program.display().to_string(),
-        model: "m".to_string(),
-        effort: None,
-        idle_secs: 60,
-        tool_idle_secs: 60,
-        session_log: Default::default(),
-        carries_env: true,
-    });
+    let order = activation_order(&home, &program);
     let key = "t-0-activation-1000-1".to_string();
     let socket = config.runner.with_extension("send").join(&key);
     let mut helper_order = order.clone();
@@ -309,6 +322,199 @@ fn a_role_session_and_a_helper_are_run_across_a_runner_restart() {
         !client.ok(12, helper_result(12)).is_null()
     });
     serving.stop();
+}
+
+/// The deployed shape, with two users: the real `yard runner --confined`
+/// runs as the role's account and its config names the test's user, `yardd`'s,
+/// which reaches the runner's socket and the session's send socket only
+/// through the role's group, before and after the runner restarts.
+///
+/// It needs what the two-user worker test in `confined.rs` needs:
+/// `YARD_TEST_LANE_USER`, here the role's account, with passwordless `sudo -n
+/// -u <it> -g <the test user's group>` (that group plays the role's). Without
+/// the variable it says so and passes.
+#[test]
+fn a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one() {
+    let Some(role_user) = crate::testing::opt_in("YARD_TEST_LANE_USER") else {
+        eprintln!("skipped: set YARD_TEST_LANE_USER to a second user on a Linux box");
+        return;
+    };
+    let me = line_of("id", &["-un"]);
+    let group = line_of("id", &["-gn"]);
+    assert_ne!(role_user, me, "the role's user must not be the test's own");
+    let (role_uid, _) = crate::accounts::user(&role_user).unwrap();
+    // SAFETY: getegid cannot fail.
+    let my_gid = unsafe { libc::getegid() };
+    let chmod = |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    let dir = shared_temp_dir("role-users");
+    chmod(&dir, 0o755).unwrap();
+    // yardd's alone: the store, an App key and a worker token.
+    for name in ["yard.db", "agents.pem", "worker.token"] {
+        fs::write(dir.join(name), "secret").unwrap();
+        chmod(&dir.join(name), 0o600).unwrap();
+    }
+    // What the role's user writes in.
+    let own = dir.join("own");
+    for name in ["", "home", "state", "tmp", "clones", "worktrees", "run"] {
+        fs::create_dir_all(own.join(name)).unwrap();
+        chmod(&own.join(name), 0o777).unwrap();
+    }
+    let yard = dir.join("yard");
+    fs::copy(yard_binary(), &yard).unwrap();
+    chmod(&yard, 0o755).unwrap();
+    let program = dir.join("harness.sh");
+    let read_log = own.join("read");
+    replaying_harness(&program, &read_log);
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.runner = own.join("run/r.sock");
+    let file = dir.join("role.toml");
+    fs::write(
+        &file,
+        format!(
+            "yardd = \"127.0.0.1:1\"\nhost = \"role:surveyor\"\npath = {:?}\ntoken_file = {:?}\n\
+             yard = {yard:?}\nstate = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\n\
+             runner = {:?}\nlease = {:?}\n[role]\nuser = {me:?}\nstore = {:?}\n\
+             app_keys = [{:?}]\nworker_tokens = [{:?}]\n",
+            config.path,
+            dir.join("worker.token"),
+            own.join("state"),
+            own.join("tmp"),
+            own.join("clones"),
+            own.join("worktrees"),
+            config.runner,
+            dir.join("no-lease"),
+            dir.join("yard.db"),
+            dir.join("agents.pem"),
+            dir.join("worker.token"),
+        ),
+    )
+    .unwrap();
+    chmod(&file, 0o644).unwrap();
+
+    let as_role = |program: &str| {
+        let mut command = crate::testing::command("sudo");
+        command
+            .args(["-n", "-u", &role_user, "-g", &group])
+            .arg(program);
+        command
+    };
+    let start = || {
+        let runner = as_role(yard.to_str().unwrap())
+            .args(["runner", "--confined", "--config"])
+            .arg(&file)
+            // `sudo` passes on no signal from its own process group.
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let started = Started(vec![runner]);
+        // A restarted runner finds the last one's socket file there.
+        wait_until("the runner's socket", || {
+            UnixStream::connect(&config.runner).is_ok()
+        });
+        started
+    };
+    let key = "t-0-activation-1000-1".to_string();
+    let socket = config.runner.with_extension("send").join(&key);
+    let session = own.join("state").join(&key).join("session");
+    // The role's user owns each, and the group is all that opens it to yardd.
+    let group_reaches = || {
+        for (path, mode) in [
+            (config.runner.as_path(), 0o660),
+            (socket.parent().unwrap(), 0o750),
+            (socket.as_path(), 0o660),
+        ] {
+            let meta = fs::metadata(path).unwrap();
+            assert_eq!(
+                (meta.uid(), meta.gid(), meta.mode() & 0o777),
+                (role_uid, my_gid, mode),
+                "{}",
+                path.display()
+            );
+        }
+    };
+    let send = |text: &str| builtin::post(&socket, text).unwrap().answer().unwrap();
+    let find = |id| Message::Find {
+        id,
+        key: key.clone(),
+    };
+    let result = |id| Message::Result {
+        id,
+        key: key.clone(),
+    };
+
+    let runner = start();
+    let mut client = Client::connect(&config);
+    let launch = Message::Launch {
+        id: 1,
+        key: key.clone(),
+        order: Box::new(activation_order(&own.join("home"), &program)),
+        token: None,
+    };
+    let started = client.call(1, launch);
+    assert!(
+        matches!(started, Some(Message::Started { .. })),
+        "{started:?}"
+    );
+    wait_until("the session and its send socket", || {
+        // The job's directory is the role's to read, not yardd's.
+        let seen = as_role("test").arg("-e").arg(&session).status().unwrap();
+        seen.success() && socket.exists()
+    });
+    group_reaches();
+    assert_eq!(send("before"), harness::Sent::Sent);
+    let handle = client.ok(2, find(2));
+    assert!(!handle.is_null());
+
+    drop(runner);
+    let runner = start();
+    let mut client = Client::connect(&config);
+    assert_eq!(client.ok(3, find(3)), handle);
+    assert_eq!(client.ok(4, result(4)), serde_json::Value::Null);
+    group_reaches();
+    assert_eq!(send("after"), harness::Sent::Sent);
+    let heard = fs::read_to_string(&read_log).unwrap();
+    assert!(
+        heard.contains("before") && heard.contains("after"),
+        "{heard}"
+    );
+
+    client.ok(
+        5,
+        Message::Cancel {
+            id: 5,
+            key: key.clone(),
+            kind: JobKind::Activation,
+        },
+    );
+    wait_until("the stopped session's result", || {
+        !client.ok(6, result(6)).is_null()
+    });
+    drop(runner);
+    // What the role's user made is its own to remove.
+    let _ = as_role("rm")
+        .arg("-rf")
+        .args([own.join("state"), own.join("tmp"), own.join("run")])
+        .status();
+}
+
+/// The test above skips without `YARD_TEST_LANE_USER`, so Linux CI must run
+/// it by name with that user set.
+#[test]
+fn linux_ci_runs_the_two_user_role_runner_test_with_a_second_user() {
+    let workflow = include_str!("../../../../.github/workflows/yard.yml");
+    let name = "worker::tests::role::\
+        a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one";
+    let joined = workflow.replace("\\\n", " ");
+    let ran = joined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains(name)
+                && line.contains("--exact")
+                && line.contains("YARD_TEST_LANE_USER=yard-test-lane")
+        });
+    assert!(ran, "no command runs the two-user role runner test");
 }
 
 /// identities.md section 3: the unit that runs one runner per role.
