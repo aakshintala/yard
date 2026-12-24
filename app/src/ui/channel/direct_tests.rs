@@ -439,6 +439,9 @@ fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
 
 #[test]
 fn a_post_drawn_while_the_window_is_hidden_or_the_app_behind_is_seen_once_it_shows() {
+    let _alone = crate::ended::FOCUS_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     for size in [PHONE, WIDE] {
         for hidden in [true, false] {
             let fake = Arc::new(Fake::console());

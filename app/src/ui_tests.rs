@@ -2,6 +2,7 @@
 
 mod about;
 mod checks;
+mod ended;
 mod field;
 mod home;
 mod home_support;

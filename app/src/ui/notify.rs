@@ -1041,6 +1041,9 @@ mod tests {
     /// hidden behind another, which then comes back and tries the removal again.
     #[test]
     fn a_click_opens_its_thread_however_the_app_stood_while_a_gone_console_keeps_a_device() {
+        let _alone = crate::ended::FOCUS_TESTS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         set_permission(Allowed::Yes);
         let fake = Arc::new(Fake::console());
         push_on(&fake);
