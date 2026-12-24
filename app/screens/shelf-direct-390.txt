@@ -1,0 +1,22 @@
+shelf "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Design shelf" 68 14 306 21 bg=#e0e0e0 ink=#202020
+shelf-body "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+- "Pinned" 0 48 390 26 bg=#e0e0e0 ink=#606060
+- "Design tokens" 44 82 267 20 bg=#e0e0e0 ink=#202020
+- "Link" 317 82 21 20 bg=#e0e0e0 ink=#808080
+- "You · 2 Dec 08:26 · Pinned by You" 44 102 294 12 bg=#e0e0e0 ink=#606060
+- "From threads, newest first" 0 122 390 26 bg=#e0e0e0 ink=#606060
+- "front-door.png" 44 156 270 20 bg=#e0e0e0 ink=#202020
+- "File" 320 156 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 44 176 294 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

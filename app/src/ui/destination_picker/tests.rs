@@ -222,11 +222,11 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
 }
 
 #[test]
-fn put_on_shelf_is_one_group_of_left_aligned_channels_with_no_heading() {
+fn put_on_shelf_lists_left_aligned_channels_then_direct_conversations() {
     let fake = Arc::new(Fake::console());
     let rt = put_ticket(&fake, WIDE, false);
     assert!(has(&rt, "shelf-put-dialog"));
-    assert!(headings(&rt, "shelf-to").is_empty());
+    assert_eq!(headings(&rt, "shelf-to"), ["Channels", "Direct"]);
     let drawn = in_list(&rt, "shelf-to");
     for (_, name, [x, y, _, h]) in rows(&rt, "shelf-to") {
         let label = drawn
@@ -237,7 +237,7 @@ fn put_on_shelf_is_one_group_of_left_aligned_channels_with_no_heading() {
     }
     let names = names(&rt, "shelf-to");
     assert!(
-        ["General", "Identities", "Flaky tests"]
+        ["General", "Identities", "Flaky tests", "Flywheel"]
             .iter()
             .all(|n| names.iter().any(|m| m == n)),
         "{names:?}"

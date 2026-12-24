@@ -41,6 +41,15 @@ impl Nav {
         })
     }
 
+    /// Every configured role, by id: those with a Direct row and those with only a mark.
+    pub fn role_ids(&self) -> std::collections::BTreeSet<&str> {
+        self.direct
+            .iter()
+            .map(|d| d.role.as_str())
+            .chain(self.roles.keys().map(String::as_str))
+            .collect()
+    }
+
     /// Each role with a display name: its id and the name.
     pub fn display_names(&self) -> std::collections::BTreeMap<String, String> {
         self.roles

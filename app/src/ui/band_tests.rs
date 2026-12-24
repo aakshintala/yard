@@ -259,7 +259,9 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     rt.update(|st, _| {
         crate::ui::shelf::toggle(
             st,
-            crate::client::topics::Channel::Work("identities".into()),
+            crate::client::shelf::Of::Channel(crate::client::topics::Channel::Work(
+                "identities".into(),
+            )),
             "identities".into(),
         )
     });
