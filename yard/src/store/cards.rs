@@ -154,35 +154,22 @@ unsafe extern "C" {
     fn tzset();
 }
 
-/// Set the time zone of this process, which is the zone the times on cards
-/// are written in: `[console] time_zone`, an IANA name such as
-/// `Europe/Berlin`, or none for the zone of the host `yardd` runs on. It
-/// refuses a name the system's zone database does not hold. Call it before
-/// any thread starts: it changes the process's environment.
+/// Set the time zone of this process, which is the zone times are shown and
+/// typed in: `[console] time_zone`, an IANA name such as `Europe/Berlin`, or
+/// none for the zone of the host, whatever `TZ` the process was started
+/// with. `yardd` and a command that prints its own times (`--direct`,
+/// `--backup`) call it. It refuses a name the system's zone database does not
+/// hold. Call it before any thread starts: it changes the process's
+/// environment.
 pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
     check_zone(name)?;
-    let Some(name) = name else {
-        return Ok(());
-    };
     // SAFETY: called from `main` before a thread starts, so nothing else
     // reads or writes the environment while it changes.
     unsafe {
-        std::env::set_var("TZ", name);
-        tzset();
-    }
-    Ok(())
-}
-
-/// The zone a command that prints its own times (`--direct`, `--backup`)
-/// writes them in: the config's, else the host's, never the shell's `TZ`.
-/// Call it before any thread starts, as `set_process_zone`.
-pub fn set_command_zone(name: Option<&str>) -> Result<(), String> {
-    if name.is_some() {
-        return set_process_zone(name);
-    }
-    // SAFETY: as in `set_process_zone`.
-    unsafe {
-        std::env::remove_var("TZ");
+        match name {
+            Some(name) => std::env::set_var("TZ", name),
+            None => std::env::remove_var("TZ"),
+        }
         tzset();
     }
     Ok(())

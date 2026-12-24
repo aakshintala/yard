@@ -913,7 +913,7 @@ pub fn use_config_zone(cli: &Cli) -> Result<(), CliError> {
     let zone = config
         .as_ref()
         .and_then(|c| c.console.as_ref()?.time_zone.as_deref());
-    crate::store::cards::set_command_zone(zone).map_err(CliError::Usage)
+    crate::store::cards::set_process_zone(zone).map_err(CliError::Usage)
 }
 
 /// [`run`], with `env` standing for the process environment where it decides

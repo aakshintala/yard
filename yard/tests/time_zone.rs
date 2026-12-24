@@ -6,6 +6,7 @@
 mod hermetic;
 
 use std::path::Path;
+use std::process::Output;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -50,15 +51,19 @@ const START: i64 = 1_767_225_600_000;
 const AT: i64 = 1_798_146_780_000;
 const SHOWN: &str = "2026-12-24 1:13 pm PST";
 
-fn yard(config: &Path, args: &[&str]) -> String {
-    let output = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+fn run(config: &Path, args: &[&str]) -> Output {
+    hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .env("TZ", "UTC")
         .arg("--config")
         .arg(config)
         .arg("--direct")
         .args(args)
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+fn yard(config: &Path, args: &[&str]) -> String {
+    let output = run(config, args);
     assert!(
         output.status.success(),
         "{args:?}: {}",
@@ -222,6 +227,26 @@ fn times_are_shown_and_typed_in_the_configured_zone() {
         ],
     );
     assert!(added.contains("2099-12-26 4:15 pm PST"), "{added}");
+
+    // A trial's typed start follows the reminder's rules. These are past
+    // times: a start after now is refused.
+    for (typed, instant) in [
+        ("2025-12-26T16:15", 1_766_794_500_000_i64),
+        ("2025-07-01T09:00", 1_751_385_600_000),
+        // The hour that comes twice: the first.
+        ("2025-11-02T01:30", 1_762_072_200_000),
+        ("2025-12-27T00:15Z", 1_766_794_500_000),
+    ] {
+        let args = ["stats", "pipeline", "--since", typed, "--json"];
+        let json: serde_json::Value = serde_json::from_str(&yard(&path, &args)).unwrap();
+        assert_eq!(json["trial"]["from"], instant, "{typed}");
+    }
+    let refused = run(&path, &["stats", "pipeline", "--since", "2026-03-08T02:30"]);
+    let why = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !refused.status.success() && why.contains("skipped"),
+        "{why}"
+    );
 
     // A session's start, in its column.
     let job = format!("{}-build-100-1", ticket);
