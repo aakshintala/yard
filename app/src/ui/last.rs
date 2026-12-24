@@ -2,8 +2,10 @@
 //! opened again draws it at once while its own read is under way, and that read replaces it in
 //! place (app.md, "The last good read"). A failed read leaves what was read as it was; the rounds
 //! report also keeps that its newest read failed, so it is drawn "as of" its read at once.
+//! It also holds the repositories of every ticket read, which the Tickets switch offers until
+//! the app quits (t-1706).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::client::rounds::Rounds;
 use crate::client::system::System;
@@ -17,6 +19,8 @@ pub(super) struct Last {
     /// read of it failed.
     rounds: HashMap<String, (i64, bool, Box<Rounds>)>,
     tickets: HashMap<String, Vec<Ticket>>,
+    /// The `owner/name` of each repository a ticket was read of, by origin.
+    repos: HashMap<String, BTreeSet<String>>,
 }
 
 impl Last {
@@ -54,6 +58,22 @@ impl Last {
     /// The last ticket list read from `origin`.
     pub(super) fn tickets(&self, origin: &str) -> Option<Vec<Ticket>> {
         self.tickets.get(origin).cloned()
+    }
+
+    /// The repositories of the tickets read from `origin`, by `owner/name`.
+    pub(super) fn repos(&self, origin: &str) -> Vec<String> {
+        let seen = self.repos.get(origin).into_iter().flatten();
+        seen.cloned().collect()
+    }
+
+    /// Adds the repositories of `list`, a read from `origin`; none is ever taken away.
+    pub(super) fn see_repos(&mut self, origin: &str, list: &[Ticket]) {
+        let seen = self.repos.entry(origin.to_owned()).or_default();
+        for x in list {
+            if !x.repo_full.is_empty() && !seen.contains(&x.repo_full) {
+                seen.insert(x.repo_full.clone());
+            }
+        }
     }
 
     pub(super) fn keep_tickets(&mut self, origin: &str, list: &[Ticket]) {
