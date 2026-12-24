@@ -260,6 +260,41 @@ fn a_menu_is_a_sheet_on_the_phone() {
     assert!(shows(&rt, "Recently updated"), "{:?}", texts(&rt));
 }
 
+#[test]
+fn a_long_sheet_on_the_phone_scrolls_to_its_last_row() {
+    let mut rt = listed(PHONE);
+    click(&mut rt, "tickets-filters");
+    let last = on_drawn(&mut rt, |t| {
+        entries(t, Pick::Filters)
+            .iter()
+            .rposition(|e| matches!(e, Entry::Choice { .. }))
+    })
+    .flatten()
+    .expect("Filters has choices");
+    let last = format!("pick-filters-{last}");
+    // A finger drags the sheet up, several times over.
+    let [x, y, w, _] = rect(&rt, "pick-filters-1");
+    let (x, y) = (x + w / 2.0, 600.0_f32.max(y));
+    for _ in 0..8 {
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        for n in 1..=8 {
+            rt.touch(1, rune::TouchPhase::Moved, x, y - 60.0 * n as f32, 0.05 * f64::from(n));
+        }
+        rt.touch(1, rune::TouchPhase::Ended, x, y - 480.0, 0.5);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+    }
+    let [_, top, _, height] = rect(&rt, "picker-tickets-filters-dialog");
+    let row = crate::ui_tests::element(&rt, &last);
+    assert!(
+        row.as_ref()
+            .is_some_and(|e| e.visible[3] > 0.0 && e.visible[1] + e.visible[3] <= top + height),
+        "{last} is not reached: {:?}; first row {:?}",
+        row.map(|e| (e.rect, e.visible)),
+        crate::ui_tests::element(&rt, "pick-filters-1").map(|e| (e.rect, e.visible)),
+    );
+}
+
 fn ticket_ready(st: &State, id: &str) -> bool {
     matches!(st.top(), Screen::Ticket(t) if t.id == id && !matches!(t.read, super::super::ticket::Read::Loading))
 }
