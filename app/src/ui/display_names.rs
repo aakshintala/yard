@@ -131,28 +131,47 @@ pub(super) fn runs_on(c: char, named: bool) -> bool {
 fn best<'a>(ways: &[(String, &'a str, bool)], text: &str, exact_ids: bool) -> Option<Match<'a>> {
     let mut best: Option<Match<'a>> = None;
     for (key, id, named) in ways {
-        let key = key.as_str();
-        let Some(head) = text.get(..key.len()) else {
+        // The bytes of `text` the way takes: its own length, which differs from the key's when
+        // a letter changes length in lower case.
+        let len = match exact_ids && !named {
+            true => text.starts_with(key.as_str()).then_some(key.len()),
+            false => folded_len(text, key),
+        };
+        let Some(len) = len else {
             continue;
         };
-        let same = match exact_ids && !named {
-            true => head == key,
-            false => head.eq_ignore_ascii_case(key),
-        };
-        let ends = !text[key.len()..]
+        let ends = !text[len..]
             .chars()
             .next()
             .is_some_and(|c| runs_on(c, *named));
         // A role's name may be its own id: the name is taken.
-        if same && ends && best.is_none_or(|b| key.len() > b.len) {
+        if ends && best.is_none_or(|b| len > b.len) {
             best = Some(Match {
                 id,
-                len: key.len(),
+                len,
                 named: *named,
             });
         }
     }
     best
+}
+
+/// The end, in bytes of `text`, of the text that is `key` whatever its case, if `text` starts
+/// with it. Each prefix is lower-cased whole, so a letter that changes length in lower case
+/// is matched as the letter it is.
+fn folded_len(text: &str, key: &str) -> Option<usize> {
+    let want = key.to_lowercase();
+    for (at, c) in text.char_indices() {
+        let end = at + c.len_utf8();
+        let got = text[..end].to_lowercase();
+        if got == want {
+            return Some(end);
+        }
+        if !want.starts_with(&got) {
+            return None;
+        }
+    }
+    None
 }
 
 /// The longest display name or id that `text` starts with and that ends there, else the longest
@@ -164,6 +183,11 @@ pub(super) fn longest<'a>(
     exact_ids: bool,
 ) -> Option<Match<'a>> {
     best(&keys(ids, names), text, exact_ids).or_else(|| best(&unique(ids, names), text, exact_ids))
+}
+
+/// Whether `text`, whole, is a display name or a run of words the matcher reads as one: not an id.
+pub(super) fn is_named(text: &str, ids: &[String], names: &Display) -> bool {
+    longest(text, ids, names, false).is_some_and(|m| m.named && m.len == text.len())
 }
 
 /// Whether `text` could still grow into a longer name, id or run of words.
@@ -379,6 +403,19 @@ mod tests {
         assert_eq!(read_in(&ids, &names, "Owlet ", false), Some(None));
         assert_eq!(read_in(&ids, &names, "Owlet", true), Some(None));
         assert_eq!(read_in(&ids, &names, "wl ", false), Some(None));
+    }
+
+    #[test]
+    fn a_word_matches_whatever_the_case_of_non_ascii_letters() {
+        // "ÉLODIE " is no start of the full name, so the box does not wait for more of it.
+        let (ids, names) = one("Park Élodie");
+        assert_eq!(read_in(&ids, &names, "ÉLODIE ", false), role("chief", 7));
+        assert_eq!(read_in(&ids, &names, "élodie ", false), role("chief", 7));
+        assert_eq!(
+            read_in(&ids, &names, "PARK ÉLODIE ", false),
+            role("chief", 12)
+        );
+        assert_eq!(read_in(&ids, &names, "ÉLODI ", false), Some(None));
     }
 
     #[test]

@@ -375,3 +375,119 @@ fn the_list_finds_a_role_by_a_later_word_but_not_by_letters_inside_one() {
     type_in(&mut rt, "@wl");
     assert!(!has(&rt, "reply-choice-design"));
 }
+
+/// The console's nav, as `edit` leaves it.
+fn nav_with(edit: impl FnOnce(&mut Value)) -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    edit(&mut nav);
+    fake.serve("/api/nav", nav.to_string());
+    fake
+}
+
+/// Roles `night` as "Night", `design` as "Chief Night Owl" and `keeper` as "Keeper Owl": "owl"
+/// is a word of two of them, "night" a full name and a word, "chief" a word of one.
+fn shared() -> Arc<Fake> {
+    nav_with(|nav| {
+        for (id, name) in [("night", "Night"), ("keeper", "Keeper Owl")] {
+            nav["roles"][id] = nav["roles"]["design"].clone();
+            nav["roles"][id]["name"] = json!(name);
+        }
+        nav["roles"]["design"]["name"] = json!("Chief Night Owl");
+    })
+}
+
+/// Role `design` as "Chief Night Owl", and a role whose id is `owl`, with no display name.
+fn owl_id() -> Arc<Fake> {
+    nav_with(|nav| {
+        nav["roles"]["owl"] = nav["roles"]["design"].clone();
+        nav["roles"]["design"]["name"] = json!("Chief Night Owl");
+        nav["roles"]["owl"].as_object_mut().unwrap().remove("name");
+    })
+}
+
+#[test]
+fn a_shared_word_names_nobody_and_both_roles_are_listed_on_both_boxes() {
+    for size in [PHONE, MAC] {
+        let fake = shared();
+        let mut rt = reply(&fake, size);
+        type_in(&mut rt, "@owl");
+        assert!(has(&rt, "reply-choice-design"), "{size:?}");
+        assert!(has(&rt, "reply-choice-keeper"), "{size:?}");
+        type_in(&mut rt, " go");
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1),
+            ("@owl go", &json!([])),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn a_word_names_its_role_and_the_post_carries_the_id_on_both_boxes() {
+    for (size, typed, body) in [
+        (PHONE, "@chief go", "@design go"),
+        (MAC, "@CHIEF go", "@design go"),
+    ] {
+        let fake = shared();
+        let mut rt = reply(&fake, size);
+        type_in(&mut rt, typed);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1),
+            (body, &json!(["design"])),
+            "{typed}"
+        );
+    }
+}
+
+#[test]
+fn a_full_name_wins_over_a_longer_run_on_both_boxes() {
+    for size in [PHONE, MAC] {
+        let fake = shared();
+        let mut rt = reply(&fake, size);
+        type_in(&mut rt, "@Night Owl go");
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1),
+            ("@night Owl go", &json!(["night"])),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn an_id_beats_another_roles_word_on_both_boxes() {
+    for size in [PHONE, MAC] {
+        let fake = owl_id();
+        let mut rt = reply(&fake, size);
+        type_in(&mut rt, "@owl go");
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1),
+            ("@owl go", &json!(["owl"])),
+            "{size:?}"
+        );
+    }
+}
+
+#[test]
+fn a_name_settled_as_a_word_keeps_its_tag_before_a_hyphen_or_an_underscore() {
+    for (typed, body) in [("@owl-go", "@design-go"), ("@owl_go", "@design_go")] {
+        let fake = named();
+        let mut rt = reply(&fake, PHONE);
+        type_in(&mut rt, typed);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!(
+            (sent[0].0.as_str(), &sent[0].1),
+            (body, &json!(["design"])),
+            "{typed}"
+        );
+    }
+}
