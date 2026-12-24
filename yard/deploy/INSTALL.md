@@ -28,15 +28,20 @@ Each successful main push of the `yard` workflow keeps `yard-release-linux` (Lin
 
 Build a commit a full run has passed, never main's head as it stands (`docs/design/worker.md`, section 9a).
 
-On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success`, then build and install it:
+On a first install there is no `yard` user, config or `yardd` yet, so pick the newest commit of main whose `yard` workflow run on GitHub finished with `success`, then build and install it. Paste the whole block, parentheses included: it stops at the first command that fails, so a refused or unreadable answer from GitHub (its limit on anonymous requests, for one) or a failed checkout builds and installs nothing.
 
 ```sh
-commit=$(curl -fsSL 'https://api.github.com/repos/aakshintala/yard/actions/workflows/yard.yml/runs?branch=main&event=push&status=success&per_page=1' | grep -m1 '"head_sha"' | cut -d'"' -f4)
-git checkout --detach "$commit"
-cargo build --release
-sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
-sudo install -d -m 755 /usr/local/share/yard/briefs
-sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
+(
+  set -euo pipefail
+  answer=$(curl -fsSL 'https://api.github.com/repos/aakshintala/yard/actions/workflows/yard.yml/runs?branch=main&event=push&status=success&per_page=1')
+  commit=$(grep -m1 '"head_sha"' <<<"$answer" | cut -d'"' -f4)
+  [[ $commit =~ ^[0-9a-f]{40}$ ]]
+  git checkout --detach "$commit"
+  cargo build --release
+  sudo install -m 755 target/release/yard target/release/yardd /usr/local/bin/
+  sudo install -d -m 755 /usr/local/share/yard/briefs
+  sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
+)
 ```
 
 On a host that already runs `yardd` (the Upgrade section), build the commit `yard deploy pick` prints. Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.

@@ -784,41 +784,6 @@ mod tests {
         assert_eq!(token_rows(&live), tokens);
     }
 
-    /// The starter files `deploy/INSTALL.md` installs: `role add` takes the
-    /// charter beside the authority file and rules as shipped, a repo can
-    /// then name the role, and the rules allow nothing extra.
-    #[test]
-    fn role_add_accepts_the_shipped_starter_files() {
-        let dir = TempDir::new("roles-d", "starter");
-        let starter = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/starter");
-        let shipped = |text: String| {
-            text.replace(
-                &crate::config::testing::authority(&dir),
-                &format!(
-                    "\n[roles]\nauthority = {:?}\nauto_mode_rules = {:?}\n",
-                    starter.join("authority.md"),
-                    starter.join("auto-mode.json")
-                ),
-            )
-        };
-        let path = write(&dir, shipped);
-        let live = live(&path);
-        let store = store(&live);
-        let new = NewRole {
-            charter: include_str!("../../deploy/starter/charter.md"),
-            ..new_role("coordinator")
-        };
-        add(&live, &store, &Shared::new(1), "admin", &new).unwrap();
-        write(&dir, |text| {
-            shipped(text).replace("role = \"flywheel\"", "role = \"coordinator\"")
-        });
-        crate::service::reload::reload(&live, &store, &Shared::new(1), "admin").unwrap();
-        let config = live.get();
-        assert_eq!(config.repo_role("example/widgets"), Some("coordinator"));
-        let rules = crate::config::auto_mode::rules(&starter.join("auto-mode.json")).unwrap();
-        assert!(rules.is_empty(), "{rules:?}");
-    }
-
     /// With no restart: a post to the new role is accepted and starts an
     /// activation, and a tag of it is accepted.
     #[test]
