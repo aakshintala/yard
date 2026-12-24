@@ -59,14 +59,22 @@ pub type Clean<'a> = &'a dyn Fn(&str) -> String;
 
 /// Read `repo`'s issues changed since the last poll and bring each into
 /// the store; then end every `issue` hold of `repo` whose issue closed.
+///
+/// `go_on` is asked before each issue: once it answers no, as when launching
+/// is paused, the poll stops there with its place saved, and the next one
+/// goes on from it.
 pub fn poll(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
     repo: &str,
     clean: Clean<'_>,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<Polled, SyncError> {
     let mut polled = Polled::default();
+    if !go_on() {
+        return Ok(polled);
+    }
     let Some(settings) = config.repos.get(repo) else {
         return Ok(polled);
     };
@@ -86,6 +94,9 @@ pub fn poll(
     issues.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
     let mut cursor = since;
     for listed in &issues {
+        if !go_on() {
+            return Ok(polled);
+        }
         let passed = match &import {
             Some(import) => imported_already(store, repo, import, listed)?,
             None => false,
@@ -121,6 +132,9 @@ pub fn poll(
     }
     if let Some(import) = &import {
         store.end_import(repo, import)?;
+    }
+    if !go_on() {
+        return Ok(polled);
     }
     store.end_issue_holds(|named, issue| -> Result<bool, SyncError> {
         if named != repo {

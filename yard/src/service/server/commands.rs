@@ -152,7 +152,7 @@ impl Server {
                         return Err(format!("{deploy} is not finished"));
                     }
                     self.lanes
-                        .sync_issues(&new.repo, false)
+                        .sync_issues(&new.repo, false, &self.shared)
                         .map_err(|error| error.to_string())
                 })
             }

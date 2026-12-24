@@ -374,7 +374,9 @@ impl Dispatcher {
     /// poll that fails is tried again when the next one is due. While
     /// launching is paused, globally or for the repo, nothing is polled there, so no ticket is made from an
     /// issue before the switch's import maps it (INSTALL.md, "The switch");
-    /// the first poll after a resume reads what changed since the last.
+    /// the first poll after a resume reads what changed since the last. A poll
+    /// running when the pause is set stops at its next issue, and an import
+    /// waits for it to have stopped ([`Shared::polling`]).
     ///
     /// Each repo's sync runs on a thread of its own, one at a time, so a
     /// long one holds no launch; a repo still syncing is left to it.
@@ -397,9 +399,9 @@ impl Dispatcher {
             if poll {
                 self.last_poll.insert(repo.clone(), now);
             }
-            let (lanes, name) = (self.lanes.clone(), repo.clone());
+            let (lanes, shared, name) = (self.lanes.clone(), self.shared.clone(), repo.clone());
             let sync = std::thread::spawn(move || {
-                if let Err(error) = lanes.sync_issues(&name, poll) {
+                if let Err(error) = lanes.sync_issues(&name, poll, &shared) {
                     eprintln!("yardd: syncing the issues of {name}: {error}");
                 }
             });

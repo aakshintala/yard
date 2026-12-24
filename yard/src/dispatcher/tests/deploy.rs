@@ -42,7 +42,7 @@ impl Lanes for Noted {
         unreachable!("no adoption in this test")
     }
 
-    fn sync_issues(&self, _: &str, _: bool) -> Result<(), ConductorError> {
+    fn sync_issues(&self, _: &str, _: bool, _: &Shared) -> Result<(), ConductorError> {
         self.note("issues");
         Ok(())
     }

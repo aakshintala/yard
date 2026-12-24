@@ -56,7 +56,7 @@ fn merge(store: &Store, id: TicketId) {
 /// One sync: write yard's side, then read GitHub's.
 fn sync(store: &Store, config: &Config, github: &FakeGitHub) {
     publish(store, config, github, REPO, &same).unwrap();
-    poll(store, config, github, REPO, &same).unwrap();
+    poll(store, config, github, REPO, &same, &|| true).unwrap();
 }
 
 #[test]

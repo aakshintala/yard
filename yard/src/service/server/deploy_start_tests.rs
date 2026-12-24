@@ -55,7 +55,7 @@ impl Lanes for Repo {
     ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
         unreachable!("no adoption")
     }
-    fn sync_issues(&self, _: &str, _: bool) -> Result<(), ConductorError> {
+    fn sync_issues(&self, _: &str, _: bool, _: &Shared) -> Result<(), ConductorError> {
         unreachable!("no issues")
     }
     fn activation_jobs(&self) -> Result<Box<dyn crate::ports::job_runner::JobRunner>, PortError> {

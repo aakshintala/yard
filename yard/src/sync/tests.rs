@@ -95,6 +95,17 @@ fn same(text: &str) -> String {
     text.to_string()
 }
 
+/// A poll nothing pauses.
+fn poll(
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &str,
+    clean: Clean<'_>,
+) -> Result<Polled, SyncError> {
+    super::poll(store, config, github, repo, clean, &|| true)
+}
+
 fn run_poll(store: &Store, github: &FakeGitHub) -> Polled {
     poll(store, &config(), github, REPO, &same).unwrap()
 }

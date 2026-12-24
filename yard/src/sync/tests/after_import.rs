@@ -178,3 +178,83 @@ fn only_label_changed_with_no_import_after_it_reads_from_the_first_issue() {
     poll(&store, &unfenced, &github, REPO, &same).unwrap();
     assert_eq!(github.comment_reads()[before..], [IssueNumber(1)]);
 }
+
+/// The switch: a pause set while a poll runs stops it at the next issue with
+/// its place saved, and the import, which waits for it, maps the rest.
+#[test]
+fn a_pause_stops_a_running_poll_and_the_import_after_it_maps_the_rest() {
+    let (store, clock) = store();
+    let github = FakeGitHub::new();
+    for number in [1, 2] {
+        pass_time(&clock, &github);
+        github.add_issue(issue(number, "member", &["yard"]));
+    }
+    let shared = crate::service::Shared::new(1);
+    let asked = std::cell::Cell::new(0);
+    let polled = shared.polling(REPO, |go_on| {
+        // Asked at the start, before #1 and before #2: the pause lands while
+        // #1 is being read.
+        let paused_in_the_first = || {
+            asked.set(asked.get() + 1);
+            if asked.get() == 3 {
+                shared.lock().pause("owner".into(), None, clock.now());
+            }
+            go_on()
+        };
+        super::super::poll(
+            &store,
+            &config(),
+            &github,
+            REPO,
+            &same,
+            &paused_in_the_first,
+        )
+        .unwrap()
+    });
+    let ticket = |number| store.ticket_for_issue(REPO, IssueNumber(number)).unwrap();
+    assert_eq!(polled.made, [ticket(1).unwrap()]);
+    assert_eq!(ticket(2), None, "the paused poll went on");
+    assert!(store.poll_place(REPO).unwrap().is_some());
+
+    pass_time(&clock, &github);
+    shared.importing(REPO, || import(&store, &config(), &github));
+    assert!(ticket(2).is_some());
+    // While still paused a poll does nothing, and leaves the import's record
+    // for the first one after the resume.
+    let reads = github.comment_reads().len();
+    shared.polling(REPO, |go_on| {
+        super::super::poll(&store, &config(), &github, REPO, &same, go_on).unwrap()
+    });
+    assert_eq!(github.comment_reads().len(), reads);
+    assert!(store.poll_import(REPO, Some("yard")).unwrap().is_some());
+    shared.lock().resume();
+    let polled = shared.polling(REPO, |go_on| {
+        super::super::poll(&store, &config(), &github, REPO, &same, go_on).unwrap()
+    });
+    assert!(polled.made.is_empty());
+    assert_eq!(store.poll_import(REPO, Some("yard")).unwrap(), None);
+}
+
+/// An import never runs beside a poll of the same repo, and another repo's
+/// poll does not hold it.
+#[test]
+fn an_import_waits_for_a_running_poll_of_its_repo_only() {
+    let shared = std::sync::Arc::new(crate::service::Shared::new(1));
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let limit = Duration::from_secs(60);
+    let import = shared.polling(REPO, |_| {
+        let (ran, runs) = std::sync::mpsc::channel();
+        let (on, seen) = (shared.clone(), order.clone());
+        let import = std::thread::spawn(move || {
+            on.importing("example/other", || ran.send(()).unwrap());
+            on.importing(REPO, || seen.lock().unwrap().push("import"));
+        });
+        runs.recv_timeout(limit)
+            .expect("another repo's poll held the import");
+        assert!(shared.issue_turn_held(REPO));
+        order.lock().unwrap().push("poll");
+        import
+    });
+    import.join().unwrap();
+    assert_eq!(*order.lock().unwrap(), ["poll", "import"]);
+}

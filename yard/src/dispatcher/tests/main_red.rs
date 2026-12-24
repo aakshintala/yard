@@ -72,7 +72,7 @@ impl Lanes for Syncing {
         Ok(BaseCi::Green)
     }
 
-    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+    fn sync_issues(&self, repo: &str, poll: bool, _: &Shared) -> Result<(), ConductorError> {
         self.calls.lock().unwrap().push((repo.to_string(), poll));
         Ok(())
     }
@@ -162,10 +162,12 @@ fn a_paused_repo_imports_no_issue_while_another_repo_does() {
     assert_eq!(polled("example/other"), [false, true]);
 }
 
-/// Holds the first repo's sync until released, as a long first poll does.
+/// Says when each repo's sync has begun, and holds the first repo's until
+/// the test drops the other end of `release`, as a long first poll does.
 struct SlowSync {
     inner: Syncing,
     slow: String,
+    begun: Mutex<std::sync::mpsc::Sender<String>>,
     release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
@@ -178,13 +180,11 @@ impl Lanes for SlowSync {
         self.inner.main_ci(repo)
     }
 
-    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
-        self.inner.sync_issues(repo, poll)?;
+    fn sync_issues(&self, repo: &str, poll: bool, shared: &Shared) -> Result<(), ConductorError> {
+        self.inner.sync_issues(repo, poll, shared)?;
+        let _ = self.begun.lock().unwrap().send(repo.to_string());
         if repo == self.slow {
-            // A tick that waits on this sync times out here and fails the
-            // test's assertion, not the run.
-            let release = self.release.lock().unwrap();
-            let _ = release.recv_timeout(Duration::from_secs(20));
+            let _ = self.release.lock().unwrap().recv();
         }
         Ok(())
     }
@@ -211,38 +211,45 @@ fn a_long_sync_of_one_repo_holds_no_tick() {
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let shared = Arc::new(Shared::new(1));
-    let (release, held) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (begun, begins) = std::sync::mpsc::channel();
     let lanes = Arc::new(SlowSync {
         inner: Syncing {
             calls: Mutex::new(Vec::new()),
         },
         slow: slow.clone(),
+        begun: Mutex::new(begun),
         release: Mutex::new(held),
     });
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
-    let syncs = |repo: &str| {
-        let calls = lanes.inner.calls.lock().unwrap();
-        calls.iter().filter(|(on, _)| on == repo).count()
-    };
-    let started = std::time::Instant::now();
-    dispatcher.tick().unwrap();
-    while syncs("zzz/later") < 1 {
-        assert!(started.elapsed() < Duration::from_secs(10), "no later sync");
-        std::thread::yield_now();
-    }
-    while syncs(&slow) < 1 {
-        std::thread::yield_now();
-    }
+    // The ticks run on a thread of their own, so one that waits on the held
+    // sync fails the test instead of hanging it.
+    let (tick, ticks) = std::sync::mpsc::channel::<()>();
+    let (done, ticked) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for () in ticks {
+            dispatcher.tick().unwrap();
+            done.send(()).unwrap();
+        }
+        dispatcher
+    });
+    let limit = Duration::from_secs(60);
+    tick.send(()).unwrap();
+    ticked.recv_timeout(limit).expect("a tick waited on a sync");
+    let mut both = [(); 2].map(|()| begins.recv_timeout(limit).expect("a sync never began"));
+    both.sort();
+    assert_eq!(both, [slow.clone(), "zzz/later".to_string()]);
     fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
-    dispatcher.tick().unwrap();
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "a tick waited on the sync"
-    );
-    release.send(()).unwrap();
-    dispatcher.settle();
-    assert_eq!(syncs(&slow), 1, "a second sync started beside the first");
+    tick.send(()).unwrap();
+    ticked.recv_timeout(limit).expect("a tick waited on a sync");
+    // Only now does the held sync end.
+    drop(release);
+    drop(tick);
+    worker.join().unwrap().settle();
+    let calls = lanes.inner.calls.lock().unwrap();
+    let slow_syncs = calls.iter().filter(|(on, _)| *on == slow).count();
+    assert_eq!(slow_syncs, 1, "a second sync started beside the first");
 }
 
 /// A dispatcher over `config` whose main reads as `main` says, and the
