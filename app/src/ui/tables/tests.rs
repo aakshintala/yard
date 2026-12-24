@@ -79,6 +79,23 @@ fn a_long_word_breaks_inside_its_cell_and_the_short_column_keeps_its_words() {
 }
 
 #[test]
+fn columns_that_fit_at_the_library_floor_keep_a_word_over_80_points_whole() {
+    let rt = thread(
+        "| Step | What happens |\n|---|---|\n| administration | The deploy waits for the owner \
+         to approve the change before it starts on the box. |",
+        PHONE,
+    );
+    let [_, _, word, height] = words(&rt, "administration");
+    let [_, _, _, line] = words(&rt, "Step");
+    assert!(fits(&rt), "{:?}", table(&rt).rect);
+    assert!(
+        word > 80.0,
+        "the word is no wider than the lower floor: {word}"
+    );
+    assert_eq!(height, line, "administration broke at {word}");
+}
+
+#[test]
 fn columns_that_fit_only_at_the_lower_floor_do_not_scroll() {
     let rt = thread(THREE, PHONE);
     assert!(fits(&rt), "{:?}", table(&rt).rect);
