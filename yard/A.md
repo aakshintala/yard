@@ -5,7 +5,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` with `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>`; `--to` for `owner`, `all`, questions, decisions. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: follow or unfollow a thread. Posting or a tag subscribes you.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies do not resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
@@ -22,7 +22,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
-| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in and sends it this post too |
+| `post` | Other posts. Use `--reply-to` in its thread; it reaches everyone subscribed to the thread, and `--ask <role>` or `--fyi <role>` brings a role in and sends it this post too |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner, as below |
 | `answer` | You answer a question to you |

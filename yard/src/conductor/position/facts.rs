@@ -139,7 +139,8 @@ pub struct Facts {
     /// failed there (`wait_ci.merged_main_before_rerun`'s `failed`): a
     /// failure on a later head naming one of them again is a repeat, sent to
     /// the fix with no second merge of main or rerun (t-1104). Cleared by a
-    /// build, a fix, a pass of CI, and a merge of main that names no failure.
+    /// build, a fix, a pass of CI, and a merge of main by wait_ci that names
+    /// no failure. A repaired merge that names no failure keeps it (t-1587).
     pub ci_merged_failure: Option<(CommitSha, Vec<String>)>,
     /// The merge of main a failed local check made, with what failed in
     /// that check on the head merged onto

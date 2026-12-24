@@ -260,7 +260,7 @@ fn a_post_with_an_activation_token_is_stamped_and_counted_as_an_unprompted_note(
         let mut args = vec!["post", "--from", "coordinator", "--text", "status"];
         match reply_to {
             Some(root) => args.extend(["--kind", "post", "--reply-to", root]),
-            None => args.extend(["--kind", "post", "--to", "surveyor"]),
+            None => args.extend(["--kind", "post", "--ask", "surveyor"]),
         }
         match ask_as(&world, &args, role_uid(), Some(token)) {
             Response::Ok(output) => output.text,
@@ -551,13 +551,13 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
         .unwrap();
     let parked = world.ticket("parked", TicketKind::Task);
     let ask = |args: &[&str]| ask_as(&world, args, role_uid(), Some("yard_activation_1"));
-    let topic = |to: &str| {
+    let topic = |flag: &str, to: &str| {
         let text = "t-1 should have been a repo decision";
         ask(&[
             "post",
             "--from",
             "coordinator",
-            "--to",
+            flag,
             to,
             "--kind",
             "post",
@@ -568,9 +568,9 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
 
     let error = refusal(ask(&["unpark", &parked.to_string(), "--by", "coordinator"]));
     assert!(error.contains("improve activation may not"), "{error}");
-    let opened = topic("owner");
+    let opened = topic("--to", "owner");
     assert!(matches!(opened, Response::Ok(_)), "{opened:?}");
-    let error = refusal(topic("surveyor"));
+    let error = refusal(topic("--ask", "surveyor"));
     assert!(error.contains("improve activation posts only"), "{error}");
     // Its own journal (roles.md, section 10): a line, the list and a show.
     let added = ask(&["journal", "add", "--text", "held: owner owes the scope"]);

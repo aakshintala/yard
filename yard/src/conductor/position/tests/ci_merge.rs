@@ -1042,3 +1042,22 @@ fn a_merge_repaired_for_a_ci_failure_keeps_the_failure_and_one_for_no_failure_ha
     green.push(Event::CiPassed { commit: sha("r1") });
     assert_eq!(ci_merged_failure(&green), None);
 }
+
+#[test]
+fn a_repaired_merge_naming_no_failure_keeps_the_earlier_ci_failure() {
+    let mut events = merged_after_a_failure(&["a::t"]);
+    let recorded = ci_merged_failure(&events);
+    events.push(Event::MergeRepairStarted {
+        main: sha("main1"),
+        files: vec!["docs/contracts.md".to_string()],
+        after_job: None,
+        failed: Vec::new(),
+    });
+    events.push(Event::MergeRepaired {
+        job: JobId(8),
+        commit: sha("r1"),
+        main: sha("main1"),
+        files: vec!["docs/contracts.md".to_string()],
+    });
+    assert_eq!(ci_merged_failure(&events), recorded);
+}

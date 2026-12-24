@@ -143,8 +143,9 @@ pub struct PostArgs {
     /// thread's root each name is an addressee and is subscribed; with
     /// more than one, each is a configured role or `owner`. In a thread
     /// each name not yet subscribed is brought in and gets this post and
-    /// the rest; a role's post also starts each role it names, subscribed
-    /// or not, so name only a role that must act or answer. An answer goes
+    /// the rest. A configured role names a role on a plain post with
+    /// `--ask` or `--fyi`, never here; `owner`, `all` and `lane` stay
+    /// here. An answer goes
     /// to its question's writer, so needs none, and when given it must
     /// be that. Only a role or the owner names a recipient of a reply
     /// or several of a root; nothing in the body does. `lane` with
@@ -155,10 +156,18 @@ pub struct PostArgs {
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub to: Vec<String>,
+    /// A role that must act or answer: it is sent the post and started.
+    /// Repeat for each. The same recipient `--to` writes; on a plain post
+    /// from a configured role it is how a role is named, and `--to <role>`
+    /// is refused there.
+    #[arg(long)]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub ask: Vec<String>,
     /// A configured role to inform without starting it: it is subscribed to
     /// the thread and sent the post, and its next run's brief lists it.
-    /// Repeat for each. Not a name `--to` gives, and not `owner`. On a topic
-    /// root or a reply; a root still needs `--to`.
+    /// Repeat for each. Not a name `--ask` or `--to` gives, and not `owner`.
+    /// On a topic root or a reply; a role's root may name roles with
+    /// `--fyi` alone.
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub fyi: Vec<String>,
@@ -770,7 +779,7 @@ pub struct SettleArgs {
     pub ruling: Option<String>,
 }
 
-/// `--to` as sent to yardd: a list, or from an older client one name or
+/// `--to`, `--ask` or `--fyi` as sent to yardd: a list, or from an older client one name or
 /// none.
 fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]

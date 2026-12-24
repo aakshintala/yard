@@ -162,7 +162,7 @@ fn a_write_over_a_copy_is_refused_naming_backup_and_the_copy_is_unchanged() {
     let ticket = live.ticket.to_string();
     let writes: [&[&str]; 4] = [
         &[
-            "post", "--from", "flywheel", "--to", "surveyor", "--kind", "post", "--text", "hi",
+            "post", "--from", "flywheel", "--ask", "surveyor", "--kind", "post", "--text", "hi",
         ],
         &["ticket", "close", &ticket, "--note", "done here"],
         &["journal", "add", "--text", "a line"],

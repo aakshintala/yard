@@ -16,6 +16,10 @@ fn say(h: &Harness, sender: &str, reply_to: Option<i64>, body: &str) -> i64 {
         reply_to,
         body: body.to_string(),
     };
+    // A reply that would reach nobody is refused (t-1466).
+    if let (Some(root), ROLE) = (reply_to, sender) {
+        h.store.subscribe_topic(root, "surveyor").unwrap();
+    }
     // Another role's reply names the role, to start it (t-1465).
     let tags = match reply_to {
         Some(_) if sender == "surveyor" => vec![ROLE.to_string()],

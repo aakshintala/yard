@@ -1,8 +1,8 @@
 //! A channel's header (console-api.md, Channels, Hide and Finding it, and The channel's shelf):
-//! the Shelf glyph at every width, before ⋯, on a channel and on a role's page; "Hide" under More
-//! on a piece of work or stream that shows in the sidebar, and no More where there is nothing for
-//! it; "Show in sidebar" on one that is hidden. A role's page has neither Hide nor Show. Both
-//! send `POST /api/works/{slug}/hidden`, a session write.
+//! the Shelf glyph at every width, before ⋯, on a channel and on a role's page; More on a piece of
+//! work or stream, holding "Settings" (`new_channel/edit.rs`) and, on one that shows in the
+//! sidebar, "Hide"; "Show in sidebar" on one that is hidden. General and a role's page have no
+//! More. Hide and Show send `POST /api/works/{slug}/hidden`, a session write.
 
 use rune::{El, Tx};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem};
@@ -31,9 +31,9 @@ fn work(c: &Channel) -> Option<(&str, bool)> {
 }
 
 /// The header: Back, the title, then the Shelf glyph at every width, pressed while the shelf is
-/// on top (under 900 points a press pushes the shelf as a screen of its own); then More, whose
-/// menu holds Hide on a work that shows and which is left out where it holds nothing, then
-/// "Show in sidebar" on a work that is hidden; and the line a refused write leaves.
+/// on top (under 900 points a press pushes the shelf as a screen of its own); then More, on a
+/// work and left out on any other place, then "Show in sidebar" on a work that is hidden; and the
+/// line a refused write leaves.
 pub(super) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
     let mut bar = super::channel::head(c, back, k, device);
     let (of, name) = (shelf::of(&c.place), c.place.title());
@@ -45,8 +45,8 @@ pub(super) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
             .key("channel-shelf"),
     );
     let hidden = work(c).map(|(slug, hidden)| (slug.to_owned(), hidden));
-    // More holds Hide, on a work that shows, and nothing else: with no Hide there is no ⋯.
-    if matches!(hidden, Some((_, false))) {
+    // Every work has Settings; General and a role's page hold nothing for More, so no ⋯.
+    if hidden.is_some() {
         let more = icons::glyph(&icons::MORE, "More")
             .disabled(c.hiding)
             .on_press(|st: &mut State| st.channel_more = !st.channel_more)
@@ -82,31 +82,35 @@ fn shown(st: &State) -> Option<&Channel> {
         .last()
 }
 
-/// More's menu, over the channel: Hide on a work that shows. A channel with nothing for More has
-/// no menu, and its ⋯ is not drawn (`head`).
+/// More's menu, over the channel: Settings, and Hide on a work that shows. A channel with nothing
+/// for More has no menu, and its ⋯ is not drawn (`head`).
 pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     if !st.channel_more {
         return;
     }
     let Some(c) = shown(st) else { return };
-    let Some(slug) = work(c)
-        .filter(|(_, hidden)| !hidden)
-        .map(|(slug, _)| slug.to_owned())
-    else {
+    let Some((slug, hidden)) = work(c).map(|(slug, hidden)| (slug.to_owned(), hidden)) else {
         return;
     };
-    Menu::new("channel-menu")
+    let edited = slug.clone();
+    let mut menu = Menu::new("channel-menu")
         .open(true)
         .on_close(|st: &mut State| st.channel_more = false)
-        .item(
-            MenuItem::new("Hide")
-                .key("channel-hide")
-                .on_select(move |st: &mut State| {
-                    st.channel_more = false;
-                    set(st, slug.clone(), true, false);
-                }),
-        )
-        .build_overlay(k, layer);
+        .item(MenuItem::new("Settings").key("channel-settings").on_select(
+            move |st: &mut State| {
+                st.channel_more = false;
+                super::new_channel::edit::open(st, &edited);
+            },
+        ));
+    if !hidden {
+        menu = menu.item(MenuItem::new("Hide").key("channel-hide").on_select(
+            move |st: &mut State| {
+                st.channel_more = false;
+                set(st, slug.clone(), true, false);
+            },
+        ));
+    }
+    menu.build_overlay(k, layer);
 }
 
 /// Marks `slug`'s write as out, or not, on the fence and on each open channel of it.

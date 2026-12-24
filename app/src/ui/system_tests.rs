@@ -919,9 +919,10 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
         |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
     );
     rt.frame(1.0 / 60.0);
-    // A hidden channel holds no Hide, so it has no More; the Shelf glyph stays at the top.
+    // A hidden channel holds no Hide, so its More is Settings alone; the Shelf glyph stays at
+    // the top.
     assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && has(&rt, "channel-shelf"));
-    assert!(!has(&rt, "channel-more"), "{:?}", texts(&rt));
+    assert!(has(&rt, "channel-more"), "{:?}", texts(&rt));
     compare(&mut rt, "channel-show-in-sidebar");
     crate::ui_tests::tap(&mut rt, "channel-show");
     // The write leaves on a thread of its own, which a busy host may be slow to run: wait by the

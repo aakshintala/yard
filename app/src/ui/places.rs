@@ -493,6 +493,18 @@ pub(super) fn go(st: &mut State, place: Place) -> bool {
     true
 }
 
+/// The channel `slug` is now shown by `name`: Back and the place kept open it under that name.
+pub(super) fn renamed(st: &mut State, slug: &str, name: &str) {
+    let places = &mut st.places;
+    for spot in places.here.iter_mut().chain(places.left.iter_mut()) {
+        if let Spot::Channel(Place::Channel(topics::Channel::Work(of), shown)) = spot
+            && of == slug
+        {
+            name.clone_into(shown);
+        }
+    }
+}
+
 /// The search a picked result left, to show again.
 pub(super) fn last_search(st: &mut State) -> Option<Screen> {
     st.places.search.take()

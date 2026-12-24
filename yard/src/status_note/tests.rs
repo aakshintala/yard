@@ -39,7 +39,16 @@ fn command(words: &str) -> Command {
 fn the_brief_is_the_filled_preamble_the_charter_then_the_pack() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let (store, id) = noted();
-    let brief = build(&store, &briefs, &Role::default(), id, "", "# Flywheel\n").unwrap();
+    let brief = build(
+        &store,
+        &briefs,
+        &Role::default(),
+        id,
+        &[],
+        "",
+        "# Flywheel\n",
+    )
+    .unwrap();
     let text = brief.text();
     assert!(!text.contains("{{"), "{text}");
     assert!(text.contains("You are flywheel, the role of example/widgets"));
@@ -71,7 +80,7 @@ fn a_status_activation_reads_and_posts_only_its_note() {
     for refused in [
         "post --from flywheel --to owner --kind post --work yard-status --text x",
         "post --from flywheel --to owner --kind question --work widgets-status --text x",
-        "post --from flywheel --to switchyard --kind post --work widgets-status --text x",
+        "post --from flywheel --ask switchyard --kind post --work widgets-status --text x",
         "post --from flywheel --to owner --kind post --text x",
         "status --note example/widgets",
         "ticket new --repo example/widgets --title x --summary x",

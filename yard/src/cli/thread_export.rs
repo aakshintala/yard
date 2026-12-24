@@ -48,7 +48,7 @@ pub(super) fn markdown(topic: &Topic, place: &str, replaced: &[Option<i64>]) -> 
         out.push_str(&format!(
             "\n## {} → {}, {}, #{}",
             post.sender,
-            post.addressee,
+            post.addressee_shown(),
             format_at(post.at),
             post.id
         ));

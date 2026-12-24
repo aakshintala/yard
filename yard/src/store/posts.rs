@@ -74,7 +74,8 @@ pub struct Post {
     pub id: i64,
     pub at: Timestamp,
     pub sender: String,
-    /// A name, or `all` for everyone.
+    /// A name, `all` for everyone, or empty on a role's root that names
+    /// roles with `--fyi` alone.
     pub addressee: String,
     pub kind: PostKind,
     pub ticket: Option<TicketId>,
@@ -597,6 +598,14 @@ pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
 }
 
 impl Post {
+    /// The addressee as a line of text shows it: `-` when it is to nobody.
+    pub fn addressee_shown(&self) -> &str {
+        match self.addressee.as_str() {
+            "" => "-",
+            name => name,
+        }
+    }
+
     /// The post's headline: the first line of its body, or of a question's
     /// title, fitted to 140 bytes as [`fit_headline`] does (console-api.md,
     /// Headlines). The line may be longer as written (D-996-1, t-1489): a

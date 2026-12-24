@@ -321,7 +321,7 @@ fn every_post_is_refused_to_a_lane_under_every_enforce() {
     row(&note, &facts, "yyyyy----");
     assert!(always_applied(&command(&note)));
     let other = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "x",
     ];
     row(&other, &facts, "yyyyy----");
     // A post to a role is a lane's refusal alone, which `Server::refuse`

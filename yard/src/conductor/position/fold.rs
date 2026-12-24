@@ -721,13 +721,15 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     // A repaired merge made for a CI failure counts as
-                    // wait_ci's merge of main for it (t-1104).
-                    facts.ci_merged_failure = match (&facts.pushed, &facts.merge_repair) {
+                    // wait_ci's merge of main for it (t-1104). One that names
+                    // no failure keeps the earlier record (t-1587).
+                    match (&facts.pushed, &facts.merge_repair) {
                         (Some(pushed), Some(repair)) if !repair.failed.is_empty() => {
-                            Some((pushed.clone(), repair.failed.clone()))
+                            facts.ci_merged_failure =
+                                Some((pushed.clone(), repair.failed.clone()));
                         }
-                        _ => None,
-                    };
+                        _ => {}
+                    }
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
