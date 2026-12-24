@@ -70,6 +70,16 @@ A ticket that waits on its checks can hold `ci:<repo>` and be `stall:<ticket>` t
 
 Two more conditions alert a role, once per condition, closed with the clearing line when they end. A GitHub outage on one repo is `github:<repo>`, and alerts the role `[alerts] github_repo` names after `[waits] alert_after_minutes`. A required check queued over an hour is `ci-queued:<repo>`; it alerts the role `[alerts] ci_queued` names, beside the `ci:<repo>` alert. Neither goes to `owner` unless console-api.md (Alerts a role acts on) sends it on. A stored row under the outage's old name is read as `github:<repo>`; no migration rewrites it.
 
+`yardd` watches its own process the same way (t-1747): `yardd:memory` and `yardd:cpu`, from the samples it keeps (contracts.md, Service). The limits are `NOW_LIMIT_MB` of memory now and `CPU_LIMIT_PERCENT`, 50% of one core. They hold no ticket.
+
+| Rule | Detail |
+|---|---|
+| Opened | After 6 samples in a row over the limit, all of the current run of `yardd`. A figure that could not be read neither counts nor starts the count again |
+| Alert | One per opening, from `yardd` to the role `[alerts] yardd` names (unset: `host`'s), on the sample that opens it, not after `alert_after_minutes` |
+| Closed | After 6 samples in a row at or under the limit; `yardd` then resolves the alert. A restart leaves an open condition open. To open or to close, a memory sample from a run's first hour does not count, since `NOW_LIMIT_MB` applies an hour after start |
+
+The peak since start is recorded and never alerts: it cannot fall, so one spike would hold an alert open until a restart. `yard doctor` reports it.
+
 A red main that lasts is work, not waiting. The `main:<repo>` alert is the repo's role's cue to file the ticket that fixes main, with the check and run from the alert; tickets go on waiting until main is green or the repo's `main_checks` (repos.md) stop counting that check.
 
 Amended: owner 2026-12-19, one role per repo (the alerts' default roles).

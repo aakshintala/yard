@@ -41,6 +41,7 @@ mod client;
 mod commands;
 mod failure;
 mod status;
+mod status_history;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
 pub use failure::{Failure, FailureCode};
@@ -804,6 +805,12 @@ impl Server {
             Command::Pause(_) => self.pause_command(&request.command),
             Command::Resume(_) => self.resume_command(&request.command, caller),
             Command::Caps(_) => self.caps_command(&request.command),
+            Command::Status(StatusArgs {
+                role: None,
+                note: None,
+                history: true,
+                ..
+            }) => self.status_history(),
             Command::Status(StatusArgs {
                 role: None,
                 note: None,
