@@ -101,6 +101,7 @@ pub fn brief_files() -> Vec<String> {
             crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
+            crate::briefs::ROLE_NAMES_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
             crate::status_note::PREAMBLE_FILE,

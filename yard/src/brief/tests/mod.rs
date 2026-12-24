@@ -8,6 +8,8 @@ use crate::store::{
     DecisionKind, LessonKind, NewLesson, NewPost, NewReach, NewTicket, PostKind, ReachKind,
 };
 
+mod role_names;
+
 const PREAMBLE: &str = include_str!("../../../briefs/activation.md");
 const AUTHORITY: &str = "## Kept for the owner\n\n- Credentials.\n";
 const CHARTER: &str = "# Coordinator\n\n## Standing rules\n\n- Never merge past red CI.\n";
@@ -235,11 +237,13 @@ fn a_note_the_owner_started_for_triage_gets_the_triage_brief_and_a_direct_note_d
             RoleLine {
                 name: "flywheel".to_string(),
                 charter: "Lands tickets.".to_string(),
+                display: String::new(),
                 budget: true,
             },
             RoleLine {
                 name: "design".to_string(),
                 charter: "Designs.".to_string(),
+                display: String::new(),
                 budget: false,
             },
         ],
@@ -367,6 +371,7 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
             .map(|n| RoleLine {
                 name: format!("role-{n}"),
                 charter: "c".repeat(200),
+                display: String::new(),
                 budget: false,
             })
             .collect(),
@@ -411,6 +416,7 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
             .map(|n| RoleLine {
                 name: format!("role-{n}"),
                 charter: String::new(),
+                display: String::new(),
                 budget: true,
             })
             .collect(),
@@ -2730,6 +2736,7 @@ fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {
         roles: vec![RoleLine {
             name: "flywheel".to_string(),
             charter: "Lands tickets.".to_string(),
+            display: String::new(),
             budget: true,
         }],
     };

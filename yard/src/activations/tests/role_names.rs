@@ -1,0 +1,85 @@
+//! The role names list (roles.md section 6, part 1a) through the real
+//! activation start: a session start, the improve run and the status note
+//! each carry the list in the brief the job is started with (t-1586).
+
+use super::*;
+use crate::brief::FIXED_CLOSE;
+
+/// Name the role itself "Lantern" and the other roles, so the list has
+/// more than one line and the reader's own is among them.
+fn name_the_role(h: &Harness) {
+    let roles = h.config.role_names();
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+}
+
+/// The brief the job was started with for activation `id`.
+fn brief_of_activation(h: &Harness, id: i64) -> String {
+    h.jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.activation.as_ref().map(|a| a.id) == Some(id))
+        .unwrap_or_else(|| panic!("activation {id} was not started"))
+        .brief
+}
+
+/// The text of a brief up to and including its fixed part.
+fn fixed(brief: &str) -> &str {
+    let end = brief.find(FIXED_CLOSE).expect("a fixed part") + FIXED_CLOSE.len();
+    &brief[..end]
+}
+
+#[test]
+fn a_session_start_brief_carries_the_list_in_its_fixed_part() {
+    let h = harness("");
+    name_the_role(&h);
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let ids = h.tick();
+    let session = ids
+        .into_iter()
+        .find(|id| {
+            let subject = h.row(*id).subject;
+            !subject.starts_with("status:") && subject != "improve"
+        })
+        .expect("a session activation");
+    let fixed = fixed(&brief_of_activation(&h, session)).to_string();
+    assert!(fixed.contains("## Role names\n"), "{fixed}");
+    assert!(fixed.contains("- flywheel: Lantern\n"), "{fixed}");
+}
+
+#[test]
+fn an_improve_run_brief_carries_the_list_in_its_fixed_part() {
+    let h = harness("");
+    name_the_role(&h);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert_eq!(h.tick().len(), 1);
+    h.tick();
+    h.jobs.hold(true);
+    h.clock.advance(DAY);
+    let [run] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(run).subject, "improve");
+    let fixed = fixed(&brief_of_activation(&h, run)).to_string();
+    assert!(fixed.contains("## Role names\n"), "{fixed}");
+    assert!(fixed.contains("- flywheel: Lantern\n"), "{fixed}");
+}
+
+#[test]
+fn a_status_note_brief_carries_the_list_after_its_preamble() {
+    let mut h = harness("");
+    name_the_role(&h);
+    h.config.status.every_hours = 4;
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let ids = h.tick();
+    let note = ids
+        .into_iter()
+        .find(|id| h.row(*id).subject.starts_with("status:"))
+        .expect("a status activation");
+    let brief = brief_of_activation(&h, note);
+    let preamble_end = brief
+        .find("writing its status note")
+        .expect("the status preamble");
+    let list = brief.find("## Role names\n").expect("the role names list");
+    assert!(list > preamble_end, "{brief}");
+    assert!(brief.contains("- flywheel: Lantern\n"), "{brief}");
+}

@@ -39,7 +39,16 @@ fn command(words: &str) -> Command {
 fn the_brief_is_the_filled_preamble_the_charter_then_the_pack() {
     let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let (store, id) = noted();
-    let brief = build(&store, &briefs, &Role::default(), id, "", "# Flywheel\n").unwrap();
+    let brief = build(
+        &store,
+        &briefs,
+        &Role::default(),
+        id,
+        &[],
+        "",
+        "# Flywheel\n",
+    )
+    .unwrap();
     let text = brief.text();
     assert!(!text.contains("{{"), "{text}");
     assert!(text.contains("You are flywheel, the role of example/widgets"));

@@ -451,18 +451,28 @@ pub(super) fn activation_command(
     let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
     if subject.kind.own_brief() {
+        let owned = crate::brief::role_names(store, config)?;
+        let names: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
         let brief = if subject.kind == crate::store::SubjectKind::Status {
             crate::status_note::build(
                 store,
                 &config.jobs.briefs,
                 &settings,
                 subject.id.unwrap_or_default(),
+                &names,
                 &authority,
                 &charter,
             )
         } else {
-            let preamble =
-                crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
+            let preamble = crate::briefs::with_role_names(
+                &config.jobs.briefs,
+                &names,
+                &crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?,
+            )
+            .map_err(CliError::Usage)?;
             crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
         }
         .map_err(CliError::Usage)?;
@@ -476,8 +486,13 @@ pub(super) fn activation_command(
         });
         return Output::raw(value, text);
     }
+    let names = crate::brief::role_names(store, config)?;
+    let names: Vec<(&str, &str)> = names
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .collect();
     let preamble =
-        crate::briefs::activation_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
+        crate::briefs::activation_preamble(&config.jobs.briefs, &names).map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let mut brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &authority, &charter, &triage,
