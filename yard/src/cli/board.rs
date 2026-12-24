@@ -15,6 +15,7 @@ pub(super) fn post_command(
     let Command::Post(PostArgs {
         from,
         to,
+        ask,
         fyi,
         kind,
         ticket,
@@ -84,6 +85,19 @@ pub(super) fn post_command(
         store.discard_uploads(&file_ids[..], from)?;
         return Err(error);
     }
+    // A role says whether a role it names must act or only know (t-1466).
+    let roles = config.park_routing().roles;
+    if *kind == PostKind::Post
+        && roles.contains(from)
+        && let Some(name) = to.iter().chain(tags).find(|name| roles.contains(name))
+    {
+        store.discard_uploads(&file_ids[..], from)?;
+        return Err(CliError::Usage(format!(
+            "--to {name} is refused on a role's plain post: write --ask {name} when it must \
+             act or answer, or --fyi {name} when it only needs to know"
+        )));
+    }
+    let named: Vec<String> = to.iter().chain(ask).cloned().collect();
     let asked = (reach.is_some()
         || *major
         || repo.is_some()
@@ -99,14 +113,7 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(
-        *kind,
-        *reply_to,
-        to,
-        tags,
-        &config.park_routing().roles,
-        from,
-    )?;
+    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, &named, tags, &roles, from)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -940,7 +947,7 @@ pub(super) fn post_line(post: &Post) -> String {
         post.id,
         post.at.0,
         post.sender,
-        post.addressee,
+        post.addressee_shown(),
         post.kind.word(),
         escape(&post_text(post))
     )

@@ -146,7 +146,9 @@ pub enum StoreError {
         derived: String,
         topic: i64,
     },
-    #[error("name who the post is for, with --to")]
+    #[error(
+        "name who the post is for, with --to; a role names a role on a plain post with --ask or --fyi"
+    )]
     NoAddressee,
     #[error("only yardd writes a post of kind due, when a commitment fires")]
     DueByPost,

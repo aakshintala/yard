@@ -591,7 +591,7 @@ fn activation_and_topic_attach_commands_act_on_the_store() {
         .unwrap()
         .with_routing(world.config.park_routing());
     let note = world.value(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "n",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "n",
     ]);
     let subject = format!("topic:{}", note["id"]);
     let listed = world.value(&["activation", "list", "--role", "flywheel"]);
@@ -688,7 +688,7 @@ fn post_takes_a_decisions_reach_and_a_refused_one_files_nothing() {
     .unwrap();
     assert_eq!(replacing.value["replaces"], posted.value["id"]);
     let note = world.yard(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "n",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "n",
         "--reach", "ticket",
     ]);
     assert!(note.is_err());

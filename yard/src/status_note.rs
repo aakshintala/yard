@@ -108,6 +108,7 @@ pub fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
         } => None,
         Command::Post(PostArgs {
             to,
+            ask,
             kind: PostKind::Post,
             reply_to: None,
             reach: None,
@@ -119,6 +120,7 @@ pub fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
         }) if to.len() == 1
             && to[0] == OWNER
             && tags.iter().all(|tag| tag == OWNER)
+            && ask.is_empty()
             && fyi.is_empty()
             && store
                 .status_note(id)

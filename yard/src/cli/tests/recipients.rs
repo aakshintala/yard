@@ -20,9 +20,9 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
         &[
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
-            "--to",
+            "--ask",
             "switchyard",
             "--kind",
             "post",
@@ -48,11 +48,11 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
         &[
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
-            "--to",
+            "--ask",
             "switchyard",
-            "--to",
+            "--ask",
             "flywheel",
             "--kind",
             "post",
@@ -67,7 +67,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
     let one = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "one",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "one",
         ],
     )
     .unwrap();
@@ -82,7 +82,7 @@ fn tag_alone_and_mixed_with_to_on_a_root_act_as_to() {
     let alone = post(
         &world,
         &[
-            "--from", "surveyor", "--tag", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "owner", "--tag", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap();
@@ -95,7 +95,7 @@ fn tag_alone_and_mixed_with_to_on_a_root_act_as_to() {
         &world,
         &[
             "--from",
-            "surveyor",
+            "owner",
             "--to",
             "flywheel",
             "--tag",
@@ -125,7 +125,7 @@ fn a_single_to_of_an_unbudgeted_role_on_a_root_is_refused() {
     let refused = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap_err()
@@ -139,7 +139,7 @@ fn tag_on_an_answer_is_its_questions_writer() {
     let q = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "why?",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "why?",
         ],
     )
     .unwrap()
@@ -202,7 +202,7 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap()
@@ -210,7 +210,8 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
     let reply = |to: &[&str]| {
         let mut args = vec!["--from", "surveyor", "--kind", "post", "--reply-to", &root];
         for name in to {
-            args.extend(["--to", name]);
+            let flag = if *name == "owner" { "--to" } else { "--ask" };
+            args.extend([flag, name]);
         }
         args.extend(["--text", "more"]);
         post(&world, &args)
@@ -233,7 +234,7 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
             "post",
             "--reply-to",
             &root,
-            "--to",
+            "--ask",
             "switchyard",
             "--text",
             "x",
@@ -295,14 +296,15 @@ fn a_roles_to_of_a_role_with_no_budget_is_refused_and_the_owners_is_not() {
         .unwrap()
         .with_routing(world.config.park_routing());
     let root = |from: &str| {
+        let flag = if from == "owner" { "--to" } else { "--ask" };
         post(
             &world,
             &[
                 "--from",
                 from,
-                "--to",
+                flag,
                 "switchyard",
-                "--to",
+                flag,
                 "flywheel",
                 "--kind",
                 "post",
@@ -327,7 +329,7 @@ fn a_roles_to_of_a_role_with_no_budget_is_refused_and_the_owners_is_not() {
             "post",
             "--reply-to",
             &owners.text,
-            "--to",
+            "--ask",
             "flywheel",
             "--text",
             "more",
@@ -343,7 +345,7 @@ fn tag_is_taken_as_to_with_a_deprecation_line() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap()
@@ -417,7 +419,7 @@ fn fyi_subscribes_without_tagging_and_read_prints_it() {
         &[
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "switchyard",
             "--fyi",
             "flywheel",
@@ -459,9 +461,9 @@ fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
         let base: &[&str] = &["--from", "surveyor", "--kind", "post", "--text", "hi"];
         post(&world, &[base, names].concat())
     };
-    let refused = root(&["--to", "flywheel"]).unwrap_err().to_string();
+    let refused = root(&["--ask", "flywheel"]).unwrap_err().to_string();
     assert!(refused.contains("max_tokens_per_day"), "{refused}");
-    let informed = root(&["--to", "switchyard", "--fyi", "flywheel"])
+    let informed = root(&["--ask", "switchyard", "--fyi", "flywheel"])
         .unwrap()
         .text;
     assert!(subscribers(&world, &informed).contains(&"flywheel".to_string()));
@@ -484,14 +486,12 @@ fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
             .unwrap_err()
             .to_string()
     };
-    let both = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "flywheel"]);
-    assert!(both.contains("both --to and --fyi"), "{both}");
-    let owner = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "owner"]);
+    let both = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "flywheel"]);
+    assert!(both.contains("both --ask (or --to) and --fyi"), "{both}");
+    let owner = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "owner"]);
     assert!(owner.contains("--to owner"), "{owner}");
-    let unknown = refused(&["--kind", "post", "--to", "flywheel", "--fyi", "nobody"]);
+    let unknown = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "nobody"]);
     assert!(unknown.contains("not a configured role"), "{unknown}");
-    // A root still needs a `--to`.
-    refused(&["--kind", "post", "--fyi", "flywheel"]);
     assert!(
         world
             .yard(&["read", "--for", "flywheel"])
@@ -546,9 +546,9 @@ fn a_roles_post_prints_whom_it_starts_and_who_reads_it_later() {
         &[
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
-            "--to",
+            "--ask",
             "switchyard",
             "--kind",
             "post",
@@ -564,7 +564,7 @@ fn a_roles_post_prints_whom_it_starts_and_who_reads_it_later() {
             "surveyor",
             "--reply-to",
             &root.text,
-            "--to",
+            "--ask",
             "flywheel",
             "--kind",
             "post",

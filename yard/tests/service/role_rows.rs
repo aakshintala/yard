@@ -334,7 +334,7 @@ fn a_roles_own_token_picks_a_post_up_and_a_read_for_it_by_another_caller_does_no
     let posted = as_role(
         "surveyor",
         &[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     );
     let Response::Ok(posted) = posted else {
@@ -383,7 +383,7 @@ fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
     let as_lane = |args: &[&str]| ask_as(&world, args, own() + 3, Some(&lane));
     let post = |from: &str| {
         [
-            "post", "--from", from, "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "post", "--from", from, "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ]
         .map(String::from)
     };

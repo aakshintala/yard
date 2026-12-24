@@ -325,6 +325,55 @@ fn the_restart_of_an_improve_run_leaves_an_unstarted_post_unshown() {
     assert!(listed.starts_with(&format!("- P-{post} in ")), "{next}");
 }
 
+/// `sender`'s reply to `root` that names nobody.
+fn unnamed(h: &Harness, sender: &str, root: i64) -> Result<i64, crate::store::StoreError> {
+    let new = NewPost {
+        sender: sender.to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "Done".to_string(),
+    };
+    h.store
+        .write_post_fyi(&new, &[], &[], (None, None), None, None, &[])
+        .map(|post| post.id)
+}
+
+#[test]
+fn a_reply_naming_nobody_is_listed_for_the_other_roles_in_the_thread() {
+    let h = harness("");
+    let root = fyi(&h, None, "Watch the queue");
+    next_brief(&h, "one");
+    let reply = unnamed(&h, "surveyor", root).unwrap();
+    assert!(h.tick().is_empty());
+    let brief = next_brief(&h, "two");
+    let listed = section(&brief, UNSTARTED_PART);
+    assert!(
+        listed.contains(&format!(
+            "- P-{reply} in thread P-{root} from surveyor: Done\n"
+        )),
+        "{brief}"
+    );
+}
+
+#[test]
+fn a_lone_roles_unnamed_reply_is_taken_in_a_thread_yardd_wrote() {
+    let h = harness("");
+    let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    unnamed(&h, ROLE, alert).unwrap();
+    assert!(h.store.alert_delivery_answered(alert).unwrap());
+
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let park = h.store.old_park_root(t1).unwrap();
+    unnamed(&h, ROLE, park).unwrap();
+
+    let own = h.post(ROLE, "owner", PostKind::Post, None);
+    let refused = unnamed(&h, ROLE, own).unwrap_err().to_string();
+    assert!(refused.contains("reach nobody"), "{refused}");
+}
+
 /// t-1472: a resumed session's prompt keeps to its subject's ticket as a
 /// fresh brief does, and the unstarted posts are listed still.
 #[test]
