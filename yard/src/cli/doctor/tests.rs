@@ -1536,3 +1536,30 @@ fn a_comment_at_top_level_hides_the_rest_of_its_line() {
     // A `#` inside a word is not a comment.
     assert_eq!(programs("echo a#b ; cargo"), ["echo", "cargo"]);
 }
+
+/// Role activations run beside `yardd` whatever the hosts are, so a config
+/// with a role and no API address fails with every host on a worker.
+#[test]
+fn the_doctor_fails_a_worker_only_config_with_a_role_and_no_api_address() {
+    let dir = temp_dir("no-api-role");
+    let path = install(&dir);
+    let text = fs::read_to_string(&path).unwrap();
+    let remote = text
+        .replacen("[console]\nlisten = \"127.0.0.1:7878\"\n", "", 1)
+        .replacen(
+            "[hosts.lane-host]\n",
+            "[hosts.lane-host]\nworker_token = \"worker.token\"\n",
+            1,
+        )
+        .replacen(
+            "\n[service]\n",
+            "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+            1,
+        );
+    fs::write(&path, format!("{remote}\n[roles.coordinator]\n")).unwrap();
+    let config = Config::load(&path).unwrap();
+    assert!(!config.runs_in_process());
+    assert!(config.job_api_url().is_err());
+    let problem = job_api_check(&config).problem;
+    assert!(problem.is_some(), "a role cannot start, and doctor passes");
+}
