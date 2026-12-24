@@ -98,7 +98,7 @@ fn the_press_sends_one_write_and_empties_the_list_and_leaves_needs_you() {
         landed(&mut rt);
         assert_eq!(
             sent(&fake),
-            [(Method::Json, "in=inbox".to_owned(), json!({"through": 86}))]
+            [(Method::Json, "in=inbox".to_owned(), json!({"through": 86, "mark": 0}))]
         );
         assert_eq!(rows(&rt), [false; 4], "{:?}", texts(&rt));
         assert!(has(&rt, "all-read") && !has(&rt, BUTTON));

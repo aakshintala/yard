@@ -9,7 +9,7 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
-use super::entry::entry_with;
+use super::entry::{entry_with, marked_sign};
 use super::{Channel, find, hm, home, keep, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
@@ -142,7 +142,7 @@ fn mark(st: &mut State) {
     let (place, origin) = (c.place.clone(), c.origin.clone());
     let started = crate::ui::run(
         st,
-        move |fetch| thread::seen(fetch, &origin, id, post),
+        move |fetch| thread::seen(fetch, &origin, id, post, 0),
         move |st, answer, _| {
             let ok = answer.is_ok();
             if let Some(c) = find(st).filter(|c| c.place == place) {
@@ -225,7 +225,10 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         subscribers: std::iter::once("owner".to_owned())
             .chain(t.repliers.iter().cloned())
             .collect(),
-        unread: t.unread > 0,
+        unread: t.unread > 0 || t.marked,
+        marked: t.marked,
+        // Its menu is the post's, which has no Mark read.
+        last_id: None,
         // A message's own row is built here, not read from the thread list, so it has no place.
         place: None,
         standup: None,
@@ -262,7 +265,10 @@ pub(super) fn message(
             let root = markdown(p, at, nav, k);
             el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, Some(root)))
         }
-        None => alone(p, standing, origin, nav, k, phone),
+        None => {
+            let marked = c.unread_marks.contains(&p.id);
+            alone(p, marked, standing, origin, nav, k, phone)
+        }
     };
     if !newest {
         return out;
@@ -275,9 +281,10 @@ pub(super) fn message(
     })
 }
 
-/// A message with no thread.
+/// A message with no thread; `marked` when it holds the owner's unread mark.
 fn alone(
     p: &Post,
+    marked: bool,
     standing: u64,
     origin: &str,
     nav: Option<&Nav>,
@@ -323,7 +330,11 @@ fn alone(
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         body = body.child(chips);
     }
-    let out = row()
+    if marked {
+        body = body.child(marked_sign(p.id, k));
+    }
+    let id = p.id;
+    let mut out = row()
         .key(format!("message-{}", p.id))
         .w_full()
         .px(16.0)
@@ -336,6 +347,14 @@ fn alone(
             28.0,
         ))
         .child(body);
+    if marked {
+        // Where the new-replies button steps to.
+        out = out.on_layout(move |st: &mut State, rect: [f32; 4]| {
+            if let Some(c) = find(st) {
+                c.rects.insert(id, rect);
+            }
+        });
+    }
     let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
     post_actions::wrap(at, label, out, k)
 }

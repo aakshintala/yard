@@ -76,6 +76,10 @@ pub struct Page {
     /// (console-api.md, `GET /api/direct/{role}`, D-998-1). Empty on a channel.
     #[serde(default)]
     pub threads: Vec<DmThread>,
+    /// On a role's Direct page, the messages that hold the owner's unread mark, one with no
+    /// reply too. Empty on a channel.
+    #[serde(default)]
+    pub marked: Vec<u64>,
 }
 
 /// A thread inside the Direct conversation, rooted at one of its messages.
@@ -91,6 +95,9 @@ pub struct DmThread {
     /// Its posts the owner has not seen.
     #[serde(default)]
     pub unread: u32,
+    /// It holds the owner's unread mark.
+    #[serde(default)]
+    pub marked: bool,
 }
 
 /// The unread threads of a whole channel: how many, and the root of the oldest.
@@ -135,6 +142,12 @@ pub struct Row {
     pub subscribers: Vec<String>,
     #[serde(default)]
     pub unread: bool,
+    /// It holds the owner's unread mark, which reading it on screen never clears.
+    #[serde(default)]
+    pub marked: bool,
+    /// The newest post's id, which Mark read sends as seen.
+    #[serde(default)]
+    pub last_id: Option<u64>,
     /// Where the thread is placed, as the thread read's `place` (console-api.md, `topics[].place`);
     /// `Direct` for a Direct conversation itself, `Direct · <role>` for a thread inside one.
     #[serde(default)]
@@ -184,10 +197,15 @@ pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteEr
 }
 
 /// `POST <origin>/api/seen?in=inbox`: marks every thread of the Inbox's Unread list read, up
-/// to the post `through`.
-pub fn seen_inbox(fetch: &dyn Fetch, origin: &str, through: u64) -> Result<(), WriteError> {
+/// to the post `through`. `mark` is the Inbox read's: unread marks made since that read stay.
+pub fn seen_inbox(
+    fetch: &dyn Fetch,
+    origin: &str,
+    through: u64,
+    mark: u64,
+) -> Result<(), WriteError> {
     let url = format!("{origin}/api/seen?in=inbox");
-    let body = serde_json::json!({ "through": through }).to_string();
+    let body = serde_json::json!({ "through": through, "mark": mark }).to_string();
     picture::write(fetch, Method::Json, &url, body.as_bytes()).map(|_| ())
 }
 

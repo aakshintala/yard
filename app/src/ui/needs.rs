@@ -30,6 +30,7 @@ use super::display_names;
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
 use super::post_actions::{SWIPE_COMMIT, swipe_commit, swipe_commits, swipe_haptic};
+use super::thread::menu::RowThread;
 use super::{Device, Fit, Screen, State, answers};
 use crate::client::inbox::Unread;
 use crate::client::nav::Nav;
@@ -745,11 +746,12 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
         u.title.clone()
     };
     // A channel thread's ⋯ on a long press or a right click (app.md, A row in a list). A Direct
-    // conversation's own row has none; a thread inside one has Move alone (D-1517-1).
+    // conversation's own row has none; a thread inside one offers less (D-1517-1).
     let row = home::press_row(format!("unread-{id}"), label, open);
     let row = match unread_menu(u) {
-        Some((tid, title, in_conversation)) => {
-            home::with_thread_menu(row, tid, title, in_conversation)
+        Some((tid, title, inside)) => {
+            let of = RowThread { inside, unread: u.last_id };
+            home::with_thread_menu(row, tid, title, of)
         }
         None => row,
     };

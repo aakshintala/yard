@@ -39,12 +39,27 @@ pub(in crate::ui) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -
     )
 }
 
+/// The unread sign of post `id`, a dot with no number.
+fn sign(id: u64, k: &Kit) -> El {
+    el().key(format!("new-{id}"))
+        .w(6.0)
+        .h(6.0)
+        .radius(3.0)
+        .fill(k.c.text_base)
+}
+
+/// The sign alone, for a post with no reply that holds the owner's unread mark.
+pub(super) fn marked_sign(id: u64, k: &Kit) -> El {
+    row().child(sign(id, k).label("Unread"))
+}
+
 /// The line under an entry: the reply count, the marks of the first three subscribers in order
 /// of the name the app shows, "+<n>" for the rest, and the time of the last reply; bold with a
-/// dot when it holds new replies.
+/// dot when it holds new replies. With no reply there is no line but the sign of the owner's
+/// unread mark.
 fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     if r.replies == 0 {
-        return None;
+        return (r.marked && r.new_replies()).then(|| marked_sign(r.id, k));
     }
     let new = r.new_replies();
     let words = match r.replies {
@@ -53,14 +68,7 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     };
     let mut line = row().key(format!("replies-{}", r.id)).gap(6.0).center_y();
     if new {
-        line = line.child(
-            el().key(format!("new-{}", r.id))
-                .w(6.0)
-                .h(6.0)
-                .radius(3.0)
-                .fill(k.c.text_base)
-                .a11y_hidden(),
-        );
+        line = line.child(sign(r.id, k).a11y_hidden());
     }
     line = line.child(
         text(words)
