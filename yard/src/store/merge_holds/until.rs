@@ -122,60 +122,95 @@ impl Store {
     /// Note that `met`, a CI end or a passed main, is met on each merge hold
     /// that waits for it, however its trigger is written.
     pub fn meet_merge_holds(&self, met: &Trigger) -> Result<(), StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT ticket_id, until_trigger FROM merge_holds
-             WHERE until_trigger IS NOT NULL AND until_met_at IS NULL",
-        )?;
-        let waiting = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
-            .collect::<Result<Vec<(i64, String)>, _>>()?;
-        for (ticket, written) in waiting {
-            if Trigger::parse(&written).ok().as_ref() == Some(met) {
-                self.conn.execute(
-                    "UPDATE merge_holds SET until_met_at = ?2 WHERE ticket_id = ?1",
-                    params![ticket, self.now().0],
-                )?;
+        // One transaction, so a hold replaced meanwhile is not marked.
+        self.joined(|| {
+            let mut statement = self.conn.prepare(
+                "SELECT ticket_id, until_trigger FROM merge_holds
+                 WHERE until_trigger IS NOT NULL AND until_met_at IS NULL",
+            )?;
+            let waiting = statement
+                .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?
+                .collect::<Result<Vec<(i64, String)>, _>>()?;
+            for (ticket, written) in waiting {
+                if Trigger::parse(&written).ok().as_ref() == Some(met) {
+                    self.conn.execute(
+                        "UPDATE merge_holds SET until_met_at = ?2 WHERE ticket_id = ?1",
+                        params![ticket, self.now().0],
+                    )?;
+                }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Clear each merge hold whose trigger has fired, and tell the setter of
     /// each whose trigger can no longer fire. The dispatcher calls it on each
     /// tick, with the names of the configured hosts.
     pub fn settle_merge_holds(&self, hosts: &[String]) -> Result<(), StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT ticket_id, by, until_trigger, until_seq, until_post, since,
-                    until_met_at IS NOT NULL
-             FROM merge_holds
-             WHERE until_trigger IS NOT NULL AND until_never_at IS NULL ORDER BY ticket_id",
-        )?;
-        let pending = statement
-            .query_map([], |row| {
-                Ok(Pending {
-                    ticket: TicketId(row.get(0)?),
-                    by: row.get(1)?,
-                    until: Until {
-                        held: 0,
-                        trigger: row.get(2)?,
-                        set_seq: row.get(3)?,
-                        set_post: row.get(4)?,
-                        set_at: row.get(5)?,
-                    },
-                    met: row.get(6)?,
-                    skip_parks: None,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        drop(statement);
         let hosts: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
-        for row in &pending {
-            self.joined(|| self.settle_merge_hold(row, &hosts))?;
+        for ticket in self.merge_holds_to_settle()? {
+            self.settle_merge_hold(ticket, &hosts)?;
         }
         Ok(())
     }
 
-    fn settle_merge_hold(&self, row: &Pending, hosts: &BTreeSet<&str>) -> Result<(), StoreError> {
+    /// The tickets whose merge hold has a trigger to judge. Only the tickets:
+    /// a role can replace or clear a hold before it is settled, so its row is
+    /// read when it is.
+    fn merge_holds_to_settle(&self) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT ticket_id FROM merge_holds
+             WHERE until_trigger IS NOT NULL AND until_never_at IS NULL ORDER BY ticket_id",
+        )?;
+        let tickets = statement
+            .query_map([], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(tickets)
+    }
+
+    /// Judge the hold the ticket has now, if it still waits for a trigger,
+    /// in the transaction that acts on it.
+    fn settle_merge_hold(
+        &self,
+        ticket: TicketId,
+        hosts: &BTreeSet<&str>,
+    ) -> Result<(), StoreError> {
+        self.joined(|| match self.pending_merge_hold(ticket)? {
+            Some(row) => self.settle_pending(&row, hosts),
+            None => Ok(()),
+        })
+    }
+
+    fn pending_merge_hold(&self, ticket: TicketId) -> Result<Option<Pending>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT by, until_trigger, until_seq, until_post, since,
+                        until_met_at IS NOT NULL
+                 FROM merge_holds
+                 WHERE ticket_id = ?1 AND until_trigger IS NOT NULL
+                   AND until_never_at IS NULL",
+                [ticket.0],
+                |row| {
+                    Ok(Pending {
+                        ticket,
+                        by: row.get(0)?,
+                        until: Until {
+                            held: 0,
+                            trigger: row.get(1)?,
+                            set_seq: row.get(2)?,
+                            set_post: row.get(3)?,
+                            set_at: row.get(4)?,
+                        },
+                        met: row.get(5)?,
+                        skip_parks: None,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    fn settle_pending(&self, row: &Pending, hosts: &BTreeSet<&str>) -> Result<(), StoreError> {
         let (ticket, trigger) = (row.ticket, &row.until.trigger);
         let when = When::parse(trigger)?;
         let why = match self.stands(row, &when, hosts)? {
@@ -221,5 +256,88 @@ impl Store {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::TICKET_MERGE_HOLD;
+    use crate::store::testing::{store, ticket};
+
+    /// A role acts on the hold after the tick listed it and before the tick
+    /// settles it: what it left is judged, not what was listed.
+    #[test]
+    fn a_hold_replaced_or_cleared_during_the_tick_is_not_settled_by_its_old_trigger() {
+        let (store, _clock) = store();
+        let hosts = ["a".to_string(), "b".to_string()];
+        let named: BTreeSet<&str> = ["a", "b"].into();
+        // One old trigger has fired by the tick, the other can never fire.
+        let never = ticket(&store, "never", &[]).id;
+        let next = "host:b:free".to_string();
+        let mut held = Vec::new();
+        for old in ["host:a:free".to_string(), format!("ticket:{never}:merged")] {
+            for act in ["until", "plain", "clear"] {
+                let id = ticket(&store, act, &[]).id;
+                store
+                    .set_merge_hold_until(id, "flywheel", Some("old"), &old, &hosts)
+                    .unwrap();
+                held.push((id, act));
+            }
+        }
+        store.fire_host_free("a").unwrap();
+        store.close_ticket(never).unwrap();
+
+        let listed = store.merge_holds_to_settle().unwrap();
+        assert_eq!(listed, held.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        for (id, act) in &held {
+            match *act {
+                "until" => store
+                    .set_merge_hold_until(*id, "surveyor", Some("new"), &next, &hosts)
+                    .unwrap(),
+                "plain" => {
+                    store
+                        .set_merge_hold(*id, true, "surveyor", Some("new"))
+                        .unwrap();
+                }
+                _ => {
+                    store.set_merge_hold(*id, false, "surveyor", None).unwrap();
+                }
+            }
+        }
+        let posts = || -> i64 {
+            store
+                .conn
+                .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = posts();
+        for id in listed {
+            store.settle_merge_hold(id, &named).unwrap();
+        }
+
+        assert_eq!(posts(), before);
+        for (id, act) in &held {
+            let by = store.merge_hold(*id).unwrap().map(|hold| hold.by);
+            let until = store.merge_hold_until(*id).unwrap();
+            match *act {
+                "until" => assert_eq!(until, Some((next.clone(), false))),
+                _ => assert_eq!(until, None),
+            }
+            assert_eq!(by.is_some(), *act != "clear", "{id} {act}");
+            let events = store.events(*id).unwrap();
+            let last = events
+                .iter()
+                .rfind(|event| event.name == TICKET_MERGE_HOLD)
+                .unwrap();
+            assert_eq!(last.payload["by"], "surveyor", "{id} {act}");
+        }
+
+        // The new trigger still clears the hold that names it.
+        store.fire_host_free("b").unwrap();
+        store.settle_merge_holds(&hosts).unwrap();
+        for (id, act) in &held {
+            assert_eq!(store.merge_hold(*id).unwrap().is_some(), *act == "plain");
+        }
     }
 }
