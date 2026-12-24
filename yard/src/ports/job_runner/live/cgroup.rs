@@ -166,4 +166,20 @@ mod tests {
         assert_ne!(unsafe { libc::kill(child.id() as i32, 0) }, 0, "not killed");
         fs::remove_dir_all(&root).unwrap();
     }
+
+    /// A check that made cgroups of its own: its end removes those too.
+    /// Plain empty directories stand in, which `remove_dir` refuses while
+    /// they hold another, as the kernel does a cgroup with a child.
+    #[test]
+    fn a_kill_removes_the_cgroups_made_inside_its_own() {
+        let root = crate::testing::temp_path("yard-cg-nested");
+        fs::create_dir_all(&root).unwrap();
+        let cg = CheckCgroup::make_under(&root, OsStr::new("/jobs/a")).unwrap();
+        fs::create_dir_all(cg.path.join("inner").join("innermost")).unwrap();
+        let left = cg.kill(Duration::from_millis(300));
+        let stayed = cg.path.exists();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(left, Vec::<i32>::new());
+        assert!(!stayed, "the check's cgroup and those inside it stayed");
+    }
 }
