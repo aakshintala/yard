@@ -1011,7 +1011,10 @@ impl Facts {
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
                     facts.check_failed = None;
-                    facts.fix_unverified = true;
+                    // The first commit on record has none before it to diff
+                    // from: no verify can judge it, and no review has read an
+                    // earlier head, so the reviews read all of it (t-1696).
+                    facts.fix_unverified = facts.fix_base.is_some();
                     // Only a fix of the placed node counts: a fix of
                     // another node still running at the placement says
                     // nothing of this one. A record naming no node is the
