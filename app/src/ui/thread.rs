@@ -582,6 +582,10 @@ fn landed(
         }
         other => other,
     };
+    #[cfg(test)]
+    {
+        st.thread_answers += 1;
+    }
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };

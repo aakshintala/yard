@@ -273,6 +273,9 @@ pub struct State {
     /// Answers of `run` applied on the UI thread; lets a test wait for the answer it asked for.
     #[cfg(test)]
     pub(crate) ran: u32,
+    /// Thread reads answered, the dropped ones included (tests only).
+    #[cfg(test)]
+    pub(crate) thread_answers: u32,
     /// The open screens, by id, the one drawn last on top. Rune's stack holds the ids; a screen
     /// it has popped stays here until its slide out is over.
     nav: NavigationStackState<u64>,
@@ -486,6 +489,8 @@ impl State {
             landed: 0,
             #[cfg(test)]
             ran: 0,
+            #[cfg(test)]
+            thread_answers: 0,
             nav: stack(0),
             screens: vec![(0, screen)],
             next: 1,

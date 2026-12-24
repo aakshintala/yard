@@ -4,7 +4,7 @@
 
 use rune::{ScrollPos, Tx};
 
-use super::{Read, Thread, drawn};
+use super::{Read, Thread, WINDOW, drawn};
 use crate::ui::channel::Place;
 
 /// The place the thread belongs to: its channel, the role of a Direct thread, or General. `None`
@@ -13,6 +13,18 @@ pub(in crate::ui) fn home(t: &Thread) -> Option<Place> {
     match &t.read {
         Read::Ready(thread) => Some(super::bar::place(t, thread).1),
         _ => None,
+    }
+}
+
+/// Moves a thread left at its foot to the newest posts, when its window stopped short of them
+/// (it was opened at a match): replies posted while the place was away are drawn (t-1741). One
+/// scrolled up keeps its window.
+pub(in crate::ui) fn to_newest(t: &mut Thread) {
+    if !t.away
+        && t.last.take().is_some()
+        && let Read::Ready(thread) = &t.read
+    {
+        t.first = thread.posts.get(thread.posts.len().saturating_sub(WINDOW)).map(|p| p.id);
     }
 }
 

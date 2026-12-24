@@ -464,14 +464,15 @@ fn a_thread_left_at_its_foot_comes_back_at_the_newest_reply() {
 }
 
 /// Draws frames that do not move the clock until `done`: no timed read comes due, so only a
-/// read made at once can satisfy it (t-1741).
+/// read made at once can satisfy it (t-1741). The wait for the worker is timed by the wall.
 fn at_once(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&mut Runtime<State>) -> bool) {
-    for _ in 0..3_000 {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(10) {
         rt.frame(0.0);
         if done(rt) {
             return;
         }
-        std::thread::yield_now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     panic!("never read at once: {what}");
 }
@@ -584,10 +585,45 @@ fn a_read_still_out_when_the_place_was_left_does_not_delay_the_next() {
     fake.serve(&path, long(id, 61));
     tap(&mut rt, "channel-general");
     reply_at_foot(&mut rt);
+    let answers = read(&mut rt, |st| st.thread_answers);
     fake.release_next_read();
-    for _ in 0..30 {
-        rt.frame(0.0);
-        std::thread::yield_now();
-    }
+    // The clock stands still, so the one answer still to come is the held one.
+    at_once(&mut rt, "the older answer is taken in", |rt| {
+        read(rt, |st| st.thread_answers) > answers
+    });
+    rt.frame(0.0);
     assert!(has(&rt, "post-61"), "the older answer changes nothing");
+}
+
+/// A thread opened at an early post draws one window that stops short of the newest.
+#[test]
+fn a_thread_left_at_the_foot_of_an_older_window_comes_back_at_the_newest_reply() {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    let id = first_row(&mut rt);
+    let path = format!("/api/topics/{id}");
+    let n = thread::WINDOW as u64 + 50;
+    fake.serve(&path, long(id, n));
+    rt.update(move |st, _| thread::open_at(st, KEPT.to_owned(), id, "A long thread".into(), 1));
+    until(&mut rt, thread_ready(id));
+    wait(&mut rt, "it opens at the early post", |rt| {
+        has(rt, "newer-posts")
+    });
+    let [x, y, w, h] = rect(&rt, "thread-posts");
+    rt.wheel(x + w / 2.0, y + h / 2.0, -100_000.0);
+    wait(&mut rt, "the foot of that window", at_foot);
+    assert!(
+        has(&rt, "newer-posts"),
+        "the window stops short of the newest"
+    );
+
+    go(&mut rt, "channel-eval");
+    fake.serve(&path, long(id, n + 1));
+    tap(&mut rt, "channel-general");
+    let newest = format!("post-{}", n + 1);
+    at_once(&mut rt, "the newest reply at the foot", |rt| {
+        has(rt, &newest) && at_foot(rt)
+    });
+    assert!(!has(&rt, "newer-posts"));
 }

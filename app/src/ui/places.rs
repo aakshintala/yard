@@ -269,10 +269,11 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
     if !wide(st) || (key == Spot::Needs.key() && answers::wanted(st)) {
         return;
     }
-    let Some(screen) = st.places.kept.remove(&key) else {
+    let Some(mut screen) = st.places.kept.remove(&key) else {
         return;
     };
-    if let Screen::Thread(t) = &screen {
+    if let Screen::Thread(t) = &mut screen {
+        thread::keep::to_newest(t);
         st.places.scroll = Some((t.uid(), thread::keep::rewind(t)));
     }
     let id = st.next;
