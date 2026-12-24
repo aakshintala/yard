@@ -805,6 +805,23 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
     assert_eq!(handle.send("after the end"), harness::Sent::Ended);
 }
 
+/// An activation's `TMPDIR` reaches its Fiber session beside the threads, and
+/// nothing else of the job's environment does (t-1691).
+#[test]
+fn the_jobs_temp_dir_reaches_the_session_in_its_environment() {
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.env.push(("TMPDIR".into(), "/yard-tmp/a9".into()));
+    s.env.push(("RUST_TEST_THREADS".into(), "4".into()));
+    s.env.push(("OTHER".into(), "kept out".into()));
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    assert_eq!(
+        named(&commands(&h), "start")[0]["args"]["env"],
+        json!(["RUST_TEST_THREADS=4", "TMPDIR=/yard-tmp/a9"])
+    );
+}
+
 /// The host's `RUST_TEST_THREADS` reaches a Fiber job in the session's
 /// environment, as `start`'s `env`, and not in its prompt; a job whose
 /// environment sets none sends no `env` (worker.md section 6c).

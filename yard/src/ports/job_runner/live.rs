@@ -36,7 +36,7 @@
 //! run. Before it is recorded as `lost`, and so before the ticket can start
 //! another, this runner kills every process in the supervisor's session, whose
 //! id is the pid in `lock`, and sees the session empty, and removes the
-//! check's temp dir.
+//! check's or the activation's temp dir.
 //!
 //! [`supervise`]: super::supervise
 
@@ -298,7 +298,8 @@ pub struct LiveConfig {
     /// The clones and lane worktrees roots, as the git adapter has them.
     pub clones: PathBuf,
     pub worktrees: PathBuf,
-    /// The root of the per-lane temp directories the check runs with.
+    /// The root of the temp directories checks and activations run with, one
+    /// each.
     pub check_tmp: PathBuf,
     /// Environment names the check inherits besides the built-in list
     /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`), and
@@ -1252,6 +1253,6 @@ mod machine_sccache;
 mod measure;
 mod sccache;
 mod temp_dir;
-use self::temp_dir::{old_temp_dir, temp_dir};
+use self::temp_dir::{activation_temp_dir, old_temp_dir, temp_dir};
 #[cfg(test)]
 mod tests;

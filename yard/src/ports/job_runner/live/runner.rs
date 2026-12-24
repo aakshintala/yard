@@ -378,6 +378,13 @@ impl LiveJobRunner {
         for (name, value) in &order.env {
             command.env(name, value);
         }
+        // Activations all run as one user, so each gets a temp dir of its
+        // own, which the supervisor makes and removes (t-1691).
+        if kind == JobKind::Activation {
+            let key = dir.file_name().unwrap_or_default().to_string_lossy();
+            let tmp = activation_temp_dir(&self.config.check_tmp, &key);
+            command.arg("--tmp").arg(&tmp).env("TMPDIR", &tmp);
+        }
         // The host's limit on one `cargo test`, not a default: it is set
         // last, over the order's and the host's own value, unless a
         // `check_env` entry yard was given for the job names the variable
@@ -635,7 +642,7 @@ impl LiveJobRunner {
             let kept = if let Some(ended) = read(&exit)? {
                 match builtin::remove_token(&dir) {
                     Ok(()) => {
-                        self.remove_old_temp_dir(key);
+                        self.remove_left_temp_dir(key);
                         return Ok(Some(ended));
                     }
                     Err(error) => io_failed(&token)(error),
@@ -661,7 +668,7 @@ impl LiveJobRunner {
                 if let Some(ended) = read(&exit)? {
                     match builtin::remove_token(&dir) {
                         Ok(()) => {
-                            self.remove_old_temp_dir(key);
+                            self.remove_left_temp_dir(key);
                             return Ok(Some(ended));
                         }
                         Err(error) => io_failed(&token)(error),
@@ -686,23 +693,28 @@ impl LiveJobRunner {
         }
     }
 
-    /// Remove the old-named temp dir ([`old_temp_dir`]) of a check that ended
-    /// by itself: its supervisor removed only the dir it was given. One that
-    /// cannot be removed is logged and does not change how the check ended.
-    fn remove_old_temp_dir(&self, key: &str) {
-        if !matches!(self.kind(key), Ok(JobKind::Check)) {
-            return;
-        }
-        let old = old_temp_dir(&self.config.check_tmp, key);
-        if let Err(error) = supervise::remove_tree(&old) {
-            eprintln!("yard: {key}: could not remove {}: {error}", old.display());
+    /// Remove the temp dir a job that ended by itself may have left: a
+    /// check's old-named one ([`old_temp_dir`]), as its supervisor removed
+    /// only the dir it was given, or an activation's, when its supervisor
+    /// could not remove it or died first. One that cannot be removed is
+    /// logged and does not change how the job ended.
+    fn remove_left_temp_dir(&self, key: &str) {
+        let check_tmp = &self.config.check_tmp;
+        let left = match self.kind(key) {
+            Ok(JobKind::Check) => old_temp_dir(check_tmp, key),
+            Ok(JobKind::Activation) => activation_temp_dir(check_tmp, key),
+            _ => return,
+        };
+        if let Err(error) = supervise::remove_tree(&left) {
+            eprintln!("yard: {key}: could not remove {}: {error}", left.display());
         }
     }
 
     /// Stop the supervisor's session and what it started: kill the session
-    /// and see it empty, then remove a check's temp dir. Then, unless the supervisor
-    /// wrote `exit`, record `ended` with `note`. Any step that fails is an
-    /// error and nothing is recorded.
+    /// and see it empty, then remove a check's or an activation's temp dir.
+    /// Then, unless the supervisor wrote `exit`, record `ended` with `note`.
+    /// Any step that fails is an error and nothing is recorded, but for an
+    /// activation's temp dir, whose failed removal is only logged.
     ///
     /// A `lock` a stop took (see [`supervise`]) names no supervisor and
     /// nothing was started: only `exit` is written, as `stopped`.
@@ -794,6 +806,9 @@ impl LiveJobRunner {
             for tmp in [temp_dir(check_tmp, key), old_temp_dir(check_tmp, key)] {
                 supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
             }
+        }
+        if kind == JobKind::Activation {
+            self.remove_left_temp_dir(key);
         }
         // The supervisor may have written `exit` just before it was stopped.
         if read(&exit)?.is_some() {

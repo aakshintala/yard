@@ -21,7 +21,7 @@
 //!
 //! Added here: [`attempt`], which runs one turn through the hub under the
 //! idle, tool idle and deadline windows and a stop, and gives the result as
-//! an [`Outcome`]; the host's `RUST_TEST_THREADS` in the session's
+//! an [`Outcome`]; the job's `RUST_TEST_THREADS` and `TMPDIR` in the session's
 //! environment through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
@@ -179,17 +179,16 @@ fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
     hub::hub_socket_path(&home)
 }
 
-/// The pairs `start` sets in the session's tool environment: the host's
-/// `RUST_TEST_THREADS` when the job's environment sets one (worker.md
-/// section 6c). The hub builds every session's environment itself and takes
-/// nothing else of the job's.
+/// The pairs `start` sets in the session's tool environment, each when the
+/// job's environment sets it: the host's `RUST_TEST_THREADS` (worker.md
+/// section 6c) and an activation's `TMPDIR` (roles.md section 7). The hub
+/// builds every session's environment itself and takes nothing else of the
+/// job's.
 fn session_env(spec: &Spec) -> Vec<String> {
-    spec.env
+    ["RUST_TEST_THREADS", "TMPDIR"]
         .iter()
-        .rev()
-        .find(|(k, _)| k == "RUST_TEST_THREADS")
+        .filter_map(|name| spec.env.iter().rev().find(|(k, _)| k == name))
         .map(|(k, v)| format!("{k}={v}"))
-        .into_iter()
         .collect()
 }
 

@@ -171,6 +171,12 @@ pub fn run(
             if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
                 env.push(("RUST_TEST_THREADS".into(), threads));
             }
+            // An activation's own temp dir (t-1691), for the same reason.
+            if order.kind == super::JobKind::Activation
+                && let Ok(tmp) = std::env::var("TMPDIR")
+            {
+                env.push(("TMPDIR".into(), tmp));
+            }
             env
         },
         resume,

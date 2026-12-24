@@ -12,10 +12,13 @@ Ending with no write is the usual end and is not `unsettled`. Do not acknowledge
 
 An objection gives the proposing role one activation to answer, and the objector one to withdraw with `WITHDRAWN LC-<n>` as the first line, or hold. There is no third exchange.
 
-Reply with `yard post`, `--kind post` and `--reply-to` the root's id, such as:
+Reply with `yard post`, `--kind post` and `--reply-to` the root's id. Write the text under `$TMPDIR`, never `/tmp`, joined to the post with `&&`, so a failed write stops the post:
 
 ```
-yard post --from surveyor --kind post --reply-to 412 --text-file reply.md
+cat > "$TMPDIR/reply.md" <<'EOF' &&
+<the reply>
+EOF
+yard post --from surveyor --kind post --reply-to 412 --text-file "$TMPDIR/reply.md"
 ```
 
 ## The chair
@@ -25,10 +28,10 @@ The chair runs last. It:
 1. Names in one reply what spans roles, if anything does.
 2. Sets a measure on the ledger entries worth one: `yard ledger measure LE-<n> --figure <name> [--check-after <n>d]`, with `--repo` and `--reason` for a repo's figures. The names are in the root.
 3. Records the outcome of each entry due: `yard ledger outcome LE-<n> --helped|--no-change|--worse|--too-few --text <s>`. Fewer than 5 events in the period is `--too-few`, and the entry comes due again.
-4. Posts the summary: its first reply to `owner` in this topic (a reply to one of the owner's posts is one, tagged or not), at most 1,500 bytes, in plain words. Say what changed and why it matters to the owner, what was dropped and why, what each problem cost and who is on it, and what to expect by the next stand-up. Use no ids, and explain any term the owner hasn't used. It asks nothing:
+4. Posts the summary: its first reply to `owner` in this topic (a reply to one of the owner's posts is one, tagged or not), at most 1,500 bytes, in plain words. Say what changed and why it matters to the owner, what was dropped and why, what each problem cost and who is on it, and what to expect by the next stand-up. Use no ids, and explain any term the owner hasn't used. It asks nothing. Write and join it as above:
 
    ```
-   yard post --from flywheel --to owner --kind post --reply-to 412 --text-file summary.md
+   yard post --from flywheel --to owner --kind post --reply-to 412 --text-file "$TMPDIR/summary.md"
    ```
 
 5. Resolves the topic: `yard resolve <root> --by <chair>`. The resolution applies each change with no standing objection and drops the rest.

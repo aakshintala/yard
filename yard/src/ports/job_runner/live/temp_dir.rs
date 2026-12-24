@@ -1,11 +1,11 @@
-//! The name of a check run's temp dir under `check_tmp`, its `TMPDIR`. Tests
-//! open Unix sockets under it, and a socket path holds at most 103 bytes on
-//! macOS, 107 on Linux, so the name is short and does not repeat the job's
-//! key (t-1442). Edited for how that name is made.
+//! The name of a check run's or an activation's temp dir under `check_tmp`,
+//! its `TMPDIR`. Tests open Unix sockets under it, and a socket path holds at
+//! most 103 bytes on macOS, 107 on Linux, so the name is short and does not
+//! repeat the job's key (t-1442). Edited for how that name is made.
 
 use super::*;
 
-/// The longest name [`temp_dir`] makes.
+/// The longest name [`temp_dir`] and [`activation_temp_dir`] make.
 const LONGEST: usize = 12;
 
 /// The temp dir of the check run under `key`: the job's number, then a letter
@@ -35,14 +35,32 @@ pub(super) fn temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
         .filter(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
         .map(|number| format!("{number}{letters}"))
         .filter(|name| name.len() <= LONGEST)
-        .unwrap_or_else(|| {
-            // FNV-1a, cut to the 11 hex digits that fit after the `h`.
-            let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
-                (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
-            });
-            format!("h{:011x}", hash >> 20)
-        });
+        .unwrap_or_else(|| hashed('h', key));
     check_tmp.join(name)
+}
+
+/// The temp dir of the activation under `key`: `a`, then its id, the key's
+/// last number (`t-0-activation-1000-87` is `a87`). An id is one
+/// activation's alone, and the letter keeps it apart from a check whose job
+/// has the same number (t-1691). A key with no number gets `x` and a hash.
+pub(super) fn activation_temp_dir(check_tmp: &Path, key: &str) -> PathBuf {
+    let name = key
+        .rsplit_once('-')
+        .map(|(_, id)| id)
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        .map(|id| format!("a{id}"))
+        .filter(|name| name.len() <= LONGEST)
+        .unwrap_or_else(|| hashed('x', key));
+    check_tmp.join(name)
+}
+
+/// `letter`, then an FNV-1a hash of `key`, cut to the 11 hex digits that fit
+/// after it.
+fn hashed(letter: char, key: &str) -> String {
+    let hash = key.bytes().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100000001b3)
+    });
+    format!("{letter}{:011x}", hash >> 20)
 }
 
 /// The dir a run under `key` had before t-1442, named by the whole key. A

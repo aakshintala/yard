@@ -1,10 +1,10 @@
 # Worked cards
 
-Three cards a role posts with a question to the owner. Each passes `yard card check`. The question's title, context, options argued and recommendation go in its JSON, as the preamble says; the card holds only what the owner fills in and the buttons that answer.
+Three cards a role posts with a question to the owner. Each passes `yard card check`. The question's title, context, options argued and recommendation go in its JSON, as the preamble says; the card holds only what the owner fills in and the buttons that answer. Write both files under `$TMPDIR`, never `/tmp`, and join each write, the check and the post with `&&`, so a failed one stops the post.
 
 ```
-yard card check card.json
-yard post --from switchyard --to owner --kind question --text-file question.json --card card.json
+yard card check "$TMPDIR/card.json" &&
+yard post --from switchyard --to owner --kind question --text-file "$TMPDIR/question.json" --card "$TMPDIR/card.json"
 ```
 
 A field is `note`, `text`, `number`, `date`, `check` or `pick`. Every field but a `note` has a `key` (lowercase letters, digits, `_`) and a `label`, and a starting value in `values`. Each button has an `id`, a `label` and `says`: the sentence recorded as the owner's answer, so it says what pressing does. At most one button is `"primary": true`.

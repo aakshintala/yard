@@ -216,6 +216,36 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_body_rules() {
     }
 }
 
+/// Every activation runs as one user, so a post's text is written under its
+/// own `$TMPDIR`, and a write that fails stops the post (t-1691).
+#[test]
+fn a_brief_that_posts_from_a_file_writes_it_under_tmpdir_and_joins_the_two() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    for name in [
+        "activation.md",
+        "status.md",
+        "standup.md",
+        "cards.md",
+        "improve.md",
+    ] {
+        let text = std::fs::read_to_string(dir.join(name)).unwrap();
+        assert!(text.contains("under `$TMPDIR`"), "{name}");
+        assert!(text.contains("`&&`"), "{name}");
+        for line in post_lines(&text) {
+            let words = words(line);
+            for pair in words.windows(2) {
+                if ["--text-file", "--card"].contains(&pair[0].as_str()) {
+                    let file = &pair[1];
+                    assert!(
+                        file == "-" || file.starts_with("$TMPDIR/"),
+                        "{name}: {line}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The rehearsal's two post commands (INSTALL.md, "Rehearsing the
 /// switch") pass the parser and the body rules, and the first opens
 /// a topic the second replies to.
