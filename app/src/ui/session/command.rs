@@ -234,4 +234,4 @@ pub(super) fn view(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
 
 #[cfg(test)]
 #[path = "command_tests.rs"]
-mod tests;
+pub(super) mod tests;

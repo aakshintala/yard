@@ -2,9 +2,9 @@
 //! its totals (`totals`), the line of what ran it, and its events in order. Messages and opened
 //! instructions are drawn as a post's text is, by `links`; a command's input and output and the
 //! harness's own words are plain text. Instructions and commands (`command`) are each folded to one
-//! line, a button that opens them. It opens from a
-//! ticket's Runs tab, a failed step's Log, and a session hit in search, which opens it at the
-//! hit's event, scrolled to it, unfolded and marked. While the run has not ended each refresh asks
+//! line, a button that opens them, and the commands between two other events to one line together
+//! (`group`). It opens from a ticket's Runs tab, a failed step's Log, and a session hit in search,
+//! which opens it at the hit's event, scrolled to it, unfolded and marked. While the run has not ended each refresh asks
 //! for the events after the last it holds and appends them; what was opened stays open, and the
 //! list follows its end while the end is in view.
 //!
@@ -26,7 +26,10 @@ use crate::client::sessions::{self as client, Event, Failed, Hit, Log};
 use crate::client::{Fetch, ReadError};
 
 mod command;
+mod group;
 mod totals;
+
+use group::Item;
 
 pub struct Session {
     pub run: i64,
@@ -40,6 +43,8 @@ pub struct Session {
     mark: Option<i64>,
     /// The instructions and commands that are open, by event.
     opened: HashSet<i64>,
+    /// The groups of commands that are open, by their first command.
+    groups: HashSet<i64>,
     /// The text of each message and instructions with its references linked, by event: made once
     /// as it lands, since a run can hold thousands.
     linked: HashMap<i64, String>,
@@ -68,6 +73,7 @@ pub fn open(st: &mut State, run: i64, at: Option<i64>) {
         goto: at,
         mark: at,
         opened: at.into_iter().collect(),
+        groups: HashSet::new(),
         linked: HashMap::new(),
         drawn: HashMap::new(),
         live: false,
@@ -127,7 +133,13 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
     match (answer, &mut s.read) {
         (Ok(new), Read::Ready(log)) => {
             let last = log.events.last().map_or(-1, |e| e.n);
+            let reading = group::lone(log).filter(|n| s.opened.contains(n));
             log.events.extend(new.events.into_iter().filter(|e| e.n > last));
+            // An open command that others joined stays in view, so their group is open.
+            if let Some(id) = reading.and_then(|n| group::holding(log, n)) {
+                s.groups.insert(id);
+                group::hold(id, tx);
+            }
             // A late answer from before the run ended does not take that back.
             if log.run.ended_at.is_none() || new.run.ended_at.is_some() {
                 log.run = new.run;
@@ -141,7 +153,10 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
                 // One taller than the page shows from its line, not from its end.
                 match e.kind.as_str() {
                     "told" => tx.scroll_into_view(format!("told-{}", e.n)),
-                    "tool" => tx.scroll_into_view(format!("command-{}", e.n)),
+                    "tool" => {
+                        s.groups.extend(group::holding(&log, e.n));
+                        tx.scroll_into_view(format!("command-{}", e.n));
+                    }
                     _ => {}
                 }
             }
@@ -237,14 +252,27 @@ pub fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
     } else {
         // The last message so far, which the end's text often is again.
         let mut last = "";
-        for e in &log.events {
-            match e.kind.as_str() {
-                // The totals hold them.
-                "usage" | "call1_usage" => continue,
-                "said" => last = e.text.trim(),
-                _ => {}
+        for item in group::items(&log.events) {
+            match item {
+                Item::One(e) => {
+                    if e.kind == "said" {
+                        last = e.text.trim();
+                    }
+                    body = body.child(event(s, e, last, k));
+                }
+                Item::Commands(g) => {
+                    let open = match g.line(s, &log.run, (device.now)(), k) {
+                        Some((line, open)) => {
+                            body = body.child(line);
+                            open
+                        }
+                        None => true,
+                    };
+                    if open {
+                        body = body.children(g.commands.iter().map(|e| event(s, e, last, k)));
+                    }
+                }
             }
-            body = body.child(event(s, e, last, k));
         }
     }
     // While it runs the list follows its end, as a thread's does, and its last events are followed
