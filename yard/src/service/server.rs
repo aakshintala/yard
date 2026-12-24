@@ -20,6 +20,7 @@ use serde_json::json;
 
 use super::actor::{self, Caller, Presented};
 use super::authz::{self, Facts};
+use super::daemon::named_thread;
 use super::lines::{Deadline, read_line_max};
 use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
@@ -150,7 +151,7 @@ impl Server {
                 continue;
             }
             let (server, open) = (server.clone(), open.clone());
-            std::thread::spawn(move || {
+            named_thread("request", move || {
                 server.connection(stream);
                 open.fetch_sub(1, Ordering::SeqCst);
             });
