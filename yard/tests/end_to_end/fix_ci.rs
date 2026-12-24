@@ -961,6 +961,96 @@ fn a_repeat_after_a_repaired_merge_goes_to_the_fix_without_merging_main_again() 
     assert!(world.github.reruns().is_empty(), "a repeat is no flake");
 }
 
+/// CI fails on `widgets::count`, wait_ci merges main as `m1`, and while CI
+/// runs there main conflicts with it: a repair that names no failure makes a
+/// new head, whose CI then fails naming `failed_on_repaired` while main moves
+/// on to `m2`. Returns the ticket and the repaired head (t-1587).
+fn failed_again_after_conflict_repair(
+    world: &World,
+    failed_on_repaired: &str,
+) -> (TicketId, CommitSha) {
+    let ticket = failed_again_after_merge(world, "widgets::count");
+    // CI has no result on m1 yet: GitHub shows the conflict and no checks.
+    conflict_on(world, "m1");
+    conflict_in_widget(world);
+    world.run(ticket);
+    let started = payloads(world, ticket, "merge.repair_started");
+    assert_eq!(started.len(), 1, "{:?}", world.record(ticket));
+    let named = started[0].get("failed").and_then(|f| f.as_array());
+    assert!(named.is_none_or(|f| f.is_empty()), "{started:?}");
+    let repaired = payloads(world, ticket, "merge.repaired");
+    assert_eq!(repaired.len(), 1, "{:?}", world.record(ticket));
+    let head = world.git.current_head(&world.worktree(ticket)).unwrap();
+    assert_eq!(world.git.pushed().last(), Some(&head));
+    world
+        .github
+        .set_pr(PrNumber(1), failing(&head.0, &["test"], 1))
+        .unwrap();
+    world.github.add_failed_log(
+        &head,
+        "test",
+        &format!("test {failed_on_repaired} ... FAILED"),
+    );
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    (ticket, head)
+}
+
+/// The same test failing again after a conflict repair between the two
+/// failures goes to fix_ci, with no second merge of main (t-1587).
+#[test]
+fn a_repeat_after_a_conflict_repair_goes_to_fix_ci_without_merging_main_again() {
+    let world = World::new();
+    let (ticket, head) = failed_again_after_conflict_repair(&world, "widgets::count");
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert_eq!(
+        named_times(&record, "wait_ci.merged_main_before_rerun"),
+        1,
+        "{record:?}"
+    );
+    let failed = record.iter().position(|n| n == "wait_ci.failed").unwrap();
+    assert_eq!(record[failed..failed + 2], ["wait_ci.failed", "fix.done"]);
+    let failure = &payloads(&world, ticket, "wait_ci.failed")[0];
+    assert_eq!(failure["commit"], head.0);
+    let fixes = payloads(&world, ticket, "fix.done");
+    assert_eq!(fixes.last().unwrap()["node"], "fix_ci");
+    assert!(!world.git.pushed().contains(&sha("m2")));
+    assert!(world.github.reruns().is_empty(), "a repeat is no flake");
+}
+
+/// Another test failing after the conflict repair is a new failure: main is
+/// merged once more and CI runs on that merge (t-1587).
+#[test]
+fn a_different_failure_after_a_conflict_repair_merges_main_and_reruns_ci() {
+    let world = World::new();
+    let (ticket, head) = failed_again_after_conflict_repair(&world, "widgets::other");
+
+    let report = world.run(ticket);
+
+    let record = world.record(ticket);
+    let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
+    assert_eq!(merges.len(), 2, "{record:?}");
+    assert_eq!(merges[1]["failed"], serde_json::json!(["widgets::other"]));
+    assert!(
+        !record.contains(&"wait_ci.failed".to_string()),
+        "{record:?}"
+    );
+    // The push of the merge is what runs CI again, and the ticket waits on it.
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1"), head, sha("m2")]);
+    assert!(
+        matches!(
+            report.outcome,
+            Outcome::Wait {
+                step: Step::WaitCi,
+                ..
+            }
+        ),
+        "{report:?}"
+    );
+}
+
 /// A failure naming no test repeats on the same workflow's job, and is new on
 /// another workflow's job of the same name.
 #[test]
