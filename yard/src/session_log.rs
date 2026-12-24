@@ -77,7 +77,9 @@ const SHAPES: &[(&str, &str, bool)] = &[
     ),
     (
         "github",
-        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})",
+        // The second is the current shape: digits, then three parts
+        // joined by dots.
+        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|gh[pousr]_[0-9]+_[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){2}|github_pat_[A-Za-z0-9_]{22,})",
         false,
     ),
     (
@@ -479,6 +481,29 @@ mod tests {
             assert_eq!(tool["removed"], 2, "{kind}: {tool}");
             assert_eq!(said["removed"], 1, "{kind}: {said}");
             assert_eq!(log.removed, 3, "{kind}");
+        }
+    }
+
+    /// A token in GitHub's current shape, `ghs_<digits>_` and three parts
+    /// joined by dots, is removed whole wherever it appears.
+    #[test]
+    fn a_github_token_of_the_new_shape_is_removed_whole() {
+        let token = format!(
+            "ghs_1234567_{}.{}.{}",
+            "A1b2C3".repeat(6),
+            "d4E5f6".repeat(43).get(..254).unwrap(),
+            "g7H-i8_".repeat(7).get(..43).unwrap(),
+        );
+        let redactor = Redactor::new(&LogRules::default(), Vec::new(), None).unwrap();
+        for (before, after) in [
+            ("", ""),
+            (r#"{"token":""#, r#""}"#),
+            ("https://x-access-token:", "@example.com/o/r.git"),
+            ("The token is ", "."),
+        ] {
+            let (out, removed) = redactor.remove(&format!("{before}{token}{after}"));
+            assert_eq!(out, format!("{before}[removed:github]{after}"));
+            assert_eq!(removed, 1);
         }
     }
 
