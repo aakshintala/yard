@@ -234,7 +234,7 @@ def request(value):
                 re.fullmatch(r"[0-9a-f]{40}", value["commit"]), "commit must be a full hash")
     if "token" in value:
         require(isinstance(value["token"], str) and
-                re.fullmatch(r"[A-Za-z0-9_]+", value["token"]), "invalid token")
+                re.fullmatch(r"[A-Za-z0-9_.-]+", value["token"]), "invalid token")
     return value
 
 
