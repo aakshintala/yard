@@ -546,6 +546,16 @@ mod tests {
     }
 
     #[test]
+    fn an_end_from_outside_by_another_installed_copy_says_it_was_installed_again() {
+        let dir = scratch("installed-again");
+        let running = "build: 0.1.0\nlaunched: 5\ninstalled: another copy\nat: 9\n";
+        std::fs::write(dir.join(RUNNING), running).unwrap();
+        collect(&dir);
+        let report = only_report(&dir);
+        assert!(report.contains("installed again"), "{report}");
+    }
+
+    #[test]
     fn an_exit_is_reported_and_a_report_not_sent_is_kept_before_the_next() {
         let dir = scratch("exit");
         std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
