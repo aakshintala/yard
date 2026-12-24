@@ -521,7 +521,7 @@ impl Store {
             (super::Life::Until, Some(until)) if until.0 <= now.0 => {
                 return Err(StoreError::OwnerSaid(format!(
                     "--life until:{} is in the past",
-                    super::format_at(until)
+                    super::shown_at(until)
                 )));
             }
             (super::Life::Until, Some(until)) => Some(until.0),

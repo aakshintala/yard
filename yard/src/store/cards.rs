@@ -173,6 +173,21 @@ pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// The zone a command that prints its own times (`--direct`, `--backup`)
+/// writes them in: the config's, else the host's, never the shell's `TZ`.
+/// Call it before any thread starts, as `set_process_zone`.
+pub fn set_command_zone(name: Option<&str>) -> Result<(), String> {
+    if name.is_some() {
+        return set_process_zone(name);
+    }
+    // SAFETY: as in `set_process_zone`.
+    unsafe {
+        std::env::remove_var("TZ");
+        tzset();
+    }
+    Ok(())
+}
+
 /// Refuse a zone name the system's zone database does not hold, changing
 /// nothing: what `set_process_zone` checks before it sets, and a reload
 /// checks alone.

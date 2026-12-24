@@ -82,6 +82,7 @@ pub use entries::{
 };
 mod journal;
 mod lessons;
+mod local_time;
 pub mod major;
 mod marks;
 mod merge_holds;
@@ -267,6 +268,8 @@ pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
     SubjectKind, Wake, always_part_len, render_always,
 };
+pub(crate) use local_time::instant_of;
+pub use local_time::{shown_at, shown_trigger};
 pub use major::{
     DecisionRef, DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line,
 };

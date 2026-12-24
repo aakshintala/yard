@@ -1773,7 +1773,7 @@ impl Store {
                 return Err(refused(format!(
                     "{} is not due until {}",
                     entry.name(),
-                    due.map_or("-".to_string(), format_at)
+                    due.map_or("-".to_string(), super::shown_at)
                 )));
             }
         }

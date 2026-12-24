@@ -2654,7 +2654,7 @@ fn a_decisions_part_keeps_a_set_that_fits_whole_though_a_prefix_footer_would_not
         })
         .unwrap()
         .id;
-    for (n, size) in [(0, 60), (1, 270)] {
+    for (n, size) in [(0, 54), (1, 264)] {
         clock.advance(Duration::from_secs(1));
         let reach = NewReach {
             repos: vec![repo.clone()],

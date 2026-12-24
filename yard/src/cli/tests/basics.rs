@@ -244,10 +244,11 @@ fn ticket_show_gives_why_the_ticket_waits_now() {
     world.store.wait_set(id, &waiting).unwrap();
 
     let shown = world.yard(&["ticket", "show", &id.to_string()]).unwrap();
+    let since = crate::store::shown_at(crate::types::Timestamp(0));
     assert!(
         shown
             .text
-            .contains("\nwaiting: lane_cap on lane-host since 1970-01-01T00:00Z"),
+            .contains(&format!("\nwaiting: lane_cap on lane-host since {since}")),
         "{}",
         shown.text
     );
