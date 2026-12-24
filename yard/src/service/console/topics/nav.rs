@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::store::{OWNER, PostKind, Store, StoreError};
+use crate::store::{OWNER, PostKind, Store, StoreError, TopicNav};
 
 #[derive(Default)]
 struct Counts {
@@ -15,13 +15,17 @@ struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, open: bool, owed: bool, unread: bool, waiting: bool, at: i64) {
+    fn add(&mut self, topic: &TopicNav) {
+        let at = topic.last_at;
         self.last_at = Some(self.last_at.map_or(at, |held| held.max(at)));
-        if open {
+        if topic.open {
             self.open += 1;
-            self.owed += usize::from(owed);
-            self.unread += usize::from(unread);
-            self.waiting = (self.open == 1 || self.waiting) && waiting;
+            self.owed += usize::from(topic.owed);
+            self.unread += topic.unread;
+            self.waiting = (self.open == 1 || self.waiting) && topic.waiting;
+        } else {
+            // A closed thread counts for the owner's marks alone (D-1522-1).
+            self.unread += topic.marked;
         }
     }
 }
@@ -60,40 +64,27 @@ pub fn nav(
         };
         if let Some(index) = direct_role {
             let counts = &mut direct[index];
-            counts.add(
-                topic.open,
-                topic.owed,
-                topic.unread,
-                topic.waiting,
-                topic.last_at,
-            );
+            counts.add(&topic);
         }
         let ended_notice = topic.only_yardd
             && !topic.open_alert
             && !topic.owed
             && !(topic.open && matches!(topic.kind, PostKind::Question | PostKind::Park));
-        if mine
+        if (mine || topic.marked > 0)
             && topic.work.is_none()
             && topic.standing.is_none()
             && direct_role.is_none()
             && !ended_notice
         {
-            general.add(
-                topic.open,
-                topic.owed,
-                topic.unread,
-                topic.waiting,
-                topic.last_at,
-            );
+            if mine {
+                general.add(&topic);
+            } else {
+                // Marked unread and not followed: it counts as unread alone, open or closed.
+                general.unread += topic.marked;
+            }
         }
         if let Some(index) = works.iter().position(|work| Some(work.id) == topic.work) {
-            channels[index].add(
-                topic.open,
-                topic.owed,
-                topic.unread,
-                topic.waiting,
-                topic.last_at,
-            );
+            channels[index].add(&topic);
         }
         Ok(())
     })?;

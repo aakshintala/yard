@@ -15,6 +15,7 @@
       "ticket_title": null,
       "label": "note",
       "keep_list": false,
+      "marked": false,
       "title": "How long until the Touch ID prompt is gone?",
       "state": "open",
       "owes": [],
@@ -83,5 +84,6 @@
     "count": 1,
     "oldest": 90
   },
+  "marked": [],
   "threads": []
 }

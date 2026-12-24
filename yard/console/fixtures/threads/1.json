@@ -10,6 +10,8 @@
   "ticket_repo": null,
   "label": "eval",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Create the 22 eval repos now?",
   "state": "open",
   "owes": [

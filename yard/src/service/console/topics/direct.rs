@@ -108,6 +108,7 @@ fn direct_snapshot(
                     triage_note: row.triage_note,
                     standup: store.standup_state(root)?,
                     dm: None,
+                    marks: store.unread_marks_in(root)?,
                     standing: None,
                     inside: false,
                 },
@@ -127,6 +128,7 @@ fn direct_snapshot(
     Ok(Some(json!({
         "role": role, "standing": standing,
         "threads": dm::standing_threads(store, standing)?,
+        "marked": dm::marked_messages(store, standing)?,
         "topics": topics, "next_before": next_before,
         "activity": activity, "unread": unread.json(),
     })))

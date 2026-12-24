@@ -19,6 +19,8 @@
   "last_at": 1796218500000,
   "last_from": "surveyor",
   "last_id": 214,
+  "mark": 0,
+  "marked": false,
   "owes": [
     "owner"
   ],

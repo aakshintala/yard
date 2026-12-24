@@ -10,6 +10,8 @@
   "ticket_repo": null,
   "label": "fiber",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Lane restart test hangs on a slow disk",
   "state": "open",
   "owes": [],

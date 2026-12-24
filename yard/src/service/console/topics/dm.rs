@@ -91,5 +91,21 @@ pub fn standing_threads(store: &Store, standing: Option<i64>) -> Result<Vec<Valu
         return Ok(Vec::new());
     };
     let read = store.read_of(standing)?.map_or(0, |(post, _)| post);
-    Ok(threads_json(&replies, &marks, read).into_values().collect())
+    let marked = store.unread_marks_in(standing)?;
+    Ok(threads_json(&replies, &marks, read)
+        .into_iter()
+        .map(|(top, mut thread)| {
+            thread["marked"] = json!(marked.contains_key(&top));
+            thread
+        })
+        .collect())
+}
+
+/// The messages of the standing topic of root `standing` whose thread the
+/// owner marked unread, those with no reply too.
+pub fn marked_messages(store: &Store, standing: Option<i64>) -> Result<Vec<i64>, StoreError> {
+    let Some(standing) = standing else {
+        return Ok(Vec::new());
+    };
+    Ok(store.unread_marks_in(standing)?.into_keys().collect())
 }

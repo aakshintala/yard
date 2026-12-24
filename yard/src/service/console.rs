@@ -1058,7 +1058,7 @@ impl Console {
         // Mark all read and a removal from a shelf send no body, so need no type.
         let bare = matches!(
             target,
-            writes::Target::SeenIn(_) | writes::Target::Unshelve(_)
+            writes::Target::SeenIn(_) | writes::Target::Unread(_) | writes::Target::Unshelve(_)
         ) && body.is_empty();
         let done = match json || bare {
             false => Err(writes::Refusal::new(

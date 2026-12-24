@@ -10,6 +10,8 @@
   "ticket_repo": null,
   "label": "note",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Nothing merged for three hours",
   "state": "open",
   "owes": [],

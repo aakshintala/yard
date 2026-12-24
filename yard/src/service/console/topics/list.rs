@@ -30,7 +30,8 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
         let topic = &thread.topic;
         let listed = match &query.work {
             Some(slug) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
-            None => query.all || thread.mine(),
+            // General lists a thread marked unread, followed or not.
+            None => query.all || thread.mine() || query.general && thread.marked(),
         };
         let state = match query.state {
             State::Open => topic.open,
@@ -115,6 +116,15 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
             if listed.len() > limit || roots.len() < page.limit {
                 break;
             }
+        }
+        // The page's SQL holds only followed threads; a marked one is live.
+        if query.general && !query.all {
+            listed.extend(live.into_iter().filter(|thread| {
+                !thread.mine()
+                    && thread.marked()
+                    && keep(thread)
+                    && query.before.is_none_or(|before| cursor(thread) < before)
+            }));
         }
     }
     let paged = query.started || query.state != State::Open;

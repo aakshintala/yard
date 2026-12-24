@@ -40,6 +40,8 @@ pub enum Target {
     Unsubscribe(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
+    /// `POST /api/topics/{id}/unread`: keep the thread unread.
+    Unread(String),
     /// `POST /api/seen?in=<channel>`: Mark all read. [`Target::of`] reads
     /// only the path, so it names an empty channel; the route fills it from
     /// the query.
@@ -143,6 +145,7 @@ impl Target {
             ("topics", "subscribe") => Some(Target::Subscribe(id)),
             ("topics", "unsubscribe") => Some(Target::Unsubscribe(id)),
             ("topics", "seen") => Some(Target::Seen(id)),
+            ("topics", "unread") => Some(Target::Unread(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "summary") => Some(Target::Summary(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
@@ -539,6 +542,10 @@ struct Reaction {
 #[serde(deny_unknown_fields)]
 struct Seen {
     post: i64,
+    /// The number of the newest unread mark the view saw, 0 when it is no
+    /// opening; none, as an older app sends, clears any mark.
+    #[serde(default)]
+    mark: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -550,6 +557,8 @@ struct Nothing {}
 #[serde(deny_unknown_fields)]
 struct Through {
     through: i64,
+    #[serde(default)]
+    mark: Option<i64>,
 }
 
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
@@ -873,7 +882,7 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Removed" }), None))
         }
         Target::Seen(id) => {
-            let Seen { post } = parse(body)?;
+            let Seen { post, mark } = parse(body)?;
             // A post's thread inside a Direct conversation has a mark of
             // its own (D-998-1).
             let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
@@ -889,13 +898,31 @@ pub fn run(
                     format!("post {post} is not in topic {root}"),
                 ));
             }
-            store.mark_read(root, post)?;
+            store.see(root, post, mark)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        Target::Unread(id) => {
+            // The body is none; an empty object is taken too.
+            if !body.iter().all(u8::is_ascii_whitespace) {
+                let Nothing {} = parse(body)?;
+            }
+            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
+            let root = topic.root.id;
+            if store.is_standing_topic(root)? {
+                return Err(Refusal::coded(
+                    409,
+                    "standing",
+                    "a Direct conversation cannot be marked unread; mark a thread in it",
+                ));
+            }
+            let standing = super::topics::dm::standing_of(store, &topic)?;
+            store.mark_unread(root, standing)?;
+            Ok((json!({ "ok": true, "text": "Marked unread" }), None))
         }
         // The Inbox's Unread. A channel with that slug, opened before it was
         // refused, keeps its own Mark all read, which sends no `through`.
         Target::SeenIn(name) if name == "inbox" && !marks_a_channel(store, name, body)? => {
-            let Through { through } = parse(body)?;
+            let Through { through, mark } = parse(body)?;
             let newest = store.last_post_id()?;
             if through > newest {
                 return Err(Refusal::new(
@@ -903,7 +930,7 @@ pub fn run(
                     format!("through {through} is past the newest post, {newest}"),
                 ));
             }
-            let marked = super::topics::inbox::mark(store, through)?;
+            let marked = super::topics::inbox::mark(store, through, mark)?;
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }

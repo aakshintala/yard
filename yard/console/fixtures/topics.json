@@ -18,6 +18,7 @@
       "last_at": 1796190000000,
       "last_from": "switchyard",
       "last_id": 2,
+      "marked": false,
       "owes": [
         "owner"
       ],
@@ -63,6 +64,7 @@
       "last_at": 1796200000000,
       "last_from": "owner",
       "last_id": 102,
+      "marked": false,
       "owes": [],
       "place": "flywheel",
       "reactions": [],
@@ -106,6 +108,7 @@
       "last_at": 1796202000000,
       "last_from": "owner",
       "last_id": 103,
+      "marked": false,
       "owes": [],
       "place": "switchyard",
       "reactions": [],
@@ -149,6 +152,7 @@
       "last_at": 1796210000000,
       "last_from": "flywheel",
       "last_id": 211,
+      "marked": false,
       "owes": [],
       "place": "flywheel",
       "reactions": [],
@@ -194,6 +198,7 @@
       "last_at": 1796218500000,
       "last_from": "surveyor",
       "last_id": 214,
+      "marked": false,
       "owes": [
         "owner"
       ],
@@ -241,6 +246,7 @@
       "last_at": 1796219700000,
       "last_from": "flywheel",
       "last_id": 215,
+      "marked": false,
       "owes": [
         "owner"
       ],
@@ -286,6 +292,7 @@
       "last_at": 1796206000000,
       "last_from": "surveyor",
       "last_id": 203,
+      "marked": false,
       "owes": [],
       "place": "surveyor",
       "reactions": [],
@@ -331,6 +338,7 @@
       "last_at": 1796204000000,
       "last_from": "owner",
       "last_id": 199,
+      "marked": false,
       "owes": [],
       "place": "switchyard",
       "reactions": [],

@@ -10,6 +10,8 @@
   "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Sign-in page, second pass",
   "state": "open",
   "owes": [

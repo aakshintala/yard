@@ -11,6 +11,8 @@
   "headline": null,
   "id": 40,
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "kind": "question",
   "label": "Maintenance window",
   "last": "Schedule the maintenance window",

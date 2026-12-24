@@ -10,6 +10,8 @@
   "ticket_repo": null,
   "label": "fiber-cutover",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Moving the merge queue to the box",
   "state": "open",
   "owes": [

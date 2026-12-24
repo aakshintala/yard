@@ -123,6 +123,44 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
         "Another unread reply.",
     );
     same();
+    // Marks inside it: beside an unread post, on that post's thread, on a message with no reply.
+    let unread = || nav(&store, &roles, &roles, false).unwrap()["direct"][1]["unread"].clone();
+    let lone = post(
+        "switchyard",
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "No reply.",
+    );
+    assert_eq!(unread(), 1);
+    store.mark_unread(top, Some(standing)).unwrap();
+    same();
+    assert_eq!(unread(), 2, "the marked thread, and the message beside it");
+    store.mark_unread(lone, Some(standing)).unwrap();
+    same();
+    assert_eq!(unread(), 2, "each unread post is in a marked thread");
+    store.see(top, lone, Some(0)).unwrap();
+    store.see(standing, lone, Some(0)).unwrap();
+    same();
+    assert_eq!(unread(), 2, "the marks alone");
+    store.mark_read(top, lone).unwrap();
+    same();
+    assert_eq!(unread(), 1);
+    // A marked thread outside a conversation counts once with a new post.
+    store.mark_unread(root, None).unwrap();
+    same();
+    post("flywheel", "all", PostKind::Post, Some(root), "Once more.");
+    same();
+    // Closed, it counts for its mark alone, in its channel and in General.
+    let work = || nav(&store, &roles, &roles, false).unwrap()["works"][0]["unread"].clone();
+    assert!(!store.topic(root).unwrap().open);
+    assert_eq!(work(), 1);
+    store.place_topic(root, None, OWNER).unwrap();
+    same();
+    store.place_topic(root, Some("changes"), OWNER).unwrap();
+    store.see(root, root, None).unwrap();
+    same();
+    assert_eq!(work(), 0);
 }
 
 #[test]
@@ -237,6 +275,16 @@ fn legacy_nav(
 ) -> Result<Value, StoreError> {
     let all = threads(store)?;
     let open: Vec<&Thread> = all.iter().filter(|thread| thread.topic.open).collect();
+    // A closed thread counts as unread for the owner's marks alone.
+    let unread_in = |on: &dyn Fn(&Thread) -> bool| -> usize {
+        all.iter()
+            .filter(|thread| on(thread))
+            .map(|thread| match thread.topic.open {
+                true => thread.unread_count(),
+                false => thread.marks.len(),
+            })
+            .sum()
+    };
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
@@ -264,7 +312,7 @@ fn legacy_nav(
                         .iter()
                         .all(|name| name == OWNER || thread.topic.waiting_on(name).is_none())
                 });
-            let unread = held.iter().filter(|thread| thread.unread()).count();
+            let unread = unread_in(&|thread| in_work(thread, work));
             let last_at = all
                 .iter()
                 .filter(|thread| in_work(thread, work))
@@ -304,10 +352,7 @@ fn legacy_nav(
                 .iter()
                 .filter(|thread| thread.direct_with(role) && thread.owed())
                 .count();
-            let unread = open
-                .iter()
-                .filter(|thread| thread.direct_with(role) && thread.unread())
-                .count();
+            let unread = unread_in(&|thread| thread.direct_with(role));
             // The newest post in any Direct thread with the role, open or
             // closed: none, and the role has no thread with the owner.
             let last_at = all
@@ -357,7 +402,7 @@ fn legacy_nav(
         "general": {
             "open": general.len(),
             "needs_you": general.iter().filter(|thread| thread.owed()).count(),
-            "unread": general.iter().filter(|thread| thread.unread()).count(),
+            "unread": unread_in(&|thread| thread.general(roles)),
             "last_at": general_last,
         },
         "direct": direct,
