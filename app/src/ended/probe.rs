@@ -11,9 +11,14 @@
 /// keeps timestamps does not change alone. `None` when any of them cannot be read.
 #[cfg(unix)]
 pub fn copy() -> Option<String> {
+    copy_of(&std::env::current_exe().ok()?)
+}
+
+/// The identity of the file at `path`, as `copy` names the executable.
+#[cfg(unix)]
+fn copy_of(path: &std::path::Path) -> Option<String> {
     use std::os::unix::fs::MetadataExt;
-    let path = std::env::current_exe().ok()?;
-    let meta = std::fs::metadata(&path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
     let modified = meta
         .modified()
         .ok()?
@@ -124,6 +129,33 @@ mod tests {
             copy.contains(" inode ") && copy.contains(" modified "),
             "{copy}"
         );
+    }
+
+    /// A reinstall of the same build at the same path: the same bytes, and the same modification
+    /// time kept by the copy. Only the inode, a new file while the old one still exists, tells
+    /// it from the file it replaced.
+    #[cfg(unix)]
+    #[test]
+    fn a_same_build_replaced_at_the_same_path_changes_the_copy() {
+        let dir = std::env::temp_dir().join(format!("yard-probe-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("Yard");
+        std::fs::write(&path, "the build").unwrap();
+        let before = copy_of(&path).expect("the installed file is readable");
+        let kept = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let next = dir.join("Yard.next");
+        std::fs::write(&next, "the build").unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&next)
+            .unwrap()
+            .set_modified(kept)
+            .unwrap();
+        std::fs::rename(&next, &path).unwrap();
+        let after = copy_of(&path).expect("the replacement is readable");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(before, after, "a reinstall must read as a new copy");
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]

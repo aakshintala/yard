@@ -1088,6 +1088,49 @@ mod tests {
     }
 
     #[test]
+    fn a_marker_names_its_installed_copy_and_it_reads_back() {
+        let mark = Mark {
+            build: "0.2.0 (abc)".into(),
+            launched: 1_000,
+            platform: "test".into(),
+            copy: Some("/old/Yard inode 7 modified 1".into()),
+        };
+        let reading = Reading {
+            footprint: None,
+            screen: "",
+            at: 1_500,
+        };
+        let text = marker(&mark, &reading);
+        assert!(
+            text.contains("\ncopy: /old/Yard inode 7 modified 1\n"),
+            "{text}"
+        );
+        let read = Running::parse(&text);
+        assert_eq!(read.copy.as_deref(), Some("/old/Yard inode 7 modified 1"));
+        // Written by a launch that found another copy, the report says so first.
+        let report = describe(
+            None,
+            None,
+            Some(&text),
+            Some("/new/Yard inode 8 modified 2"),
+        )
+        .unwrap();
+        assert!(
+            report.starts_with("The app was installed again"),
+            "{report}"
+        );
+        // The same copy, no line.
+        let same = describe(
+            None,
+            None,
+            Some(&text),
+            Some("/old/Yard inode 7 modified 1"),
+        )
+        .unwrap();
+        assert!(!same.contains("installed again"), "{same}");
+    }
+
+    #[test]
     fn a_marker_reads_back_with_its_device_memory_screen_and_run_time() {
         let mark = Mark {
             build: "0.2.0 (abc)".into(),
