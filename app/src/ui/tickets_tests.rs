@@ -44,8 +44,8 @@ fn rows(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
-fn on_top<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&Tickets) -> T) -> Option<T> {
-    read(rt, |st| top(st).map(f))
+fn on_drawn<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&Tickets) -> T) -> Option<T> {
+    read(rt, |st| drawn(st).map(f))
 }
 
 /// Picks entry `n` of the open menu `name`, a menu item from 900 points or a sheet's row.
@@ -158,7 +158,7 @@ fn the_menus_set_each_filter_on_the_mac() {
     );
     pick(&mut rt, "tickets-repo", "repo", 0);
     // Milestone: All milestones, then by rank and name, then No milestone.
-    let ms = on_top(&mut rt, |t| milestones(t.list())).unwrap();
+    let ms = on_drawn(&mut rt, |t| milestones(t.list())).unwrap();
     let v05 = ms.iter().position(|m| m == "v0.5").unwrap() + 1;
     pick(&mut rt, "tickets-milestone", "milestone", v05);
     let mut open = rows(&rt);
@@ -173,7 +173,7 @@ fn the_menus_set_each_filter_on_the_mac() {
     assert_eq!(rows(&rt), ["t-51"]);
     pick(&mut rt, "tickets-state", "state", 0);
     // Labels: All labels, then each label.
-    let labels = on_top(&mut rt, |t| {
+    let labels = on_drawn(&mut rt, |t| {
         sorted_set(
             t.list()
                 .iter()
@@ -222,7 +222,7 @@ fn the_menus_fold_into_filters_under_920_and_the_tabs_under_760() {
     // The Filters menu sets a Kind.
     click(&mut rt, "tickets-filters");
     let bug = read(&mut rt, |st| {
-        let t = top(st)?;
+        let t = drawn(st)?;
         entries(t, Pick::Filters)
             .iter()
             .position(|e| matches!(e, Entry::Choice { label, .. } if label == "Bug"))
@@ -239,7 +239,7 @@ fn the_menus_fold_into_filters_under_920_and_the_tabs_under_760() {
     crate::ui::icons::assert_glyph(&rt, "tickets-find", "Filter tickets");
     assert!(!has(&rt, "tickets-tab-open") && !has(&rt, "tickets-filter"));
     pick(&mut rt, "tickets-tab", "tab", 3);
-    assert_eq!(on_top(&mut rt, |t| t.tab), Some(Tab::Done));
+    assert_eq!(on_drawn(&mut rt, |t| t.tab), Some(Tab::Done));
     assert!(!has(&rt, "pick-tab-0"));
     click(&mut rt, "tickets-find");
     assert!(has(&rt, "tickets-filter"));
@@ -405,7 +405,7 @@ fn the_folds_follow_the_width_the_list_is_drawn_in() {
 fn a_running_row_shows_its_host_and_a_parked_row_its_taker_and_park_age() {
     let mut rt = listed(WIDEST);
     let rows_of = |rt: &mut Runtime<State>| {
-        read(rt, |st| match &top(st).unwrap().read {
+        read(rt, |st| match &drawn(st).unwrap().read {
             Read::Ready(v) => v.clone(),
             _ => vec![],
         })
@@ -446,7 +446,7 @@ fn a_running_row_shows_its_host_and_a_parked_row_its_taker_and_park_age() {
 #[test]
 fn a_row_ages_from_when_it_was_filed_not_its_latest_event() {
     let mut rt = listed(WIDEST);
-    let x = read(&mut rt, |st| match &top(st).unwrap().read {
+    let x = read(&mut rt, |st| match &drawn(st).unwrap().read {
         Read::Ready(v) => v.iter().find(|x| x.id == "t-47").cloned(),
         _ => None,
     })
@@ -461,7 +461,7 @@ fn a_row_ages_from_when_it_was_filed_not_its_latest_event() {
 #[test]
 fn the_urgent_chip_says_why_to_a_screen_reader_and_in_a_tooltip() {
     let mut rt = listed(WIDEST);
-    let rows: Vec<Ticket> = read(&mut rt, |st| match &top(st).unwrap().read {
+    let rows: Vec<Ticket> = read(&mut rt, |st| match &drawn(st).unwrap().read {
         Read::Ready(v) => v.clone(),
         _ => vec![],
     });
@@ -576,7 +576,7 @@ fn done_reads_the_closed_tickets_when_opened_and_the_next_page_at_the_lists_end(
     // The first page lands, its foot comes into view and the next page follows; then the
     // last page leaves no foot to read from.
     until(&mut rt, |st| {
-        top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
+        drawn(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rows(&rt), ["t-9", "t-8", "t-3"]);
@@ -623,7 +623,7 @@ fn done_shows_a_ticket_closed_since_on_the_next_tick_and_keeps_the_older_pages()
     until(&mut rt, settled);
     click(&mut rt, "tickets-tab-done");
     until(&mut rt, |st| {
-        top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
+        drawn(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rows(&rt), ["t-9", "t-8", "t-3"]);
@@ -638,7 +638,7 @@ fn done_shows_a_ticket_closed_since_on_the_next_tick_and_keeps_the_older_pages()
         crate::ui::tickets::tick(st);
     });
     until(&mut rt, |st| {
-        top(st).is_some_and(|t| t.closed.iter().any(|x| x.id == "t-11"))
+        drawn(st).is_some_and(|t| t.closed.iter().any(|x| x.id == "t-11"))
     });
     rt.frame(1.0 / 60.0);
     assert_eq!(rows(&rt), ["t-11", "t-9", "t-8", "t-3"]);
@@ -664,7 +664,7 @@ fn refreshed_first_page_keeps_exhausted_cursor_after_all_old_pages_were_read() {
         .unwrap()
     };
     rt.update(|st, _| {
-        let uid = top(st).unwrap().uid;
+        let uid = drawn(st).unwrap().uid;
         let t = find(st, uid).unwrap();
         t.closed = (1..=60).rev().map(ticket).collect();
         t.closed_read = true;
@@ -693,7 +693,7 @@ fn reopening_done_refreshes_first_page_without_requesting_the_next() {
     rt.update(|st, _| open(st));
     until(&mut rt, settled);
     rt.update(|st, _| {
-        let uid = top(st).unwrap().uid;
+        let uid = drawn(st).unwrap().uid;
         let t = find(st, uid).unwrap();
         t.closed_read = true;
         t.next_before = Some("t-8".into());
@@ -731,7 +731,7 @@ fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
         .unwrap()
     };
     rt.update(|st, _| {
-        let uid = top(st).unwrap().uid;
+        let uid = drawn(st).unwrap().uid;
         let t = find(st, uid).unwrap();
         t.closed = vec![
             ticket(52, "done"),
@@ -793,7 +793,7 @@ fn done_waits_for_the_new_footer_to_be_visible_before_reading_another_page() {
     }
     assert!(has(&rt, "tickets-more"));
     fake.release_reads();
-    until(&mut rt, |st| top(st).is_some_and(|t| t.closed_read && !t.paging));
+    until(&mut rt, |st| drawn(st).is_some_and(|t| t.closed_read && !t.paging));
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -823,6 +823,9 @@ fn done_loads_next_page_when_first_page_finishes_after_footer_is_visible() {
     assert!(has(&rt, "tickets-more"));
     fake.release_reads();
     until(&mut rt, |st| {
-        top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
+        drawn(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
     });
 }
+
+#[path = "tickets_beside_tests.rs"]
+mod beside;

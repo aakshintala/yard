@@ -290,9 +290,10 @@ fn find(st: &mut State, uid: u64) -> Option<&mut Tickets> {
     })
 }
 
-/// The list drawn on top, read-only.
-fn top(st: &State) -> Option<&Tickets> {
-    match st.top() {
+/// The list that is drawn, read-only: the one on top, or the one beside a ticket's card or a
+/// thread.
+fn drawn(st: &State) -> Option<&Tickets> {
+    match super::layout::main_screen(st) {
         Screen::Tickets(t) => Some(t),
         _ => None,
     }
@@ -397,10 +398,10 @@ fn paged(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) 
     }
 }
 
-/// Reads the list on top again on Home's schedule: the open list, and the first closed page
+/// Reads the list drawn again on Home's schedule: the open list, and the first closed page
 /// when closed pages were read, so a ticket closed since shows up in Done (t-1189).
 pub(super) fn tick(st: &mut State) -> bool {
-    let Some(uid) = top(st).map(|t| t.uid) else {
+    let Some(uid) = drawn(st).map(|t| t.uid) else {
         return false;
     };
     load(st, uid);
@@ -468,8 +469,9 @@ fn apply(st: &mut State, uid: u64, act: Act) {
         Act::Sort(s) => t.sort = s,
     }
     t.picker = None;
+    let closed_read = t.closed_read;
     if done {
-        if top(st).is_some_and(|t| t.closed_read) {
+        if closed_read {
             refresh(st, uid);
         } else {
             more(st, uid);
@@ -1259,7 +1261,7 @@ pub fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
 
 /// The open menu: under its pill from 900 points, else a sheet.
 pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
-    let Some(t) = top(st) else { return };
+    let Some(t) = drawn(st) else { return };
     let Some(pick) = t.picker else { return };
     let uid = t.uid;
     let name = pick.name();
@@ -1354,10 +1356,10 @@ pub(crate) fn filters(t: &Tickets) -> Filters {
     (t.tab, t.label.clone(), t.milestone.clone(), rest)
 }
 
-/// What the tests wait on: the list on top has its read.
+/// What the tests wait on: the list drawn has its read.
 #[cfg(test)]
 pub(crate) fn settled(st: &State) -> bool {
-    top(st).is_some_and(|t| !matches!(t.read, Read::Loading))
+    drawn(st).is_some_and(|t| !matches!(t.read, Read::Loading))
 }
 
 #[cfg(test)]
