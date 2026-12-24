@@ -1224,8 +1224,29 @@ fn on_the_iphone_select_text_of_a_long_message_scrolls_inside_the_safe_area() {
     assert!(rect(&rt, "select-body-91")[1] < before, "the text did not scroll");
     let done = rect(&rt, "select-done");
     assert!(done[1] >= top && done[1] + done[3] <= top + height);
-    crate::ui_tests::click(&mut rt, "select-done");
-    assert!(crate::ui_tests::element(&rt, "select-body-91").is_none());
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    // Quote comes under the text: it and Done both show whole, inside the dialog.
+    let [_, top, _, height] = rect(&rt, "select-text-dialog");
+    assert!(top >= safe[0] && top + height <= PHONE.1 - safe[2]);
+    for key in ["select-done", "quote-91"] {
+        let e = crate::ui_tests::element(&rt, key).unwrap_or_else(|| panic!("no {key}"));
+        assert_eq!(e.visible, e.rect, "{key} is clipped");
+        assert!(
+            e.rect[1] >= top && e.rect[1] + e.rect[3] <= top + height,
+            "{key} at {:?} runs past the dialog",
+            e.rect
+        );
+    }
+    crate::ui_tests::finger_tap(&mut rt, "quote-91");
+    frames(&mut rt, 3);
+    let quoted = box_text(&mut rt);
+    // A long quote is cut short, so only its start is checked.
+    assert!(
+        quoted.starts_with("> One more line of the answer.\n"),
+        "{quoted:?}"
+    );
+    assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
 }
 
 /// t-1007 (D-1007-1): Done leaves Select text, with no quote written.

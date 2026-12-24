@@ -1281,9 +1281,12 @@ mod tests {
         }
         assert!(has(&rt, "picker-in-dialog"), "a drag picked a row");
         assert!(foot(&rt) <= top + height, "{last} is not reached");
-        crate::ui_tests::click(&mut rt, &last);
-        assert!(!has(&rt, "picker-in-dialog"), "{last} was not picked");
-        assert!(read(&mut rt, |st| shown(st).unwrap().place.is_some()));
+        crate::ui_tests::finger_tap(&mut rt, &last);
+        assert!(!has(&rt, "picker-in-dialog"), "the sheet stays open");
+        read(&mut rt, |st| {
+            let want = Search::options(Chip::In, home::nav_now(st)).pop();
+            assert_eq!(shown(st).unwrap().place, want, "{last} was not picked");
+        });
     }
 
     fn ids(rt: &mut Runtime<State>) -> Vec<String> {

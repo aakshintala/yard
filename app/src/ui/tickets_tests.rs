@@ -367,8 +367,16 @@ fn every_sheet_stays_inside_the_safe_area_and_its_last_row_can_be_pressed() {
         }
         let [_, y, _, h] = rect(&rt, &last);
         assert!(y + h <= top + height, "{name}: {last} is not reached");
-        click(&mut rt, &last);
-        assert!(!has(&rt, &panel), "{name}: {last} was not picked");
+        let chosen = |rt: &mut Runtime<State>| {
+            on_drawn(rt, |t| {
+                matches!(entries(t, pick_)[n], Entry::Choice { on: true, .. })
+            })
+            .expect("the screen")
+        };
+        assert!(!chosen(&mut rt), "{name}: {last} was already picked");
+        crate::ui_tests::finger_tap(&mut rt, &last);
+        assert!(!has(&rt, &panel), "{name}: the sheet stays open");
+        assert!(chosen(&mut rt), "{name}: {last} was not picked");
     }
 }
 
