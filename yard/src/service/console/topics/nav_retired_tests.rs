@@ -148,3 +148,52 @@ fn the_old_teams_roles_are_retired_when_they_have_posted() {
     assert_eq!(direct, current);
     assert_eq!(ids(&nav["retired"]), ["flywheel", "surveyor", "switchyard"]);
 }
+
+/// t-1708: a role that only posted is retired under its derived mark. The
+/// senders that never were roles are not.
+#[test]
+fn a_role_that_only_posted_is_retired_with_its_derived_mark() {
+    let current = ["chief", "fiber", "yard"];
+    let (store, _clock) = crate::store::testing::store();
+    for sender in [
+        "design",
+        "coordinator",
+        "owner",
+        "admin",
+        "yardd",
+        "lane",
+        "t-5",
+        "lane-t-5",
+    ] {
+        store
+            .new_post(&crate::store::NewPost {
+                sender: sender.to_string(),
+                addressee: Some("chief".to_string()),
+                kind: crate::store::PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "a note".to_string(),
+            })
+            .unwrap();
+    }
+    assert!(store.picture_hashes().unwrap().is_empty());
+    assert!(store.role_names().unwrap().is_empty());
+    assert!(store.picked_marks().unwrap().is_empty());
+
+    let nav = read(&store, &current);
+    assert_eq!(ids(&nav["retired"]), ["coordinator", "design"]);
+    assert_eq!(ids(&nav["roles"]), current);
+    let direct = nav["direct"].as_array().unwrap();
+    let mut direct: Vec<&str> = direct
+        .iter()
+        .map(|row| row["role"].as_str().unwrap())
+        .collect();
+    direct.sort_unstable();
+    assert_eq!(direct, current);
+    let marks = store
+        .marks(&["chief", "fiber", "yard", "coordinator", "design"])
+        .unwrap();
+    for role in ["coordinator", "design"] {
+        assert_eq!(nav["retired"][role]["mark"], json!(marks[role].mark));
+    }
+}
