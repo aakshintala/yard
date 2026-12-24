@@ -155,6 +155,7 @@ impl Dispatcher {
         }) {
             eprintln!("yardd: refreshing ticket PRs: {error}");
         }
+        self.end_unwaited_ci();
     }
 }
 

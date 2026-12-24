@@ -143,6 +143,9 @@ impl Store {
         if matches!(when, When::Shared(Trigger::Post(PostKind::Due, _))) {
             return Err(due_refused());
         }
+        if matches!(when, When::Shared(Trigger::CiEnded(_))) {
+            return Err(refused("only a commitment waits for ci_ended".to_string()));
+        }
         if when.ticket() == Some(ticket) {
             return Err(refused(format!("it is on {ticket}, the ticket stopped")));
         }
@@ -554,7 +557,8 @@ impl Store {
                 }
                 row.met
             }
-            Trigger::TicketJobEnded(_) | Trigger::DeployDone => row.met,
+            // `--until` refuses `ci_ended`, so no row holds one.
+            Trigger::TicketJobEnded(_) | Trigger::DeployDone | Trigger::CiEnded(_) => row.met,
         };
         if fired {
             return Ok(Stands::Fired);

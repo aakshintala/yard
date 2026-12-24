@@ -34,7 +34,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER, format_at,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -78,6 +78,7 @@ mod ticket_args;
 mod tickets;
 mod topic_list;
 pub mod variant_args;
+mod works;
 pub use activation::*;
 pub use args::*;
 pub use board::*;
@@ -348,7 +349,7 @@ pub enum Command {
     /// the reactions of 5 seconds. Reacting twice with one emoji does
     /// nothing.
     React(ReactArgs),
-    /// Open, list, hide and show channels.
+    /// Open, edit, list, hide and show channels.
     Work {
         #[command(subcommand)]
         command: WorkCommand,
@@ -1531,6 +1532,13 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
             command: ParkCommand::Bundle { ticket, .. },
         }
         | Command::Unpark(UnparkArgs { ticket, .. }) => Some(store.ticket(*ticket)?.repo),
+        // `ci_ended` is refused on what the ticket's PR shows.
+        Command::Commitment {
+            command: CommitmentCommand::Add { when, .. },
+        } => match Trigger::parse(when) {
+            Ok(Trigger::CiEnded(ticket)) => Some(store.ticket(ticket)?.repo),
+            _ => None,
+        },
         _ => None,
     })
 }
@@ -1538,6 +1546,19 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
 pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
+    if let Command::Commitment {
+        command: CommitmentCommand::Add { when, .. },
+    } = command
+    {
+        let config = Arc::new(env.config.clone());
+        conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
+            Ok::<_, CliError>(Some(
+                env.github
+                    .fetch_pr(repo, pr)
+                    .map_err(ConductorError::from)?,
+            ))
+        })?;
+    }
     match command {
         Command::Run(RunArgs {
             ticket,
@@ -1958,6 +1979,9 @@ pub fn execute_store_on(
             let text = work.slug.clone();
             Output::new(work, text)
         }
+        Command::Work {
+            command: command @ WorkCommand::Edit { .. },
+        } => works::edit(command, store),
         Command::Role {
             command:
                 RoleCommand::Mark {

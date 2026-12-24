@@ -668,15 +668,10 @@ fn head(s: &Sheet, back: bool, now: i64, k: &Kit) -> El {
                 .wrap(),
         );
     }
-    bar.child(mark::view(
-        s.mark.as_ref(),
-        s.picture.as_deref(),
-        &s.role,
-        36.0,
-        false,
-        k,
-    ))
-    .child(who)
+    let picture = s.picture.as_deref();
+    let drawn = mark::view(s.mark.as_ref(), picture, &s.role, 36.0, false, k);
+    bar.child(crate::ui::image::face::button(drawn, &s.role, picture, 36.0))
+        .child(who)
 }
 
 pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {

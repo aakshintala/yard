@@ -162,6 +162,14 @@ pub fn authorize(
     {
         return refuse("ask yardd for anything: no role of that name is configured");
     }
+    // A job's token or a worker's edits no channel, and is told who does.
+    if !matches!(
+        who,
+        Who::Owner | Who::Admin | Who::Role(_) | Who::OwnerToken
+    ) && edits_a_channel(command)
+    {
+        return refuse(CHANNEL_EDITORS);
+    }
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
     }
@@ -1132,6 +1140,21 @@ pub fn owner_token_may(command: &Command) -> bool {
     }
 }
 
+/// What a job's or a worker's token is refused `yard work edit` with, after
+/// its name and "may not" (console-api.md, Channels).
+pub const CHANNEL_EDITORS: &str =
+    "edit a channel: only the owner, or a role that opened or keeps it, may";
+
+/// Whether `command` is `yard work edit`.
+pub fn edits_a_channel(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Work {
+            command: WorkCommand::Edit { .. }
+        }
+    )
+}
+
 /// Whether `command` sets a ticket's priority: `ticket priority`, or
 /// `ticket new --priority`. A lane is refused it under every `enforce`
 /// value (`docs/design/order.md`, section 2).
@@ -1191,6 +1214,10 @@ pub fn always_applied(command: &Command) -> bool {
     // `enforce`. A lane's own post is refused in `Server::refuse`
     // (console-api.md, The board, "Who may post").
     if notes_the_lane(command) {
+        return true;
+    }
+    // New with t-1562: a job edits no channel, whatever `enforce`.
+    if edits_a_channel(command) {
         return true;
     }
     matches!(

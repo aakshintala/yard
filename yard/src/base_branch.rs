@@ -40,13 +40,13 @@ mod tests {
     use super::*;
     use crate::config::testing;
 
-    fn develop() -> Config {
+    fn develop(base: &Path) -> Config {
         let text = testing::text("yard.db").replacen(
             "base_branch = \"main\"",
             "base_branch = \"develop\"",
             1,
         );
-        Config::parse(&text, Path::new("/tmp")).unwrap()
+        Config::parse(&text, base).unwrap()
     }
 
     fn github(repo: &str) -> ImportCommand {
@@ -60,7 +60,8 @@ mod tests {
 
     #[test]
     fn import_reads_the_repos_base_branch() {
-        let config = develop();
+        let scratch = crate::testing::TempDir::new("base-branch", "reads");
+        let config = develop(scratch.path());
         assert_eq!(config.repos["example/widgets"].base_branch, "develop");
         assert_eq!(
             import(&config, &github("example/widgets")).unwrap(),
@@ -74,6 +75,8 @@ mod tests {
     #[test]
     fn import_port_reads_develops_head_not_mains() {
         use crate::ports::github::GitHub;
+        // The store opens under this dir, so the dir lives for the whole test.
+        let scratch = crate::testing::TempDir::new("base-branch", "develops-head");
         use crate::ports::github::live::stub::{Stub, reply};
         use crate::ports::github::live::tests::key_file;
         let stub = Stub::serve(|line| match line {
@@ -102,10 +105,16 @@ mod tests {
                 &format!("api = {:?}", stub.url),
                 1,
             );
-        let config = Config::parse(&text, Path::new("/tmp")).unwrap();
+        let config = Config::parse(&text, scratch.path()).unwrap();
         assert_eq!(config.github.api, stub.url);
+        // Checked before the store opens: a shared path such as
+        // `/tmp/yard.db` can hold a migration this build does not know.
+        let database = scratch.path().join("yard.db");
+        assert_eq!(config.database, database);
+        assert!(!database.exists(), "the store is not this test's own");
         let port =
             import_port(&config, &github("example/widgets"), &TokenCache::default()).unwrap();
+        assert!(database.exists(), "the port opened its store elsewhere");
         let head = port.base_head("example/widgets").unwrap().unwrap();
         assert_eq!(head.0, "d1", "{:?}", stub.lines());
         assert!(
@@ -117,7 +126,8 @@ mod tests {
 
     #[test]
     fn import_of_a_repo_not_in_the_config_is_refused() {
-        let error = import(&develop(), &github("example/nothing")).unwrap_err();
+        let scratch = crate::testing::TempDir::new("base-branch", "refused");
+        let error = import(&develop(scratch.path()), &github("example/nothing")).unwrap_err();
         assert!(error.to_string().contains("not in the config"), "{error}");
     }
 

@@ -39,6 +39,7 @@ mod spec_gap_ruling;
 mod split_answer;
 mod subscriptions;
 mod tickets;
+mod work_edit;
 
 /// A quote of a line that still shows each of `open`, as a Verifier
 /// that keeps them open gives (D-203-1).

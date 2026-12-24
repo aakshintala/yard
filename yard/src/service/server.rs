@@ -25,9 +25,10 @@ use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
-    BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
-    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
-    TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs, variant_args::*,
+    BackupCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand, ConfigCommand,
+    HostCommand, JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand,
+    SlotCommand, TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs,
+    variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -385,7 +386,10 @@ impl Server {
                 }
             );
             let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
-            set_by(&mut request.command, &caller.actor.name(), files && !typed);
+            // `work edit` takes no `--by`: a request carrying one is
+            // overwritten too.
+            let overwrite = (files && !typed) || authz::edits_a_channel(&request.command);
+            set_by(&mut request.command, &caller.actor.name(), overwrite);
             if let Command::Claim(ClaimArgs { holder, .. }) = &mut request.command
                 && holder.is_none()
             {
@@ -584,8 +588,12 @@ impl Server {
         // A reviewer job's token ends its own job and runs its builds, and
         // nothing else, under every `enforce` value (pipeline.md, section 2).
         if name.starts_with("reviewer:") && !authz::reviewer_may(command) {
-            let only = authz::REVIEWER_ONLY;
-            return Err(CliError::Service(format!("{name} may not {only}")));
+            // It is told who may edit a channel (console-api.md, Channels).
+            let why = match authz::edits_a_channel(command) {
+                true => authz::CHANNEL_EDITORS,
+                false => authz::REVIEWER_ONLY,
+            };
+            return Err(CliError::Service(format!("{name} may not {why}")));
         }
         // The owner token runs its own helper jobs and a role's reads, and
         // nothing else, under every `enforce` value (identities.md, section
@@ -686,6 +694,16 @@ impl Server {
             return Err(CliError::Service(format!(
                 "{field} names a path; yardd takes content only: send the text as stdin"
             )));
+        }
+        if let Command::Commitment {
+            command: CommitmentCommand::Add { when, .. },
+        } = &request.command
+        {
+            let config = self.config.get();
+            let store = Store::open_configured(&config, self.clock.clone())?;
+            crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
+                Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
+            })?;
         }
         match &request.command {
             Command::Token { command } => {

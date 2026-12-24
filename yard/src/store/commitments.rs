@@ -14,7 +14,10 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+mod ci_ended;
 mod reminders;
+
+pub use ci_ended::CiEnd;
 
 use super::activations::WakeOn;
 use super::posts::check_sender;
@@ -36,7 +39,7 @@ pub const YARDD: &str = "yardd";
 pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
-     ticket:<id>:job_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
+     ticket:<id>:job_ended, ticket:<id>:ci_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -88,6 +91,8 @@ pub enum Trigger {
     JobEnded(i64),
     /// The end of the next job on the ticket.
     TicketJobEnded(TicketId),
+    /// CI has ended on the ticket's head (`ci_ended.rs`).
+    CiEnded(TicketId),
     /// The dispatcher's tick that finds a lane or build slot free on the
     /// connected host with this name.
     HostFree(String),
@@ -129,6 +134,7 @@ impl Trigger {
                 Trigger::TopicClosed(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
             }
             (Some("ticket"), (Some("job_ended"), None, _)) => Trigger::TicketJobEnded(ticket(id)?),
+            (Some("ticket"), (Some("ci_ended"), None, _)) => Trigger::CiEnded(ticket(id)?),
             (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
             (Some("job"), (Some("ended"), None, _)) => {
                 Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
@@ -149,7 +155,8 @@ impl Trigger {
             | Trigger::Merged(ticket)
             | Trigger::Parked(ticket, _)
             | Trigger::Live(ticket)
-            | Trigger::TicketJobEnded(ticket) => Some(*ticket),
+            | Trigger::TicketJobEnded(ticket)
+            | Trigger::CiEnded(ticket) => Some(*ticket),
             Trigger::Post(_, ticket) => *ticket,
             Trigger::TopicClosed(_)
             | Trigger::At(_)

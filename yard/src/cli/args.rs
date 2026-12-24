@@ -1009,6 +1009,29 @@ pub enum WorkCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Change a channel's name, purpose or keeper; its slug never changes.
+    /// The owner changes any channel. A role changes the name and purpose
+    /// of one it opened or keeps (console-api.md, Channels).
+    Edit {
+        /// The channel's slug.
+        slug: String,
+        /// Its new name, in one line of at most 140 bytes.
+        #[arg(long)]
+        name: Option<String>,
+        /// What belongs in it, in one line of at most 140 bytes.
+        #[arg(long)]
+        scope: Option<String>,
+        /// Its new keeper, a configured role. By the owner.
+        #[arg(long, conflicts_with = "no_keeper")]
+        keeper: Option<String>,
+        /// Remove its keeper. By the owner.
+        #[arg(long)]
+        no_keeper: bool,
+        /// The caller, which yardd reads from its token: no option.
+        #[arg(skip)]
+        #[serde(default)]
+        by: Option<String>,
+    },
     /// List every channel without a keeper, then every one with: slug,
     /// `current` or `finished`, open threads, keeper or `-`, and name.
     List,

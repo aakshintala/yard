@@ -325,7 +325,12 @@ fn alone(
         .px(16.0)
         .py(8.0)
         .gap(10.0)
-        .child(mark_of(nav, &p.sender, 28.0, k))
+        .child(crate::ui::image::face::button(
+            mark_of(nav, &p.sender, 28.0, k),
+            &p.sender,
+            nav.and_then(|n| n.picture(&p.sender)),
+            28.0,
+        ))
         .child(body);
     let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
     post_actions::wrap(at, label, out, k)
