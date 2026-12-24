@@ -2,6 +2,9 @@
 //! owner's time zone. The zone is the process's, so this file holds one test:
 //! it is its own process.
 
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,8 +25,7 @@ fn utc(days: i64, hour: i64, minute: i64) -> i64 {
 #[test]
 fn days_run_from_midnight_to_midnight_in_the_owners_zone_across_a_clock_change() {
     set_process_zone(Some("America/Los_Angeles")).unwrap();
-    let dir = std::env::temp_dir().join(format!("yard-reports-zone-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = hermetic::TempDir::new("reports", "zone");
     let clock = Arc::new(FakeClock::new(Timestamp(utc(-1, 0, 0))));
     let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
     let to = |ms: i64| clock.advance(Duration::from_millis((ms - store.now().0) as u64));
@@ -78,5 +80,4 @@ fn days_run_from_midnight_to_midnight_in_the_owners_zone_across_a_clock_change()
             ("2026-11-03", 0),
         ]
     );
-    std::fs::remove_dir_all(&dir).unwrap();
 }
