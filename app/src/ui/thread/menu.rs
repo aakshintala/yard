@@ -60,11 +60,13 @@ pub(in crate::ui) struct RowThread {
 static READS: AtomicU64 = AtomicU64::new(0);
 
 /// What the menu knows of a thread from its read: whether the owner follows it (`owner` is among
-/// its subscribers) and whether it is a message's thread inside a Direct conversation.
+/// its subscribers), whether it is a message's thread inside a Direct conversation and, when it
+/// holds the owner's unread mark, its newest post.
 #[derive(Clone, Copy)]
 struct Follow {
     subscribed: bool,
     direct: bool,
+    marked: Option<u64>,
 }
 
 impl Follow {
@@ -72,6 +74,7 @@ impl Follow {
         Follow {
             subscribed: th.members.iter().any(|m| m == "owner"),
             direct: th.direct_in.is_some(),
+            marked: th.posts.last().filter(|_| th.marked).map(|p| p.id),
         }
     }
 }
@@ -206,27 +209,32 @@ fn inside(st: &State, id: u64) -> bool {
 }
 
 /// The post Mark read sends when the menu's thread is unread, or `None`, where it offers Mark
-/// unread. A row says by its own data. The thread's own ⋯ is on a thread that was read by opening
-/// it, so there only a mark made since is unread.
+/// unread. A row that is unread says by its own data. A row can be older than a mark made on
+/// another device, so otherwise the thread's read says: the open screen's, else the menu's own.
+/// The thread was read by opening it, so on an open screen only a mark made since is unread.
 fn unread(st: &State, id: u64) -> Option<u64> {
-    if let Some(row) = st.acts.thread.row {
-        return row.unread;
+    let row = st.acts.thread.row;
+    if let Some(post) = row.and_then(|r| r.unread) {
+        return Some(post);
     }
     let open = st.nav.entries();
-    st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+    let screen = st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
         Screen::Thread(t) if t.id == id => match &t.read {
-            super::Read::Ready(th) if th.marked && th.mark > t.opening_mark => {
-                th.posts.last().map(|p| p.id)
-            }
+            super::Read::Ready(th) => Some((t.opening_mark, th)),
             _ => None,
         },
         _ => None,
-    })
+    });
+    match screen {
+        Some((opening, th)) if th.marked && th.mark > opening => th.posts.last().map(|p| p.id),
+        Some(_) => None,
+        None => row.and_then(|_| st.acts.thread.follow.get(&id)?.marked),
+    }
 }
 
 /// Mark unread. The thread's own screen, when it is on top, is being left: it tells no read from
 /// here on, and closes once the console takes the mark (`After::Unread`).
-fn mark_unread(st: &mut State, id: u64) {
+pub(in crate::ui) fn mark_unread(st: &mut State, id: u64) {
     st.acts.thread.close();
     if let Screen::Thread(t) = st.top_mut()
         && t.id == id
@@ -240,6 +248,23 @@ fn mark_unread(st: &mut State, id: u64) {
 fn mark_read(st: &mut State, id: u64, post: u64) {
     st.acts.thread.close();
     send(st, id, "seen", json!({ "post": post }), "Marked read", After::Read);
+}
+
+/// Mark read from a channel's row or a Direct message, which may not know the thread's newest
+/// post (a Direct fold): the thread is then read for it.
+pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>) {
+    if let Some(post) = post {
+        return mark_read(st, id, post);
+    }
+    let Some(origin) = st.kept() else { return };
+    let _ = crate::ui::run(
+        st,
+        move |fetch| client::get(fetch, &origin, id),
+        move |st, answer, tx| match answer.ok().and_then(|th| th.posts.last().map(|p| p.id)) {
+            Some(post) => mark_read(st, id, post),
+            None => attach::notice(st, "Could not read the thread", tx),
+        },
+    );
 }
 
 /// A Mark unread that was not taken: the screen reads as before.
@@ -603,7 +628,8 @@ enum After {
 /// The owner's follow of thread `id` is now `on`: every open read of it says so, and so does the
 /// menu's own read of it.
 fn set_followed(st: &mut State, id: u64, on: bool) {
-    let direct = known(st, id).is_some_and(|f| f.direct);
+    let was = known(st, id);
+    let (direct, marked) = (was.is_some_and(|f| f.direct), was.and_then(|f| f.marked));
     for (_, s) in &mut st.screens {
         if let Screen::Thread(t) = s
             && t.id == id
@@ -617,7 +643,7 @@ fn set_followed(st: &mut State, id: u64, on: bool) {
     }
     // A read still in flight was asked before this write and would say the old follow.
     st.acts.thread.asked.remove(&id);
-    st.acts.thread.follow.insert(id, Follow { subscribed: on, direct });
+    st.acts.thread.follow.insert(id, Follow { subscribed: on, direct, marked });
     let n = written(st, id) + 1;
     st.acts.thread.written.insert(id, (n, on));
 }
@@ -678,6 +704,10 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                 }
                 attach::notice(st, done.to_owned(), tx);
                 crate::ui::home::refresh(st);
+                if matches!(after, After::Unread | After::Read) {
+                    // The channel's row says so at once, not at its next poll.
+                    crate::ui::channel::tick(st);
+                }
             }
             Err(WriteError::SignIn) => crate::ui::signin::refused(
                 st,

@@ -14,13 +14,18 @@ use crate::ui_tests::{KEPT, MAC, PHONE, has, rect, texts, until};
 
 /// 12 threads as `many` makes them, each changed by `f`, in eval on a phone, laid out.
 fn eval_with(f: impl Fn(&mut Value)) -> (Arc<Fake>, Runtime<State>) {
+    eval_sized(PHONE, f)
+}
+
+/// [`eval_with`] in a window of `size`.
+fn eval_sized(size: (f32, f32), f: impl Fn(&mut Value)) -> (Arc<Fake>, Runtime<State>) {
     let mut body: Value = serde_json::from_str(&many(12)).unwrap();
     for t in body["topics"].as_array_mut().unwrap() {
         f(t);
     }
     let fake = Arc::new(Fake::console());
     fake.serve(EVAL, crate::fixtures::topics::page(&body.to_string(), "work=eval"));
-    let mut rt = opened(&fake, PHONE, "channel-eval");
+    let mut rt = opened(&fake, size, "channel-eval");
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -919,4 +924,71 @@ fn the_fold_shows_a_mark_alone_as_the_sign_and_keeps_new_replies_as_they_are() {
     assert!(!has(&rt, "replies-12"), "no line of replies, and no number");
     assert!(has(&rt, "replies-11") && has(&rt, "new-11"));
     assert!(texts(&rt).contains(&"2 replies".to_owned()), "{:?}", texts(&rt));
+}
+
+/// Opens the menu of what is drawn at `key`: a long press on a phone, a right click on the Mac.
+fn row_menu(rt: &mut Runtime<State>, key: &str, phone: bool) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    if phone {
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        for _ in 0..45 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    } else {
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_channel_rows_menu_marks_its_thread_unread_and_read() {
+    for size in [PHONE, MAC] {
+        let change = |t: &mut Value| {
+            t["unread"] = (t["id"] == 11).into();
+            t["last_id"] = (t["id"].as_i64().unwrap() + 500).into();
+        };
+        let (fake, mut rt) = eval_sized(size, change);
+        let mut marked: Value = serde_json::from_str(&many(12)).unwrap();
+        for t in marked["topics"].as_array_mut().unwrap() {
+            change(t);
+            if t["id"] == 12 {
+                t["unread"] = true.into();
+                t["marked"] = true.into();
+                t["replies"] = 0.into();
+            }
+        }
+        fake.after_write(
+            "POST /api/topics/12/unread",
+            EVAL,
+            crate::fixtures::topics::page(&marked.to_string(), "work=eval"),
+        );
+        row_menu(&mut rt, "acts-entry-12-row", size == PHONE);
+        assert!(has(&rt, "menu-unread") && !has(&rt, "menu-read"), "{:?}", texts(&rt));
+        crate::ui_tests::tap(&mut rt, "menu-unread");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 12 && r.marked))
+            })
+        });
+        assert!(fake.written().iter().any(|(_, url, _)| url.ends_with("/api/topics/12/unread")));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(has(&rt, "new-12"), "the row shows unread");
+        // Thread 11 is unread by its posts.
+        row_menu(&mut rt, "acts-entry-11-row", size == PHONE);
+        assert!(has(&rt, "menu-read") && !has(&rt, "menu-unread"), "{:?}", texts(&rt));
+        crate::ui_tests::tap(&mut rt, "menu-read");
+        until(&mut rt, |_| seen_sent(&fake).iter().any(|(url, _)| url.ends_with("/11/seen")));
+        let told = seen_sent(&fake);
+        assert!(
+            told.contains(&(format!("{KEPT}/api/topics/11/seen"), json!({"post": 511}))),
+            "{told:?}"
+        );
+    }
 }
