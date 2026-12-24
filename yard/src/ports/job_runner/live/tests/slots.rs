@@ -368,7 +368,8 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
             runner.wait_for(&job, MINUTE).unwrap(),
             Some(JobState::Succeeded)
         );
-        fs::read_to_string(runner.result(&job).unwrap().log).unwrap()
+        let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+        without_unread_note(&log).to_string()
     };
     let worktrees = setup.root.join("worktrees");
     let first = check("t-3-check-1-1", 1);
