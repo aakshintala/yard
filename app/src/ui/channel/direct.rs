@@ -395,14 +395,17 @@ pub(super) fn markdown_text(body: &str, repo: Option<&str>, at: At, nav: Option<
         .on_selection_change(post_actions::selected(at))
         .child(
         crate::ui::theme::select_tree(
-            Markdown::new(&shown)
+            crate::ui::tables::build(
+Markdown::new(&shown)
                 .scroll_wide(true)
                 .html_as_text(true)
                 .wrap_anywhere(true)
                 .missing_image(MissingImage::AltText)
                 .selectable(!post_actions::phone())
-                .on_link_tx(links::press)
-                .build(k),
+                .on_link_tx(links::press),
+&shown,
+k,
+),
             k,
         ),
     )

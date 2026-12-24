@@ -70,7 +70,8 @@ pub(super) fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         .child(text(sentence).font(k.ty.ui_medium).color(k.c.text_base).wrap().key("ticket-status"));
     if let Some(s) = second {
         let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
-        let s = links::drawn(&links::link(&s, &known(t, d))).style(quiet).build(k);
+        let s = links::link(&s, &known(t, d));
+        let s = crate::ui::tables::build_styled(links::drawn(&s), &s, quiet, k);
         let s = crate::ui::theme::select_tree(s, k);
         words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
     }

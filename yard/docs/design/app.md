@@ -209,6 +209,19 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 | The Settings row | "Text size", its value as a percentage, opening a screen with the seven steps as a list, the current one checked, and a line of sample text drawn at the step under the pointer or the selection. "Actual size" resets it |
 | Layouts | A layout that changes with text size, such as a wide table that gives way to cards, decides by whether its content fits at the size drawn, never by a fixed scale |
 
+### Tables
+
+A table drawn from Markdown, wherever one is drawn (a thread, a channel entry, a Direct message and its Select text, a ticket, a session, a Markdown file, a question card, an answer, the standing report), fits its columns to the text's width in a window under 900 points. From 900 points it is drawn as Rune draws it (D-1709-1).
+
+| Step | Rule |
+|---|---|
+| First | Each column shrinks no further than the library's floor, 120 points or its longest word if that is shorter, so ordinary words stay whole. A short column keeps its words whole while a long one takes the room left, and a row grows to hold its tallest cell |
+| Only if that does not fit | Columns go down towards 80 points, or their longest word if shorter. A longer word, such as a link, a hash or a path, breaks inside its cell |
+| Only if 80 does not fit | The table scrolls sideways, to its last column. Nothing is clipped |
+| Text size | The 80 points are at the default text size and grow with it, so larger text scrolls sooner. A column is measured as the library measures its floor, without the cell's padding |
+
+This changes tables only. A code block that scrolls sideways, with its lines whole, still does, beside a table too.
+
 ## Accessibility
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.

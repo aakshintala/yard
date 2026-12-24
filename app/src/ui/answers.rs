@@ -490,15 +490,18 @@ pub(super) fn card(c: &Cards, a: &Recorded, at: At, inert: bool, k: &Kit) -> El 
                 .w_full(),
         );
     }
-    let said = Markdown::new(&a.text)
-        .html_as_text(true)
-        .wrap_anywhere(true)
-        .missing_image(MissingImage::AltText)
-        .selectable(true)
-        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        })
-        .build(k);
+    let said = crate::ui::tables::build(
+        Markdown::new(&a.text)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(true)
+            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
+                let _ = tx.open_url(url);
+            }),
+        &a.text,
+        k,
+    );
     let said = crate::ui::theme::select_tree(said, k);
     out = out.child(rune::el().w_full().min_w(0.0).child(said));
     let covers = [

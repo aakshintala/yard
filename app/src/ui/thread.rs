@@ -1429,9 +1429,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     };
     let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
     if let Some(mark) = ticked {
-        markdown = tick::hook(markdown, t, p, k, mark);
+        let keep = !super::tables::fitted(&shown);
+        markdown = tick::hook(markdown, t, p, k, mark, keep);
     }
-    let markdown = crate::ui::theme::select_tree(markdown.build(k), k);
+    let build = if ticked.is_some() {
+        super::tables::build_hooked
+    } else {
+        super::tables::build
+    };
+    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
     let mut out = col()
         .w_full()
         .min_w(0.0)

@@ -567,7 +567,8 @@ fn known(t: &Ticket, d: &Detail) -> links::Known {
 /// Text written in Markdown, drawn as a post's body is (app.md, Tickets in the app).
 fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(reading(k));
-    let drawn = links::drawn(&links::link(words, known)).style(style).build(k);
+    let shown = links::link(words, known);
+    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, k);
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
@@ -575,7 +576,8 @@ fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
 /// Decision text: `prose`, in `ink`.
 fn prose_in(words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(k.ty.ui).text(ink);
-    let drawn = links::drawn(&links::link(words, known)).style(style).build(k);
+    let shown = links::link(words, known);
+    let drawn = super::tables::build_styled(links::drawn(&shown), &shown, style, k);
     let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }

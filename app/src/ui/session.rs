@@ -345,7 +345,7 @@ fn number(meta: &Value, name: &str) -> Option<u64> {
 
 /// Text as a post draws it: `shown` is already linked.
 fn drawn(shown: &str, k: &Kit) -> El {
-    el().w_full().min_w(0.0).child(super::theme::select_tree(links::drawn(shown).build(k), k))
+    el().w_full().min_w(0.0).child(super::theme::select_tree(super::tables::build(links::drawn(shown), shown, k), k))
 }
 
 /// The first line of instructions that has words, without a heading's marks.
