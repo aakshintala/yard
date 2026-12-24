@@ -112,7 +112,7 @@ fn a_check_that_ends_leaves_the_temp_dir_of_another_running_check() {
 }
 
 /// The spec of activation `id`, whose token is `token`.
-fn activation(setup: &Setup, id: i64, token: &str) -> JobSpec {
+pub(super) fn activation(setup: &Setup, id: i64, token: &str) -> JobSpec {
     JobSpec {
         kind: JobKind::Activation,
         brief: "The brief.\n".to_string(),
@@ -264,4 +264,51 @@ fn an_activation_with_no_temp_dir_does_not_run() {
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     assert_eq!(setup.runs(), 0);
+}
+
+/// A temp dir that cannot be removed holds the activation, however it ended:
+/// it reads as still running and a stop of it fails, each trying the removal
+/// again, until the dir is gone. Then it ends as it did end.
+#[test]
+fn an_activation_whose_temp_dir_cannot_be_removed_has_not_ended() {
+    for how in ["ended", "stopped", "dead"] {
+        let setup = Setup::new("activation-tmp-kept");
+        let runner = setup.runner();
+        setup.record("DONE", "Looked.");
+        fs::write(setup.bin("claude.pre"), "echo mine > \"$TMPDIR/mine\"\n").unwrap();
+        fs::write(setup.bin("hold"), "").unwrap();
+        let key = "t-0-activation-1000-9";
+        let spec = activation(&setup, 9, "role-token");
+        let job = runner.start(key, &spec).unwrap();
+        wait_for_file(&setup.bin("run-started"));
+        let tmp = setup.root.join("tmp");
+        let dir = tmp.join("a9");
+        let exit = setup.job_dir(key).join("exit");
+        let mode = |mode| fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o500);
+        match how {
+            "ended" => {
+                fs::write(setup.bin("release"), "").unwrap();
+                wait_for_file(&exit);
+            }
+            "stopped" => assert!(runner.stop(key).is_err()),
+            _ => kill_supervisor(&setup, key),
+        }
+        for _ in 0..2 {
+            let state = runner.wait_for(&job, Duration::from_millis(300)).unwrap();
+            assert_eq!(state, None, "{how}");
+            assert!(dir.is_dir(), "{how}");
+        }
+        assert!(runner.stop(key).is_err(), "{how}");
+        assert_eq!(exit.exists(), how != "dead", "{how}");
+
+        mode(0o700);
+        let state = match how {
+            "ended" => JobState::Succeeded,
+            _ => JobState::Failed,
+        };
+        // A runner started since, as after a restart, ends it too.
+        assert_eq!(setup.runner().wait(&job).unwrap(), state, "{how}");
+        assert!(!dir.exists(), "{how}");
+    }
 }

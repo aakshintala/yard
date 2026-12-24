@@ -51,7 +51,8 @@
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone. An activation whose
-//!   temp dir could not be removed keeps its own end: the runner removes it.
+//!   temp dir could not be removed keeps its own end: the runner removes it
+//!   before it takes the job as ended.
 //! - `measure`: for a command, what its build measured as JSON: its peak
 //!   memory and run time (repos.md section 6), written before `exit`. The
 //!   memory is sampled every second, or every `--sample-every-ms <ms>` when
@@ -367,7 +368,10 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = append(&args.dir.join(log), &format!("\nyard: {note}\n"));
     }
     if let Some(tmp) = &args.tmp
-        && let Err(error) = remove_tree(tmp)
+        && let Err(error) = match args.builtin {
+            true => super::activation_tmp::remove(&args.dir, tmp),
+            false => remove_tree(tmp),
+        }
     {
         let note = format!("\nyard: could not remove {}: {error}\n", tmp.display());
         let _ = append(&args.dir.join(log), &note);

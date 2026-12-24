@@ -35,6 +35,8 @@
 //!   (`carries_env = false`), the lane's token, mode 0600, from the start
 //!   of the run to its end. The session is told its path, never its value
 //!   ([`ending`]).
+//! - `session-tmpdir`: on such a harness, the `TMPDIR` an activation's
+//!   session was started with (see [`super::activation_tmp`]).
 //! - `system.md`: an activation's fixed part, on Claude Code, which appends
 //!   it to the system prompt (`Order::system`).
 //!
@@ -62,6 +64,7 @@ use std::time::{Duration, Instant};
 use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
+use super::activation_tmp;
 use super::live::{ORDER, Order};
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
@@ -171,10 +174,19 @@ pub fn run(
             if let Ok(threads) = std::env::var("RUST_TEST_THREADS") {
                 env.push(("RUST_TEST_THREADS".into(), threads));
             }
-            // An activation's own temp dir (t-1691), for the same reason.
+            // An activation's own temp dir (t-1691), for the same reason. A
+            // resumed Fiber session keeps the path it was started with, so
+            // that path is made to lead to this activation's dir.
             if order.kind == super::JobKind::Activation
                 && let Ok(tmp) = std::env::var("TMPDIR")
             {
+                let tmp = match picked.carries_env {
+                    true => tmp,
+                    false => {
+                        let from = order.resume.as_ref().map(|from| dir.with_file_name(from));
+                        activation_tmp::lead_session_to(dir, from.as_deref(), &tmp)?
+                    }
+                };
                 env.push(("TMPDIR".into(), tmp));
             }
             env

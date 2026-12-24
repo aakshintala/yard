@@ -614,10 +614,10 @@ impl LiveJobRunner {
     /// How the supervisor recorded the job ended, waiting at most `timeout`:
     /// `None` while it still runs. A supervisor gone with no `exit` written
     /// is recorded as `lost`. A job is not taken as ended while its token
-    /// file is left, whether the supervisor wrote `exit` or died without it:
-    /// the removal is tried again every [`POLL`] until it works or `timeout`
-    /// is spent, and the job reads as still running meanwhile, not as a
-    /// failure.
+    /// file or its activation's temp dir is left, whether the supervisor
+    /// wrote `exit` or died without it: the removal is tried again every
+    /// [`POLL`] until it works or `timeout` is spent, and the job reads as
+    /// still running meanwhile, not as a failure.
     pub(super) fn supervised(
         &self,
         key: &str,
@@ -625,27 +625,23 @@ impl LiveJobRunner {
     ) -> Result<Option<String>, PortError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
-        let token = dir.join(builtin::TOKEN_FILE);
         let until = Instant::now() + timeout;
         // `exit` is read at every poll; whether the supervisor lives, which
         // starts `ps`, at most once a [`LIVENESS`].
         let begun = Instant::now();
         let mut ask_alive = AskAlive::default();
         // Once the supervisor is found dead it stays dead: the probe is not
-        // throttled again, so a token file's removal is retried every poll.
+        // throttled again, so a removal is retried every poll.
         let mut dead = false;
-        // Set once `end_job` has stopped the session and stopped only at the
-        // token file: a retry then tries the removal and nothing else, so no
-        // `ps` is started at each poll.
+        // Set once `end_job` has stopped the session and stopped only at a
+        // file or dir it could not remove: a retry then tries the removal and
+        // nothing else, so no `ps` is started at each poll.
         let mut session_stopped = false;
         loop {
             let kept = if let Some(ended) = read(&exit)? {
-                match builtin::remove_token(&dir) {
-                    Ok(()) => {
-                        self.remove_left_temp_dir(key);
-                        return Ok(Some(ended));
-                    }
-                    Err(error) => io_failed(&token)(error),
+                match self.remove_left(key) {
+                    Ok(()) => return Ok(Some(ended)),
+                    Err(error) => error,
                 }
             } else {
                 let lock = dir.join("lock");
@@ -666,17 +662,14 @@ impl LiveJobRunner {
                 dead = true;
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
-                    match builtin::remove_token(&dir) {
-                        Ok(()) => {
-                            self.remove_left_temp_dir(key);
-                            return Ok(Some(ended));
-                        }
-                        Err(error) => io_failed(&token)(error),
+                    match self.remove_left(key) {
+                        Ok(()) => return Ok(Some(ended)),
+                        Err(error) => error,
                     }
                 } else {
                     match self.end_job(key, &lock, "lost", LOST_NOTE, session_stopped) {
                         Ok(()) => return Ok(Some("lost".to_string())),
-                        Err(EndError::TokenKept(error)) => {
+                        Err(EndError::Kept(error)) => {
                             session_stopped = true;
                             error
                         }
@@ -693,28 +686,35 @@ impl LiveJobRunner {
         }
     }
 
-    /// Remove the temp dir a job that ended by itself may have left: a
-    /// check's old-named one ([`old_temp_dir`]), as its supervisor removed
-    /// only the dir it was given, or an activation's, when its supervisor
-    /// could not remove it or died first. One that cannot be removed is
-    /// logged and does not change how the job ended.
-    fn remove_left_temp_dir(&self, key: &str) {
+    /// Remove what a job that has ended may have left: its token file, an
+    /// activation's temp dir, when its supervisor could not remove it or died
+    /// first, and a check's old-named one ([`old_temp_dir`]), as its
+    /// supervisor removed only the dir it was given. Only that last one is
+    /// just logged when it cannot be removed.
+    fn remove_left(&self, key: &str) -> Result<(), PortError> {
+        let dir = self.dir(key);
+        builtin::remove_token(&dir).map_err(io_failed(&dir.join(builtin::TOKEN_FILE)))?;
         let check_tmp = &self.config.check_tmp;
-        let left = match self.kind(key) {
-            Ok(JobKind::Check) => old_temp_dir(check_tmp, key),
-            Ok(JobKind::Activation) => activation_temp_dir(check_tmp, key),
-            _ => return,
-        };
-        if let Err(error) = supervise::remove_tree(&left) {
-            eprintln!("yard: {key}: could not remove {}: {error}", left.display());
+        match self.kind(key)? {
+            JobKind::Check => {
+                let left = old_temp_dir(check_tmp, key);
+                if let Err(error) = supervise::remove_tree(&left) {
+                    eprintln!("yard: {key}: could not remove {}: {error}", left.display());
+                }
+                Ok(())
+            }
+            JobKind::Activation => {
+                let tmp = activation_temp_dir(check_tmp, key);
+                activation_tmp::remove(&dir, &tmp).map_err(io_failed(&tmp))
+            }
+            _ => Ok(()),
         }
     }
 
     /// Stop the supervisor's session and what it started: kill the session
     /// and see it empty, then remove a check's or an activation's temp dir.
     /// Then, unless the supervisor wrote `exit`, record `ended` with `note`.
-    /// Any step that fails is an error and nothing is recorded, but for an
-    /// activation's temp dir, whose failed removal is only logged.
+    /// Any step that fails is an error and nothing is recorded.
     ///
     /// A `lock` a stop took (see [`supervise`]) names no supervisor and
     /// nothing was started: only `exit` is written, as `stopped`.
@@ -729,11 +729,12 @@ impl LiveJobRunner {
             .map_err(PortError::from)
     }
 
-    /// [`Self::end`], saying whether it stopped at a token file it could not
-    /// remove: the job is then still to end, and the removal is tried again.
+    /// [`Self::end`], saying whether it stopped at a token file or an
+    /// activation's temp dir it could not remove: the job is then still to
+    /// end, and the removal is tried again.
     ///
     /// `session_stopped` says an earlier call stopped the session and left
-    /// only the token file: the session is not stopped again.
+    /// only that: the session is not stopped again.
     pub(super) fn end_job(
         &self,
         key: &str,
@@ -795,20 +796,15 @@ impl LiveJobRunner {
             }
         }
         // A model job's harness ran in the supervisor's session: nothing
-        // else to stop. A token file it left, killed before it removed it,
-        // goes with it.
+        // else to stop. A token file or temp dir it left, killed before
+        // it removed it, goes with it.
         if model {
-            builtin::remove_token(&dir)
-                .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
-        }
-        if !model {
+            self.remove_left(key).map_err(EndError::Kept)?;
+        } else {
             let check_tmp = &self.config.check_tmp;
             for tmp in [temp_dir(check_tmp, key), old_temp_dir(check_tmp, key)] {
                 supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
             }
-        }
-        if kind == JobKind::Activation {
-            self.remove_left_temp_dir(key);
         }
         // The supervisor may have written `exit` just before it was stopped.
         if read(&exit)?.is_some() {
@@ -822,9 +818,24 @@ impl LiveJobRunner {
     /// continues, when its stream showed one.
     pub(super) fn resumable_id(&self, key: &str) -> Result<String, PortError> {
         check_key(key)?;
-        let id = match self.kind(key)? {
+        let dir = self.dir(key);
+        let kind = self.kind(key)?;
+        // The session keeps the `TMPDIR` it was started with. One from before
+        // that path was recorded cannot be led to a new activation's dir, so
+        // the activation starts fresh.
+        if kind == JobKind::Activation
+            && ordered_harness(&dir).is_some_and(|picked| !picked.carries_env)
+            && activation_tmp::session_path(&dir)
+                .map_err(io_failed(&dir))?
+                .is_none()
+        {
+            return Err(failed(format!(
+                "job {key} did not record its session's temp dir"
+            )));
+        }
+        let id = match kind {
             JobKind::Check => None,
-            _ => builtin::session(&self.dir(key)),
+            _ => builtin::session(&dir),
         };
         id.ok_or_else(|| failed(format!("job {key} has no harness session to resume")))
     }
