@@ -3,10 +3,14 @@
 use rune::{Align, El, TextStyle, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::{Ticket, capital, expand_all, listed, nothing, toggle_phase};
+use super::{Ticket, capital, expand_all, find, listed, nothing, toggle_phase};
 use crate::client::nav::Nav;
 use crate::client::ticket::{self as client, Detail, Entry, Phase, Stand};
 use crate::ui::{State, channel, home, icons};
+
+/// How many times its font size the widest time takes, "30 May 00:00 · 59 min", and some to spare
+/// for a device's wider face.
+const WIDEST_TIME: f32 = 11.5;
 
 /// Under this a phase's length reads "<1 min".
 const MINUTE: i64 = 60_000;
@@ -15,7 +19,16 @@ const MINUTE: i64 = 60_000;
 /// phase's steps are oldest first. A read with no phases shows its steps as one list, a failed step
 /// standing out. Every time stands on the right, on one edge.
 pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
-    let mut s = col().key("ticket-activity").w_full().gap(8.0);
+    let mut s = col()
+        .key("ticket-activity")
+        .w_full()
+        .gap(8.0)
+        .on_layout(move |st: &mut State, [_, _, width, _]: [f32; 4]| {
+            if let Some(t) = find(st, at) {
+                t.activity_width = width;
+            }
+        });
+    let font = time_font(t.activity_width, k);
     if d.phases.is_empty() {
         if d.steps.is_empty() {
             return s.child(nothing("No activity yet.", k));
@@ -24,7 +37,7 @@ pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         for (j, e) in d.steps.iter().enumerate() {
             let time = step_time(e.at, &mut above);
             let words = line(e.text.clone(), e.state == "bad", k);
-            s = s.child(timed(words, time, k).key(format!("step-{j}")));
+            s = s.child(timed(words, time, font, k).key(format!("step-{j}")));
         }
         return s;
     }
@@ -42,7 +55,7 @@ pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     let mut rows = Vec::new();
     for (i, p) in d.phases.iter().enumerate().rev() {
         let open = t.open.get(i).copied().unwrap_or(false);
-        let mut phase = col().w_full().child(head(p, i, open, at, k));
+        let mut phase = col().w_full().child(head(p, i, open, at, font, k));
         if open {
             let mut steps = col()
                 .key(format!("phase-{i}-steps"))
@@ -53,7 +66,7 @@ pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             let mut above = p.from;
             for (j, e) in p.steps.iter().enumerate() {
                 let time = step_time(e.at, &mut above);
-                steps = steps.child(step(e, time, t.nav.as_ref(), format!("{i}-{j}"), k));
+                steps = steps.child(step(e, time, t.nav.as_ref(), format!("{i}-{j}"), font, k));
             }
             phase = phase.child(steps);
         }
@@ -69,7 +82,7 @@ fn gutter(k: &Kit) -> f32 {
 
 /// A phase's row: its mark, name and time on the first line, its outcome under the name, out to
 /// the time's right edge. A folded phase's outcome is cut after two lines.
-fn head(p: &Phase, i: usize, open: bool, at: u64, k: &Kit) -> El {
+fn head(p: &Phase, i: usize, open: bool, at: u64, font: TextStyle, k: &Kit) -> El {
     let (glyph, ink) = match p.state.as_str() {
         "now" => (&icons::RUNNING, k.c.text_base),
         "parked" => (&icons::DOT, k.c.warning.fg),
@@ -91,7 +104,7 @@ fn head(p: &Phase, i: usize, open: bool, at: u64, k: &Kit) -> El {
         .gap(8.0)
         .child(name);
     first = match p.from {
-        Some(from) => first.child(time_column(phase_time(from, p.to), Some(fold), k)),
+        Some(from) => first.child(time_column(phase_time(from, p.to), Some(fold), font, k)),
         None => first.child(tail(Some(fold), k)),
     };
     let mut words = col().grow(1.0).min_w(0.0).gap(4.0).child(first);
@@ -182,32 +195,40 @@ fn tail(mark: Option<El>, k: &Kit) -> El {
     }
 }
 
-/// A time and the chevron's place. It takes a line of its own where the words leave no room, and
-/// wraps only when it is wider than the whole line, at the largest text sizes.
-fn time_column(time: Time, mark: Option<El>, k: &Kit) -> El {
-    let font = TextStyle {
-        features: "'tnum' 1",
-        ..k.ty.small
+/// The font of every time on the tab, `width` wide (0 before it is first laid out): the small one,
+/// made smaller where the widest time would not fit on one line beside a phase's chevron.
+fn time_font(width: f32, k: &Kit) -> TextStyle {
+    let small = k.ty.small;
+    let room = width - gutter(k) - k.ty.ui.size - 8.0;
+    let by = if width > 0.0 {
+        (room / (small.size * WIDEST_TIME)).min(1.0)
+    } else {
+        1.0
     };
+    TextStyle {
+        size: small.size * by,
+        line_height: small.line_height * by,
+        tracking: small.tracking * by,
+        features: "'tnum' 1",
+        ..small
+    }
+}
+
+/// A time, on one line always, and the chevron's place. It takes a line of its own where the words
+/// leave no room.
+fn time_column(time: Time, mark: Option<El>, font: TextStyle, k: &Kit) -> El {
     let mut shown = text(time.shown.clone())
         .font(font)
         .color(k.c.text_faint)
-        .align(Align::End)
-        .wrap()
-        .shrink_by(1.0);
+        .align(Align::End);
     if time.read != time.shown {
         shown = shown.label(time.read);
     }
-    row()
-        .shrink_by(1.0)
-        .gap(8.0)
-        .center_y()
-        .child(shown)
-        .child(tail(mark, k))
+    row().gap(8.0).center_y().child(shown).child(tail(mark, k))
 }
 
 /// `words` with their time at the right, on the same baseline.
-fn timed(words: El, time: Option<Time>, k: &Kit) -> El {
+fn timed(words: El, time: Option<Time>, font: TextStyle, k: &Kit) -> El {
     let r = row()
         .w_full()
         .flex_wrap()
@@ -221,7 +242,7 @@ fn timed(words: El, time: Option<Time>, k: &Kit) -> El {
                 .shrink_by(1.0),
         );
     match time {
-        Some(time) => r.child(time_column(time, None, k)),
+        Some(time) => r.child(time_column(time, None, font, k)),
         None => r.child(tail(None, k)),
     }
 }
@@ -235,7 +256,14 @@ fn line(words: String, loud: bool, k: &Kit) -> El {
 /// One step of a phase (console-api.md, "A step"): a routine one quiet; a failure in the text
 /// colour with a link to its log; a park in the text colour; a review finding as a card of its
 /// severity, file, text and resolution; a role's action with the role's mark and its reason.
-fn step(e: &Entry, time: Option<Time>, nav: Option<&Nav>, key: String, k: &Kit) -> El {
+fn step(
+    e: &Entry,
+    time: Option<Time>,
+    nav: Option<&Nav>,
+    key: String,
+    font: TextStyle,
+    k: &Kit,
+) -> El {
     let words = match e.stand() {
         None => line(e.line(), e.running(), k),
         Some(Stand::Park) => line(e.line(), true, k),
@@ -317,5 +345,5 @@ fn step(e: &Entry, time: Option<Time>, nav: Option<&Nav>, key: String, k: &Kit) 
                 .child(said)
         }
     };
-    timed(words, time, k).key(format!("step-{key}"))
+    timed(words, time, font, k).key(format!("step-{key}"))
 }

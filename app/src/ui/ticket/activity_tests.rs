@@ -239,3 +239,32 @@ fn an_open_phase_cuts_no_words_at_the_largest_text_size() {
         }
     }
 }
+
+/// console-api.md, "Activity's times": a time never wraps, the widest one included.
+#[test]
+fn the_widest_time_stays_on_one_line_inside_its_row_at_the_largest_text_size() {
+    // 30 May 2026 08:26 UTC, 186 days before `AT`.
+    let from = AT - 186 * 24 * 60 * MIN;
+    for size in [PHONE, MAC] {
+        let mut rt = activity(size, |d| {
+            d["phases"] = json!([{"name": "Review", "state": "done", "from": from, "to": from + 59 * MIN, "steps": [step(from + MIN, "Began")]}]);
+        });
+        click(&mut rt, "phase-0");
+        rt.set_system_text_scale(SIZES[2]);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let phase = rect(&rt, "phase-0");
+        let (long, short) = (at(&rt, "30 May 08:26 · 59 min"), at(&rt, "08:27"));
+        // The clock alone is one line of the same font.
+        assert!(
+            (long[3] - short[3]).abs() < 0.5,
+            "{size:?}: {long:?} {short:?}"
+        );
+        assert!(
+            long[0] >= phase[0] - 0.5 && right(long) <= right(phase) + 0.5,
+            "{size:?}: {long:?} past {phase:?}"
+        );
+        assert!((right(long) - right(short)).abs() < 0.5, "{size:?}");
+    }
+}
