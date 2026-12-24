@@ -6,6 +6,7 @@ use rune_kit::Kit;
 
 use super::{Kind, Ticket, capital, heading, known, listed, open, prose, reading, section, toggle_builder};
 use crate::client::ticket::{Detail, Edge, Urgent};
+use crate::ui::channel::{self, Place};
 use crate::ui::{State, home, links, tickets};
 
 /// A link that opens in the system's browser.
@@ -178,7 +179,11 @@ fn facts(t: &Ticket, d: &Detail, k: &Kit) -> Vec<El> {
         list.push(("Filed", said(words).key("ticket-filed")));
     }
     if !d.shelves.is_empty() {
-        let shelves = d.shelves.iter().map(|s| said(s.title.clone()).key(format!("ticket-shelf-{}", s.work.as_deref().unwrap_or("general"))));
+        let shelves = d.shelves.iter().map(|s| match &s.direct {
+            Some(role) => direct(&s.title, role, t, k),
+            None => said(s.title.clone())
+                .key(format!("ticket-shelf-{}", s.work.as_deref().unwrap_or("general"))),
+        });
         list.push(("On the shelf", col().gap(6.0).children(shelves)));
     }
     for (name, group, edges) in [("Waits on", "waits", &d.blocked_by), ("Holds up", "holds", &d.blocks)] {
@@ -219,6 +224,23 @@ fn confirmation(d: &Detail) -> String {
         (None, Some(r)) => format!("Confirmed by {r}."),
         (None, None) => "Merged. The read records no claim and no review.".into(),
     }
+}
+
+/// A role's Direct shelf in "On the shelf": pressing it opens that role's Direct page. A retired
+/// role, one the nav does not list, gets no press (D-1508-1).
+fn direct(title: &str, role: &str, t: &Ticket, k: &Kit) -> El {
+    // No slug holds an "@", so a role's key is never a channel's.
+    let key = format!("ticket-shelf-@{role}");
+    let words = text(title.to_owned()).font(reading(k)).color(k.c.text_base).wrap();
+    if !t.nav.as_ref().is_some_and(|n| n.role_ids().contains(role)) {
+        return words.key(key);
+    }
+    let role = role.to_owned();
+    words
+        .role("button")
+        .label(title.to_owned())
+        .on_press(move |st: &mut State| channel::open(st, Place::Role(role.clone())))
+        .key(key)
 }
 
 /// A ticket this one waits on, or that waits on it (D-327-4): its state's mark, id and title, a

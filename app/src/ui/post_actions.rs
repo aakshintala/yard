@@ -1309,16 +1309,12 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 Place::Channel(topics::Channel::Work(w.slug.clone()), w.name.clone()),
             ));
         }
-        let mut roles: Vec<&String> = nav.direct.iter().map(|d| &d.role).collect();
-        roles.extend(nav.roles.keys());
-        roles.sort();
-        roles.dedup();
-        for role in roles {
+        for role in nav.role_ids() {
             direct.push(choice(
                 format!("forward-r-{role}"),
                 home::name(role),
-                Sign::Role(role.clone()),
-                Place::Role(role.clone()),
+                Sign::Role(role.to_owned()),
+                Place::Role(role.to_owned()),
             ));
         }
     }

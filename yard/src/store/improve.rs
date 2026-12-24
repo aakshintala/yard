@@ -504,9 +504,13 @@ impl Store {
         let commitments: Vec<(i64, String, i64)> = statement
             .query_map([role], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?;
+        // A due post opens with its headline line and a blank line, then
+        // `C-<id>: ` (an older one has no headline): the LIKE finds both
+        // shapes and `is_fire_of` drops any other match.
         let mut fires = self.conn.prepare(
-            "SELECT id, at FROM posts
-             WHERE kind = 'due' AND addressee = ?1 AND at >= ?2 AND body LIKE ?3
+            "SELECT id, at, body FROM posts
+             WHERE kind = 'due' AND addressee = ?1 AND at >= ?2
+               AND (body LIKE ?3 OR body LIKE ?4)
              ORDER BY id",
         )?;
         // The activations that took the fire at `at` on post `post`: those on
@@ -531,9 +535,25 @@ impl Store {
         let mut lines = Vec::new();
         for (id, trigger, created) in commitments {
             let posts: Vec<(i64, i64)> = fires
-                .query_map(params![role, period.since.0, format!("C-{id}: %")], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
+                .query_map(
+                    params![
+                        role,
+                        period.since.0,
+                        format!("C-{id}: %"),
+                        format!("%\n\nC-{id}: %"),
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )?
+                .filter_map(|row| match row {
+                    Ok((post, at, body)) => is_fire_of(&body, id).then_some(Ok((post, at))),
+                    Err(error) => Some(Err(error)),
+                })
                 .collect::<Result<_, _>>()?;
             let mut idle = 0_i64;
             let mut seen: BTreeMap<i64, i64> = BTreeMap::new();
@@ -892,6 +912,15 @@ pub fn shared_run(one: &[String], two: &[String], n: usize) -> Option<String> {
     two.windows(n)
         .find(|run| runs.contains(run))
         .map(|run| run.join(" "))
+}
+
+/// Whether a due post's `body` is a fire of commitment `id`: `C-<id>: ` opens
+/// the body (an older post), or opens the text under its headline line and
+/// the blank line after it. `C-20: ` does not match `C-201: `.
+fn is_fire_of(body: &str, id: i64) -> bool {
+    let line = format!("C-{id}: ");
+    let below = body.split_once("\n\n").map_or(body, |(_, rest)| rest);
+    body.starts_with(&line) || below.starts_with(&line)
 }
 
 #[cfg(test)]
@@ -1287,13 +1316,59 @@ mod tests {
         );
     }
 
+    /// A fire as yardd writes it now: the headline line, a blank line, then
+    /// the commitment's text.
     fn fire(store: &Store, at: i64) -> i64 {
         post(
             store,
             ("yardd", ROLE, "due"),
             at,
-            "C-1: check CI\ntrigger: every:1h\n",
+            &format!(
+                "{ROLE} has owed a reply here for 1 day\n\nC-1: check CI\ntrigger: every:1h\n"
+            ),
         )
+    }
+
+    #[test]
+    fn a_fire_in_the_old_shape_is_counted_and_c_20_does_not_match_c_201() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        for id in [20, 201] {
+            execute(
+                &store,
+                "INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat)
+                 VALUES (?1, ?2, 'every:1h', 'check CI', 'open', 0, ?2, 1)",
+                params![id, ROLE],
+            );
+        }
+        // The period starts at the first activation, so one comes first.
+        activation(&store, "post:9", (now - 5000, now - 4900), "settled");
+        // C-201 fired once in the old shape and once headlined; C-20 never.
+        post(
+            &store,
+            ("yardd", ROLE, "due"),
+            now - 1000,
+            "C-201: check CI\ntrigger: every:1h\n",
+        );
+        post(
+            &store,
+            ("yardd", ROLE, "due"),
+            now - 500,
+            &format!(
+                "{ROLE} has owed a reply here for 1 day\n\nC-201: check CI\ntrigger: every:1h\n"
+            ),
+        );
+        let period = store.improve_period(ROLE).unwrap();
+        let repeating = store.improve_repeating(ROLE, &period).unwrap();
+        let line = |id: &str| {
+            repeating
+                .iter()
+                .find(|line| line.starts_with(&format!("- C-{id} ")))
+                .unwrap_or_else(|| panic!("no line for C-{id}: {repeating:?}"))
+                .clone()
+        };
+        assert!(line("201").contains(": 2 fires, "), "{repeating:?}");
+        assert!(line("20").contains(": 0 fires, "), "{repeating:?}");
     }
 
     #[test]
@@ -1345,6 +1420,22 @@ mod tests {
             repeating[0].ends_with(": 5 fires, 400 tokens, 3 with no write\n"),
             "{repeating:?}"
         );
+    }
+
+    #[test]
+    fn a_fire_yardd_wrote_is_counted() {
+        let (store, _) = store(24);
+        execute(
+            &store,
+            "INSERT INTO commitments (role, trigger, text, state, created_at, created_by, repeat)
+             VALUES (?1, 'every:1h', 'check CI', 'open', 0, ?1, 1)",
+            [ROLE],
+        );
+        let commitment = store.commitment(1).unwrap();
+        store.fire(&commitment, "", None).unwrap().unwrap();
+        let period = store.improve_period(ROLE).unwrap();
+        let repeating = store.improve_repeating(ROLE, &period).unwrap();
+        assert!(repeating[0].contains(": 1 fires, "), "{repeating:?}");
     }
 
     #[test]

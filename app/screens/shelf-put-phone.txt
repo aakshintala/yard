@@ -7,17 +7,12 @@ ticket-block "" 16 118 358 58 bg=#c0c0c0 ink=#202020
 - "Review round 2 on mac" 47 130 253 20 bg=#c0c0c0 ink=#202020
 - "Started 2 Dec 13:30" 47 152 253 12 bg=#c0c0c0 ink=#404040
 - "Stop" 321 132 29 20 bg=#c0c0c0 ink=#202020
-ticket-tabs "" 16 176 358 48 bg=#c0c0c0 ink=#202020 label="Ticket"
-ticket-tab-overview "" 16 184 70 32 bg=#a0a0a0 ink=#202020 label="Overview"
-- "Overview" 26 194 50 12 bg=#a0a0a0 ink=#202020
-ticket-tab-activity "" 90 184 72 32 bg=#c0c0c0 ink=#202020 label="Activity 5"
-- "Activity" 100 194 39 12 bg=#c0c0c0 ink=#202020
-- "5" 145 194 7 12 bg=#c0c0c0 ink=#404040
-ticket-tab-decisions "" 165 184 83 32 bg=#c0c0c0 ink=#202020 label="Decisions 2"
-- "Decisions" 175 194 51 12 bg=#c0c0c0 ink=#202020
-- "2" 232 194 7 12 bg=#c0c0c0 ink=#404040
-ticket-tab-runs "" 253 184 46 32 bg=#c0c0c0 ink=#202020 label="Runs"
-- "Runs" 263 194 26 12 bg=#c0c0c0 ink=#202020
+ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 184 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 194 50 12 under the picker ink=#1a1c1fff
+ticket-tab-activity "" 90 184 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
+ticket-tab-decisions "" 165 184 83 32 bg=#e0e0e0 ink=#a0a0a0 label="Decisions 2"
+ticket-tab-runs "" 253 184 46 32 bg=#e0e0e0 ink=#a0a0a0 label="Runs"
 ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
 - "What changes" 16 244 118 23 bg=#e0e0e0 ink=#202020
 - "Every event reaches the store once, oldest first, after an outage." 16 275 358 44 bg=#e0e0e0 ink=#202020
@@ -30,9 +25,9 @@ ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
 - "☐" 16 533 10 44 bg=#c0c0c0 ink=#404040 label="Not done"
 - "Buffered events replay oldest first when it returns" 34 533 340 44 bg=#e0e0e0 ink=#202020
 - "☐" 16 585 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "No event is written twice" 34 585 340 22 bg=#e0e0e0 ink=#202020
-ticket-builder "" 16 635 358 32 bg=#c0c0c0 ink=#202020 label="For the builder"
-- "For the builder" 16 639 340 23 bg=#c0c0c0 ink=#202020
+- "No event is written twice" 34 585 340 22 under the picker ink=#1a1c1fff
+ticket-builder "" 16 635 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
+- "For the builder" 16 639 340 23 under the shadow ink=#1a1c1fff
 - "▸" 364 640 10 22 bg=#c0c0c0 ink=#606060
 - "Details" 16 695 56 23 bg=#c0c0c0 ink=#202020
 ticket-facts "" 16 726 358 286 under the bar
@@ -61,16 +56,23 @@ bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
 bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
-- "Put on shelf" 51 248 270 16 bg=#e0e0e0 ink=#202020
-- "#" 51 343 22 20 bg=#e0e0e0 ink=#808080
-- "General" 83 343 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 389 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 83 389 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 435 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 83 435 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 481 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 83 481 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 527 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 83 527 256 20 bg=#e0e0e0 ink=#202020
-- "≈" 51 573 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 83 573 256 20 bg=#e0e0e0 ink=#202020
+- "Put on shelf" 51 205 270 16 bg=#e0e0e0 ink=#202020
+- "Channels" 35 288 320 32 bg=#e0e0e0 ink=#808080
+- "#" 51 338 22 20 bg=#e0e0e0 ink=#808080
+- "General" 83 338 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 51 384 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 83 384 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 51 430 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 83 430 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 51 476 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 83 476 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 51 522 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 83 522 256 20 bg=#e0e0e0 ink=#202020
+- "≈" 51 568 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 83 568 256 20 bg=#e0e0e0 ink=#202020
+- "Direct" 35 602 320 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 83 652 256 20 bg=#e0e0e0 ink=#202020
+- "Design" 83 698 256 20 bg=#c0c0c0 ink=#c0c0c0
+- "Flywheel" 83 744 256 20 bg=#c0c0c0 ink=#202020
+- "Surveyor" 83 790 256 20 bg=#c0c0c0 ink=#604000
+- "Switchyard" 83 836 256 20 cut by the foot ink=#1a1c1fff
