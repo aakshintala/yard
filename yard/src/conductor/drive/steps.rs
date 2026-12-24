@@ -627,12 +627,12 @@ impl Conductor<'_> {
         // failures already: its unforgiven tests are the new failures, and
         // a failed check stays one, whatever main's own red names.
         let verdict = self.settings().ci_verdict().is_some();
-        let new = match verdict {
+        let (new, jobs) = match verdict {
             true => self
                 .last_verdict(ticket.id, &commit)?
-                .map(|posted| posted.new)
+                .map(|posted| (posted.new, posted.failures.other))
                 .unwrap_or_default(),
-            false => Vec::new(),
+            false => Default::default(),
         };
         // The ticket marked to fix main fixes main's failures too.
         let red = match ticket.fixes_main || verdict {
@@ -679,7 +679,7 @@ impl Conductor<'_> {
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {
             self.store
-                .note_failed_tests(ticket.id, &commit.0, &failed)?;
+                .note_failed_tests(ticket.id, &commit.0, &failed, &jobs)?;
             return Ok(false);
         }
         self.append(
@@ -689,6 +689,7 @@ impl Conductor<'_> {
                 checks,
                 rerun_failed,
                 new,
+                jobs,
                 tests,
             },
         )?;

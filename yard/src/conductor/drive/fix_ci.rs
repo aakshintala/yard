@@ -148,16 +148,23 @@ impl Conductor<'_> {
             what,
         };
         if facts.flake_rerun.as_ref() == Some(commit) {
-            let (checks, new) = facts
+            let (checks, new, jobs) = facts
                 .ci_failure
                 .as_ref()
-                .map(|failure| (failure.checks.clone(), failure.new.clone()))
+                .map(|failure| {
+                    (
+                        failure.checks.clone(),
+                        failure.new.clone(),
+                        failure.jobs.clone(),
+                    )
+                })
                 .unwrap_or_default();
             let again = Event::CiFailed {
                 commit: commit.clone(),
                 checks,
                 rerun_failed: true,
                 new,
+                jobs,
                 // The first failure on this head recorded its tests.
                 tests: Vec::new(),
             };

@@ -313,45 +313,18 @@ pub fn is_stale_quarantine(failure: &str) -> bool {
     failure.starts_with(STALE_QUARANTINE)
 }
 
-/// Whether a failure, as an event or a verdict's `new` spells it, names a
-/// job or a whole check and no test: `job:<workflow>/<job>`,
-/// `check:<owner>/<repo>`, or an entry [`read_failures`] writes to
-/// [`Failures::other`]. It says where something failed, not what, so two
-/// tickets with it share no known cause (t-1720). Read it on the whole entry,
-/// before [`identity`] cuts it. Edit it with the entries `read_failures`
-/// writes.
+/// Whether a failure's name, as an event or a sighting spells it, is
+/// `job:<workflow>/<job>` or `check:<owner>/<repo>`: a job or a whole check
+/// and no test. It says where something failed, not what, so two tickets with
+/// it share no known cause (t-1720). A test in a module `job` or `check`
+/// (`job::t`) is a test. A verdict's own entries for a job are not told by
+/// their text, which a test's name can match: they are [`Failures::other`].
 pub fn names_no_test(failure: &str) -> bool {
-    if failure.starts_with("job:") || failure.starts_with("check:") {
-        return true;
-    }
-    if !failure.contains('/') {
-        return false;
-    }
-    if let Some((_, why)) = failure.split_once(": ") {
-        let file = why.strip_prefix("no ").unwrap_or(why);
-        if file.starts_with(JUNIT_FILE)
-            || file.starts_with(BINARIES_FILE)
-            || (why.starts_with("binary ") && why.ends_with(" has no result"))
-        {
-            return true;
-        }
-    }
-    let ended = failure.rsplit_once(" ended ").is_some_and(|(_, how)| {
-        matches!(
-            how,
-            "failure"
-                | "cancelled"
-                | "timed_out"
-                | "action_required"
-                | "neutral"
-                | "stale"
-                | "startup_failure"
-                | "unfinished"
-        )
-    });
-    ended
-        || failure.contains(" uploaded no ")
-        || failure.ends_with(" failed with no failed test in its report")
+    ["job:", "check:"].iter().any(|prefix| {
+        failure
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.starts_with(':'))
+    })
 }
 
 /// Conditions 4 and 5: lay main's failing tests over a head's failures.

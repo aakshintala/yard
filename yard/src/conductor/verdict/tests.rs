@@ -627,62 +627,6 @@ fn a_docs_only_run_uploads_an_empty_report_and_passes() {
     );
 }
 
-/// Each entry the verdict writes for a job, not a test, is told from a test
-/// in any spelling (t-1720).
-#[test]
-fn an_entry_that_names_only_its_job_names_no_test() {
-    let report = || junit(&[("yard", &[("store::tests::fast", Outcome::Passed)])]);
-    let mut clippy = failing_head();
-    clippy.jobs[0].conclusion = Some("failure".to_string());
-    let heads = [
-        clippy,
-        run("failure", "failure", None),
-        run("failure", "failure", Some((report(), binaries(&["yard"])))),
-        run(
-            "failure",
-            "failure",
-            Some((report(), binaries(&["yard", "yard::other"]))),
-        ),
-        run(
-            "failure",
-            "failure",
-            Some(("<testsuites>".to_string(), binaries(&["yard"]))),
-        ),
-        run(
-            "failure",
-            "failure",
-            Some(("no xml".to_string(), binaries(&["yard"]))),
-        ),
-        run(
-            "failure",
-            "failure",
-            Some((report(), "not json".to_string())),
-        ),
-    ];
-    let main = [id("yard", "store::tests::slow")];
-    for head in heads {
-        let Verdict::Failure { new, .. } = verdict(&[head], &main, &[]) else {
-            panic!("expected a failure");
-        };
-        for entry in new {
-            assert!(names_no_test(&entry), "{entry}");
-        }
-    }
-    assert!(names_no_test("yard/test: no junit.xml in the artifact"));
-    assert!(names_no_test("job:yard/test"));
-    assert!(names_no_test("check:example/widgets"));
-    let full = id("yard", "store::tests::slow").to_string();
-    for test in [
-        full.as_str(),
-        &format!("{full}{FIXES_MAIN_TARGET}"),
-        "store::tests::slow",
-        "a card with a / in its name",
-        "src/lua.rs:1112:9",
-    ] {
-        assert!(!names_no_test(test), "{test}");
-    }
-}
-
 /// A `new` entry is as `flake.seen` names the test: the full identity (a
 /// job name with spaces too) and the `fixes_main` mark are both dropped, and
 /// any other entry stands for itself (F-5392).

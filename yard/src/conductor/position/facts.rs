@@ -483,6 +483,8 @@ pub struct CiFailure {
     /// The failing tests the `ci_verdict` did not forgive, each by full
     /// identity; empty for a repo with no verdict.
     pub new: Vec<String>,
+    /// The entries of `new` that name a job and no test.
+    pub jobs: Vec<String>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
