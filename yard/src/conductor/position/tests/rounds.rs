@@ -1280,3 +1280,46 @@ fn two_same_claims_fixes_after_a_place_at_fix_go_to_verify_not_a_third_fix() {
     events.push(claims_only_fix(2, &[(1, "a"), (2, "b")]));
     assert_eq!(at(&events, None), Position::Run(Step::Verify));
 }
+
+/// t-1696: t-1668's events. An imported ticket placed at fix has no commit
+/// before its first fix, so a verify after it has nothing to diff from and
+/// the pass ends in an error. The walk runs a fix, or a verify with a base.
+#[test]
+fn a_fix_placed_with_no_earlier_commit_never_runs_a_verify_with_no_base() {
+    let mut events = vec![
+        claimed(),
+        Event::TicketPlaced {
+            after_job: None,
+            node: "fix".to_string(),
+            by: "fiber".to_string(),
+            decision: "D-1-1".to_string(),
+        },
+        Event::Fixed {
+            job: JobId(1),
+            commit: sha("c1"),
+            round: 1,
+            report: None,
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            claims: Vec::new(),
+            evidence_notes: Vec::new(),
+            node: Some("fix".to_string()),
+        },
+        shipped("c1")[0].clone(),
+        review(ReviewKind::Code, &[]),
+        review(ReviewKind::Behaviour, &[1]),
+    ];
+    // The walk may publish before it answers the finding.
+    events.extend(shipped("c1").split_off(1));
+    events.push(Event::PrOpened { pr: PrNumber(5) });
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    let next = at(&events, Some(&green));
+    let base = Facts::fold(&events).fix_base;
+    match next {
+        Position::Run(Step::Fix) => {}
+        Position::Run(Step::Verify) => {
+            assert!(base.is_some(), "a verify with no commit before the fix")
+        }
+        other => panic!("expected a fix or a verify, got {other:?}"),
+    }
+}
