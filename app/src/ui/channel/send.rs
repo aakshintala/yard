@@ -205,6 +205,8 @@ fn sent_landed(
                 check: Check::Reading,
             };
             c.unsure = Some(unsure.clone());
+            // A line put there while the send was out is replaced by what is said of the send.
+            c.line = None;
             let _ = crate::prefs::set(&mut st.prefs, &place.unsure_key(), &unsure);
             load(st, None);
         }

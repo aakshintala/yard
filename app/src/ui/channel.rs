@@ -17,6 +17,7 @@ use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
 use super::{Device, Screen, State, card, home, mac_box, mark, rich};
 use crate::client::nav::Nav;
+use crate::client::works::Change;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::client::ReadError;
@@ -127,6 +128,8 @@ pub struct Channel {
     pub sending: bool,
     /// Why the last send failed.
     pub line: Option<String>,
+    /// A line that says no failure, drawn quiet while `line` still holds it (`quiet`).
+    quiet: Option<String>,
     /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
     pub(super) hiding: bool,
     /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
@@ -207,6 +210,7 @@ impl Channel {
             files: Vec::new(),
             sending: false,
             line: None,
+            quiet: None,
             hiding: false,
             shelf_open: false,
             about_open: false,
@@ -275,6 +279,45 @@ fn find(st: &mut State) -> Option<&mut Channel> {
             Screen::Channel(c) => Some(c),
             _ => None,
         })
+}
+
+/// Shows a channel's new settings on its page, if it is open: the name at the top and the box,
+/// and what the box's panels and More read from the nav.
+pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
+    for (_, s) in &mut st.screens {
+        let Screen::Channel(c) = s else { continue };
+        let Place::Channel(topics::Channel::Work(of), name) = &mut c.place else {
+            continue;
+        };
+        if of != slug {
+            continue;
+        }
+        if let Some(new) = &change.name {
+            name.clone_from(new);
+        }
+        if let Some(nav) = c.nav.as_mut()
+            && let Some(w) = nav.works.iter_mut().find(|w| w.slug == slug)
+        {
+            change.apply(w);
+            c.names = Names::of(nav);
+        }
+    }
+}
+
+/// Puts `words`, which report no failure, on the line of the page `id`, if it is open and is a
+/// channel's or a role's; true when it is.
+pub(super) fn quiet(st: &mut State, id: u64, words: &str) -> bool {
+    if !st.nav.entries().contains(&id) {
+        return false;
+    }
+    let page = st.screens.iter_mut().find_map(|(i, s)| match s {
+        Screen::Channel(c) if *i == id => Some(c),
+        _ => None,
+    });
+    let Some(c) = page else { return false };
+    c.line = Some(words.to_owned());
+    c.quiet = Some(words.to_owned());
+    true
 }
 
 /// Where the open channel's list is, when it has been laid out.
@@ -444,7 +487,7 @@ fn landed(
     {
         st.landed += 1;
     }
-    let Some(c) = find(st).filter(|c| c.place == *asked) else {
+    let Some(c) = find(st).filter(|c| c.place.key() == asked.key()) else {
         return;
     };
     let mut sent = false;
@@ -482,7 +525,7 @@ fn landed(
     if find(st).is_some_and(|c| !c.checking()) {
         let _ = st.prefs.remove(&asked.unsure_key());
     }
-    let Some(c) = find(st).filter(|c| c.place == *asked) else {
+    let Some(c) = find(st).filter(|c| c.place.key() == asked.key()) else {
         return;
     };
     let standing = proof.standing;
@@ -791,7 +834,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         .on_drop_files(|st: &mut State, paths, tx| {
             attach::dropped(st, Some(Target::NewThread), paths, tx)
         });
-    if let Some(line) = c.said() {
+    if let Some(line) = c.said().filter(|line| c.quiet.as_ref() != Some(line)) {
         out = out.child(
             text(line)
                 .font(k.ty.small)
@@ -846,12 +889,24 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
+    // The line that says no failure is read under the header; a failure is said at the foot. A
+    // send that may not have gone is said there too, and does not hide this one.
+    let quiet = c.line.clone().filter(|line| c.quiet.as_ref() == Some(line));
     col()
         .key("channel")
         .w_full()
         .h_full()
         .child(super::hide::head(c, back, k, device))
         .child(card::rule(device, k))
+        .children(quiet.map(|line| {
+            text(line)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .px(16.0)
+                .pt(8.0)
+                .key("channel-line")
+        }))
         .child(
             // The pill floats over the top of the list.
             col()

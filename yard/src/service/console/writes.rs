@@ -484,8 +484,9 @@ fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i
         keeper,
     };
     let edited = store.edit_work(slug, &edit, OWNER)?;
-    let (text, slug) = (edited.text(), edited.work.slug);
-    Ok((json!({ "ok": true, "text": text, "slug": slug }), None))
+    let (text, staying, slug) = (edited.text(), edited.staying, edited.work.slug);
+    let value = json!({ "ok": true, "text": text, "slug": slug, "staying": staying });
+    Ok((value, None))
 }
 
 #[derive(Deserialize)]

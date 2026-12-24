@@ -179,6 +179,7 @@ fn a_keeper_leaves_a_channels_tickets_in_it_and_refuses_new_ones() {
         value["text"],
         "2 tickets stay in this channel; new ones can't be added"
     );
+    assert_eq!(value["staying"], 2);
     for ticket in [first, second] {
         assert_eq!(
             world.store.ticket_work(ticket).unwrap().unwrap().slug,
@@ -190,12 +191,14 @@ fn a_keeper_leaves_a_channels_tickets_in_it_and_refuses_new_ones() {
     // Another keeper adds none, so it counts nothing.
     let (_, value) = keeper_edit(&world, &phone, "kiln", json!({"keeper": "surveyor"}));
     assert_eq!(value["text"], "Channel Kiln saved", "{value}");
+    assert_eq!(value["staying"], 0);
     world.store.set_ticket_work(third, "eval").unwrap();
     let (_, value) = keeper_edit(&world, &phone, "eval", json!({"keeper": "surveyor"}));
     assert_eq!(
         value["text"],
         "1 ticket stays in this channel; new ones can't be added"
     );
+    assert_eq!(value["staying"], 1);
 }
 
 #[test]
