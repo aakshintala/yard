@@ -574,6 +574,16 @@ pub trait Lanes: Send + Sync {
         Ok(None)
     }
 
+    /// A ticket PR's head and checks as GitHub shows them, when this lane
+    /// has GitHub.
+    fn ticket_pr_snapshot(
+        &self,
+        _repo: &str,
+        _pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrSnapshot>, ConductorError> {
+        Ok(None)
+    }
+
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 

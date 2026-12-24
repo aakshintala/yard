@@ -87,10 +87,12 @@ pub(crate) use overlap::overlap_open;
 mod amend;
 mod check_repeat;
 mod checks;
+mod ci_ended;
 mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;
+pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
 pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
 mod conditions;
@@ -798,6 +800,10 @@ impl Conductor<'_> {
                 },
                 position => position,
             };
+            // At the merge the required checks pass: yard's verdict on them.
+            if position == Position::Run(Step::Merge) {
+                self.ci_end(ticket, &facts, pr.as_ref(), Vec::new(), Vec::new())?;
+            }
             // The merge hold wins over every other wait at merge (D-252-1):
             // a pending check, a PR read that is stale or has no checks, or
             // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
