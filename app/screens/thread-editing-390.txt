@@ -35,7 +35,6 @@ edit-current "" 16 703 358 12 bg=#e0e0e0 ink=#606060
 edit-current-text "Changed elsewhere" 16 703 358 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#808080 label="Attach"
-- "+" 35 734 15 22 bg=#e0e0e0 ink=#808080
 reply "" 68 723 244 44 bg=#e0e0e0 ink=#202020 label="Edit your post, Mine"
 - "Mine" 76 735 30 20 bg=#e0e0e0 ink=#202020
 send "" 316 723 54 44 bg=#e0e0e0 ink=#404040 label="Save"

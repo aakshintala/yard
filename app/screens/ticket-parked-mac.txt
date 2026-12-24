@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -51,10 +44,9 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Ready list skips tickets whose claim lease expired" 340 89 712 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 340 130 712 126 bg=#e0e0e0 ink=#202020
-- "●" 352 142 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Flywheel: merge conflict in 2 files." 374 142 666 20 bg=#e0e0e0 ink=#202020
-- "Merge conflict in 2 files, second time on the same step." 374 164 666 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 08:26." 374 178 666 12 bg=#e0e0e0 ink=#606060
+- "Parked for Flywheel: merge conflict in 2 files." 375 142 665 20 bg=#e0e0e0 ink=#202020
+- "Merge conflict in 2 files, second time on the same step." 375 164 665 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 375 178 665 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 364 202 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 439 202 47 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 340 256 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -71,18 +63,14 @@ ticket-tab-runs "" 575 264 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
 - "Done when" 340 324 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 2" 441 324 612 22 bg=#e0e0e0 ink=#606060
-- "☐" 340 355 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "A ticket with an expired lease is back on the ready list within one minute" 358 355 694 22 bg=#e0e0e0 ink=#202020
-- "☐" 340 385 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The old lane's events stay in the log" 358 385 694 22 bg=#e0e0e0 ink=#202020
+- "A ticket with an expired lease is back on the ready list within one minute" 363 355 689 22 bg=#e0e0e0 ink=#202020
+- "The old lane's events stay in the log" 363 385 689 22 bg=#e0e0e0 ink=#202020
 ticket-builder "" 340 435 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 340 439 694 23 bg=#e0e0e0 ink=#202020
-- "▸" 1042 440 10 22 bg=#e0e0e0 ink=#808080
+- "For the builder" 340 439 689 23 bg=#e0e0e0 ink=#202020
 - "Details" 340 495 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 340 526 712 204 bg=#e0e0e0 ink=#202020
 - "State" 340 535 112 22 bg=#e0e0e0 ink=#606060
-- "●" 464 536 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 482 535 50 22 bg=#e0e0e0 ink=#202020
+- "Parked" 483 535 50 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 340 576 112 22 bg=#e0e0e0 ink=#606060
 - "#45" 464 576 588 22 bg=#e0e0e0 ink=#202020 label="#45"
 - "Changes" 340 617 112 22 bg=#e0e0e0 ink=#606060

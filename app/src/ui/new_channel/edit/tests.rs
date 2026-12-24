@@ -9,7 +9,7 @@ use crate::fixtures::Fake;
 use crate::ui::channel::Place;
 use crate::ui::{Screen, State, home};
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, tap, texts, until,
+    KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, selected, tap, texts, until,
 };
 
 const PATH: &str = "/api/works/flaky-tests";
@@ -117,7 +117,7 @@ fn settings_opens_filled_and_save_is_off_until_something_changed() {
             assert_eq!(s.keeper.as_deref(), Some("switchyard"));
             true
         });
-        assert!(shows(&rt, "Settings") && shows(&rt, "✓ Switchyard"), "{:?}", texts(&rt));
+        assert!(shows(&rt, "Settings") && selected(&rt, "Switchyard"), "{:?}", texts(&rt));
         compare(&mut rt, drawing);
         assert!(!save_sends(&mut rt, &fake), "nothing changed");
         // Outer spaces are no change, and neither is a change put back.

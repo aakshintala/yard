@@ -3,10 +3,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 118 358 126 bg=#e0e0e0 ink=#202020
-- "●" 28 130 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Flywheel: merge conflict in 2 files." 50 130 312 20 bg=#e0e0e0 ink=#202020
-- "Merge conflict in 2 files, second time on the same step." 50 152 312 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 08:26." 50 166 312 12 bg=#e0e0e0 ink=#606060
+- "Parked for Flywheel: merge conflict in 2 files." 51 130 311 20 bg=#e0e0e0 ink=#202020
+- "Merge conflict in 2 files, second time on the same step." 51 152 311 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 51 166 311 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 190 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 190 47 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 16 244 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -22,27 +21,21 @@ ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 - "Runs" 261 262 26 12 bg=#e0e0e0 ink=#202020
 ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#202020
 - "Expand all" 298 314 64 20 bg=#e0e0e0 ink=#202020
-- "●" 16 354 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Parked" 36 354 44 20 bg=#e0e0e0 ink=#202020
-- "waits on flywheel" 87 358 198 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 293 358 64 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 354 9 20 bg=#e0e0e0 ink=#808080
+- "Parked" 37 354 44 20 bg=#e0e0e0 ink=#202020
+- "waits on flywheel" 89 358 192 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 289 358 64 12 bg=#e0e0e0 ink=#808080
 - "2 Dec 08:26" 40 384 64 20 bg=#e0e0e0 ink=#808080
 - "Parked: the job failed twice" 112 384 262 20 bg=#e0e0e0 ink=#202020
-- "✓" 16 427 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Build" 36 427 31 20 bg=#e0e0e0 ink=#202020
-- "failed once" 74 431 135 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 218 431 140 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 427 9 20 bg=#e0e0e0 ink=#808080
+- "Build" 37 427 31 20 bg=#e0e0e0 ink=#202020
+- "failed once" 76 431 129 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 213 431 140 12 bg=#e0e0e0 ink=#808080
 - "2 Dec 08:26" 40 457 64 20 bg=#e0e0e0 ink=#808080
 - "Build started" 112 457 262 20 bg=#e0e0e0 ink=#606060
 - "2 Dec 08:26" 40 483 64 20 bg=#e0e0e0 ink=#808080
 - "The gate failed" 112 483 262 20 bg=#e0e0e0 ink=#202020
-- "✓" 16 526 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Plan" 36 526 27 20 bg=#e0e0e0 ink=#202020
-- "planned" 70 530 140 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 218 530 140 12 bg=#e0e0e0 ink=#808080
-- "▸" 365 526 9 20 bg=#e0e0e0 ink=#808080
+- "Plan" 37 526 27 20 bg=#e0e0e0 ink=#202020
+- "planned" 72 530 134 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 213 530 140 12 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

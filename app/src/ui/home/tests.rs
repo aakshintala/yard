@@ -532,9 +532,9 @@ fn the_system_row_draws_the_paused_mark_the_header_draws() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| refresh(st));
     until(&mut rt, home_settled);
-    let bars = crate::ui_tests::texts(&rt)
+    let bars = crate::ui_tests::on_screen(&rt)
         .iter()
-        .filter(|t| *t == "‖")
+        .filter(|e| e.role == "img" && e.accessible_name.as_deref() == Some("Paused"))
         .count();
     assert_eq!(bars, 2, "the header's mark and the System row's");
 }

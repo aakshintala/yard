@@ -75,8 +75,7 @@ tick-13 "" 271 587 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 question-18 "" 54 1387 320 715 bg=#e0e0e0 ink=#202020
 - "Asks you" 66 1399 296 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 66 1419 296 20 bg=#e0e0e0 ink=#202020
-- "•" 66 1447 10 45 bg=#e0e0e0 ink=#606060
-- "An agent that drives a signed-in browser can click approve." 82 1447 280 45 bg=#e0e0e0 ink=#202020
+- "An agent that drives a signed-in browser can click approve." 80 1447 282 45 bg=#e0e0e0 ink=#202020
 - "A: the gap is closed by where you sign in, and the touch costs you every answer." 66 1500 296 45 bg=#e0e0e0 ink=#202020
 form-18 "" 66 1553 296 538 bg=#e0e0e0 ink=#202020
 - "Pick a window for the restart." 66 1553 296 20 bg=#e0e0e0 ink=#202020
@@ -102,13 +101,9 @@ note-18 "" 66 2025 296 34 bg=#e0e0e0 ink=#202020
 - "Not this month" 74 2033 280 18 bg=#e0e0e0 ink=#202020 label="Note for Design"
 - "Cancel" 78 2068 43 20 bg=#e0e0e0 ink=#202020
 - "Close with note" 254 2068 96 20 bg=#e0e0e0 ink=#202020
-- "+1" 109 1345 14 20 bg=#e0e0e0 ink=#202020
-- "👍" 149 1345 9 20 bg=#e0e0e0 ink=#202020
-- "👀" 184 1345 9 20 bg=#e0e0e0 ink=#202020
-- "☺+" 218 1345 17 20 bg=#e0e0e0 ink=#202020
-- "↩" 262 1345 15 20 bg=#e0e0e0 ink=#202020
-- "↪" 303 1345 15 20 bg=#e0e0e0 ink=#202020
-- "⋮" 343 1345 9 20 bg=#e0e0e0 ink=#202020
+- "+1" 165 1345 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 205 1345 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 239 1345 9 20 bg=#e0e0e0 ink=#202020
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000

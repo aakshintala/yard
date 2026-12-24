@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -12,20 +11,14 @@ needs-you "" 0 141 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 149 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 153 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 177 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 217 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 217 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 221 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 253 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 253 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 257 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 289 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 289 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 293 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 325 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 325 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 361 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 361 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 397 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 397 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 425 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 479 11 11 bg=#e0e0e0 ink=#008020
@@ -69,9 +62,9 @@ mark-owner "" 317 476 28 28 bg=#e0e0e0 ink=#202020
 - "Nothing has merged since noon. What's stuck?" 355 500 720 22 bg=#e0e0e0 ink=#202020
 - "1 reply" 367 529 34 12 bg=#e0e0e0 ink=#202020
 - "Last reply 12:48" 429 529 83 12 bg=#e0e0e0 ink=#808080
-new-replies "" 572 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 584 103 111 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 727 103 81 20 bg=#e0e0e0 ink=#202020
+new-replies "" 571 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
+- "1 unread thread" 600 103 96 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 728 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 563 766 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 609 762 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1021 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

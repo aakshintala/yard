@@ -4,13 +4,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 126 14 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 48 390 81 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 6 things to watch." 38 56 336 21 bg=#e0e0e0 ink=#202020
-- "✓" 18 86 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 153 86 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 170 86 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 242 86 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 259 86 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 18 112 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 35 112 118 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 0 129 390 48 bg=#e0e0e0 ink=#202020
 system-tabs "" 16 129 358 48 bg=#e0e0e0 ink=#202020 label="System"
@@ -44,7 +40,6 @@ system-panel "" 0 177 390 239 bg=#e0e0e0 ink=#202020 label="Work"
 - "You" 267 328 20 12 bg=#e0e0e0 ink=#606060
 rounds-fold "" 16 360 358 32 bg=#e0e0e0 ink=#202020 label="Rounds and waits"
 - "Rounds and waits" 16 366 118 21 bg=#e0e0e0 ink=#202020
-- "▸" 140 366 9 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

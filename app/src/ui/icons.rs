@@ -71,12 +71,69 @@ icons! {
     OPENS = "opens", r#"<path d="m9 18 6-6-6-6"/>"#;
     /// Done, read or chosen: a tick.
     CHECK = "check", r#"<path d="M20 6 9 17l-5-5"/>"#;
+    /// More on the hover bar: three dots in a column.
+    MORE_DOWN = "more-down", r#"<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>"#;
+    /// Add reaction: a face with a plus.
+    REACT = "react", r#"<path d="M21 11a9 9 0 1 1-8-8"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M9 9h.01M15 9h.01"/><path d="M16 5h6M19 2v6"/>"#;
+    /// Reply in thread: an arrow turning back.
+    REPLY = "reply", r#"<path d="m9 17-5-5 5-5"/><path d="M4 12h12a4 4 0 0 1 4 4v2"/>"#;
+    /// Forward: an arrow turning on.
+    FORWARD = "forward", r#"<path d="m15 17 5-5-5-5"/><path d="M20 12H8a4 4 0 0 0-4 4v2"/>"#;
+    /// A status dot, filled: parked, and a bullet.
+    DOT = "dot", r#"<circle cx="12" cy="12" r="6" fill="currentColor"/>"#;
+    /// Running: a dot in a ring.
+    RUNNING = "running", r#"<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3" fill="currentColor"/>"#;
+    /// Ready: a ring.
+    RING = "ring", r#"<circle cx="12" cy="12" r="8"/>"#;
+    /// Blocked: a minus in a ring.
+    BLOCKED = "blocked", r#"<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>"#;
+    /// Held: a dashed ring.
+    HELD = "held", r#"<path d="M10.1 3.2a9 9 0 0 1 3.8 0M17.6 4.7a9 9 0 0 1 1.7 1.7M20.8 10.1a9 9 0 0 1 0 3.8M19.3 17.6a9 9 0 0 1-1.7 1.7M13.9 20.8a9 9 0 0 1-3.8 0M6.4 19.3a9 9 0 0 1-1.7-1.7M3.2 13.9a9 9 0 0 1 0-3.8M4.7 6.4a9 9 0 0 1 1.7-1.7"/>"#;
+    /// Bad, in a system mark's disc: an exclamation mark.
+    BANG = "bang", r#"<path d="M12 4v10M12 20h.01"/>"#;
+    /// Paused, in a system mark's disc: two bars.
+    PAUSE = "pause", r#"<path d="M8 5v14M16 5v14"/>"#;
+    /// An item not done: an empty box.
+    BOX = "box", r#"<rect x="4" y="4" width="16" height="16" rx="2"/>"#;
+    /// An item done: a ticked box.
+    BOX_TICKED = "box-ticked", r#"<rect x="4" y="4" width="16" height="16" rx="2"/><path d="m8 12 3 3 5-6"/>"#;
+    /// The handle a row is dragged by.
+    GRIP = "grip", r#"<path d="M4 7h16M4 12h16M4 17h16"/>"#;
+    /// Before General's name, and any channel named with no kind: a hash.
+    HASH = "hash", r#"<path d="M5 9h15M4 15h15M10 4 8 20M16 4l-2 16"/>"#;
+    /// Before a piece of work's name: a diamond.
+    DIAMOND = "diamond", r#"<path d="M12 3 21 12 12 21 3 12Z"/>"#;
+    /// Before a stream's name: two waves.
+    WAVES = "waves", r#"<path d="M3 9c3-3 6-3 9 0s6 3 9 0"/><path d="M3 16c3-3 6-3 9 0s6 3 9 0"/>"#;
+}
+
+/// A fold's chevron, `size` points square: down while `open`, else right.
+pub fn fold(open: bool, size: f32, ink: rune::Color) -> El {
+    mark(if open { &DOWN } else { &OPENS }, size, ink)
 }
 
 /// `svg` drawn `size` points square, out of the accessibility tree: a mark that is not a button,
 /// or one whose holder carries the name.
 pub fn mark(svg: &'static Icon, size: f32, ink: rune::Color) -> El {
     icon(svg, size).color(ink).a11y_hidden()
+}
+
+/// A list's bullet: a dot one line of `font` high, so it stands beside the item's first line.
+pub fn bullet(font: rune::TextStyle, ink: rune::Color) -> El {
+    rune::row()
+        .h(font.line_height)
+        .shrink_by(0.0)
+        .center_y()
+        .child(mark(&DOT, font.size * 0.7, ink))
+}
+
+/// `words` as a list's item: a bullet before them.
+pub fn bulleted(words: El, font: rune::TextStyle, ink: rune::Color) -> El {
+    rune::row()
+        .w_full()
+        .gap(6.0)
+        .child(bullet(font, ink))
+        .child(words)
 }
 
 /// A glyph button: `svg` at `GLYPH` points in a `TARGET` point square, named `name` for a screen
@@ -150,7 +207,7 @@ mod tests {
     use crate::ui::attach::{Attached, Up};
     use crate::ui::thread::tests::opened;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{MAC, PHONE, home_ready, settings_open};
+    use crate::ui_tests::{MAC, PHONE, WIDE, home_ready, settings_open};
     use std::sync::Arc;
 
     #[test]
@@ -159,6 +216,13 @@ mod tests {
             format!("{SHELF:?}"),
             "Icon { name: \"shelf\", view: 0.0, body: \"<svg viewBox=\\\"0 0 24 24\\\" fill=\\\"none\\\" stroke=\\\"currentColor\\\" stroke-width=\\\"2\\\" stroke-linecap=\\\"round\\\" stroke-linejoin=\\\"round\\\"><rect x=\\\"4\\\" y=\\\"10\\\" width=\\\"16\\\" height=\\\"11\\\" rx=\\\"2\\\"/><path d=\\\"M6 6.5h12M8 3h8\\\"/></svg>\" }"
         );
+    }
+
+    #[test]
+    fn home_new_thread_is_drawn_not_typed() {
+        let rt = home_ready(PHONE);
+        let texts = crate::ui_tests::texts(&rt);
+        assert!(!texts.iter().any(|t| t == "+"), "a typed +: {texts:?}");
     }
 
     /// Every glyph control this ticket changed on a screen the table can open, with the key it
@@ -195,5 +259,141 @@ mod tests {
         ] {
             assert_glyph(&rt, key, name);
         }
+    }
+
+    /// The hover bar, the + buttons and the Tickets menus draw icons of 20 to 22 points.
+    #[test]
+    fn hover_bar_attach_new_thread_and_tickets_menus_draw_icons() {
+        let drawn = |rt: &rune::Runtime<State>, key: &str| {
+            let all = crate::ui_tests::on_screen(rt);
+            let e = all
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key}"));
+            let [x, y, w, h] = e.rect;
+            let icons: Vec<_> = all
+                .iter()
+                .filter(|i| i.role == "icon" && i.path.starts_with(&e.path))
+                .map(|i| i.rect)
+                .collect();
+            assert!(
+                icons.iter().any(|r| (20.0..=22.0).contains(&r[2])
+                    && r[0] >= x
+                    && r[1] >= y
+                    && r[0] + r[2] <= x + w
+                    && r[1] + r[3] <= y + h),
+                "{key} at {:?} draws {icons:?}",
+                e.rect
+            );
+        };
+        drawn(&home_ready(PHONE), "home-new");
+
+        let fake = Arc::new(Fake::console());
+        drawn(&opened(&fake, PHONE, 10), "attach-plus");
+
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, WIDE, 90);
+        let [x, y, w, h] = crate::ui_tests::rect(&rt, "acts-91");
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        for _ in 0..2 {
+            rt.frame(1.0 / 60.0);
+        }
+        for tool in ["add", "reply", "forward", "more"] {
+            drawn(&rt, &format!("acts-91-{tool}"));
+        }
+
+        let rt = crate::ui::tickets::tests::listed(WIDE);
+        for menu in ["state", "filters", "sort"] {
+            drawn(&rt, &format!("tickets-{menu}"));
+        }
+    }
+
+    /// No string the app draws is only a typed glyph or mark, or starts or ends with one
+    /// (app.md, "Glyphs and words on buttons"): it is an icon from this file. Emoji reactions,
+    /// keyboard keys and a diff's signs are not glyphs.
+    #[test]
+    fn no_string_the_app_draws_is_a_typed_glyph() {
+        fn glyph(c: char) -> bool {
+            matches!(c, '\u{2190}'..='\u{2bff}' | '•' | '‖' | '‹' | '›' | '×')
+                && !matches!(c, '⌘' | '⌥' | '⇧' | '⌃' | '⏎')
+        }
+        /// The double-quoted literals of one line of Rust, `\u{..}` read as its character.
+        fn literals(line: &str) -> Vec<String> {
+            let mut out = Vec::new();
+            let mut chars = line.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '\'' && chars.peek() == Some(&'"') {
+                    chars.next();
+                } else if c == '"' {
+                    let mut s = String::new();
+                    while let Some(c) = chars.next() {
+                        match c {
+                            '"' => break,
+                            '\\' => {
+                                if chars.next() == Some('u') {
+                                    chars.next();
+                                    let hex: String =
+                                        chars.by_ref().take_while(|c| *c != '}').collect();
+                                    let n = u32::from_str_radix(&hex, 16).ok();
+                                    s.extend(n.and_then(char::from_u32));
+                                }
+                            }
+                            c => s.push(c),
+                        }
+                    }
+                    out.push(s);
+                }
+            }
+            out
+        }
+        fn typed(s: &str) -> bool {
+            let s = s.trim();
+            matches!(s, "+" | "!" | "#")
+                || s.chars().next().is_some_and(glyph)
+                || s.chars().last().is_some_and(glyph)
+        }
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("src/ui") {
+                let path = entry.expect("a file").path();
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if name.contains("tests") {
+                    continue;
+                }
+                if path.is_dir() {
+                    walk(&path, found);
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).expect("source");
+                // Up to the file's test module, however it is declared.
+                let code = source
+                    .match_indices("#[cfg(test)]\n")
+                    .find(|(at, m)| {
+                        let next = source[at + m.len()..].lines().next();
+                        next.is_some_and(|l| l.starts_with("mod ") || l.contains(" mod "))
+                    })
+                    .map_or(source.as_str(), |(at, _)| &source[..at]);
+                for (n, line) in code.lines().enumerate() {
+                    // Read, not drawn: the "#" the owner just typed, and Markdown's list marks.
+                    if line.trim_start().starts_with("//")
+                        || line.contains(r#"inserted == "#)
+                        || line.contains(r#"["- ", "* ", "+ ""#)
+                    {
+                        continue;
+                    }
+                    for s in literals(line).iter().filter(|s| typed(s)) {
+                        found.push(format!("{}:{}: {s:?}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(typed("☺+") && typed("✓ {name}") && typed("{} \u{25be}") && typed("+"));
+        assert_eq!(literals(r#"text("\u{2713}")"#), ["✓"]);
+        assert!(!typed("a → b") && !typed("⌘K") && !typed("+1"));
+        let mut found = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"),
+            &mut found,
+        );
+        assert!(found.is_empty(), "draw an icon instead: {found:#?}");
     }
 }

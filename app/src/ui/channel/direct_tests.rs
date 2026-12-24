@@ -852,7 +852,7 @@ fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
     let mut rt = opened(&fake, WIDE);
     assert_eq!(channel(&mut rt, |c| c.unseen()), vec![91, 93]);
     assert!(
-        crate::ui_tests::texts(&rt).iter().any(|t| t == "↑ 2 unread threads"),
+        crate::ui_tests::texts(&rt).iter().any(|t| t == "2 unread threads"),
         "{:?}",
         crate::ui_tests::texts(&rt)
     );

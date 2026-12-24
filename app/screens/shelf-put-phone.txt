@@ -3,9 +3,8 @@ back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
 ticket-put-shelf "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 16 48 358 58 bg=#c0c0c0 ink=#202020
 ticket-block "" 16 118 358 58 bg=#c0c0c0 ink=#202020
-- "◉" 28 130 9 34 bg=#c0c0c0 ink=#202020 label="Running"
-- "Review round 2 on mac" 47 130 253 20 bg=#c0c0c0 ink=#202020
-- "Started 2 Dec 13:30" 47 152 253 12 bg=#c0c0c0 ink=#404040
+- "Review round 2 on mac" 51 130 248 20 bg=#c0c0c0 ink=#202020
+- "Started 2 Dec 13:30" 51 152 248 12 bg=#c0c0c0 ink=#404040
 - "Stop" 321 132 29 20 bg=#c0c0c0 ink=#202020
 ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
 ticket-tab-overview "" 16 184 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
@@ -20,20 +19,15 @@ ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
 - "A Mac conductor loses its events while yardd is unreachable." 16 378 358 44 bg=#e0e0e0 ink=#202020
 - "Done when" 16 450 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 3" 117 450 258 22 bg=#e0e0e0 ink=#a0a0a0
-- "☐" 16 481 10 44 bg=#c0c0c0 ink=#404040 label="Not done"
-- "A Mac conductor buffers events while yardd is unreachable" 34 481 340 44 bg=#e0e0e0 ink=#202020
-- "☐" 16 533 10 44 bg=#c0c0c0 ink=#404040 label="Not done"
-- "Buffered events replay oldest first when it returns" 34 533 340 44 bg=#e0e0e0 ink=#202020
-- "☐" 16 585 10 22 bg=#c0c0c0 ink=#404040 label="Not done"
-- "No event is written twice" 34 585 340 22 under the picker ink=#1a1c1fff
+- "A Mac conductor buffers events while yardd is unreachable" 39 481 335 44 bg=#e0e0e0 ink=#202020
+- "Buffered events replay oldest first when it returns" 39 533 335 44 bg=#e0e0e0 ink=#202020
+- "No event is written twice" 39 585 335 22 under the picker ink=#1a1c1fff
 ticket-builder "" 16 635 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 16 639 340 23 under the shadow ink=#1a1c1fff
-- "▸" 364 640 10 22 bg=#c0c0c0 ink=#606060
+- "For the builder" 16 639 335 23 under the shadow ink=#1a1c1fff
 - "Details" 16 695 56 23 bg=#c0c0c0 ink=#202020
 ticket-facts "" 16 726 358 286 under the bar
 - "State" 16 735 112 22 bg=#c0c0c0 ink=#404040
-- "◉" 140 736 9 20 bg=#c0c0c0 ink=#202020 label="Running"
-- "Running" 155 735 58 22 bg=#c0c0c0 ink=#202020
+- "Running" 159 735 58 22 bg=#c0c0c0 ink=#202020
 - "Pull request" 16 776 112 22 under the bar
 - "#49" 140 776 234 22 under the bar label="#49"
 - "Changes" 16 817 112 22 under the bar
@@ -58,17 +52,11 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
 - "Put on shelf" 51 205 270 16 bg=#e0e0e0 ink=#202020
 - "Channels" 35 288 320 32 bg=#e0e0e0 ink=#808080
-- "#" 51 338 22 20 bg=#e0e0e0 ink=#808080
 - "General" 83 338 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 384 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 83 384 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 430 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 83 430 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 476 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 83 476 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 522 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 83 522 256 20 bg=#e0e0e0 ink=#202020
-- "≈" 51 568 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 83 568 256 20 bg=#e0e0e0 ink=#202020
 - "Direct" 35 602 320 32 bg=#e0e0e0 ink=#808080
 - "Coordinator" 83 652 256 20 bg=#e0e0e0 ink=#202020

@@ -22,7 +22,7 @@ fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// Home, then the list opened as a place and read.
-fn listed(size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn listed(size: (f32, f32)) -> Runtime<State> {
     let fake = Arc::new(Fake::console());
     let mut rt = home(&fake, size);
     rt.update(|st, _| open(st));
@@ -245,7 +245,7 @@ fn a_menu_is_a_sheet_on_the_phone() {
     compare(&mut rt, "tickets-sort-phone");
     click(&mut rt, "pick-sort-2");
     assert!(!has(&rt, "pick-sort-0"));
-    assert!(shows(&rt, "Recently updated ▾"), "{:?}", texts(&rt));
+    assert!(shows(&rt, "Recently updated"), "{:?}", texts(&rt));
 }
 
 fn ticket_ready(st: &State, id: &str) -> bool {

@@ -177,10 +177,11 @@ fn step_row(step: u32, now: u32, k: &Kit) -> El {
                 .min_w(0.0),
         )
         .child(
-            text(if on { "✓" } else { "" })
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .a11y_hidden(),
+            if on {
+                super::icons::mark(&super::icons::CHECK, k.ty.ui.size, k.c.text_base)
+            } else {
+                rune::el().w(k.ty.ui.size).h(k.ty.ui.size)
+            },
         )
         .on_press(move |st: &mut State| set(st, step))
         .on_hover_change(move |st: &mut State, on, _: &mut Tx| point(st, step, on))

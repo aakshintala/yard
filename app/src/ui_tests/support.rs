@@ -906,6 +906,14 @@ pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<Pa
     crate::access_tests::check(rt, name);
 }
 
+/// Whether a screen reader is told that the control named `name` is the selected one.
+pub(crate) fn selected(rt: &Runtime<State>, name: &str) -> bool {
+    let tree = rt.accessibility_tree();
+    tree.nodes
+        .iter()
+        .any(|(_, n)| n.label() == Some(name) && n.is_selected() == Some(true))
+}
+
 /// The dot of a role's state on its mark or picture under Direct, `<state>-<role>`.
 fn is_state_dot(key: &str) -> bool {
     ["working-", "idle-", "stuck-"]

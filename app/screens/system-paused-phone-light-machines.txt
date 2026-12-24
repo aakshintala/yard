@@ -3,16 +3,11 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "System" 68 14 50 21 bg=#e0e0e0 ink=#202020
 - "paused" 126 14 45 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 48 390 123 bg=#e0e0e0 ink=#202020
-- "‖" 20 82 6 12 bg=#808080 ink=#e0e0e0
 - "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 38 56 254 63 bg=#e0e0e0 ink=#202020
 - "Resume" 312 78 50 20 bg=#e0e0e0 ink=#202020
-- "✓" 18 128 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 35 128 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 153 128 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 170 128 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 242 128 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 259 128 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 18 154 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 35 154 118 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 0 171 390 48 bg=#e0e0e0 ink=#202020
 system-tabs "" 16 171 358 48 bg=#e0e0e0 ink=#202020 label="System"
@@ -36,10 +31,8 @@ system-panel "" 0 219 390 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Builds" 28 324 64 12 bg=#e0e0e0 ink=#808080
 - "Jobs" 28 342 64 12 bg=#e0e0e0 ink=#808080
 - "Disk" 28 360 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 102 361 10 12 bg=#008020 ink=#e0e0e0
 - "180 GB free" 119 361 61 12 bg=#e0e0e0 ink=#202020
 - "Memory" 28 380 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 102 381 10 12 bg=#008020 ink=#e0e0e0
 - "39 GB free" 119 381 56 12 bg=#e0e0e0 ink=#202020
 - "mac" 28 430 26 20 bg=#e0e0e0 ink=#202020
 - "connected" 62 434 55 12 bg=#e0e0e0 ink=#606060
@@ -57,7 +50,6 @@ system-panel "" 0 219 390 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "0.1.0, 2 threads" 100 546 174 12 bg=#e0e0e0 ink=#606060
 - "no token issued" 119 561 82 12 bg=#e0e0e0 ink=#202020
 - "Check times by repo" 16 604 137 21 bg=#e0e0e0 ink=#202020
-- "▸" 159 604 9 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

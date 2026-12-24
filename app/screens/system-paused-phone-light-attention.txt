@@ -3,16 +3,11 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "System" 68 14 50 21 bg=#e0e0e0 ink=#202020
 - "paused" 126 14 45 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 48 390 123 bg=#e0e0e0 ink=#202020
-- "‖" 20 82 6 12 bg=#808080 ink=#e0e0e0
 - "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 38 56 254 63 bg=#e0e0e0 ink=#202020
 - "Resume" 312 78 50 20 bg=#e0e0e0 ink=#202020
-- "✓" 18 128 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 35 128 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 153 128 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 170 128 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 242 128 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 259 128 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 18 154 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 35 154 118 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 0 171 390 48 bg=#e0e0e0 ink=#202020
 system-tabs "" 16 171 358 48 bg=#e0e0e0 ink=#202020 label="System"

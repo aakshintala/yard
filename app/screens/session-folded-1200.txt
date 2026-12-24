@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -60,18 +53,15 @@ group-1 "" 402 206 688 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 4 
 - "3 commands" 402 212 80 20 bg=#e0e0e0 ink=#202020
 - "1 failed" 490 212 43 20 bg=#e0e0e0 ink=#a04040
 - "4 min" 541 212 34 20 bg=#e0e0e0 ink=#606060
-- "▸" 1081 212 9 20 bg=#e0e0e0 ink=#808080
 - "10 Dec 15:35" 402 250 66 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 402 266 688 22 bg=#e0e0e0 ink=#202020
 command-6 "" 402 301 688 32 bg=#e0e0e0 ink=#202020 label="Read src/parser.rs"
 - "10 Dec 15:36" 402 311 66 12 bg=#e0e0e0 ink=#808080
-- "Read src/parser.rs" 476 307 597 20 bg=#e0e0e0 ink=#202020
-- "▸" 1081 307 9 20 bg=#e0e0e0 ink=#808080
+- "Read src/parser.rs" 476 307 593 20 bg=#e0e0e0 ink=#202020
 - "10 Dec 15:37" 402 345 65 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 402 361 688 22 bg=#e0e0e0 ink=#202020
 group-8 "" 402 395 688 32 bg=#e0e0e0 ink=#202020 label="2 commands, 2 min"
 - "2 commands" 402 401 80 20 bg=#e0e0e0 ink=#202020
 - "2 min" 490 401 34 20 bg=#e0e0e0 ink=#606060
-- "▸" 1081 401 9 20 bg=#e0e0e0 ink=#808080
 - "10 Dec 15:40" 402 439 66 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 402 455 688 22 bg=#e0e0e0 ink=#202020

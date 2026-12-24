@@ -3,10 +3,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Renamed panes" 16 48 358 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 89 358 146 bg=#e0e0e0 ink=#202020
-- "●" 28 101 12 68 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Surveyor: waiting on answers to its questions." 50 101 312 40 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions" 50 143 312 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 10:40." 50 157 312 12 bg=#e0e0e0 ink=#606060
+- "Parked for Surveyor: waiting on answers to its questions." 51 101 311 40 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 51 143 311 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 51 157 311 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 181 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 181 47 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 16 235 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -24,8 +23,7 @@ ticket-main "" 0 283 390 495 bg=#e0e0e0 ink=#202020
 - "Details" 16 303 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 16 334 358 122 bg=#e0e0e0 ink=#202020
 - "State" 16 343 112 22 bg=#e0e0e0 ink=#606060
-- "●" 140 344 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 158 343 50 22 bg=#e0e0e0 ink=#202020
+- "Parked" 159 343 50 22 bg=#e0e0e0 ink=#202020
 - "Issue" 16 384 112 22 bg=#e0e0e0 ink=#606060
 - "#5290" 140 384 234 22 bg=#e0e0e0 ink=#202020 label="#5290"
 - "Filed" 16 425 112 22 bg=#e0e0e0 ink=#606060

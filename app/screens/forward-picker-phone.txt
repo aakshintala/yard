@@ -17,7 +17,6 @@ mark-owner "" 16 180 28 28 bg=#a0a0a0 ink=#202020
 - "About two hours." 54 672 320 22 bg=#c0c0c0 ink=#202020
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
-- "+" 35 734 15 22 bg=#c0c0c0 ink=#202020
 reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
@@ -31,17 +30,11 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
 - "Forward to" 51 205 270 16 bg=#e0e0e0 ink=#202020
 - "Channels" 35 288 320 32 bg=#e0e0e0 ink=#808080
-- "#" 51 338 22 20 bg=#e0e0e0 ink=#808080
 - "General" 83 338 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 384 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 83 384 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 430 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 83 430 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 476 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 83 476 256 20 bg=#e0e0e0 ink=#202020
-- "◇" 51 522 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 83 522 256 20 bg=#e0e0e0 ink=#202020
-- "≈" 51 568 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 83 568 256 20 bg=#e0e0e0 ink=#202020
 - "Direct" 35 602 320 32 bg=#e0e0e0 ink=#808080
 - "Coordinator" 83 652 256 20 bg=#e0e0e0 ink=#202020

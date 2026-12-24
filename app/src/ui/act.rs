@@ -7,7 +7,7 @@ use std::sync::Arc;
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
-use super::settings::{self, line, note};
+use super::settings::{self, choice, note};
 use super::{Device, Screen, State, home, signin};
 use crate::client::Fetch;
 use crate::client::picture::WriteError;
@@ -270,8 +270,7 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
         for (id, label) in &a.choices {
             let picked = a.pick.as_deref() == Some(id.as_str());
             let held = id.clone();
-            let shown = if picked { format!("✓ {label}") } else { label.clone() };
-            body = body.child(line(format!("pick-{id}"), &shown, None, false, k).on_press(
+            body = body.child(choice(format!("pick-{id}"), label, picked, k).on_press(
                 move |st: &mut State| {
                     if let Some(a) = find(st) {
                         a.pick = Some(held.clone());

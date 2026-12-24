@@ -15,7 +15,6 @@ thread-top "" 16 552 358 16 bg=#e0e0e0 ink=#202020
 - "182.0 KB" 170 669 46 12 bg=#e0e0e0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
-- "+" 35 734 15 22 bg=#c0c0c0 ink=#202020
 reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
@@ -35,4 +34,3 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "+1" 47 558 14 20 bg=#e0e0e0 ink=#202020
 - "👍" 96 558 9 20 bg=#e0e0e0 ink=#202020
 - "👀" 142 558 9 20 bg=#e0e0e0 ink=#202020
-- "☺+" 183 558 17 20 bg=#e0e0e0 ink=#202020

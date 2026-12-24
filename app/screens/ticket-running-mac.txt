@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -51,9 +44,8 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 340 89 712 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 340 130 712 58 bg=#e0e0e0 ink=#202020
-- "◉" 352 142 9 34 bg=#e0e0e0 ink=#202020 label="Running"
-- "Review round 2 on mac" 371 142 607 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 13:30" 371 164 607 12 bg=#e0e0e0 ink=#606060
+- "Review round 2 on mac" 375 142 602 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 375 164 602 12 bg=#e0e0e0 ink=#606060
 - "Stop" 999 144 29 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 340 188 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
 ticket-tab-overview "" 340 196 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
@@ -73,20 +65,15 @@ ticket-main "" 300 236 792 476 bg=#e0e0e0 ink=#202020
 - "A Mac conductor loses its events while yardd is unreachable." 340 368 712 22 bg=#e0e0e0 ink=#202020
 - "Done when" 340 418 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 3" 441 418 612 22 bg=#e0e0e0 ink=#606060
-- "☐" 340 449 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "A Mac conductor buffers events while yardd is unreachable" 358 449 694 22 bg=#e0e0e0 ink=#202020
-- "☐" 340 479 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "Buffered events replay oldest first when it returns" 358 479 694 22 bg=#e0e0e0 ink=#202020
-- "☐" 340 509 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "No event is written twice" 358 509 694 22 bg=#e0e0e0 ink=#202020
+- "A Mac conductor buffers events while yardd is unreachable" 363 449 689 22 bg=#e0e0e0 ink=#202020
+- "Buffered events replay oldest first when it returns" 363 479 689 22 bg=#e0e0e0 ink=#202020
+- "No event is written twice" 363 509 689 22 bg=#e0e0e0 ink=#202020
 ticket-builder "" 340 559 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 340 563 694 23 bg=#e0e0e0 ink=#202020
-- "▸" 1042 564 10 22 bg=#e0e0e0 ink=#808080
+- "For the builder" 340 563 689 23 bg=#e0e0e0 ink=#202020
 - "Details" 340 619 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 340 650 712 286 bg=#e0e0e0 ink=#202020
 - "State" 340 659 112 22 bg=#e0e0e0 ink=#606060
-- "◉" 464 660 9 20 bg=#e0e0e0 ink=#202020 label="Running"
-- "Running" 479 659 58 22 bg=#e0e0e0 ink=#202020
+- "Running" 483 659 58 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 340 700 112 22 bg=#e0e0e0 ink=#606060
 - "#49" 464 700 588 22 bg=#e0e0e0 ink=#202020 label="#49"
 - "Changes" 340 741 112 22 empty

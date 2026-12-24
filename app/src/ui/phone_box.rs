@@ -161,21 +161,10 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
     }
 }
 
-/// A glyph drawn as an icon, 22 points.
-fn glyph(icon: &'static str, k: &Kit, ink: rune::Color) -> El {
-    let font = rune::TextStyle {
-        size: ICON,
-        line_height: ICON,
-        ..k.ty.body_medium
-    };
-    text(icon).font(font).color(ink).a11y_hidden()
-}
-
 /// A round icon button with a 44 point target.
-fn icon(button: Button, icon: &'static str, k: &Kit) -> El {
-    let k2 = k.clone();
+fn icon(button: Button, svg: &'static rune::Icon, k: &Kit) -> El {
     button
-        .label_with(move |_, ink| glyph(icon, &k2, ink))
+        .label_with(move |_, ink| super::icons::mark(svg, ICON, ink))
         .build(k)
         .w(TARGET)
         .h(TARGET)
@@ -190,7 +179,7 @@ fn plus(to: Target, open: bool, sending: bool, k: &Kit) -> El {
             .variant(ButtonVariant::Neutral)
             .disabled(sending)
             .on_press(move |st: &mut State| st.plus = Some(to)),
-        "+",
+        &super::icons::PLUS,
         k,
     )
     .key("attach-plus");
@@ -217,7 +206,9 @@ fn send(p: &Parts, focused: bool, k: &Kit) -> El {
             .radius(TARGET / 2.0)
             .key(p.send_key);
     }
-    icon(button, "↑", k).label(p.send_label).key(p.send_key)
+    icon(button, &super::icons::SEND, k)
+        .label(p.send_label)
+        .key(p.send_key)
 }
 
 /// The draft's first line, cut with "…", standing for the field while the box is not focused:

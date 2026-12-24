@@ -8,7 +8,7 @@ new-channel-scope "" 16 156 358 28 bg=#e0e0e0 ink=#202020
 - "Measuring." 24 162 342 16 bg=#e0e0e0 ink=#202020 label="Scope: one line saying what belongs in it"
 - "Keeper" 0 184 390 32 bg=#e0e0e0 ink=#808080
 - "The role that looks after its threads, and moves one out when it stops being routine. A channel with a keeper keeps its threads out of your lists unless one needs you." 0 216 390 76 bg=#e0e0e0 ink=#606060
-- "✓ No keeper" 16 302 330 20 bg=#e0e0e0 ink=#202020
+- "No keeper" 37 302 309 20 bg=#e0e0e0 ink=#202020
 - "Surveyor" 16 342 330 20 bg=#e0e0e0 ink=#202020
 - "Flywheel" 16 382 330 20 bg=#e0e0e0 ink=#202020
 - "Switchyard" 16 422 330 20 bg=#e0e0e0 ink=#202020

@@ -9,15 +9,13 @@ session-ticket "t-49" 16 108 27 60 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events · 1 secret removed" 49 108 325 60 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:20" 16 190 66 12 bg=#e0e0e0 ink=#808080
 - "Instructions" 90 186 74 20 bg=#e0e0e0 ink=#202020
-- "Build t-49" 172 186 186 20 bg=#e0e0e0 ink=#606060
-- "▸" 365 186 9 20 bg=#e0e0e0 ink=#808080
+- "Build t-49" 172 186 181 20 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:20" 16 224 66 12 bg=#e0e0e0 ink=#808080
 - "I will read the parser first, then add the narrow fix." 16 240 358 22 bg=#e0e0e0 ink=#202020
 command-2 "" 16 274 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
 - "10 Dec 15:20" 16 284 66 12 bg=#e0e0e0 ink=#808080
-- "Ran cargo test parser" 90 280 223 20 bg=#e0e0e0 ink=#202020
-- "Failed" 321 280 36 20 bg=#e0e0e0 ink=#a04040
-- "▸" 365 280 9 20 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 90 280 218 20 bg=#e0e0e0 ink=#202020
+- "Failed" 317 280 36 20 bg=#e0e0e0 ink=#a04040
 - "10 Dec 15:23" 16 318 66 12 bg=#e0e0e0 ink=#808080
 - "Context compacted · 180,000 tokens before, 42,000 after" 16 338 299 12 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:29" 16 362 66 20 bg=#e0e0e0 ink=#808080

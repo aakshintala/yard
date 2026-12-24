@@ -3,9 +3,8 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Fade the notice" 16 48 358 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 89 358 58 bg=#e0e0e0 ink=#202020
-- "◉" 28 101 9 34 bg=#e0e0e0 ink=#202020 label="Running"
-- "In review on box" 47 101 214 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 12:58" 47 123 214 12 bg=#e0e0e0 ink=#606060
+- "In review on box" 51 101 209 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 12:58" 51 123 209 12 bg=#e0e0e0 ink=#606060
 - "Stopping…" 282 103 68 20 bg=#e0e0e0 ink=#808080
 - "the box kept a half-written commit" 16 175 306 12 bg=#e0e0e0 ink=#606060
 ticket-tabs "" 16 203 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -26,15 +25,12 @@ ticket-main "" 0 251 390 527 bg=#e0e0e0 ink=#202020
 - "The notice stays up." 16 383 358 22 bg=#e0e0e0 ink=#202020
 - "Done when" 16 433 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 2" 117 433 258 22 bg=#e0e0e0 ink=#606060
-- "☐" 16 464 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The notice fades after 10 s" 34 464 340 22 bg=#e0e0e0 ink=#202020
-- "☐" 16 494 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "docs/tui.md states it" 34 494 340 22 bg=#e0e0e0 ink=#202020
+- "The notice fades after 10 s" 39 464 335 22 bg=#e0e0e0 ink=#202020
+- "docs/tui.md states it" 39 494 335 22 bg=#e0e0e0 ink=#202020
 - "Details" 16 544 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 16 575 358 204 under the bar
 - "State" 16 584 112 22 bg=#e0e0e0 ink=#606060
-- "◉" 140 585 9 20 bg=#e0e0e0 ink=#202020 label="Running"
-- "Running" 155 584 58 22 bg=#e0e0e0 ink=#202020
+- "Running" 159 584 58 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 16 625 112 22 bg=#e0e0e0 ink=#606060
 - "#5302" 140 625 234 22 bg=#e0e0e0 ink=#202020 label="#5302"
 - "Changes" 16 666 112 22 bg=#e0e0e0 ink=#606060

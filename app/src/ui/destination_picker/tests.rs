@@ -200,7 +200,12 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
     assert_eq!(headings(&rt, "forward-list"), ["Channels", "Direct"]);
     let rows = rows(&rt, "forward-list");
     let drawn = in_list(&rt, "forward-list");
-    for (sign, name) in [("#", "General"), ("◇", "Identities"), ("≈", "Flaky tests")] {
+    let icons: Vec<[f32; 4]> = on_screen(&rt)
+        .into_iter()
+        .filter(|e| e.role == "icon")
+        .map(|e| e.rect)
+        .collect();
+    for name in ["General", "Identities", "Flaky tests"] {
         let (_, _, [x, y, _, h]) = rows.iter().find(|r| r.1 == name).expect(name);
         let at = |words: &str| {
             drawn
@@ -209,7 +214,9 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
                 .unwrap_or_else(|| panic!("{words} in the row of {name}: {drawn:?}"))
                 .1[0]
         };
-        assert_eq!(at(sign), x + 16.0, "{name}: the sign is at the row's left");
+        let signed = |r: &[f32; 4]| r[0] >= *x && r[0] < x + 48.0 && r[1] >= *y && r[1] < y + h;
+        let sign = icons.iter().find(|r| signed(r)).expect("a drawn sign");
+        assert!(sign[0] < at(name), "{name}: the sign is at the row's left");
         assert_eq!(at(name), x + 48.0, "{name}: the name follows it");
     }
     // A role has its mark before its name, at the same places.

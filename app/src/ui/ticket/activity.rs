@@ -6,7 +6,7 @@ use rune_kit::{Button, ButtonVariant, Kit};
 use super::{Ticket, capital, expand_all, listed, nothing, toggle_phase};
 use crate::client::nav::Nav;
 use crate::client::ticket::{self as client, Detail, Entry, Stand};
-use crate::ui::{State, channel, home};
+use crate::ui::{State, channel, home, icons};
 
 /// Activity: the phases newest first, each open as the page keeps it, with "Expand all". An open
 /// phase's steps are oldest first. A read with no phases shows its steps as one list, a failed step
@@ -37,9 +37,9 @@ pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     for (i, p) in d.phases.iter().enumerate().rev() {
         let open = t.open.get(i).copied().unwrap_or(false);
         let (glyph, ink) = match p.state.as_str() {
-            "now" => ("◉", k.c.text_base),
-            "parked" => ("●", k.c.warning.fg),
-            _ => ("✓", k.c.text_muted),
+            "now" => (&icons::RUNNING, k.c.text_base),
+            "parked" => (&icons::DOT, k.c.warning.fg),
+            _ => (&icons::CHECK, k.c.text_muted),
         };
         let span = match (p.from, p.to) {
             (Some(f), Some(t)) => format!("{} – {}", crate::ui::when(f), crate::ui::when(t)),
@@ -56,7 +56,7 @@ pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                 .label(p.name.clone())
                 .expanded(open)
                 .on_press(toggle_phase(at, i))
-                .child(text(glyph).font(k.ty.ui).color(ink).label(p.state.clone()))
+                .child(rune::icon(glyph, k.ty.ui.size).color(ink).label(p.state.clone()))
                 .child(text(p.name.clone()).font(k.ty.ui_medium).color(k.c.text_base))
                 .child(
                     text(p.outcome.clone().unwrap_or_default())
@@ -67,7 +67,7 @@ pub(super) fn activity(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                         .wrap(),
                 )
                 .child(text(span).font(k.ty.small).color(k.c.text_faint).wrap().min_w(0.0))
-                .child(text(if open { "▾" } else { "▸" }).font(k.ty.ui).color(k.c.text_faint).a11y_hidden());
+                .child(crate::ui::icons::fold(open, k.ty.ui.size, k.c.text_faint));
         let mut phase = col().w_full().child(head);
         if open {
             let mut steps = col().key(format!("phase-{i}-steps")).w_full().pl(24.0).pb(12.0).gap(6.0);

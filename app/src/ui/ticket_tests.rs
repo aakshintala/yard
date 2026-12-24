@@ -357,7 +357,7 @@ fn unpark_sends_the_note_signed_and_asks_again_over_open_blockers() {
         }
     });
     click(&mut rt, "ticket-sheet-confirm");
-    assert!(has(&rt, "ticket-sheet-blockers") && shows(&rt, "• t-36 is not merged"));
+    assert!(has(&rt, "ticket-sheet-blockers") && shows(&rt, "t-36 is not merged"));
     assert!(shows(&rt, "Unpark anyway"));
     click(&mut rt, "ticket-sheet-confirm");
     assert_eq!(
@@ -791,7 +791,9 @@ fn a_decision_and_a_park_reason_are_markdown_of_their_own_and_done_when_items_dr
     // Each Done-when item draws a box, not brackets.
     for i in 0..2 {
         let b = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some(&format!("done-box-{i}"))).unwrap();
-        assert_eq!(b.text.as_deref(), Some("☐"), "box {i}");
+        let named = Some("Not done");
+        assert_eq!(b.accessible_name.as_deref(), named, "box {i}");
+        assert!(b.text.is_none(), "box {i} is drawn, not typed");
     }
     assert!(!shown.iter().any(|t| t.contains("[ ]") || t.contains("[x]")), "{shown:?}");
 }

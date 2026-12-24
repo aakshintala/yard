@@ -9,7 +9,6 @@ chip-kind "" 16 102 179 24 bg=#e0e0e0 ink=#202020 label="Kind: Channels and role
 search-list "" 0 145 390 633 bg=#e0e0e0 ink=#202020
 search-named-head "Channels and roles" 0 145 390 32 bg=#e0e0e0 ink=#808080
 named-channel-flaky-tests "" 0 177 390 36 bg=#e0e0e0 ink=#202020 label="Flaky tests, Hidden"
-- "≈" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 185 279 20 bg=#e0e0e0 ink=#202020
 - "Hidden" 337 189 37 12 bg=#e0e0e0 ink=#606060
 named-role-flywheel "" 0 213 390 38 bg=#e0e0e0 ink=#202020 label="Flywheel"

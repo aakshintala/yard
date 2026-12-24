@@ -727,7 +727,7 @@ fn chosen(t: &Tickets, pick: Pick) -> Option<String> {
 fn pill(t: &Tickets, pick: Pick, k: &Kit) -> El {
     let set = chosen(t, pick);
     let on = set.is_some() && !matches!(pick, Pick::Sort | Pick::Tab);
-    let words = format!("{} ▾", set.unwrap_or_else(|| pick.title().to_owned()));
+    let words = set.unwrap_or_else(|| pick.title().to_owned());
     let mut body = row()
         .key(format!("tickets-{}", pick.name()))
         .min_h(28.0)
@@ -755,7 +755,8 @@ fn pill(t: &Tickets, pick: Pick, k: &Kit) -> El {
             .color(k.c.text_base)
             .min_w(0.0)
             .fit(k),
-    );
+    )
+    .child(super::icons::mark(&super::icons::DOWN, super::icons::GLYPH, k.c.text_base));
     Menu::new(format!("tickets-menu-{}", pick.name()))
         .trigger(body)
         .open(t.picker == Some(pick))
@@ -1099,9 +1100,7 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
                 }
             })
             .child(
-                text(if open { "▼" } else { "▶" })
-                    .font(k.ty.small)
-                    .color(k.c.text_muted),
+                super::icons::fold(open, k.ty.small.size, k.c.text_muted),
             )
             .child(
                 text(title.clone())
@@ -1363,4 +1362,4 @@ pub(crate) fn settled(st: &State) -> bool {
 
 #[cfg(test)]
 #[path = "tickets_tests.rs"]
-mod tests;
+pub(crate) mod tests;

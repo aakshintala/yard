@@ -41,9 +41,9 @@ mark-owner "" 16 255 28 28 bg=#e0e0e0 ink=#202020
 - "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 54 335 320 157 bg=#e0e0e0 ink=#202020
 - "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…" 54 504 320 134 bg=#e0e0e0 ink=#202020
 - "Show more" 66 645 70 20 bg=#e0e0e0 ink=#202020
-new-replies "" 71 61 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 83 63 111 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 226 63 81 20 bg=#e0e0e0 ink=#202020
+new-replies "" 70 61 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
+- "1 unread thread" 99 63 96 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 227 63 81 20 bg=#e0e0e0 ink=#202020
 compose-panel "" 12 687 366 44 bg=#e0e0e0 ink=#202020
 - "Surveyor" 24 699 277 20 bg=#e0e0e0 ink=#202020
 - "Copy" 321 699 33 20 bg=#e0e0e0 ink=#202020
@@ -51,6 +51,4 @@ phone-shell "" 12 737 366 96 bg=#e0e0e0 ink=#202020
 compose-text "" 24 747 342 34 bg=#e0e0e0 ink=#202020
 - "@sur" 32 755 326 18 bg=#e0e0e0 ink=#202020 label="New thread"
 attach-plus "" 24 784 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
-- "+" 39 795 15 22 bg=#e0e0e0 ink=#202020
 compose-send "" 322 784 44 44 bg=#e0e0e0 ink=#202020 label="Send"
-- "↑" 335 795 19 22 bg=#e0e0e0 ink=#202020
