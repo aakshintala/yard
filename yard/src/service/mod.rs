@@ -127,6 +127,9 @@ pub struct Shared {
     pub wake: dispatcher::Wake,
     /// The store backups and pushes running now.
     pub backups: dispatcher::BackupRuns,
+    /// Per repo, held while its issues are polled or imported, so the two
+    /// never run together (move.md section 5).
+    issue_turns: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -433,7 +436,44 @@ impl Shared {
             drops: drops::Drops::default(),
             wake: dispatcher::Wake::default(),
             backups: dispatcher::BackupRuns::default(),
+            issue_turns: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Run `poll`, a poll of `repo`'s issues, once no import of them runs.
+    /// `poll` is given what it asks before each issue: whether launching is
+    /// still on for `repo`.
+    pub fn polling<T>(&self, repo: &str, poll: impl FnOnce(&dyn Fn() -> bool) -> T) -> T {
+        self.in_issue_turn(repo, || poll(&|| !self.lock().launch_paused(repo)))
+    }
+
+    /// Run `import`, an import of `repo`'s issues, once no poll of them runs.
+    /// A pause stops a running poll at its next issue, so an import given
+    /// while paused does not wait for the rest of its listing. `import` must
+    /// read the config itself: the wait may outlast a change to it.
+    pub fn importing<T>(&self, repo: &str, import: impl FnOnce() -> T) -> T {
+        self.in_issue_turn(repo, import)
+    }
+
+    /// Whether a poll or an import of `repo` runs now.
+    #[cfg(test)]
+    pub fn issue_turn_held(&self, repo: &str) -> bool {
+        let turns = self.issue_turns.lock().unwrap();
+        turns.get(repo).is_some_and(|turn| turn.try_lock().is_err())
+    }
+
+    fn in_issue_turn<T>(&self, repo: &str, run: impl FnOnce() -> T) -> T {
+        let turn = {
+            let mut turns = self
+                .issue_turns
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            turns.entry(repo.to_string()).or_default().clone()
+        };
+        let _held = turn
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        run()
     }
 
     /// Have the dispatcher read this process's own disks and memory for each
@@ -668,8 +708,15 @@ pub trait Lanes: Send + Sync {
 
     /// Sync the repo's issues and tickets (`docs/design/move.md`, section
     /// 5): read the issues changed since the last poll when `poll`, then
-    /// write yard's side to GitHub. Lanes with no GitHub sync nothing.
-    fn sync_issues(&self, _repo: &str, _poll: bool) -> Result<(), ConductorError> {
+    /// write yard's side to GitHub. A poll takes its turn with the repo's
+    /// import and stops when launching is paused ([`Shared::polling`]).
+    /// Lanes with no GitHub sync nothing.
+    fn sync_issues(
+        &self,
+        _repo: &str,
+        _poll: bool,
+        _shared: &Shared,
+    ) -> Result<(), ConductorError> {
         Ok(())
     }
 

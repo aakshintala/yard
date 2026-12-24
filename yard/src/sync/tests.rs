@@ -10,6 +10,8 @@ use crate::store::testing::store;
 use crate::store::{NewTicket, Subject, TicketKind};
 use crate::types::{IssueNumber, Tier};
 
+mod after_import;
+
 const REPO: &str = "example/widgets";
 /// A time after any a test's clock reaches: a comment made then is newer
 /// than every hold.
@@ -91,6 +93,17 @@ fn comment_at(n: i64, author: &str, body: &str, at: crate::types::Timestamp) -> 
 
 fn same(text: &str) -> String {
     text.to_string()
+}
+
+/// A poll nothing pauses.
+fn poll(
+    store: &Store,
+    config: &Config,
+    github: &dyn GitHub,
+    repo: &str,
+    clean: Clean<'_>,
+) -> Result<Polled, SyncError> {
+    super::poll(store, config, github, repo, clean, &|| true)
 }
 
 fn run_poll(store: &Store, github: &FakeGitHub) -> Polled {
@@ -1914,6 +1927,31 @@ fn a_publish_tells_the_repos_role_when_the_repo_sets_no_triage() {
         .collect();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].addressee, "switchyard");
+}
+
+/// The import has just archived a closed issue's texts, so the first poll
+/// after it must not ask for them again. The upserted comment does not change
+/// the fake issue's `updated_at`, so it reaches the archive only if the poll
+/// read the unchanged issue's comments.
+#[test]
+fn the_first_poll_after_an_import_does_not_reread_an_unchanged_closed_issue() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    github.add_issue(issue(1, "member", &["yard"]));
+    github.set_issue_state(IssueNumber(1), IssueState::Closed);
+    crate::import::github(&store, &config(), &github, REPO, &[], false, "surveyor").unwrap();
+    let imported = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert_eq!(imported.len(), 1);
+
+    github
+        .upsert_comment(REPO, IssueNumber(1), "<!-- probe -->", "Read again.")
+        .unwrap();
+    run_poll(&store, &github);
+    assert_eq!(
+        store.archived_issue(REPO, IssueNumber(1)).unwrap(),
+        imported,
+        "the poll read the closed issue's comments again"
+    );
 }
 
 #[test]

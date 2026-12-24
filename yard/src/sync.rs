@@ -21,8 +21,8 @@ use crate::ports::github::{
     GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, NewIssue, PolledIssue,
 };
 use crate::store::{
-    ArchiveRow, Hold, NewPost, PostKind, Published, Store, StoreError, Ticket, TicketEdit,
-    TicketState, YARDD, outside_comments_headline, replaced_text_headline,
+    ArchiveRow, Hold, IssueImport, NewPost, PostKind, Published, Store, StoreError, Ticket,
+    TicketEdit, TicketState, YARDD, github_time, outside_comments_headline, replaced_text_headline,
 };
 use crate::types::{IssueNumber, TicketId, Timestamp};
 
@@ -59,61 +59,82 @@ pub type Clean<'a> = &'a dyn Fn(&str) -> String;
 
 /// Read `repo`'s issues changed since the last poll and bring each into
 /// the store; then end every `issue` hold of `repo` whose issue closed.
+///
+/// `go_on` is asked before each issue: once it answers no, as when launching
+/// is paused, the poll stops there with its place saved, and the next one
+/// goes on from it.
 pub fn poll(
     store: &Store,
     config: &Config,
     github: &dyn GitHub,
     repo: &str,
     clean: Clean<'_>,
+    go_on: &dyn Fn() -> bool,
 ) -> Result<Polled, SyncError> {
     let mut polled = Polled::default();
+    if !go_on() {
+        return Ok(polled);
+    }
     let Some(settings) = config.repos.get(repo) else {
         return Ok(polled);
     };
     let triage = config.repo_triage(repo);
-    let since = store.poll_since(repo, settings.only_label.as_deref())?;
-    let issues = github.issues_since(repo, since.as_deref())?;
+    let label = settings.only_label.as_deref();
+    let import = store.poll_import(repo, label)?;
+    // After an import the poll goes on from the place saved before it, under
+    // whatever `only_label`. With none, the import's start will do unless an
+    // issue already had a ticket then (move.md section 5).
+    let since = match &import {
+        None => store.poll_since(repo, label)?,
+        Some(import) => store
+            .poll_place(repo)?
+            .or_else(|| (!import.had_tickets).then(|| github_time(import.began))),
+    };
+    let mut issues = github.issues_since(repo, since.as_deref())?;
+    issues.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
     let mut cursor = since;
     for listed in &issues {
+        if !go_on() {
+            return Ok(polled);
+        }
+        let passed = match &import {
+            Some(import) => imported_already(store, repo, import, listed)?,
+            None => false,
+        };
+        if !passed {
+            poll_issue(
+                store,
+                settings,
+                triage,
+                github,
+                repo,
+                listed,
+                clean,
+                &mut polled,
+            )?;
+        }
         if cursor
             .as_deref()
             .is_none_or(|at| listed.updated_at.as_str() > at)
         {
             cursor = Some(listed.updated_at.clone());
         }
-        if skipped(settings, &listed.issue.labels) {
-            continue;
+        // The place is kept as each issue is done, so a poll that stops
+        // goes on from here. A failed issue returns above it.
+        if let Some(cursor) = &cursor {
+            store.set_poll_since(repo, cursor, label)?;
         }
-        let (found, filing) = unmarked(github, repo, listed)?;
-        let found = &found;
-        let issue = &found.issue;
-        // Outside the fence an issue is not yard's, whether or not it has a
-        // ticket.
-        if !fenced(settings, &issue.labels) {
-            continue;
-        }
-        let id = match store.ticket_for_issue(repo, issue.number)? {
-            Some(id) => id,
-            None => match filed_here(store, settings, github, repo, issue, filing.as_deref())? {
-                Some(id) => id,
-                None if found.state == IssueState::Closed => {
-                    let comments = github.issue_comments(repo, issue.number)?;
-                    store.archive(&archive_rows(repo, issue, true, &comments))?;
-                    continue;
-                }
-                None => {
-                    let imported = polled_ticket(settings, repo, triage, issue);
-                    let Some(ticket) = store.import_ticket(&imported, triage)? else {
-                        continue;
-                    };
-                    polled.made.push(ticket.id);
-                    ticket.id
-                }
-            },
-        };
-        if let Some(topic) = ticketed(store, settings, triage, github, repo, id, found, clean)? {
-            polled.topics.push(topic);
-        }
+    }
+    // The place is saved under this `only_label` even when nothing was
+    // listed, before the import is forgotten.
+    if let Some(cursor) = cursor {
+        store.set_poll_since(repo, &cursor, label)?;
+    }
+    if let Some(import) = &import {
+        store.end_import(repo, import)?;
+    }
+    if !go_on() {
+        return Ok(polled);
     }
     store.end_issue_holds(|named, issue| -> Result<bool, SyncError> {
         if named != repo {
@@ -121,11 +142,74 @@ pub fn poll(
         }
         Ok(github.issue_state(repo, issue)? == IssueState::Closed)
     })?;
-    if let Some(cursor) = cursor {
-        store.set_poll_since(repo, &cursor, settings.only_label.as_deref())?;
-    }
     polled.quiet = quiet_close(store, settings, github, repo)?;
     Ok(polled)
+}
+
+/// The import already has all of `listed`: it was last updated before the
+/// import began, and no ticket older than that waits for what changed on it.
+fn imported_already(
+    store: &Store,
+    repo: &str,
+    import: &IssueImport,
+    listed: &PolledIssue,
+) -> Result<bool, SyncError> {
+    if listed.updated_at >= github_time(import.began) {
+        return Ok(false);
+    }
+    Ok(match store.ticket_for_issue(repo, listed.issue.number)? {
+        Some(id) => store.ticket(id)?.created_at >= import.began,
+        None => true,
+    })
+}
+
+/// Bring one listed issue into the store: archived, made a ticket, or its
+/// ticket brought up to date.
+#[allow(clippy::too_many_arguments)]
+fn poll_issue(
+    store: &Store,
+    settings: &Repo,
+    triage: &str,
+    github: &dyn GitHub,
+    repo: &str,
+    listed: &PolledIssue,
+    clean: Clean<'_>,
+    polled: &mut Polled,
+) -> Result<(), SyncError> {
+    if skipped(settings, &listed.issue.labels) {
+        return Ok(());
+    }
+    let (found, filing) = unmarked(github, repo, listed)?;
+    let found = &found;
+    let issue = &found.issue;
+    // Outside the fence an issue is not yard's, whether or not it has a
+    // ticket.
+    if !fenced(settings, &issue.labels) {
+        return Ok(());
+    }
+    let id = match store.ticket_for_issue(repo, issue.number)? {
+        Some(id) => id,
+        None => match filed_here(store, settings, github, repo, issue, filing.as_deref())? {
+            Some(id) => id,
+            None if found.state == IssueState::Closed => {
+                let comments = github.issue_comments(repo, issue.number)?;
+                store.archive(&archive_rows(repo, issue, true, &comments))?;
+                return Ok(());
+            }
+            None => {
+                let imported = polled_ticket(settings, repo, triage, issue);
+                let Some(ticket) = store.import_ticket(&imported, triage)? else {
+                    return Ok(());
+                };
+                polled.made.push(ticket.id);
+                ticket.id
+            }
+        },
+    };
+    if let Some(topic) = ticketed(store, settings, triage, github, repo, id, found, clean)? {
+        polled.topics.push(topic);
+    }
+    Ok(())
 }
 
 /// Ask for a `quiet` close of each open ticket of `repo` whose `sighting`

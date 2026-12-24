@@ -41,7 +41,7 @@ impl Lanes for Asked {
     ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
         unreachable!("no adoption")
     }
-    fn sync_issues(&self, _: &str, _: bool) -> Result<(), ConductorError> {
+    fn sync_issues(&self, _: &str, _: bool, _: &Shared) -> Result<(), ConductorError> {
         self.issues.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }

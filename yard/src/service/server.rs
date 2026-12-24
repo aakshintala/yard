@@ -765,17 +765,25 @@ impl Server {
                 park_bundle(&store, &*self.lanes, *ticket, &caller.actor)
             }
             Command::Import { command } => {
-                let config = self.config.get();
-                let store = Store::open_configured(&config, self.clock.clone())?;
-                let github =
-                    crate::base_branch::import_port(&config, command, &self.shared.tokens)?;
-                crate::cli::import_command(
-                    command,
-                    &store,
-                    &config,
-                    &github,
-                    &mut request.stdin.as_bytes(),
-                )
+                let import = || {
+                    let config = self.config.get();
+                    let store = Store::open_configured(&config, self.clock.clone())?;
+                    let github =
+                        crate::base_branch::import_port(&config, command, &self.shared.tokens)?;
+                    crate::cli::import_command(
+                        command,
+                        &store,
+                        &config,
+                        &github,
+                        &mut request.stdin.as_bytes(),
+                    )
+                };
+                let crate::cli::ImportCommand::Github { repo, dry_run, .. } = command;
+                // A dry run writes nothing a poll could cross.
+                match dry_run {
+                    true => import(),
+                    false => self.shared.importing(repo, import),
+                }
             }
             // move.md sections 6 and 8: written through the box's clone and
             // the agents App, with what the redactor keeps out of a PR body

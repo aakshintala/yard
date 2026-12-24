@@ -191,7 +191,7 @@ impl Lanes for LiveLanes {
         git.remove_scratch_checkout(repo, ticket)
     }
 
-    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+    fn sync_issues(&self, repo: &str, poll: bool, shared: &Shared) -> Result<(), ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
@@ -204,7 +204,9 @@ impl Lanes for LiveLanes {
         };
         let clean = |text: &str| github.clean(text);
         if poll {
-            crate::sync::poll(store, &self.config.get(), &github, repo, &clean)?;
+            shared.polling(repo, |go_on| {
+                crate::sync::poll(store, &self.config.get(), &github, repo, &clean, go_on)
+            })?;
         }
         crate::sync::publish(store, &self.config.get(), &github, repo, &clean)?;
         Ok(())

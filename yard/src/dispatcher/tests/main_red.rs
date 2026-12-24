@@ -72,7 +72,7 @@ impl Lanes for Syncing {
         Ok(BaseCi::Green)
     }
 
-    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+    fn sync_issues(&self, repo: &str, poll: bool, _: &Shared) -> Result<(), ConductorError> {
         self.calls.lock().unwrap().push((repo.to_string(), poll));
         Ok(())
     }
@@ -104,12 +104,15 @@ fn no_issue_is_polled_while_launching_is_paused() {
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
     dispatcher.tick().unwrap();
+    dispatcher.settle();
     fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
     dispatcher.tick().unwrap();
+    dispatcher.settle();
     assert_eq!(lanes.polls(), [false, false]);
     // A resume lets the first tick poll, as the first tick of a start does.
     shared.lock().paused = false;
     dispatcher.tick().unwrap();
+    dispatcher.settle();
     assert_eq!(lanes.polls().last(), Some(&true));
 }
 
@@ -137,6 +140,7 @@ fn a_paused_repo_imports_no_issue_while_another_repo_does() {
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
     dispatcher.tick().unwrap();
+    dispatcher.settle();
     let polled = |repo: &str| -> Vec<bool> {
         let calls = lanes.calls.lock().unwrap();
         calls
@@ -154,18 +158,20 @@ fn a_paused_repo_imports_no_issue_while_another_repo_does() {
     assert_eq!(polled("example/other"), [false]);
     shared.lock().paused_repos.clear();
     dispatcher.tick().unwrap();
+    dispatcher.settle();
     assert_eq!(polled("example/other"), [false, true]);
 }
 
-/// Pauses `victim` as it syncs the first repo, as an operator's `yard
-/// pause --repo` landing while an earlier repo's sync is slow.
-struct PausesLater {
+/// Says when each repo's sync has begun, and holds the first repo's until
+/// the test drops the other end of `release`, as a long first poll does.
+struct SlowSync {
     inner: Syncing,
-    shared: Arc<Shared>,
-    victim: String,
+    slow: String,
+    begun: Mutex<std::sync::mpsc::Sender<String>>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
-impl Lanes for PausesLater {
+impl Lanes for SlowSync {
     fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
         self.inner.pass(id, shared)
     }
@@ -174,18 +180,13 @@ impl Lanes for PausesLater {
         self.inner.main_ci(repo)
     }
 
-    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
-        if repo != self.victim {
-            self.shared.lock().paused_repos.insert(
-                self.victim.clone(),
-                crate::store::Pause {
-                    by: "owner".to_string(),
-                    reason: None,
-                    since: Timestamp(1_000),
-                },
-            );
+    fn sync_issues(&self, repo: &str, poll: bool, shared: &Shared) -> Result<(), ConductorError> {
+        self.inner.sync_issues(repo, poll, shared)?;
+        let _ = self.begun.lock().unwrap().send(repo.to_string());
+        if repo == self.slow {
+            let _ = self.release.lock().unwrap().recv();
         }
-        self.inner.sync_issues(repo, poll)
+        Ok(())
     }
 
     fn adopt(
@@ -199,29 +200,56 @@ impl Lanes for PausesLater {
     }
 }
 
-/// A repo paused while an earlier repo is syncing is not polled in the same
-/// tick: the pause is read at each repo, not once before the loop.
+/// One repo's long sync holds neither the tick nor another repo's sync,
+/// and no second sync of that repo starts while it runs.
 #[test]
-fn a_repo_paused_during_an_earlier_repos_sync_is_not_polled() {
-    let (mut config, _dir) = config("paused-mid-sync");
+fn a_long_sync_of_one_repo_holds_no_tick() {
+    let (mut config, _dir) = config("slow-sync");
     let other = config.repos.values().next().unwrap().clone();
     config.repos.insert("zzz/later".to_string(), other);
+    let slow = config.repos.keys().next().unwrap().clone();
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let shared = Arc::new(Shared::new(1));
-    let lanes = Arc::new(PausesLater {
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let (begun, begins) = std::sync::mpsc::channel();
+    let lanes = Arc::new(SlowSync {
         inner: Syncing {
             calls: Mutex::new(Vec::new()),
         },
-        shared: shared.clone(),
-        victim: "zzz/later".to_string(),
+        slow: slow.clone(),
+        begun: Mutex::new(begun),
+        release: Mutex::new(held),
     });
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
-    dispatcher.tick().unwrap();
+    // The ticks run on a thread of their own, so one that waits on the held
+    // sync fails the test instead of hanging it.
+    let (tick, ticks) = std::sync::mpsc::channel::<()>();
+    let (done, ticked) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        for () in ticks {
+            dispatcher.tick().unwrap();
+            done.send(()).unwrap();
+        }
+        dispatcher
+    });
+    let limit = Duration::from_secs(60);
+    tick.send(()).unwrap();
+    ticked.recv_timeout(limit).expect("a tick waited on a sync");
+    let mut both = [(); 2].map(|()| begins.recv_timeout(limit).expect("a sync never began"));
+    both.sort();
+    assert_eq!(both, [slow.clone(), "zzz/later".to_string()]);
+    fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+    tick.send(()).unwrap();
+    ticked.recv_timeout(limit).expect("a tick waited on a sync");
+    // Only now does the held sync end.
+    drop(release);
+    drop(tick);
+    worker.join().unwrap().settle();
     let calls = lanes.inner.calls.lock().unwrap();
-    let later = calls.iter().find(|(repo, _)| repo == "zzz/later").unwrap();
-    assert!(!later.1, "the later repo was polled after its pause landed");
+    let slow_syncs = calls.iter().filter(|(on, _)| *on == slow).count();
+    assert_eq!(slow_syncs, 1, "a second sync started beside the first");
 }
 
 /// A dispatcher over `config` whose main reads as `main` says, and the

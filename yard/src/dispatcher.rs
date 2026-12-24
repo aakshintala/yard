@@ -192,6 +192,8 @@ pub struct Dispatcher {
     lanes: Arc<dyn Lanes>,
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
+    /// Each repo's issue sync, while one runs.
+    syncs: HashMap<String, JoinHandle<()>>,
     /// The nightly push off the host, while one runs (contracts.md, the
     /// store, "Off-host push").
     push: Option<JoinHandle<()>>,
@@ -286,6 +288,7 @@ impl Dispatcher {
             lanes,
             shared,
             passes: Vec::new(),
+            syncs: HashMap::new(),
             push: None,
             push_busy: Arc::default(),
             #[cfg(test)]
@@ -491,11 +494,14 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Wait for every pass this dispatcher launched, the hourly backup and
-    /// the backup push, to end; a backup that ends here starts its push.
+    /// Wait for every pass this dispatcher launched, the issue syncs, the
+    /// hourly backup and the backup push, to end; a backup that ends here starts its push.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
+        }
+        for (_, sync) in self.syncs.drain() {
+            let _ = sync.join();
         }
         let _ = self.finish_backup();
         if let Some(push) = self.push.take() {
