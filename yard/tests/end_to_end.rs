@@ -44,6 +44,8 @@ mod fix_cancel;
 mod fix_ci;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/group.rs"]
+mod group;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
 #[path = "../src/testing/hermetic.rs"]

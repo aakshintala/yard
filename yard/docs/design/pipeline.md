@@ -38,6 +38,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 | `review` | Starts a reviewer job: fresh, on a family other than the author's, with no write to the worktree. Its findings are recorded as today. After a fix it runs the scoped verify of that fix (below) | `approved`, `findings` |
 | `check` | Runs the repo's `check` on the worktree's head, with the receipt of section 5 | `pass`, `fail` |
 | `command` | Runs one configured command in the worktree, through the build slot, with the check's environment and timeout. It must leave the worktree as it found it: a run that changes or adds a file is `fail`, naming the files. A file means what `git status` reports: a changed tracked file or an untracked file that is not ignored. Ignored files, where build outputs live, do not count, and a receipt's clean tree means the same | `pass`, `fail` |
+| `group` | Runs its members, the check and reviews it lists, on one head, and ends once, when all have ended ("Groups" below) | `pass`, `fail` |
 | `publish` | Pushes the head and opens the PR if there is none | `done` |
 | `wait_ci` | Waits for the required checks on the pushed head | `pass`, `fail` |
 | `park` | Parks the ticket with a configured reason. An unpark goes to the node's `then` | `released` |
@@ -45,7 +46,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 
 The claim before the first node and the after-merge work after a `merge` node are not nodes. Every pipeline has them, and they are not configured.
 
-A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run`, an optional `timeout_secs` and an optional `receipt`; one without `receipt = true` runs each time the walk reaches it, on a head it has passed too. A `park` node names its `reason` (one of the park reasons) and its `released` edge. A job's `models` names the `[models]` step whose list the job walks (`diagnose`, `build`, `review`, `behaviour`, `questions`, `fix`, `verify`); load refuses any other name. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters), and the node runs the formatter's check mode.
+A node of type `job` names its `brief`, its `models` list (models.md), its `form` (section 3) and its `session` (section 4). A `review` node names its brief, its `verify_brief` and its kind (`code`, `behaviour`). A `command` node names its `run`, an optional `timeout_secs` and an optional `receipt`; one without `receipt = true` runs each time the walk reaches it, on a head it has passed too. A `park` node names its `reason` (one of the park reasons) and its `released` edge. A `group` node names its `members`. A job's `models` names the `[models]` step whose list the job walks (`diagnose`, `build`, `review`, `behaviour`, `questions`, `fix`, `verify`); load refuses any other name. A command that must change files, a formatter that writes, is an author job's work and not a `command` node: a build or fix job runs the repo's `format` command as it ends, before its change is committed (contracts.md, Adapters), and the node runs the formatter's check mode.
 
 ### What stays the engine's
 
@@ -177,7 +178,28 @@ The local check before the push has the same rule (contracts.md has the whole pa
 
 A review's `findings` that leads on to another review is carried to it: a later review that would approve while those findings are open does not send the ticket on to `publish`. The merge guard takes the ticket and sends it to the fix or the verify they are owed. The merge guard's order follows the pipeline: in one that reviews before it publishes, an unreviewed head goes to the review before an unpushed head goes to the push.
 
-`check` `fail` leads to `repair`, a `job` node on the author's session whose `done` leads back to `check`, with `limit = { park = 2, reason = "job_failed" }` per head.
+The `fail` of a `check` outside a group leads to `repair`, a `job` node on the author's session whose `done` leads back to `check`, with `limit = { park = 2, reason = "job_failed" }` per head.
+
+### Groups
+
+A repo can say that its check and its reviews belong together, so that one of them finding something does not send the author back before the others have looked (t-1736):
+
+```toml
+[pipeline.fiber.verdicts]
+type = "group"
+members = ["check", "code_review", "behaviour_review"]
+pass = "publish"
+fail = "fix"
+```
+
+Members are `check` and `review` nodes of the same pipeline, written as their own tables with no edges. Edges lead to the group, never to a member. The built-in pipeline has no group.
+
+- **The walk.** A group is one place in the walk. Its members run one after another, in `members` order, on the same head. The position is the first member not done; with every one done the group ends with one outcome.
+- **The outcome.** `pass` when the check passed on the head and every review is `approved`, else `fail`. A review's findings do not end the group: the reviews after it still run, and one fix job then gets every open finding.
+- **After the fix** the group runs again on the new head: the check in full, and for each review what the `review` type runs today, the scoped verify or nothing when it stays approved.
+- **Findings carried into it.** A group is held as a review is: with findings open from a review before it, its `pass` does not send the ticket on. The merge guard takes the ticket.
+
+A failed check of a group is repaired inside the check step, so the group never ends on it (D-1737-1). The pipeline names no `repair` node for it: the repair is yard's built-in one, with the brief `check-repair`, the `repair` form, the job kind's own model list, and the author's session. The limit is today's: one repair after a build or fix, and a check that fails again after it parks `job_failed`. The ticket is then at the group again, on the repaired head. `check.lost`, `check.unchanged`, the merge of main first and a failure main has too are handled as outside a group. The `check.repaired` of such a repair names no node of the pipeline: its record has the default's name `repair`, as every result with no node of its own has, and reads as one with no `node`. When the pipeline has a `repair` node, for a `command`, the check's repair runs as that node, since a pipeline has one node of that brief. This is what the first of three slices does; t-1738 replaces it.
 
 A repo picks its pipeline with `[repos.<name>] pipeline = "<name>"`, and a pipeline may be given per ticket kind: `pipeline = { task = "default", bug = "default", sweep = "sweep" }`.
 
@@ -207,6 +229,8 @@ A test job whose own scope step skips the suite is not a failure either. It stil
 
 The rule is unchanged: the position is the first node the record does not show as done, walking the graph from its start. Each event a node writes gains two fields, `node` (its name) and `outcome`. Events keep their names by type: a `job` node with brief `build` writes `build.done`, a `review` node writes `review.done`, a `command` node writes `command.done` or `command.failed`. An event written before this design has no `node`; the fold reads it as the default pipeline's node of that type, with the outcome its name implies.
 
+A group writes no event of its own: its members' events place the ticket. A result keeps its node when that node moves into a group, so a check or review done before stays done. A `check.repaired` that reads as one with no `node` is of the group's check in a pipeline that has no node named `repair`.
+
 The fold stays keyed on the branch's newest commit where it is today: `check`, `command`, `publish` and `wait_ci` done on an older commit are not done.
 
 A pending `close.requested` comes before the walk: the position is `after_merge`, so the pass runs the close's steps and starts no job and no merge of main, on any pass, an unpark's included. A park after the request ends it only when it is the close's own (at `after_merge`) or the owner's Stop (parks.md, t-895).
@@ -215,7 +239,7 @@ A pipeline changed while tickets are open: a ticket's position is derived agains
 
 The remedy for such a park, and for any ticket a role must put somewhere by hand, is `yard ticket place <ticket> <node> --decision <id>`. It is a role's command. It appends `ticket.placed` {`node`, `by`, `decision`, `after_job`: the ticket's newest job then}, and the walk starts from that node. It cannot make an unreviewed head merge: the merge guard reads the head, not the placement. The placement stays the walk's start until the next one, so a placed node must read as done once its work ended after the placement: a `job` node with brief `repair` is done on the walk's first visit once a repair ended since the placement, and the walk goes on to the check's own result (t-723); a `job` node with brief `fix` is likewise done on the walk's first visit once a fix ended since the placement, and the walk goes on to the check (t-898). Until then a placed `job` node with brief `build`, `fix` or `repair` runs its job on the walk's first visit, whatever its own rule says: a pushed head does not make a placed build done, a placed fix runs with no open finding, and a placed repair runs whatever the state of the head's check, with no failed check on a head whose check passed or has no result (t-1534). That job's brief carries the placing decision, and any merge of main owed comes first (t-1037). On a head with no check result the brief also says the head is not checked and carries the ticket's last failed check with the commit it ran on, or, with no failed check on record, the decision alone; a failed `command` node is not a failed check. A placement buys one repair: when that job ends the check runs as after any repair. A repair that dies without finishing keeps the placement, under the usual retry limits, and one blocked on a red main waits until main is not red, merges it in if it moved, and then runs. A job from before the placement (`after_job`) is never taken for that repair, nor for a repair by a build the ticket was placed at, also when the head's check failed; one still running is waited on first, and however it ends it parks nothing and spends no retry, unless `yard job stop` stopped it; for a placement recorded without `after_job`, that is any job started up to the placement's time (P-11601, t-1534). A placed `job` node with brief `plan` likewise runs the planner on the walk's first visit until a plan ends since the placement, its brief carrying the decision. A placement releases a `pipeline_changed` or `plan_review` park; it does not count as releasing a `park` node, so a replan from `plan_review` stops there again (t-1260). A plain unpark of a `job_failed` park at the check runs the check again with no repair job, since the repair's park limit is spent. An unpark with a ruling starts the repair with the ruling: a ruling always reaches a model job (parks.md section 3a, t-912).
 
-A placement at `check` runs the check next, whatever left the earlier failure standing (a repair stopped, failed or ended blocked, or a ruled unpark that owed a repair): the role named the node (t-1463, D-1463-1). It drops only what came before it: the failed check, its repair, and the repair an earlier ruling owed. A ruled unpark after the placement starts that repair as above. An earlier ruling stays in the ticket's amendments, so if the new check fails, its repair job's brief carries it. The repair rounds and limits are what they were, so a failure with the round's repair spent parks. Only `yard ticket place` does this, not a host move (`placement.moved`), a plain unpark or a restart, and a placement at another node is as before. The node is matched by the name `check`.
+A placement at `check` runs the check next, whatever left the earlier failure standing (a repair stopped, failed or ended blocked, or a ruled unpark that owed a repair): the role named the node (t-1463, D-1463-1). It drops only what came before it: the failed check, its repair, and the repair an earlier ruling owed. A ruled unpark after the placement starts that repair as above. An earlier ruling stays in the ticket's amendments, so if the new check fails, its repair job's brief carries it. The repair rounds and limits are what they were, so a failure with the round's repair spent parks. Only `yard ticket place` does this, not a host move (`placement.moved`), a plain unpark or a restart, and a placement at another node is as before. The node is matched by the name `check`. A placement at a member of a group starts the walk at its group, at its first member not done; one at the group's `check` after a failure so runs that check next.
 
 `--decision` takes a decision's `D-<ticket>-<n>` id, and only that. Unpark rulings, answers and settles mint one, and so does a decision post on the ticket (t-1231, D-1231-1): `yard post --kind decision --ticket t-N` by a role, the owner or admin records `D-<N>-<n>`, numbered with the ticket's other decisions, and prints it beside the post's id: a line `D-<N>-<n>: this decision's id, ...` on stderr, and `decision` in its JSON. The post's own output stays its id alone, which callers pass on as `--reply-to`. Minting records only: no event, no unpark, and the post's kind and delivery stay as they are. The post carries it to briefs and running jobs as `P-<post>`, so the minted row (`decisions.post`) is not carried a second time, `yard read --decisions --by` lists the post, not the row, and the decision guard (roles.md section 5) counts the post, not the row. `yard note` never mints one. A `P-` id given to `place` is refused with a message naming the `D-` form, so a running ticket is sent back to a job node by posting the decision, then placing it under the `D-` id printed.
 
@@ -223,8 +247,8 @@ A placement at `check` runs the check next, whatever left the earlier failure st
 
 - An outcome with no edge, an edge to a node that does not exist, a node no path reaches.
 - A cycle with no node that carries a `limit` with `park`.
-- An edge into a `merge` node from anything but the `pass` outcome of a `wait_ci` node or the `approved` outcome of a `review` node.
-- A path into a `merge` node that does not pass, after the last job node, an `approved` outcome of each `review` node the pipeline has and a `pass` outcome of a `wait_ci` node, in either order. In a pipeline that sets `unreviewed = true`, the `wait_ci` `pass` alone.
+- An edge into a `merge` node from anything but the `pass` outcome of a `wait_ci` node or the `approved` outcome of a `review` node, or the `pass` outcome of a `group` node.
+- A path into a `merge` node that does not pass, after the last job node, an `approved` outcome of each `review` node the pipeline has and a `pass` outcome of a `wait_ci` node, in either order. A group's `pass` counts as the `approved` of each review in it. In a pipeline that sets `unreviewed = true`, the `wait_ci` `pass` alone.
 
 Together these fix the order and not only the presence: on every path to a merge, passed CI and every review's approval come after the last node a model writes in. `build → wait_ci → review → fix → merge` is refused at its last edge, and so is `build → check → review → merge`, which has no `wait_ci` `pass`. A path is one the walk can take: one through a review's `approved` while an earlier review's `findings` is carried is not (above). `wait_ci` changes the tree only by merging main into the branch, and that keeps conductor-holes.md section 4's rule: a clean merge keeps the reviews, a repaired one gets a `merge` review. So the load rule counts job nodes, not merges of main.
 
@@ -233,10 +257,13 @@ The rules before ci-throughput.md section 2 took a merge edge only from a review
 The review worker reads a head not yet pushed to its branch from `refs/yard/wip/<branch>`, which the job that made it saved; the review order names the ref, and a fetched commit that is not the job's recorded head fails the job as a host error (ci-throughput.md section 2).
 
 - `session = "continue"` on anything but a `job` node.
+- A group of fewer than two members, or with no `pass` or `fail` edge. `members` on any other type.
+- A group member that is no node, is not a `check` or `review` node, has an edge of its own, is listed twice or is in two groups.
+- An edge into a group's member, or a pipeline whose first node is one.
 - A `command` whose `run` is empty.
 - A `park` node with reason `plan_review` that a path from the start reaches without passing a `job` node with brief `plan`.
 
-`yard pipeline show [<name>]` prints a pipeline as a table of node, type and edges. `yard pipeline check <file>` runs the load rules on a file and prints each refusal.
+`yard pipeline show [<name>]` prints a pipeline as a table of node, type and edges, a group with its members and each member with its group. `yard pipeline check <file>` runs the load rules on a file and prints each refusal.
 
 A pipeline is a rule for a whole repo. Adding a `command`, a second review or a reordered diagnose to one a repo already runs is a major decision (roles.md (Minor and major decisions)). Setting `unreviewed`, or taking a `review` or `wait_ci` node off a path, widens what may merge. That is not the team's to decide: it stays the owner's, as widening any guard does.
 

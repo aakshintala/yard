@@ -1030,6 +1030,49 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
     assert!(!database.exists(), "the check opened no store");
 }
 
+/// `yard pipeline show` prints a group with its members, and each member
+/// with its group (pipeline.md section 1, "Groups").
+#[test]
+fn pipeline_show_prints_a_group_and_its_members() {
+    use crate::conductor::pipeline::{NodeType, Pipeline};
+    use crate::conductor::pipeline_load::Loaded;
+    let dir = temp_dir("pipeline-show-group");
+    let mut config =
+        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+    let mut pipeline = Pipeline::default_pipeline().clone();
+    pipeline.name = "grouped".to_string();
+    let mut group = pipeline.node("publish").unwrap().clone();
+    group.name = "verdicts".to_string();
+    group.kind = NodeType::Group;
+    group.edges = [("pass", "publish"), ("fail", "fix")]
+        .map(|(outcome, to)| (outcome.into(), to.into()))
+        .into();
+    group.members = vec!["check".to_string(), "code_review".to_string()];
+    pipeline.nodes.push(group);
+    config.pipelines = Loaded {
+        pipelines: [("grouped".to_string(), Pipeline::keep(pipeline))].into(),
+        forms: Default::default(),
+    };
+    let show = PipelineCommand::Show {
+        name: Some("grouped".to_string()),
+    };
+    let output = pipeline_command(&show, None, Some(&config)).unwrap();
+    let line = |name: &str| {
+        let mut lines = output.text.lines();
+        lines
+            .find(|line| line.split_whitespace().next() == Some(name))
+            .unwrap_or_else(|| panic!("no {name} in {}", output.text))
+    };
+    assert!(line("verdicts").contains("[members: check, code_review]"));
+    assert!(line("verdicts").contains("group"));
+    assert!(line("check").contains("[in verdicts]"));
+    assert!(line("code_review").contains("[in verdicts]"));
+    assert!(!line("behaviour_review").contains("[in "));
+    let nodes = output.value["nodes"].as_array().unwrap();
+    let group = nodes.iter().find(|n| n["node"] == "verdicts").unwrap();
+    assert_eq!(group["members"], json!(["check", "code_review"]));
+}
+
 /// `yard pipeline show` marks a label-gated node in its table and gives the
 /// label in its JSON (t-1150).
 #[test]

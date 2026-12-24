@@ -436,6 +436,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         "review" => &["type", "kind", "brief", "verify_brief", "limit"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
         "park" => &["type", "reason", "when"],
+        "group" => &["type", "members"],
         _ => &["type", "session", "limit"],
     }
 }
@@ -475,7 +476,8 @@ fn node(
     let Some(type_name) = text(&mut table, "type", faults) else {
         if faults.len() == before {
             faults.push(format!(
-                "{at}: no type (job, review, check, command, park, publish, wait_ci, merge)"
+                "{at}: no type (job, review, check, command, park, group, publish, wait_ci, \
+                 merge)"
             ));
         }
         return None;
@@ -539,13 +541,14 @@ fn node(
         "check" => NodeType::Check,
         "command" => NodeType::Command,
         "park" => NodeType::Park,
+        "group" => NodeType::Group,
         "publish" => NodeType::Publish,
         "wait_ci" => NodeType::WaitCi,
         "merge" => NodeType::Merge,
         other => {
             faults.push(format!(
                 "{at} type {other:?}: not a node type (job, review, check, command, park, \
-                 publish, wait_ci, merge)"
+                 group, publish, wait_ci, merge)"
             ));
             return None;
         }
@@ -613,6 +616,16 @@ fn node(
     } else if reason.is_some() {
         faults.push(format!("{at} reason: a {type_name} node takes no reason"));
     }
+    match table.remove("members") {
+        None => {}
+        Some(_) if kind != NodeType::Group => {
+            faults.push(format!("{at} members: a {type_name} node takes no members"));
+        }
+        Some(value) => match value.try_into::<Vec<String>>() {
+            Ok(members) => node.members = members,
+            Err(_) => faults.push(format!("{at} members: a list of nodes' names")),
+        },
+    }
     let run = text(&mut table, "run", faults);
     let run_for_command = run.clone();
     let timeout_secs = match table.remove("timeout_secs") {
@@ -662,6 +675,7 @@ fn node(
         ("run", run.is_some() && kind != NodeType::Command),
         ("timeout_secs", timeout_secs.is_some()),
         ("receipt", receipt),
+        ("session", node.session.is_some() && kind == NodeType::Group),
     ] {
         if given && !own.contains(&key) {
             faults.push(format!("{at} {key}: a {type_name} node takes no {key}"));
@@ -795,8 +809,10 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
     // Each node: its edges, and the settings only some types take.
     for node in &pipeline.nodes {
         let name = &node.name;
+        // A group's member leads on by the group's edges, not its own.
+        let member = pipeline.group_of(name).is_some();
         for outcome in node.kind.routed() {
-            if node.edge(outcome).is_none() {
+            if !member && node.edge(outcome).is_none() {
                 faults.push(format!("{at} {name}: outcome `{outcome}` has no edge"));
             }
         }
@@ -861,6 +877,7 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
             ));
         }
     }
+    group_refusals(pipeline, &mut faults);
     // The fold keeps one record per brief and per type: a second such node
     // could not be told from the first.
     let mut seen: Vec<NodeType> = Vec::new();
@@ -912,6 +929,9 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
     while let Some(at) = stack.pop() {
         if std::mem::replace(&mut reached[at], true) {
             continue;
+        }
+        for member in &pipeline.nodes[at].members {
+            stack.extend(index(member));
         }
         for (_, to) in &pipeline.nodes[at].edges {
             stack.extend(index(to));
@@ -982,9 +1002,10 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
         }
     }
     // The order (`docs/design/pipeline.md`, section 1): an edge into a
-    // merge comes from a wait_ci's `pass` or a review's `approved`, and on
-    // every path into a merge, after the last job node, each review node's
-    // `approved` and a wait_ci's `pass` come, in either order.
+    // merge comes from a wait_ci's `pass`, a review's `approved` or a
+    // group's `pass`, which is its reviews' approvals, and on every path
+    // into a merge, after the last job node, each review node's `approved`
+    // and a wait_ci's `pass` come, in either order.
     let reviews = (pipeline.nodes.iter())
         .filter(|node| matches!(node.kind, NodeType::Review(_)))
         .count();
@@ -1020,7 +1041,10 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
                 continue;
             }
             let edge = format!("{at} {} `{outcome}` → {to}", node.name);
-            let approved = matches!(node.kind, NodeType::Review(_)) && outcome == "approved";
+            let approved = matches!(
+                (node.kind, outcome.as_str()),
+                (NodeType::Review(_), "approved") | (NodeType::Group, "pass")
+            );
             let ci = node.kind == NodeType::WaitCi && outcome == "pass";
             if !approved && !ci {
                 faults.push(format!(
@@ -1044,6 +1068,72 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
     faults
 }
 
+/// The refusals of the `group` nodes and their members (pipeline.md section
+/// 1, "Groups").
+fn group_refusals(pipeline: &Pipeline, faults: &mut Vec<String>) {
+    let at = format!("[pipeline.{}]", pipeline.name);
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for group in &pipeline.nodes {
+        if group.kind != NodeType::Group {
+            continue;
+        }
+        let name = group.name.as_str();
+        if group.members.len() < 2 {
+            faults.push(format!(
+                "{at} {name}: a group has two members or more, not {}",
+                group.members.len()
+            ));
+        }
+        for member in &group.members {
+            if let Some((_, first)) = seen.iter().find(|(known, _)| known == member) {
+                faults.push(match *first == name {
+                    true => format!("{at} {name}: lists {member} twice"),
+                    false => format!("{at} {member}: in two groups, {first} and {name}"),
+                });
+                continue;
+            }
+            seen.push((member, name));
+            let Some(node) = pipeline.node(member) else {
+                faults.push(format!("{at} {name}: member {member} is no node"));
+                continue;
+            };
+            if !matches!(node.kind, NodeType::Check | NodeType::Review(_)) {
+                faults.push(format!(
+                    "{at} {name}: member {member} is a {} node; a group's members are check \
+                     and review nodes",
+                    node.kind.name()
+                ));
+                continue;
+            }
+            for (outcome, to) in &node.edges {
+                faults.push(format!(
+                    "{at} {member}: `{outcome}` → {to}: a member of group {name} has no edge of \
+                     its own"
+                ));
+            }
+        }
+    }
+    for node in &pipeline.nodes {
+        for (outcome, to) in &node.edges {
+            if let Some(group) = pipeline.group_of(to) {
+                faults.push(format!(
+                    "{at} {} `{outcome}` → {to}: {to} is a member of group {}; an edge leads to \
+                     the group",
+                    node.name, group.name
+                ));
+            }
+        }
+    }
+    if let Some(first) = pipeline.nodes.first()
+        && let Some(group) = pipeline.group_of(&first.name)
+    {
+        faults.push(format!(
+            "{at}: starts at {}, a member of group {}; a pipeline starts at a node of its own",
+            first.name, group.name
+        ));
+    }
+}
+
 fn type_word(kind: NodeType) -> String {
     match kind {
         NodeType::Job(Brief::Repair) => "repair job".to_string(),
@@ -1054,11 +1144,11 @@ fn type_word(kind: NodeType) -> String {
 
 /// The outcomes a path into a merge must pass after the last job node, one
 /// bit each: a review node's `approved` (bit `i` for the `i`th review
-/// node), and a wait_ci's `pass`. A pipeline that sets `unreviewed = true`
-/// needs the wait_ci's alone. One more bit is a review's `findings` passed
-/// on: the walk takes no review's `approved` edge while it holds them (the
-/// merge guard sends the ticket to their fix), so a path that would is one
-/// it never takes.
+/// node; a group's `pass` is each of its reviews'), and a wait_ci's `pass`.
+/// A pipeline that sets `unreviewed = true` needs the wait_ci's alone. One
+/// more bit is a review's `findings` passed on: the walk takes no review's
+/// `approved` edge while it holds them (the merge guard sends the ticket to
+/// their fix), so a path that would is one it never takes.
 struct Gates<'a> {
     /// The review nodes' names, by their bit.
     reviews: Vec<&'a str>,
@@ -1090,6 +1180,11 @@ impl<'a> Gates<'a> {
         }
     }
 
+    /// The bit of the review node `name`; none for any other node.
+    fn bit(&self, name: &str) -> u64 {
+        (self.reviews.iter().position(|known| *known == name)).map_or(0, |bit| 1 << bit)
+    }
+
     /// What a path holds on leaving `node` by `outcome`, entering it with
     /// `held`; `None` when the walk never leaves it so. A job may change
     /// the tree, so nothing is held after it.
@@ -1102,10 +1197,14 @@ impl<'a> Gates<'a> {
                 if held & Self::FINDINGS != 0 {
                     return None;
                 }
-                match self.reviews.iter().position(|name| *name == node.name) {
-                    Some(bit) => held | 1 << bit,
-                    None => held,
+                held | self.bit(&node.name)
+            }
+            NodeType::Group if outcome == "fail" => held | Self::FINDINGS,
+            NodeType::Group if outcome == "pass" => {
+                if held & Self::FINDINGS != 0 {
+                    return None;
                 }
+                (node.members.iter()).fold(held, |held, member| held | self.bit(member))
             }
             _ => held,
         })
@@ -1211,6 +1310,8 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
     None
 }
 
+#[cfg(test)]
+mod group;
 #[cfg(test)]
 mod limits;
 #[cfg(test)]
