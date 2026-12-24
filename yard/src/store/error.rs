@@ -187,6 +187,9 @@ pub enum StoreError {
     /// `--ticket` on a trigger that is not timed (D-1477-1).
     #[error("{0}")]
     ReminderTicket(String),
+    /// `at:` or `in:` without `--no-event`, or `--no-event` elsewhere.
+    #[error("{0}")]
+    NoEvent(String),
     /// `done` on a commitment with a time trigger that has not fired
     /// (roles.md section 2a).
     #[error("{0}")]

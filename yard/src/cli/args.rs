@@ -887,9 +887,12 @@ pub enum CommitmentCommand {
         /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
         /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
         /// topic:<id>:closed, live:<ticket> (its merge is in the running
-        /// yardd), job:<id>:ended, ticket:<id>:job_ended, host:<name>:free,
-        /// deploy:done, or, for a deadline only, at:<YYYY-MM-DDTHH:MMZ>
-        /// (UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:). With --repeat:
+        /// yardd), job:<id>:ended, ticket:<id>:job_ended,
+        /// ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha> (main has
+        /// passed at that commit or a later one), host:<name>:free,
+        /// deploy:done, or, for a deadline only and with --no-event,
+        /// at:<YYYY-MM-DDTHH:MMZ> (UTC), in:<n>m, in:<n>h, in:<n>d (stored
+        /// as at:). With --repeat:
         /// ticket:*:new, ticket:*:closed, ticket:*:merged,
         /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
         /// every:<n>h or every:<n>d.
@@ -920,6 +923,12 @@ pub enum CommitmentCommand {
         #[arg(long, value_parser = parse_ticket)]
         #[serde(default)]
         ticket: Option<TicketId>,
+        /// What you are waiting for that no event tells: needed with a
+        /// one-time at: or in:, and taken with nothing else. At most 400
+        /// bytes.
+        #[arg(long)]
+        #[serde(default)]
+        no_event: Option<String>,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {

@@ -196,7 +196,7 @@ fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
 
     // --ticket is for a timed reminder, and refuses storing nothing.
     let about = |when: &str, ticket: &str| {
-        world.yard(&[
+        let mut args = vec![
             "commitment",
             "add",
             "--role",
@@ -207,7 +207,11 @@ fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
             "look",
             "--ticket",
             ticket,
-        ])
+        ];
+        if when.starts_with("in:") {
+            args.extend(["--no-event", "a reply"]);
+        }
+        world.yard(&args)
     };
     let open = |world: &World| {
         let open = [crate::store::CommitmentState::Open];
