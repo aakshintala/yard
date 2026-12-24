@@ -714,7 +714,7 @@ mod tests {
 
     fn config(worktrees: &Path) -> Config {
         let text = crate::config::testing::text("yard.db");
-        let mut config = Config::parse(&text, Path::new("/tmp")).unwrap();
+        let mut config = Config::parse(&text, &crate::testing::temp_path("slot-config")).unwrap();
         config.worktrees = worktrees.to_path_buf();
         config
     }
@@ -2694,7 +2694,7 @@ mod tests {
                 "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
                 1,
             );
-        let config = Config::parse(&text, Path::new("/tmp")).unwrap();
+        let config = Config::parse(&text, &crate::testing::temp_path("slot-config")).unwrap();
         let host = "far-host".to_string();
         assert!(config.remote(&host));
         let (store, _) = store();
