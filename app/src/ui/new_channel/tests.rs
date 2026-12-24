@@ -112,6 +112,73 @@ fn on_the_phone_a_keeper_picked_goes_signed_and_the_new_channel_opens() {
     assert_eq!(open_channel(&mut rt).as_deref(), Some("flakes"));
 }
 
+/// Opens the Settings of the channel on top from its ⋯ menu; what the form is filled with.
+fn settings_filled(rt: &mut Runtime<State>) -> (String, String, Option<String>) {
+    rt.frame(1.0 / 60.0);
+    click(rt, "channel-more");
+    click(rt, "channel-settings");
+    read(rt, |st| match st.top() {
+        Screen::NewChannel(s) => (s.name.text.clone(), s.scope.text.clone(), s.keeper.clone()),
+        _ => panic!("no Settings"),
+    })
+}
+
+#[test]
+fn settings_of_a_channel_just_made_is_filled_before_home_reads_again_and_can_remove_its_keeper() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok":true,"text":"Channel Flakes opened","slug":"flakes"}"#);
+    let mut rt = home(&fake, PHONE);
+    click(&mut rt, "channels-new");
+    type_in(&mut rt, "Flakes", "Flaky tests.");
+    click(&mut rt, "keeper-surveyor");
+    // Every read of the nav from here fails: Settings has only what the sheet sent.
+    fake.fail_reads("/api/nav", Some(500));
+    click(&mut rt, "new-channel-open");
+    on_a_channel(&mut rt);
+    let filled = settings_filled(&mut rt);
+    assert_eq!(filled, ("Flakes".into(), "Flaky tests.".into(), Some("surveyor".into())));
+    click(&mut rt, "keeper-none");
+    click(&mut rt, "channel-save");
+    let written = fake.written();
+    let (_, url, body) = written.last().unwrap();
+    assert!(url.ends_with("/api/works/flakes"), "{url}");
+    assert_eq!(serde_json::from_slice::<Value>(body).unwrap(), json!({"keeper": null}));
+}
+
+#[test]
+fn settings_after_a_retry_holds_what_the_send_that_made_the_channel_sent() {
+    // Whether the retry finds the channel of the first send, or makes it itself.
+    for found in [true, false] {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(found);
+        fake.fail_reads("/api/works/", Some(if found { 0 } else { 404 }));
+        let mut rt = sheet_ready(&fake);
+        // A name no channel in the nav has.
+        type_in(&mut rt, "Second cutover", "Again.");
+        click(&mut rt, "keeper-surveyor");
+        click(&mut rt, "new-channel-open");
+        on_the_sheet(&mut rt);
+        type_in(&mut rt, "SECOND CUTOVER", "Edited.");
+        click(&mut rt, "keeper-none");
+        if found {
+            fake.fail_reads("/api/works/", None);
+            fake.serve("/api/works/second-cutover/shelf", "{}");
+        } else {
+            fake.answer_writes(200, r#"{"ok":true,"text":"Opened","slug":"second-cutover"}"#);
+        }
+        fake.hold_reads("/api/nav");
+        click(&mut rt, "new-channel-open");
+        on_a_channel(&mut rt);
+        let holds = if found {
+            ("Second cutover".into(), "Again.".into(), Some("surveyor".into()))
+        } else {
+            ("SECOND CUTOVER".into(), "Edited.".into(), None)
+        };
+        assert_eq!(settings_filled(&mut rt), holds, "found: {found}");
+        fake.release_reads();
+    }
+}
+
 #[test]
 fn a_refused_name_shows_the_consoles_words_in_the_sheet() {
     let fake = Arc::new(Fake::console());

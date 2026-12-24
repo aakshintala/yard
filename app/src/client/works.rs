@@ -19,6 +19,8 @@ use crate::platform::Passkey as Signer;
 pub struct Opened {
     pub slug: String,
     pub text: String,
+    /// An earlier send had already made it, with what that one sent ([`open_again`]).
+    pub found: bool,
 }
 
 /// The slug the console makes from `name`: lower case, runs of other characters to `-`. Used only
@@ -85,12 +87,14 @@ pub fn open_again(
         return Ok(Opened {
             slug,
             text: String::new(),
+            found: true,
         });
     }
     let written = read_reply(answer)?;
     Ok(Opened {
         slug,
         text: written.text,
+        found: false,
     })
 }
 
@@ -212,7 +216,8 @@ mod tests {
             opened,
             Opened {
                 slug: "release-2".into(),
-                text: "Channel Release 2 opened".into()
+                text: "Channel Release 2 opened".into(),
+                found: false,
             }
         );
         assert!(

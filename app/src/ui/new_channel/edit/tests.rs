@@ -207,8 +207,7 @@ fn a_save_that_leaves_tickets_in_the_channel_says_so_on_its_page_until_it_is_lef
     let answer = format!(r#"{{"ok":true,"text":"{STAYS}","slug":"eval","staying":2}}"#);
     let mut phone = keeper_given(PHONE, &answer);
     assert!(shows(&phone, STAYS), "{:?}", texts(&phone));
-    let tree = phone.accessibility_json().to_string();
-    assert!(tree.contains("live-polite"), "it is announced: {tree}");
+    assert!(announced(&mut phone), "it is announced");
     assert!(has(&phone, "channel-line") && !has(&phone, "compose-line"));
     compare(&mut phone, "channel-staying-phone");
     // A line that replaces it is drawn as its own.
@@ -232,6 +231,67 @@ fn a_save_that_leaves_tickets_in_the_channel_says_so_on_its_page_until_it_is_lef
 
     let mac = keeper_given(MAC, &answer);
     assert!(shows(&mac, STAYS), "{:?}", texts(&mac));
+}
+
+/// Whether the line about tickets was announced since this was last asked.
+fn announced(rt: &mut Runtime<State>) -> bool {
+    rt.take_announcements().iter().any(|(said, _)| said == STAYS)
+}
+
+/// Settings of `eval` opened over the screen drawn, and a keeper that leaves tickets saved.
+fn eval_given_from_here(rt: &mut Runtime<State>, fake: &Fake) {
+    let answer = format!(r#"{{"ok":true,"text":"{STAYS}","slug":"eval","staying":2}}"#);
+    fake.answer_writes(200, &answer);
+    rt.update(|st, _| super::open(st, "eval"));
+    rt.frame(1.0 / 60.0);
+    press(rt, "keeper-surveyor");
+    saved(rt);
+}
+
+#[test]
+fn the_line_about_tickets_shows_on_the_page_the_sheet_closes_to_or_not_at_all() {
+    for size in [PHONE, MAC] {
+        // Another channel's page has the line.
+        let fake = Arc::new(Fake::console());
+        let mut rt = channel(&fake, size, "flaky-tests");
+        eval_given_from_here(&mut rt, &fake);
+        assert!(read(&mut rt, |st| matches!(
+            st.top(),
+            Screen::Channel(c) if matches!(&c.place, Place::Channel(_, name) if name == "Flaky tests")
+        )));
+        assert!(has(&rt, "channel-line") && shows(&rt, STAYS), "{:?}", texts(&rt));
+        assert!(announced(&mut rt));
+
+        // So has a role's page.
+        let fake = Arc::new(Fake::console());
+        let mut rt = channel(&fake, size, "flaky-tests");
+        rt.update(|st, _| crate::ui::channel::open(st, Place::Role("surveyor".into())));
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()));
+        eval_given_from_here(&mut rt, &fake);
+        assert!(has(&rt, "channel-line") && shows(&rt, STAYS), "{:?}", texts(&rt));
+    }
+    // Home has none.
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_and_beside_settled(PHONE.0));
+    eval_given_from_here(&mut rt, &fake);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(_))));
+    assert!(!shows(&rt, STAYS) && !announced(&mut rt), "{:?}", texts(&rt));
+}
+
+#[test]
+fn the_line_about_tickets_shows_beside_an_open_thread_and_not_under_one_that_covers() {
+    for (size, shown) in [((1600.0, 900.0), true), (PHONE, false)] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = channel(&fake, size, "eval");
+        rt.update(|st, _| crate::ui::thread::open(st, KEPT.into(), 60, "A thread".into()));
+        rt.frame(1.0 / 60.0);
+        eval_given_from_here(&mut rt, &fake);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))));
+        assert_eq!(shows(&rt, STAYS), shown, "{size:?}: {:?}", texts(&rt));
+        assert_eq!(announced(&mut rt), shown, "{size:?}");
+    }
 }
 
 #[test]

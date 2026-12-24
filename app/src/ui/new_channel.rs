@@ -18,7 +18,7 @@ use super::settings::{self, line, note};
 use super::{Device, Screen, State, home};
 use crate::client::picture::WriteError;
 use crate::client::topics::Channel;
-use crate::client::works::{self, Change, Opened};
+use crate::client::works::{self, Change};
 
 pub struct NewChannel {
     pub name: TextEdit,
@@ -30,13 +30,29 @@ pub struct NewChannel {
     pub busy: bool,
     /// What the console or the sheet said of the last press.
     pub line: Option<String>,
-    /// The slug and the name of the last post that got no answer, or that made the channel while
-    /// another screen covered the sheet: an Open for that same slug reads the channel back first
-    /// and opens it under the name first sent. Editing the name to another slug makes it a new
-    /// request (D-309-1).
-    unanswered: Option<(String, String)>,
+    /// What the last post that got no answer sent, or the one that made the channel while another
+    /// screen covered the sheet: an Open for that same slug reads the channel back first and opens
+    /// it under the name first sent. Editing the name to another slug makes it a new request
+    /// (D-309-1).
+    unanswered: Option<Values>,
     /// The channel whose settings these are; `None` opens a new one.
     edit: Option<edit::Edit>,
+}
+
+/// What a post sends, and so what the channel it makes holds.
+#[derive(Clone)]
+struct Values {
+    name: String,
+    scope: String,
+    keeper: Option<String>,
+}
+
+/// One press of Open: what it sends, and what the first send for the same slug sent when that one
+/// got no answer.
+#[derive(Clone)]
+struct Sent {
+    now: Values,
+    first: Option<Values>,
 }
 
 /// Opens the sheet over the screen drawn.
@@ -81,8 +97,8 @@ thread_local! {
 
 /// What a send came to.
 enum Outcome {
-    /// The channel exists, made by this send or found by its slug.
-    Made(Opened),
+    /// The channel `slug` exists: made by this send, or `found` as an earlier one made it.
+    Made { slug: String, found: bool },
     /// Not made, and the console's answer says why.
     Failed(WriteError),
     /// Not made as far as a read-back can tell, but the post got no answer: Open reads back first.
@@ -125,18 +141,20 @@ fn send(
     fetch: &dyn crate::client::Fetch,
     passkey: &dyn crate::platform::Passkey,
     origin: &str,
-    (name, scope, keeper): (&str, &str, Option<&str>),
-    unanswered: bool,
+    sent: &Sent,
 ) -> Outcome {
+    let Values { name, scope, keeper } = &sent.now;
+    let unanswered = sent.first.is_some();
     let slug = works::slug_of(name);
-    let found = |slug: &str| Opened { slug: slug.to_owned(), text: String::new() };
-    if unanswered && matches!(read_back(fetch, origin, &slug), Found::Yes) {
-        return Outcome::Made(found(&slug));
+    let before = if unanswered { read_back(fetch, origin, &slug) } else { Found::No };
+    if matches!(before, Found::Yes) {
+        return Outcome::Made { slug, found: true };
     }
-    match works::open_again(fetch, passkey, origin, name, scope, keeper, unanswered) {
-        Ok(opened) => Outcome::Made(opened),
+    match works::open_again(fetch, passkey, origin, name, scope, keeper.as_deref(), unanswered) {
+        Ok(opened) => Outcome::Made { slug: opened.slug, found: opened.found },
         Err(WriteError::NoAnswer) => match read_back(fetch, origin, &slug) {
-            Found::Yes => Outcome::Made(found(&slug)),
+            // Not there before this post and there after it: this post made it.
+            Found::Yes => Outcome::Made { slug, found: !matches!(before, Found::No) },
             Found::No => Outcome::NotSent,
             Found::Unknown => Outcome::Maybe,
         },
@@ -166,23 +184,23 @@ fn create_at(st: &mut State, id: u64) {
         return;
     }
     let keeper = s.keeper.clone();
-    let held = s.unanswered.clone().filter(|(held, _)| *held == works::slug_of(&name));
-    let unanswered = held.is_some();
-    // A channel found by a retry is the one the first send made: it keeps that name.
-    let title = held.map_or_else(|| name.clone(), |(_, first)| first);
+    // A channel found by a retry is the one the first send made: it keeps what that one sent.
+    let first = s.unanswered.clone().filter(|v| works::slug_of(&v.name) == works::slug_of(&name));
+    let sent = Sent { now: Values { name, scope, keeper }, first };
     s.busy = true;
     s.line = Some("Sending".into());
-    let job: Job = Arc::new(move |f, o| send(f, &*passkey, o, (&name, &scope, keeper.as_deref()), unanswered));
-    dispatch(st, id, title, job, false);
+    let posted = sent.clone();
+    let job: Job = Arc::new(move |f, o| send(f, &*passkey, o, &posted));
+    dispatch(st, id, sent, job, false);
 }
 
 /// Sends `job`, and once more after a sign-in when the console asks for one.
-fn dispatch(st: &mut State, id: u64, title: String, job: Job, again: bool) {
+fn dispatch(st: &mut State, id: u64, sent: Sent, job: Job, again: bool) {
     let Some(origin) = st.kept() else {
-        return landed(st, id, title, Outcome::Failed(WriteError::NoAnswer));
+        return landed(st, id, sent, Outcome::Failed(WriteError::NoAnswer));
     };
     let held = Arc::clone(&job);
-    let named = title.clone();
+    let kept = sent.clone();
     let started = super::run(
         st,
         move |f| held(f, &origin),
@@ -194,60 +212,60 @@ fn dispatch(st: &mut State, id: u64, title: String, job: Job, again: bool) {
             Outcome::Failed(WriteError::SignIn) if !again && asking => {
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed && find(st, id).is_some() {
-                        dispatch(st, id, title, job, true);
+                        dispatch(st, id, sent, job, true);
                     } else {
-                        landed(st, id, title, Outcome::Failed(WriteError::SignIn));
+                        landed(st, id, sent, Outcome::Failed(WriteError::SignIn));
                     }
                 });
                 super::signin::refused(st, then);
             }
-            outcome => landed(st, id, title, outcome),
+            outcome => landed(st, id, sent, outcome),
             }
         },
     );
     if !started {
-        landed(st, id, named, Outcome::Failed(WriteError::NoAnswer));
+        landed(st, id, kept, Outcome::Failed(WriteError::NoAnswer));
     }
 }
 
-fn landed(st: &mut State, id: u64, title: String, outcome: Outcome) {
+fn landed(st: &mut State, id: u64, sent: Sent, outcome: Outcome) {
     #[cfg(test)]
     DONE.with(|n| n.set(n.get() + 1));
     let on_top = *st.nav.top() == id;
     let Some(s) = find(st, id) else {
         // The sheet was closed before the answer: it opens and prompts nothing, and Home reads
         // its lists again for a channel that was made.
-        if matches!(outcome, Outcome::Made(_)) {
+        if matches!(outcome, Outcome::Made { .. }) {
             home::refresh(st);
         }
         return;
     };
     s.busy = false;
     match outcome {
-        Outcome::Made(opened) => {
-            // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
-            let kind = if s.keeper.is_some() { "stream" } else { "work" };
+        Outcome::Made { slug, found } => {
+            let Sent { now, first } = sent;
+            let made = first.filter(|_| found).unwrap_or(now);
             if on_top {
                 super::back(st);
-                home::add_work(st, &opened.slug, &title, kind);
+                home::add_work(st, &slug, &made.name, &made.scope, made.keeper.as_deref());
                 home::refresh(st);
-                channel::open(st, Place::Channel(Channel::Work(opened.slug), title));
+                channel::open(st, Place::Channel(Channel::Work(slug), made.name));
             } else {
                 // Another screen covers the sheet: it opens nothing over that screen, and Open
                 // finds the channel by its slug.
-                s.unanswered = Some((works::slug_of(&title), title.clone()));
+                s.unanswered = Some(made.clone());
                 s.line = Some("The channel was made. Open opens it.".into());
-                home::add_work(st, &opened.slug, &title, kind);
+                home::add_work(st, &slug, &made.name, &made.scope, made.keeper.as_deref());
                 home::refresh(st);
             }
         }
         Outcome::Failed(e) => s.line = Some(e.line()),
         Outcome::NotSent => {
-            s.unanswered = Some((works::slug_of(&title), title));
+            s.unanswered = Some(sent.first.unwrap_or(sent.now));
             s.line = Some(WriteError::NoAnswer.line());
         }
         Outcome::Maybe => {
-            s.unanswered = Some((works::slug_of(&title), title));
+            s.unanswered = Some(sent.first.unwrap_or(sent.now));
             s.line = Some("Yard did not answer; the channel may have been made".into());
         }
     }

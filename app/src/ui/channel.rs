@@ -304,15 +304,14 @@ pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
     }
 }
 
-/// Puts `words`, which report no failure, on the line of `slug`'s page, if it is open; true when
-/// it is.
-pub(super) fn quiet(st: &mut State, slug: &str, words: &str) -> bool {
-    let page = st.screens.iter_mut().find_map(|(_, s)| match s {
-        Screen::Channel(c)
-            if matches!(&c.place, Place::Channel(topics::Channel::Work(of), _) if of == slug) =>
-        {
-            Some(c)
-        }
+/// Puts `words`, which report no failure, on the line of the page `id`, if it is open and is a
+/// channel's or a role's; true when it is.
+pub(super) fn quiet(st: &mut State, id: u64, words: &str) -> bool {
+    if !st.nav.entries().contains(&id) {
+        return false;
+    }
+    let page = st.screens.iter_mut().find_map(|(i, s)| match s {
+        Screen::Channel(c) if *i == id => Some(c),
         _ => None,
     });
     let Some(c) = page else { return false };
@@ -890,8 +889,9 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
-    // The line that says no failure is read under the header; a failure is said at the foot.
-    let quiet = c.said().filter(|line| c.quiet.as_ref() == Some(line));
+    // The line that says no failure is read under the header; a failure is said at the foot. A
+    // send that may not have gone is said there too, and does not hide this one.
+    let quiet = c.line.clone().filter(|line| c.quiet.as_ref() == Some(line));
     col()
         .key("channel")
         .w_full()

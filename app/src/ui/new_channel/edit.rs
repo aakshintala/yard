@@ -12,7 +12,7 @@ use super::{NewChannel, find, one_line};
 use crate::client::picture::WriteError;
 use crate::client::works::{self, Change, Saved};
 use crate::client::{Fetch, nav};
-use crate::ui::{Screen, State, channel, home, places};
+use crate::ui::{Screen, State, channel, home, places, rail};
 
 /// The channel edited, as it was when the sheet opened.
 pub(super) struct Edit {
@@ -108,11 +108,21 @@ fn send(
 struct Sent {
     slug: String,
     change: Change,
+    /// The channel's or role's page the sheet closes to, if it closes to one.
+    page: Option<u64>,
+}
+
+/// The channel's or role's page under the sheet `id`, alone or with threads and the like beside it.
+fn page_under(st: &State, id: u64) -> Option<u64> {
+    let under = st.nav.entries().iter().rev().skip_while(|i| **i != id);
+    let page = under.skip(1).find(|i| !rail(st.screen(**i)))?;
+    matches!(st.screen(*page), Screen::Channel(_)).then_some(*page)
 }
 
 /// Save: New channel's own checks of the fields that changed, then the write.
 pub(super) fn save(st: &mut State) {
     let id = *st.nav.top();
+    let page = page_under(st, id);
     let Some(s) = find(st, id).filter(|s| !s.busy) else {
         return;
     };
@@ -131,7 +141,7 @@ pub(super) fn save(st: &mut State) {
     }
     s.busy = true;
     s.line = Some("Sending".into());
-    dispatch(st, id, Arc::new(Sent { slug, change }), false);
+    dispatch(st, id, Arc::new(Sent { slug, change, page }), false);
 }
 
 /// Sends `sent`, and once more after a sign-in when the console asks for one.
@@ -175,11 +185,12 @@ fn dispatch(st: &mut State, id: u64, sent: Arc<Sent>, again: bool) {
 }
 
 /// A saved change closes the sheet and shows on the channel's page, in the sidebar and at the
-/// top; where tickets stay in the channel, its line says so.
+/// top; where tickets stay in the channel, the line of the page the sheet closes to says so, and
+/// nothing does where that page has no such line (D-1563-1).
 fn landed(st: &mut State, id: u64, sent: &Sent, outcome: Outcome, tx: &mut Tx) {
     let line = match outcome {
         Outcome::Saved(saved) => {
-            let Sent { slug, change } = sent;
+            let Sent { slug, change, page } = sent;
             home::edit_work(st, slug, change);
             channel::edited(st, slug, change);
             if let Some(name) = &change.name {
@@ -198,7 +209,9 @@ fn landed(st: &mut State, id: u64, sent: &Sent, outcome: Outcome, tx: &mut Tx) {
                     of.keeper = change.keeper.clone().unwrap_or_else(|| of.keeper.clone());
                 }
             }
-            if saved.staying > 0 && channel::quiet(st, slug, &saved.text) {
+            // A thread drawn over the page is what the sheet closed to, not the page.
+            let page = page.filter(|_| saved.staying > 0 && !crate::ui::rail_covers(st));
+            if page.is_some_and(|page| channel::quiet(st, page, &saved.text)) {
                 tx.announce(saved.text, LiveRegion::Polite);
             }
             return;
