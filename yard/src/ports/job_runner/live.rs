@@ -36,7 +36,8 @@
 //! run. Before it is recorded as `lost`, and so before the ticket can start
 //! another, this runner kills every process in the supervisor's session, whose
 //! id is the pid in `lock`, and sees the session empty, and removes the
-//! check's temp dir.
+//! check's or the activation's temp dir. An activation is not taken as ended
+//! while its temp dir is left, however it ended: the removal is tried again.
 //!
 //! [`supervise`]: super::supervise
 
@@ -54,6 +55,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::activation_tmp;
 use super::builtin;
 use super::compactions;
 use super::reading::host_reading;
@@ -298,7 +300,8 @@ pub struct LiveConfig {
     /// The clones and lane worktrees roots, as the git adapter has them.
     pub clones: PathBuf,
     pub worktrees: PathBuf,
-    /// The root of the per-lane temp directories the check runs with.
+    /// The root of the temp directories checks and activations run with, one
+    /// each.
     pub check_tmp: PathBuf,
     /// Environment names the check inherits besides the built-in list
     /// (`PATH`, `HOME`, `USER`, `LANG`, `CARGO_HOME`, `RUSTUP_HOME`), and
@@ -1013,8 +1016,9 @@ const LOST_NOTE: &str = "the job's supervisor ended with no exit recorded";
 
 /// Why [`LiveJobRunner::end_job`] stopped.
 enum EndError {
-    /// The job's token file could not be removed.
-    TokenKept(PortError),
+    /// The job's token file, or its activation's temp dir, could not be
+    /// removed.
+    Kept(PortError),
     Other(PortError),
 }
 
@@ -1027,7 +1031,7 @@ impl From<PortError> for EndError {
 impl From<EndError> for PortError {
     fn from(error: EndError) -> Self {
         match error {
-            EndError::TokenKept(error) | EndError::Other(error) => error,
+            EndError::Kept(error) | EndError::Other(error) => error,
         }
     }
 }
@@ -1252,6 +1256,6 @@ mod machine_sccache;
 mod measure;
 mod sccache;
 mod temp_dir;
-use self::temp_dir::{old_temp_dir, temp_dir};
+use self::temp_dir::{activation_temp_dir, old_temp_dir, temp_dir};
 #[cfg(test)]
 mod tests;

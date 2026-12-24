@@ -50,7 +50,9 @@
 //!   `--merge-stderr`).
 //! - `exit`: how the command ended, `0`, `exit <n>`, `signal` or `timeout`,
 //!   or `cleanup` when the temp dir could not be removed, written last and
-//!   with write-then-rename, after the temp dir is gone.
+//!   with write-then-rename, after the temp dir is gone. An activation whose
+//!   temp dir could not be removed keeps its own end: the runner removes it
+//!   before it takes the job as ended.
 //! - `measure`: for a command, what its build measured as JSON: its peak
 //!   memory and run time (repos.md section 6), written before `exit`. The
 //!   memory is sampled every second, or every `--sample-every-ms <ms>` when
@@ -77,12 +79,14 @@
 //!
 //! With `--builtin` and no command, it runs a model job in its harness
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
-//! lease and the harness's idle windows while it runs.
+//! lease and the harness's idle windows while it runs. Its `--tmp`, an
+//! activation's, is made new and for its user alone before the harness
+//! starts; a job whose dir cannot be made does not run (t-1691).
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -333,13 +337,19 @@ pub fn main(args: &[OsString]) -> i32 {
         .as_deref()
         .map(|report| (report, super::test_report::clear(&cwd, report)));
     let ran = match args.builtin {
-        true => super::builtin::run(
-            &args.dir,
-            args.lease.as_deref().map(|lease| (lease, args.lease_check)),
-            args.job_timeout,
-            args.own_uid_sends,
-            args.send_socket.as_deref(),
-        ),
+        true => args
+            .tmp
+            .as_deref()
+            .map_or(Ok(()), new_private_dir)
+            .and_then(|()| {
+                super::builtin::run(
+                    &args.dir,
+                    args.lease.as_deref().map(|lease| (lease, args.lease_check)),
+                    args.job_timeout,
+                    args.own_uid_sends,
+                    args.send_socket.as_deref(),
+                )
+            }),
         false => run(&args, check),
     };
     let mut ended = ran.unwrap_or_else(|error| {
@@ -358,11 +368,17 @@ pub fn main(args: &[OsString]) -> i32 {
         let _ = append(&args.dir.join(log), &format!("\nyard: {note}\n"));
     }
     if let Some(tmp) = &args.tmp
-        && let Err(error) = remove_tree(tmp)
+        && let Err(error) = match args.builtin {
+            true => super::activation_tmp::remove(&args.dir, tmp),
+            false => remove_tree(tmp),
+        }
     {
         let note = format!("\nyard: could not remove {}: {error}\n", tmp.display());
         let _ = append(&args.dir.join(log), &note);
-        ended = "cleanup".to_string();
+        // A model job's own end says whether its work counts.
+        if !args.builtin {
+            ended = "cleanup".to_string();
+        }
     }
     if let Err(error) = write_atomic(&args.dir.join("exit"), &ended) {
         let _ = writeln!(io::stderr(), "yard supervise: exit: {error}");
@@ -388,6 +404,21 @@ fn inputs(dir: &Path) -> Result<bool, String> {
         )),
         None => Ok(check),
     }
+}
+
+/// Make `dir` new, empty and open to its user alone, whatever was there
+/// before. Its parent is made when it is missing.
+fn new_private_dir(dir: &Path) -> io::Result<()> {
+    let named = |error: io::Error| {
+        let message = format!("could not make the temp dir {}: {error}", dir.display());
+        io::Error::new(error.kind(), message)
+    };
+    if let Some(parent) = dir.parent() {
+        fs::create_dir_all(parent).map_err(named)?;
+    }
+    remove_tree(dir).map_err(named)?;
+    // Not recursive: a dir another process made meanwhile is refused.
+    fs::DirBuilder::new().mode(0o700).create(dir).map_err(named)
 }
 
 /// Remove the tree at `root`, first making every dir in it owner-readable,

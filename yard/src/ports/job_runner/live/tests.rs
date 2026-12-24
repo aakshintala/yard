@@ -32,6 +32,7 @@ mod builtin_jobs;
 mod checks;
 mod code_review;
 mod every_job;
+mod fiber_tmp;
 mod format;
 mod jobs;
 mod measure;

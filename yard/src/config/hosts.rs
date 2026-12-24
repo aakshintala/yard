@@ -186,7 +186,7 @@ pub struct Jobs {
     /// one not there.
     #[serde(default)]
     pub templates: Option<PathBuf>,
-    /// The root of the per-lane temp dirs the check runs with.
+    /// The root of the temp dirs checks and activations run with, one each.
     pub check_tmp: PathBuf,
     /// How long a check may run before it is killed and fails.
     pub check_timeout_secs: u64,
