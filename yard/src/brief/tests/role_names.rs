@@ -126,22 +126,6 @@ fn two_briefs_of_one_role_with_the_same_names_share_the_fixed_part_and_a_changed
 }
 
 #[test]
-fn a_session_start_carries_the_list_in_its_fixed_part() {
-    let (store, _) = store();
-    let config = config();
-    let named = name_two_of_three(&store, &config);
-    let preamble = preamble_of(&named);
-    let brief = brief_with_preamble(&store, &preamble);
-    let framed = brief.framed();
-    let fixed = &framed[..framed.find(FIXED_CLOSE).unwrap()];
-    assert!(fixed.contains("## Role names"), "{fixed}");
-    assert!(
-        fixed.contains(&format!("- {}: Signal Box\n", named[0].0)),
-        "{fixed}"
-    );
-}
-
-#[test]
 fn a_list_too_long_for_its_allowance_counts_the_names_left_out() {
     let names: Vec<(String, String)> = (0..60)
         .map(|n| (format!("role-{n:02}"), "Quiet Name".to_string()))

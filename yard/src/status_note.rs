@@ -33,18 +33,20 @@ pub fn preamble(shared: &std::path::Path, note: &StatusNote) -> Result<String, S
     )
 }
 
-/// The `status` brief of note `id`: the preamble, the authority file, the
-/// role's charter, then the facts pack. Reads only.
+/// The `status` brief of note `id`: the preamble with the role names part
+/// after it, the authority file, the role's charter, then the facts pack.
+/// Reads only.
 pub fn build(
     store: &Store,
     shared: &std::path::Path,
     role: &Role,
     id: i64,
+    names: &[(&str, &str)],
     authority: &str,
     charter: &str,
 ) -> Result<Brief, String> {
     let note = store.status_note(id).map_err(|error| error.to_string())?;
-    let preamble = preamble(shared, &note)?;
+    let preamble = crate::briefs::with_role_names(shared, names, &preamble(shared, &note)?)?;
     let fixed = [
         (
             "How a status note works",

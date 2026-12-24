@@ -451,18 +451,28 @@ pub(super) fn activation_command(
     let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
     if subject.kind.own_brief() {
+        let owned = crate::brief::role_names(store, config)?;
+        let names: Vec<(&str, &str)> = owned
+            .iter()
+            .map(|(id, name)| (id.as_str(), name.as_str()))
+            .collect();
         let brief = if subject.kind == crate::store::SubjectKind::Status {
             crate::status_note::build(
                 store,
                 &config.jobs.briefs,
                 &settings,
                 subject.id.unwrap_or_default(),
+                &names,
                 &authority,
                 &charter,
             )
         } else {
-            let preamble =
-                crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
+            let preamble = crate::briefs::with_role_names(
+                &config.jobs.briefs,
+                &names,
+                &crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?,
+            )
+            .map_err(CliError::Usage)?;
             crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
         }
         .map_err(CliError::Usage)?;

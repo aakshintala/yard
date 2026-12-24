@@ -119,6 +119,21 @@ pub fn role_names_part(shared: &Path, names: &[(&str, &str)]) -> Result<String, 
     }
 }
 
+/// `preamble` with the role names part after it, so a run whose preamble is
+/// not `activation.md` (improve, status) reads the same names as the others
+/// (roles.md section 6, part 1a). `preamble` unchanged with no names.
+pub fn with_role_names(
+    shared: &Path,
+    names: &[(&str, &str)],
+    preamble: &str,
+) -> Result<String, String> {
+    let part = role_names_part(shared, names)?;
+    if part.is_empty() {
+        return Ok(preamble.to_string());
+    }
+    Ok(format!("{}\n\n{part}", preamble.trim_end()))
+}
+
 /// `text` with each `{{key}}` of `values` replaced in one pass: a value is
 /// never searched for placeholders, so one that quotes `{{key}}` arrives as
 /// written. A placeholder not in `values` is left as it is.

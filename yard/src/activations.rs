@@ -321,10 +321,20 @@ pub(crate) fn brief_of(
     let charter = read(charter_path)?;
     // Read each brief, so an owner's edit is in the next one.
     let authority = config.authority.read()?;
+    // Every run reads the names, its own brief or not (roles.md section 6).
+    let owned = crate::brief::role_names(store, config).map_err(|error| error.to_string())?;
+    let names: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .collect();
     match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
-            let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
+            let preamble = crate::briefs::with_role_names(
+                &config.jobs.briefs,
+                &names,
+                &crate::briefs::improve_preamble(&config.jobs.briefs)?,
+            )?;
             crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
         // The status note has its own brief, ending on the facts pack.
@@ -333,16 +343,11 @@ pub(crate) fn brief_of(
             &config.jobs.briefs,
             &role,
             subject.id.unwrap_or_default(),
+            &names,
             &authority,
             &charter,
         ),
         _ => {
-            let names =
-                crate::brief::role_names(store, config).map_err(|error| error.to_string())?;
-            let names: Vec<(&str, &str)> = names
-                .iter()
-                .map(|(id, name)| (id.as_str(), name.as_str()))
-                .collect();
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build_carrying(
