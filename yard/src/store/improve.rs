@@ -1165,6 +1165,42 @@ mod tests {
     }
 
     #[test]
+    fn notes_sharing_eight_words_of_their_own_text_recur_with_that_run() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        activation(&store, "post:1", (now - 9000, now - 8000), "settled");
+        let [(one, t1), (two, t2)] = [
+            (
+                "one",
+                now - 7000,
+                "First retry the build once before you park on flakes.",
+            ),
+            (
+                "two",
+                now - 6000,
+                "Always retry the build once before you park on timeouts.",
+            ),
+        ]
+        .map(|(title, at, text)| {
+            let ticket = ticket(&store, title, &[]).id;
+            let body =
+                format!("A note for the next job on {ticket}\nRead at 0123456789ab.\n{text}");
+            let id = decision(&store, at, &body);
+            set(&store, id, "ticket", ticket.0.into());
+            (id, ticket)
+        });
+        let period = store.improve_period(ROLE).unwrap();
+        let reach = store.improve_reach(ROLE, &period).unwrap();
+        assert_eq!(
+            reach,
+            vec![format!(
+                "- Recurring: P-{one} on {t1} and P-{two} on {t2} share \
+                 \"retry the build once before you park on\"\n"
+            )]
+        );
+    }
+
+    #[test]
     fn a_run_is_due_at_each_divisible_hour_and_a_missed_one_runs_once() {
         let (store, clock) = store(24);
         // No activation yet: nothing to review.
