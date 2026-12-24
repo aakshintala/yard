@@ -4,13 +4,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 126 14 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 48 390 81 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 7 things to watch." 38 56 336 21 bg=#e0e0e0 ink=#202020
-- "✓" 18 86 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#e0e0e0 ink=#202020
-- "!" 157 86 3 12 bg=#a04040 ink=#e0e0e0
 - "main red in yard" 170 86 84 12 bg=#e0e0e0 ink=#202020
-- "!" 271 86 3 12 bg=#a04040 ink=#e0e0e0
 - "backup 38 h ago" 285 86 87 12 bg=#e0e0e0 ink=#202020
-- "!" 21 112 3 12 bg=#a04040 ink=#e0e0e0
 - "1 of 2 machines connected" 35 112 139 12 bg=#e0e0e0 ink=#202020
 - "Surveyor silent 1 h 20 min" 205 112 133 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 0 129 390 48 bg=#e0e0e0 ink=#202020

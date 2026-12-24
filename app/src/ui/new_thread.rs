@@ -5,7 +5,7 @@
 //! the same order: current pieces of work, then streams, then General. Hidden ones are left
 //! out.
 
-use rune::{El, Tx, col, text};
+use rune::{El, Tx, col};
 use rune_kit::{Kit, Menu, MenuItem, Placement};
 
 use super::channel::{self, Place};
@@ -27,12 +27,11 @@ pub(super) fn plus(side: f32, open: bool, k: &Kit) -> El {
         .role("button")
         .label("New thread")
         .on_press(|st: &mut State| st.new_thread = !st.new_thread)
-        .child(
-            text("+")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .a11y_hidden(),
-        );
+        .child(super::icons::mark(
+            &super::icons::PLUS,
+            super::icons::GEAR_SIZE,
+            k.c.text_base,
+        ));
     let button = super::bar::panel(button, k);
     Menu::new(MENU).trigger(button).open(open).build_trigger(k)
 }

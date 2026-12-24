@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -73,7 +66,6 @@ confirm-D-131-1-no "" 410 279 116 24 bg=#e0e0e0 ink=#808080 label="Not what I sa
 owed-about-1 "About t-49: Renamed panes" 382 417 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 1114 399 61 12 bg=#e0e0e0 ink=#808080
 select-215 "" 300 437 891 64 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
-- "✓" 322 463 10 12 bg=#2080e0 ink=#e0e0e0
 - "t-38 parked twice on the same step: merge conflict after updating from main." 382 445 722 20 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 382 467 722 12 bg=#e0e0e0 ink=#606060
 owed-about-215 "About t-38: Split the panes" 382 481 722 12 bg=#e0e0e0 ink=#606060
@@ -83,7 +75,6 @@ owed-about-215 "About t-38: Split the panes" 382 481 722 12 bg=#e0e0e0 ink=#6060
 - "About t-38: Split the panes" 382 545 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 1114 527 61 12 bg=#e0e0e0 ink=#808080
 select-217 "" 300 565 891 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
-- "✓" 322 591 10 12 bg=#2080e0 ink=#e0e0e0
 - "Fiber's main is red" 382 573 722 20 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 382 595 722 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 382 609 722 12 bg=#e0e0e0 ink=#606060

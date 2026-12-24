@@ -74,8 +74,7 @@ tick-13 "" 271 -722 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 question-18 "" 54 78 320 616 bg=#c0c0c0 ink=#202020
 - "Asks you" 66 90 296 12 bg=#c0c0c0 ink=#404040
 - "Keep the touch off, given the browser gap?" 66 110 296 20 bg=#c0c0c0 ink=#202020
-- "•" 66 138 10 45 bg=#c0c0c0 ink=#404040
-- "An agent that drives a signed-in browser can click approve." 82 138 280 45 bg=#c0c0c0 ink=#202020
+- "An agent that drives a signed-in browser can click approve." 80 138 282 45 bg=#c0c0c0 ink=#202020
 - "A" 72 204 8 12 bg=#202020 ink=#c0c0c0
 - "Keep it off, and use the console in a browser no agent drives" 94 190 268 40 bg=#c0c0c0 ink=#202020
 - "Design recommends this." 94 234 268 20 bg=#c0c0c0 ink=#202020
@@ -85,11 +84,9 @@ question-18 "" 54 78 320 616 bg=#c0c0c0 ink=#202020
 - "Add a note" 78 660 67 20 bg=#c0c0c0 ink=#202020
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
-- "+" 35 734 15 22 bg=#c0c0c0 ink=#202020
 reply "" 68 723 254 44 bg=#c0c0c0 ink=#202020 label="Reply, hello"
 - "hello" 76 735 29 20 bg=#c0c0c0 ink=#202020
 send "" 326 723 44 44 bg=#c0c0c0 ink=#202020 label="Send"
-- "↑" 339 734 19 22 bg=#c0c0c0 ink=#202020
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0

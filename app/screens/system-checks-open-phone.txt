@@ -4,13 +4,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 126 14 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 48 390 81 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 6 things to watch." 38 56 336 21 bg=#e0e0e0 ink=#202020
-- "✓" 18 86 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 153 86 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 170 86 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 242 86 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 259 86 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 18 112 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 35 112 118 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 0 129 390 48 bg=#e0e0e0 ink=#202020
 system-tabs "" 16 129 358 48 bg=#e0e0e0 ink=#202020 label="System"
@@ -45,20 +41,16 @@ system-panel "" 0 -165 390 967 under the bar label="Machines"
 - "Builds" 28 86 64 12 cut by the top
 - "Jobs" 28 104 64 12 cut by the top
 - "Disk" 28 122 64 14 cut by the top
-- "!" 105 123 3 12 cut by the top
 - "12 GB free" 119 123 54 12 cut by the top
 - "Memory" 28 142 64 14 cut by the top
-- "✓" 102 143 10 12 cut by the top
 - "6 GB free" 119 143 49 12 cut by the top
 - "Worker" 28 162 64 28 bg=#e0e0e0 ink=#e0e0e0
 - "0.1.0, 2 threads" 100 162 174 12 cut by the top
 - "token expires in 3 days" 119 177 120 12 bg=#e0e0e0 ink=#202020
 - "Check times by repo" 16 220 137 21 bg=#e0e0e0 ink=#202020
-- "▾" 159 220 9 20 bg=#e0e0e0 ink=#808080
 - "example/fiber on box" 16 254 206 20 bg=#e0e0e0 ink=#202020
 - "check 11.5 / 19 min" 16 276 96 12 bg=#e0e0e0 ink=#606060
 - "slot wait 1.5 / 8 min" 122 276 99 12 bg=#e0e0e0 ink=#606060
-- "▾" 228 261 9 20 bg=#e0e0e0 ink=#808080
 - "Repo" 28 292 27 12 bg=#e0e0e0 ink=#808080
 - "example/fiber" 63 292 72 12 bg=#e0e0e0 ink=#202020
 - "Machine" 28 308 44 12 bg=#e0e0e0 ink=#808080
@@ -90,7 +82,6 @@ system-panel "" 0 -165 390 967 under the bar label="Machines"
 - "example/yard on mac" 16 520 200 20 bg=#e0e0e0 ink=#202020
 - "check 4 / 7.5 min" 16 542 88 12 bg=#e0e0e0 ink=#606060
 - "slot wait 0 / 0.5 min" 114 542 101 12 bg=#e0e0e0 ink=#606060
-- "▾" 222 527 9 20 bg=#e0e0e0 ink=#808080
 - "Repo" 28 558 27 12 bg=#e0e0e0 ink=#808080
 - "example/yard" 63 558 71 12 bg=#e0e0e0 ink=#202020
 - "Machine" 28 574 44 12 bg=#e0e0e0 ink=#808080

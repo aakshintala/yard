@@ -272,7 +272,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
             row()
                 .w_full()
                 .gap(6.0)
-                .child(small("•", k).w(10.0))
+                .child(crate::ui::icons::bullet(k.ty.small, k.c.text_base))
                 .child(md(c, format!("ctx-{}-{i}", p.id), k).grow(1.0)),
         );
     }

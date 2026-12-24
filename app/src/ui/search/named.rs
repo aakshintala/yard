@@ -29,9 +29,19 @@ pub struct Named {
 }
 
 /// What stands before the name, as on Home.
+/// A channel's mark, equal to another by its icon's name.
+#[derive(Clone, Copy)]
+struct Drawn(&'static rune::Icon);
+
+impl PartialEq for Drawn {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.name == other.0.name
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Face {
-    Sign(&'static str),
+    Sign(Drawn),
     /// A role's mark, and its picture's hash.
     Mark(Option<Mark>, Option<String>),
 }
@@ -99,7 +109,7 @@ fn matches(nav: &Nav, typed: &str) -> Vec<Named> {
         Named {
             place: channel::Place::Channel(topics::Channel::General, "General".into()),
             name: "General".into(),
-            face: Face::Sign("#"),
+            face: Face::Sign(Drawn(&crate::ui::icons::HASH)),
             hidden: false,
         },
     );
@@ -113,7 +123,7 @@ fn matches(nav: &Nav, typed: &str) -> Vec<Named> {
                     w.name.clone(),
                 ),
                 name: w.name.clone(),
-                face: Face::Sign(home::sign(&w.kind)),
+                face: Face::Sign(Drawn(home::sign(&w.kind))),
                 hidden: w.hidden,
             },
         );
@@ -217,11 +227,7 @@ fn row(named: &Named, selected: bool, k: &Kit) -> El {
         (Face::Mark(held, picture), channel::Place::Role(role)) => {
             mark::view(held.as_ref(), picture.as_deref(), role, 22.0, false, k)
         }
-        (Face::Sign(sign), _) => text(*sign)
-            .font(k.ty.ui)
-            .color(k.c.text_faint)
-            .w(k.text_size(22.0))
-            .a11y_hidden(),
+        (Face::Sign(Drawn(sign)), _) => home::sign_column(sign, k.text_size(22.0), k),
         (Face::Mark(..), _) => el(),
     };
     let place = named.place.clone();

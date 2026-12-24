@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, texts, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_and_beside_settled, kept, read, runtime, selected, texts, until};
 
 fn settled(st: &State) -> bool {
     !matches!(st.top(), Screen::NewChannel(s) if s.busy)
@@ -103,7 +103,7 @@ fn on_the_phone_a_keeper_picked_goes_signed_and_the_new_channel_opens() {
     compare(&mut rt, "new-channel-phone");
     type_in(&mut rt, "Flakes", "Flaky tests.");
     click(&mut rt, "keeper-surveyor");
-    assert!(shows(&rt, "✓ Surveyor"));
+    assert!(selected(&rt, "Surveyor"));
     click(&mut rt, "new-channel-open");
     assert_eq!(sent(&fake), [json!({"name": "Flakes", "scope": "Flaky tests.", "keeper": "surveyor"})]);
     let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();

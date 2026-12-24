@@ -50,7 +50,7 @@ const WATCH: &str =
 /// or a hollow ring holding a check. Its word is its accessible name.
 pub(super) fn mark(m: Mark, k: &Kit) -> El {
     let (fill, sign, ink) = match m {
-        Mark::Good => (Some(k.c.success.fg), "✓", k.c.bg_base),
+        Mark::Good => (Some(k.c.success.fg), &super::icons::CHECK, k.c.bg_base),
         Mark::Watch => {
             return el().w(14.0).h(14.0).role("img").label(m.word()).shape(
                 Shape::new().view_box(24.0, 24.0).fill_svg_with(
@@ -60,9 +60,9 @@ pub(super) fn mark(m: Mark, k: &Kit) -> El {
                 ),
             );
         }
-        Mark::Bad => (Some(k.c.danger.fg), "!", k.c.bg_base),
-        Mark::Paused => (Some(k.c.text_faint), "‖", k.c.bg_base),
-        Mark::Known => (None, "✓", k.c.text_faint),
+        Mark::Bad => (Some(k.c.danger.fg), &super::icons::BANG, k.c.bg_base),
+        Mark::Paused => (Some(k.c.text_faint), &super::icons::PAUSE, k.c.bg_base),
+        Mark::Known => (None, &super::icons::CHECK, k.c.text_faint),
     };
     let mut out = el()
         .w(14.0)
@@ -71,7 +71,7 @@ pub(super) fn mark(m: Mark, k: &Kit) -> El {
         .center()
         .role("img")
         .label(m.word())
-        .child(text(sign).font(k.ty.small_medium).color(ink));
+        .child(super::icons::mark(sign, k.ty.small_medium.size, ink));
     out = match fill {
         Some(c) => out.fill(c),
         None => out.border(1.0, k.c.text_faint),

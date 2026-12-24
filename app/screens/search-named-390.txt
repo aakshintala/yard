@@ -13,7 +13,6 @@ chip-from "" 120 92 56 24 bg=#e0e0e0 ink=#202020 label="From"
 search-list "" 0 125 390 653 bg=#e0e0e0 ink=#202020
 search-named-head "Channels and roles" 0 125 390 32 bg=#e0e0e0 ink=#808080
 named-channel-flaky-tests "" 0 157 390 36 bg=#e0e0e0 ink=#202020 label="Flaky tests, Hidden"
-- "≈" 16 165 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 165 279 20 bg=#e0e0e0 ink=#202020
 - "Hidden" 337 169 37 12 bg=#e0e0e0 ink=#606060
 named-role-flywheel "" 0 193 390 38 bg=#e0e0e0 ink=#202020 label="Flywheel"

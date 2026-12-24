@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -56,9 +49,9 @@ channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
 - "needs you" 443 536 55 12 bg=#e0e0e0 ink=#806000
 - "12:10" 511 536 26 12 bg=#e0e0e0 ink=#808080
 - "Create the 22 eval repos now?" 355 556 252 22 bg=#e0e0e0 ink=#202020
-new-replies "" 338 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 350 103 111 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 493 103 81 20 bg=#e0e0e0 ink=#202020
+new-replies "" 337 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
+- "1 unread thread" 366 103 96 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 494 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
 compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
@@ -82,10 +75,8 @@ thread-top "" 648 -310 528 16 empty
 - "12:10" 766 -250 26 12 empty
 - "Asks you" 698 -220 466 12 empty
 - "Create the 22 eval repos now?" 698 -200 466 20 empty
-- "•" 698 -172 10 22 empty
-- "The eval needs one private repo per task, 22 in all." 714 -172 450 22 empty
-- "•" 698 -142 10 22 empty
-- "Each repo is empty until a run writes to it." 714 -142 450 22 empty
+- "The eval needs one private repo per task, 22 in all." 712 -172 452 22 empty
+- "Each repo is empty until a run writes to it." 712 -142 452 22 empty
 - "A" 704 -107 8 12 empty
 - "Create them now" 726 -111 438 20 empty
 - "Coordinator recommends this." 726 -87 438 20 empty
@@ -107,11 +98,8 @@ thread-top "" 648 -310 528 16 empty
 - "B, Create each repo when its task first runs" 710 490 442 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 710 532 442 20 bg=#e0e0e0 ink=#202020
 - "Add a note" 710 570 67 20 bg=#e0e0e0 ink=#202020
-- "+1" 952 -274 14 20 empty
-- "👍" 992 -274 9 20 empty
-- "👀" 1027 -274 9 20 empty
-- "☺+" 1061 -274 17 20 empty
-- "↪" 1105 -274 15 20 empty
-- "⋮" 1145 -274 9 20 empty
+- "+1" 993 -274 14 20 empty
+- "👍" 1033 -274 9 20 empty
+- "👀" 1067 -274 9 20 empty
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

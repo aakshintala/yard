@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 35 24 bg=#e0e0e0 ink=#202020
 home-health "" 59 45 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 60 45 11 14 bg=#008020 ink=#e0e0e0
 side-search "" 16 72 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 77 213 23 bg=#e0e0e0 ink=#606060
 - "⌘K" 251 81 21 14 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 112 300 39 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 120 250 23 bg=#e0e0e0 ink=#202020
 - "4" 276 125 8 14 bg=#e0e0e0 ink=#806000
 - "Channels" 0 151 300 34 bg=#e0e0e0 ink=#808080
-- "#" 16 193 25 23 bg=#e0e0e0 ink=#808080
 - "General" 51 193 217 23 bg=#e0e0e0 ink=#202020
 - "1" 279 198 5 14 bg=#e0e0e0 ink=#202020
-- "◇" 16 232 25 23 bg=#e0e0e0 ink=#808080
 - "Identities" 51 232 217 23 bg=#e0e0e0 ink=#202020
 - "1" 279 237 5 14 bg=#e0e0e0 ink=#202020
-- "◇" 16 271 25 23 bg=#e0e0e0 ink=#808080
 - "Eval" 51 271 217 23 bg=#e0e0e0 ink=#202020
 - "1" 279 276 5 14 bg=#e0e0e0 ink=#202020
-- "◇" 16 310 25 23 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 51 310 233 23 bg=#e0e0e0 ink=#202020
-- "◇" 16 349 25 23 bg=#e0e0e0 ink=#808080
 - "Release notes" 51 349 233 23 bg=#e0e0e0 ink=#202020
-- "≈" 16 388 25 23 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 51 388 233 23 bg=#e0e0e0 ink=#202020
 - "Direct" 0 419 300 34 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 475 11 11 bg=#e0e0e0 ink=#008020
@@ -52,13 +45,12 @@ back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 text-size-sample "Yard keeps the threads, tickets and roles of the factory." 300 118 792 48 bg=#e0e0e0 ink=#202020
 - "Steps" 300 166 792 34 bg=#e0e0e0 ink=#808080
 text-size-steps "" 300 200 792 301 bg=#e0e0e0 ink=#202020
-- "85%" 316 210 752 23 bg=#e0e0e0 ink=#202020
-- "100%" 316 253 752 23 bg=#e0e0e0 ink=#202020
-- "115%" 316 296 739 23 bg=#e0e0e0 ink=#202020
-- "✓" 1063 296 13 23 bg=#e0e0e0 ink=#202020
-- "130%" 316 339 752 23 bg=#e0e0e0 ink=#202020
-- "150%" 316 382 752 23 bg=#e0e0e0 ink=#202020
-- "175%" 316 425 752 23 bg=#e0e0e0 ink=#202020
-- "200%" 316 468 752 23 bg=#e0e0e0 ink=#202020
+- "85%" 316 210 737 23 bg=#e0e0e0 ink=#202020
+- "100%" 316 253 737 23 bg=#e0e0e0 ink=#202020
+- "115%" 316 296 737 23 bg=#e0e0e0 ink=#202020
+- "130%" 316 339 737 23 bg=#e0e0e0 ink=#202020
+- "150%" 316 382 737 23 bg=#e0e0e0 ink=#202020
+- "175%" 316 425 737 23 bg=#e0e0e0 ink=#202020
+- "200%" 316 468 737 23 bg=#e0e0e0 ink=#202020
 text-size-actual "" 316 509 102 28 bg=#e0e0e0 ink=#202020 label="Actual size"
 - "Actual size" 328 511 78 23 bg=#e0e0e0 ink=#202020

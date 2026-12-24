@@ -33,12 +33,11 @@ mark-owner "" 117 482 16 16 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 54 649 74 20 bg=#e0e0e0 ink=#202020
 - "12:29" 136 653 28 12 bg=#e0e0e0 ink=#808080
 - "One more." 54 673 320 22 bg=#e0e0e0 ink=#202020
-new-replies "" 71 61 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 83 63 111 20 bg=#c0c0c0 ink=#202020
-- "Mark all read" 226 63 81 20 bg=#c0c0c0 ink=#202020
+new-replies "" 70 61 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
+- "1 unread thread" 99 63 96 20 bg=#c0c0c0 ink=#202020
+- "Mark all read" 227 63 81 20 bg=#c0c0c0 ink=#202020
 phone-shell "" 12 715 366 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 16 719 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
-- "+" 31 730 15 22 bg=#c0c0c0 ink=#202020
 compose-text "" 64 724 310 34 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
@@ -60,4 +59,3 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "+1" 31 601 14 20 bg=#e0e0e0 ink=#202020
 - "👍" 80 601 9 20 bg=#e0e0e0 ink=#202020
 - "👀" 126 601 9 20 bg=#e0e0e0 ink=#202020
-- "☺+" 167 601 17 20 bg=#e0e0e0 ink=#202020

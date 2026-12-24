@@ -23,7 +23,6 @@ edited-12 "" 54 650 44 44 bg=#c0c0c0 ink=#404040 label="Edited, show history"
 - "edited" 54 650 32 12 bg=#c0c0c0 ink=#404040
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
-- "+" 35 734 15 22 bg=#c0c0c0 ink=#202020
 reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"

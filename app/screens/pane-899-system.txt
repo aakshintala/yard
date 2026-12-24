@@ -4,13 +4,9 @@ back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 126 42 47 20 bg=#e0e0e0 ink=#606060
 system-head "" 0 76 899 55 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 6 things to watch." 58 84 806 21 bg=#e0e0e0 ink=#202020
-- "✓" 38 114 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 55 114 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 173 114 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 190 114 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 262 114 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 279 114 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 386 114 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 403 114 118 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 0 131 899 48 bg=#e0e0e0 ink=#202020
 system-tabs "" 36 131 828 48 bg=#e0e0e0 ink=#202020 label="System"
@@ -27,7 +23,6 @@ system-tab-fuel "" 260 139 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
 - "4" 298 149 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 179 899 555 bg=#e0e0e0 ink=#202020
 system-panel "" 0 179 899 598 under the bar label="Overview"
-- "!" 53 208 3 12 bg=#a04040 ink=#e0e0e0
 - "mac is past its disk guard" 72 207 780 20 bg=#e0e0e0 ink=#202020
 - "No new lane starts there until it is back under." 72 229 780 12 bg=#e0e0e0 ink=#606060
 - "t-49 is running longer than it should" 72 257 780 20 bg=#e0e0e0 ink=#202020
@@ -48,7 +43,6 @@ glance-work "" 36 544 828 50 bg=#e0e0e0 ink=#202020 label="Work, 4 running, 2 pa
 glance-machines "" 36 594 828 52 bg=#e0e0e0 ink=#202020 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
 - "Machines" 48 602 804 20 bg=#e0e0e0 ink=#202020
 - "4 of 6 lanes in use" 48 625 96 12 bg=#e0e0e0 ink=#606060
-- "!" 158 625 3 12 bg=#a04040 ink=#e0e0e0
 - "mac: 12 GB disk free" 172 625 106 12 bg=#e0e0e0 ink=#202020
 glance-fuel "" 36 646 828 50 bg=#e0e0e0 ink=#202020 label="Fuel, no estimate for 1 of 4"
 - "Fuel" 48 654 804 20 bg=#e0e0e0 ink=#202020

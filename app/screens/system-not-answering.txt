@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -49,14 +42,10 @@ system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
 - "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
 - "down" 385 52 34 20 bg=#e0e0e0 ink=#606060
 system-head "" 300 89 892 75 bg=#e0e0e0 ink=#202020
-- "!" 337 102 3 12 bg=#a04040 ink=#e0e0e0
 - "yardd is not answering since 2 Dec 12:00. Nothing is running." 354 97 806 21 bg=#e0e0e0 ink=#202020
 - "Last known at 2 Dec 12:00" 332 126 137 14 bg=#e0e0e0 ink=#808080
-- "✓" 483 127 10 12 bg=#e0e0e0 ink=#808080
 - "main green" 500 127 58 12 bg=#e0e0e0 ink=#808080
-- "✓" 572 127 10 12 bg=#e0e0e0 ink=#808080
 - "backup at 2 Dec 14:00" 589 127 117 12 bg=#e0e0e0 ink=#808080
-- "✓" 720 127 10 12 bg=#e0e0e0 ink=#808080
 - "2 machines connected" 737 127 118 12 bg=#e0e0e0 ink=#808080
 - "Start it on yard.example.ts.net with `systemctl --user start yardd`. The 4 running jobs pick up where they left off." 332 148 828 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 300 164 892 48 bg=#e0e0e0 ink=#202020
@@ -83,7 +72,6 @@ glance-work "" 332 261 828 50 bg=#e0e0e0 ink=#808080 label="Work, 4 running, 2 p
 glance-machines "" 332 311 828 52 bg=#e0e0e0 ink=#808080 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
 - "Machines" 344 319 804 20 bg=#e0e0e0 ink=#808080
 - "4 of 6 lanes in use" 344 342 96 12 bg=#e0e0e0 ink=#a0a0a0
-- "!" 455 342 3 12 bg=#c0a0a0 ink=#e0e0e0
 - "mac: 12 GB disk free" 469 342 106 12 bg=#e0e0e0 ink=#808080
 glance-fuel "" 332 363 828 50 bg=#e0e0e0 ink=#808080 label="Fuel, no estimate for 1 of 4"
 - "Fuel" 344 371 804 20 bg=#e0e0e0 ink=#808080

@@ -3,10 +3,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 118 358 126 bg=#e0e0e0 ink=#202020
-- "●" 28 130 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Flywheel: merge conflict in 2 files." 50 130 312 20 bg=#e0e0e0 ink=#202020
-- "Merge conflict in 2 files, second time on the same step." 50 152 312 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 08:26." 50 166 312 12 bg=#e0e0e0 ink=#606060
+- "Parked for Flywheel: merge conflict in 2 files." 51 130 311 20 bg=#e0e0e0 ink=#202020
+- "Merge conflict in 2 files, second time on the same step." 51 152 311 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 51 166 311 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 190 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 190 47 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 16 244 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -23,18 +22,14 @@ ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#202020
 - "Done when" 16 312 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 2" 117 312 258 22 bg=#e0e0e0 ink=#606060
-- "☐" 16 343 10 44 bg=#e0e0e0 ink=#606060 label="Not done"
-- "A ticket with an expired lease is back on the ready list within one minute" 34 343 340 44 bg=#e0e0e0 ink=#202020
-- "☐" 16 395 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The old lane's events stay in the log" 34 395 340 22 bg=#e0e0e0 ink=#202020
+- "A ticket with an expired lease is back on the ready list within one minute" 39 343 335 44 bg=#e0e0e0 ink=#202020
+- "The old lane's events stay in the log" 39 395 335 22 bg=#e0e0e0 ink=#202020
 ticket-builder "" 16 445 358 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 16 449 340 23 bg=#e0e0e0 ink=#202020
-- "▸" 364 450 10 22 bg=#e0e0e0 ink=#808080
+- "For the builder" 16 449 335 23 bg=#e0e0e0 ink=#202020
 - "Details" 16 505 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 16 536 358 204 bg=#e0e0e0 ink=#202020
 - "State" 16 545 112 22 bg=#e0e0e0 ink=#606060
-- "●" 140 546 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 158 545 50 22 bg=#e0e0e0 ink=#202020
+- "Parked" 159 545 50 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 16 586 112 22 bg=#e0e0e0 ink=#606060
 - "#45" 140 586 234 22 bg=#e0e0e0 ink=#202020 label="#45"
 - "Changes" 16 627 112 22 bg=#e0e0e0 ink=#606060

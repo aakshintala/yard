@@ -83,5 +83,5 @@ fn ask(id: &str, open: bool, at: u64, k: &Kit) -> El {
         .expanded(open)
         .on_press(toggle_asked(at, id.to_owned()))
         .child(text(name).font(k.ty.small).color(k.c.text_base).wrap())
-        .child(text(if open { "▾" } else { "▸" }).font(k.ty.small).color(k.c.text_faint).a11y_hidden())
+        .child(crate::ui::icons::fold(open, k.ty.small.size, k.c.text_faint))
 }

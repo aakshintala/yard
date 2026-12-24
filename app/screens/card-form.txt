@@ -75,8 +75,7 @@ tick-13 "" 271 597 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 question-18 "" 54 1396 320 706 bg=#e0e0e0 ink=#202020
 - "Asks you" 66 1408 296 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 66 1428 296 20 bg=#e0e0e0 ink=#202020
-- "•" 66 1456 10 45 bg=#e0e0e0 ink=#606060
-- "An agent that drives a signed-in browser can click approve." 82 1456 280 45 bg=#e0e0e0 ink=#202020
+- "An agent that drives a signed-in browser can click approve." 80 1456 282 45 bg=#e0e0e0 ink=#202020
 - "A: the gap is closed by where you sign in, and the touch costs you every answer." 66 1509 296 45 bg=#e0e0e0 ink=#202020
 form-18 "" 66 1562 296 528 bg=#e0e0e0 ink=#202020
 - "Pick a window for the restart." 66 1562 296 20 bg=#e0e0e0 ink=#202020

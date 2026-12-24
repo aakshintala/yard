@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -49,16 +42,11 @@ system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
 - "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
 - "paused" 385 52 45 20 bg=#e0e0e0 ink=#606060
 system-head "" 300 89 892 58 bg=#e0e0e0 ink=#202020
-- "‖" 336 103 6 12 bg=#808080 ink=#e0e0e0
 - "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 354 99 724 21 bg=#e0e0e0 ink=#202020
 - "Resume" 1098 99 50 20 bg=#e0e0e0 ink=#202020
-- "✓" 334 130 10 12 bg=#008020 ink=#e0e0e0
 - "yardd up 6 h 20 min" 351 130 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 469 130 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 486 130 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 558 130 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 575 130 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 683 130 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 699 130 118 12 bg=#e0e0e0 ink=#202020
 system-tab-bar "" 300 147 892 48 bg=#e0e0e0 ink=#202020
 system-tabs "" 332 147 828 48 bg=#e0e0e0 ink=#202020 label="System"
@@ -82,10 +70,8 @@ system-panel "" 300 195 892 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "Builds" 344 300 64 12 bg=#e0e0e0 ink=#808080
 - "Jobs" 344 318 64 12 bg=#e0e0e0 ink=#808080
 - "Disk" 344 336 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 418 337 10 12 bg=#008020 ink=#e0e0e0
 - "180 GB free" 435 337 61 12 bg=#e0e0e0 ink=#202020
 - "Memory" 344 356 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 418 357 10 12 bg=#008020 ink=#e0e0e0
 - "39 GB free" 435 357 56 12 bg=#e0e0e0 ink=#202020
 - "mac" 344 406 26 20 bg=#e0e0e0 ink=#202020
 - "connected" 378 410 55 12 bg=#e0e0e0 ink=#606060
@@ -103,4 +89,3 @@ system-panel "" 300 195 892 435 bg=#e0e0e0 ink=#202020 label="Machines"
 - "0.1.0, 2 threads" 416 522 644 12 bg=#e0e0e0 ink=#606060
 - "no token issued" 435 537 82 12 bg=#e0e0e0 ink=#202020
 - "Check times by repo" 332 580 137 21 bg=#e0e0e0 ink=#202020
-- "▸" 475 580 9 20 bg=#e0e0e0 ink=#808080

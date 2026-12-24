@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -51,9 +44,8 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Fade the notice" 340 89 712 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 340 130 712 58 bg=#e0e0e0 ink=#202020
-- "◉" 352 142 9 34 bg=#e0e0e0 ink=#202020 label="Running"
-- "In review on box" 371 142 568 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec 12:58" 371 164 568 12 bg=#e0e0e0 ink=#606060
+- "In review on box" 375 142 563 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 12:58" 375 164 563 12 bg=#e0e0e0 ink=#606060
 - "Stopping…" 960 144 68 20 bg=#e0e0e0 ink=#808080
 - "the box kept a half-written commit" 340 216 660 12 bg=#e0e0e0 ink=#606060
 ticket-tabs "" 340 244 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -74,15 +66,12 @@ ticket-main "" 300 292 792 420 bg=#e0e0e0 ink=#202020
 - "The notice stays up." 340 424 712 22 bg=#e0e0e0 ink=#202020
 - "Done when" 340 474 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 2" 441 474 612 22 bg=#e0e0e0 ink=#606060
-- "☐" 340 505 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The notice fades after 10 s" 358 505 694 22 bg=#e0e0e0 ink=#202020
-- "☐" 340 535 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "docs/tui.md states it" 358 535 694 22 bg=#e0e0e0 ink=#202020
+- "The notice fades after 10 s" 363 505 689 22 bg=#e0e0e0 ink=#202020
+- "docs/tui.md states it" 363 535 689 22 bg=#e0e0e0 ink=#202020
 - "Details" 340 585 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 340 616 712 204 bg=#e0e0e0 ink=#202020
 - "State" 340 625 112 22 bg=#e0e0e0 ink=#606060
-- "◉" 464 626 9 20 bg=#e0e0e0 ink=#202020 label="Running"
-- "Running" 479 625 58 22 bg=#e0e0e0 ink=#202020
+- "Running" 483 625 58 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 340 666 112 22 bg=#e0e0e0 ink=#606060
 - "#5302" 464 666 588 22 bg=#e0e0e0 ink=#202020 label="#5302"
 - "Changes" 340 707 112 22 cut by the foot ink=#606369ff

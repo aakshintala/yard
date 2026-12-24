@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -51,8 +44,7 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Blocked" 340 89 712 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 340 130 712 44 bg=#e0e0e0 ink=#202020
-- "⊖" 352 142 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "Blocked by t-50" 380 142 660 20 bg=#e0e0e0 ink=#202020
+- "Blocked by t-50" 375 142 665 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 340 174 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
 ticket-tab-overview "" 340 182 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
 - "Overview" 350 192 50 12 bg=#e0e0e0 ink=#202020
@@ -77,24 +69,19 @@ ticket-main "" 300 222 792 490 bg=#e0e0e0 ink=#202020
 - "write the test" 372 466 680 22 bg=#e0e0e0 ink=#202020
 - "Done when" 340 516 93 23 bg=#e0e0e0 ink=#202020
 - "0 of 2" 441 516 612 22 bg=#e0e0e0 ink=#606060
-- "☐" 340 547 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 358 547 694 22 bg=#e0e0e0 ink=#202020
-- "☐" 340 577 10 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "t-39 says so" 358 577 694 22 bg=#e0e0e0 ink=#202020
+- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 363 547 689 22 bg=#e0e0e0 ink=#202020
+- "t-39 says so" 363 577 689 22 bg=#e0e0e0 ink=#202020
 - "Details" 340 627 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 340 658 712 150 bg=#e0e0e0 ink=#202020
 - "State" 340 667 112 22 bg=#e0e0e0 ink=#606060
-- "⊖" 464 668 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"
-- "Blocked" 488 667 57 22 bg=#e0e0e0 ink=#202020
+- "Blocked" 483 667 57 22 bg=#e0e0e0 ink=#202020
 - "Filed" 340 708 112 22 cut by the foot ink=#606369ff
 - "2 Dec 05:40" 464 708 588 22 cut by the foot ink=#1a1c1fff
 - "Waits on" 340 749 112 50 empty
-- "○" 464 750 12 20 empty label="Ready"
-- "t-50" 484 749 30 22 empty
-- "Copy mode" 522 749 530 22 empty
-- "✓" 464 778 12 20 empty label="Done"
-- "t-39" 484 777 30 22 empty
-- "Base-commit check" 521 777 531 22 empty
+- "t-50" 485 749 30 22 empty
+- "Copy mode" 523 749 529 22 empty
+- "t-39" 485 777 30 22 empty
+- "Base-commit check" 523 777 529 22 empty
 - "t-38" 664 354 30 22 bg=#e0e0e0 ink=#2080e0 label="t-38"
 - "the doc" 729 354 53 22 bg=#e0e0e0 ink=#2080e0 label="the doc"
-- "t-39" 358 577 30 22 bg=#e0e0e0 ink=#2080e0 label="t-39"
+- "t-39" 363 577 30 22 bg=#e0e0e0 ink=#2080e0 label="t-39"

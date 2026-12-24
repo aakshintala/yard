@@ -3,10 +3,9 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Renamed panes" 16 48 358 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 89 358 146 bg=#e0e0e0 ink=#202020
-- "●" 28 101 12 68 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Surveyor: waiting on answers to its questions." 50 101 312 40 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions" 50 143 312 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 10:40." 50 157 312 12 bg=#e0e0e0 ink=#606060
+- "Parked for Surveyor: waiting on answers to its questions." 51 101 311 40 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 51 143 311 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 51 157 311 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 181 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 181 47 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 16 235 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"

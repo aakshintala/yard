@@ -70,17 +70,13 @@ pub fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
     };
     for w in works {
         let place = Place::Channel(Channel::Work(w.slug.clone()), w.name.clone());
-        let sign = if w.kind == "work" { "◇" } else { "≈" };
+        let sign = home::sign(&w.kind);
         rows = rows.child(
             home::press_row(format!("hidden-{}", w.slug), w.name.clone(), move |st| {
                 channel::open(st, place.clone())
             })
             .child(
-                text(sign)
-                    .font(k.ty.ui)
-                    .color(k.c.text_faint)
-                    .w(22.0)
-                    .a11y_hidden(),
+                home::sign_column(sign, 22.0, k),
             )
             .child(
                 text(w.name.clone())

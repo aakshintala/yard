@@ -140,11 +140,11 @@ pub(in crate::ui::session) fn fold_group(rt: &mut Runtime<State>, id: i64) {
     frames(rt);
 }
 
-/// The texts of event `n`, top to bottom, without its time and arrow.
+/// The texts of event `n`, top to bottom, without its time.
 fn said_by(rt: &Runtime<State>, n: i64) -> Vec<String> {
     let inside = format!("event-{n}/");
     let all = rt.elements().into_iter().filter(|e| e.path.contains(&inside)).filter_map(|e| e.text);
-    all.skip(1).filter(|t| t != "▸" && t != "▾").collect()
+    all.skip(1).collect()
 }
 
 fn label(rt: &Runtime<State>, n: i64) -> String {
@@ -321,7 +321,7 @@ fn a_long_tool_name_keeps_its_row_to_one_line_and_large_text_overlaps_nothing() 
         for row in ["command-1", "command-2"] {
             let [x, y, w, h] = rect(&rt, row);
             let inside = format!("{row}/");
-            let parts = rt.elements().into_iter().filter(|e| e.path.contains(&inside) && e.text.is_some());
+            let parts = rt.elements().into_iter().filter(|e| e.path.contains(&inside) && (e.text.is_some() || e.role == "icon"));
             let parts: Vec<[f32; 4]> = parts.map(|e| e.rect).collect();
             assert_eq!(parts.len(), 4, "the time, what was done, Failed and the arrow");
             for (i, a) in parts.iter().enumerate() {

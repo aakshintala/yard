@@ -21,6 +21,7 @@ use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle};
 
 use super::channel::{self, Place};
+use super::icons;
 use super::settings::note;
 use super::ticket_sheet::{self, Which};
 use super::{Device, Screen, State, home, links, thread};
@@ -419,14 +420,14 @@ impl Kind {
     /// The mark, its state its accessible name.
     pub(super) fn mark(self, k: &Kit) -> El {
         let (glyph, colour) = match self {
-            Kind::Parked => ("●", k.c.warning.fg),
-            Kind::Running => ("◉", k.c.text_base),
-            Kind::Ready => ("○", k.c.text_faint),
-            Kind::Blocked => ("⊖", k.c.text_muted),
-            Kind::Held => ("◌", k.c.text_muted),
-            Kind::Done => ("✓", k.c.success.fg),
+            Kind::Parked => (&icons::DOT, k.c.warning.fg),
+            Kind::Running => (&icons::RUNNING, k.c.text_base),
+            Kind::Ready => (&icons::RING, k.c.text_faint),
+            Kind::Blocked => (&icons::BLOCKED, k.c.text_muted),
+            Kind::Held => (&icons::HELD, k.c.text_muted),
+            Kind::Done => (&icons::CHECK, k.c.success.fg),
         };
-        text(glyph).font(k.ty.ui).color(colour).label(self.word())
+        rune::icon(glyph, k.ty.ui.size).color(colour).label(self.word())
     }
 }
 

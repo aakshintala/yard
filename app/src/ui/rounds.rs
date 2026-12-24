@@ -496,12 +496,7 @@ pub(super) fn fold(s: &System, device: &Device, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .wrap(),
         )
-        .child(
-            text(if open { "▾" } else { "▸" })
-                .font(k.ty.ui)
-                .color(k.c.text_faint)
-                .a11y_hidden(),
-        );
+        .child(crate::ui::icons::fold(open, k.ty.ui.size, k.c.text_faint));
     let out = col().key("rounds").w_full().gap(16.0).child(head);
     if !open {
         return out;
