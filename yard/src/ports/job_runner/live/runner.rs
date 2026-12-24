@@ -795,9 +795,16 @@ impl LiveJobRunner {
                 }
             }
         }
-        // A model job's harness ran in the supervisor's session: nothing
-        // else to stop. A token file or temp dir it left, killed before
-        // it removed it, goes with it.
+        // So does a model job's, unless Fiber ran it (t-1757). Its supervisor
+        // ends these itself; this is for one that died first.
+        if model
+            && !session_stopped
+            && let Some(note) = end_started(&dir, false, None)
+        {
+            let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
+        }
+        // A token file or temp dir a model job left, killed before it
+        // removed it, goes with it.
         if model {
             self.remove_left(key).map_err(EndError::Kept)?;
         } else {

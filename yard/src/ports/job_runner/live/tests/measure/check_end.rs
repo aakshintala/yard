@@ -1,4 +1,5 @@
-//! t-755: a check and everything it started end together.
+//! t-755, t-1757: a check, or a model job under its supervisor, and
+//! everything it started end together.
 
 use super::*;
 
@@ -349,4 +350,217 @@ fn a_model_job_ends_a_detached_child_with_no_environment() {
         !reap(&pid),
         "the model job ended but its setsid child still runs"
     );
+}
+
+/// A model job whose harness starts the detached child with no environment
+/// at `pid`, then runs until it is ended.
+#[cfg(target_os = "linux")]
+fn held_with_child(name: &str) -> (Setup, PathBuf) {
+    let setup = Setup::new(name);
+    setup.record("DONE", "built");
+    let pid = setup.root.join("escaped");
+    fs::write(setup.bin("claude.pre"), escaped_sleeper(&pid, true)).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    (setup, pid)
+}
+
+/// Whether the process whose pid is in the file `pid` runs.
+#[cfg(target_os = "linux")]
+fn runs(pid: &Path) -> bool {
+    running(&fs::read_to_string(pid).unwrap())
+}
+
+/// t-1757: a stop ends the detached child too.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stopped_model_job_ends_a_detached_child_with_no_environment() {
+    let (setup, pid) = held_with_child("model-job-stop-bare");
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&pid);
+    assert!(runs(&pid), "the child did not run before the stop");
+    runner.stop(key).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    assert!(!reap(&pid), "the job was stopped but its child still runs");
+}
+
+/// t-1757: a timeout ends the detached child too. The limit counts from
+/// before the harness runs, so on a loaded host it can pass before the child
+/// starts: that job proves nothing and is tried again with a longer limit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_job_past_its_limit_ends_a_detached_child_with_no_environment() {
+    for limit in [3, 10, 30] {
+        let (setup, pid) = held_with_child("model-job-timeout-bare");
+        let mut config = setup.harnessed(&[]);
+        config.job_timeout = Some(Duration::from_secs(limit));
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-build-1-1";
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+        if !pid.exists() {
+            continue;
+        }
+        assert!(setup.job_dir(key).join("timeout").exists());
+        assert!(!reap(&pid), "the job timed out but its child still runs");
+        return;
+    }
+    panic!("the child never started within the limit");
+}
+
+/// t-1757: the end of one model job leaves another's detached child alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_end_of_one_model_job_leaves_anothers_child_running() {
+    let (one, one_pid) = held_with_child("model-jobs-one");
+    let (two, two_pid) = held_with_child("model-jobs-two");
+    let key = "t-3-build-1-1";
+    let start = |setup: &Setup| {
+        let runner = LiveJobRunner::new(setup.harnessed(&[]));
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        (runner, job)
+    };
+    let (first, first_job) = start(&one);
+    let (second, second_job) = start(&two);
+    wait_for_file(&one_pid);
+    wait_for_file(&two_pid);
+    fs::remove_file(one.bin("claude.hold")).unwrap();
+    assert_eq!(first.wait(&first_job).unwrap(), JobState::Succeeded);
+    let (first_child, second_child) = (reap(&one_pid), runs(&two_pid));
+    let second_going = !two.job_dir(key).join("exit").exists();
+    fs::remove_file(two.bin("claude.hold")).unwrap();
+    assert_eq!(second.wait(&second_job).unwrap(), JobState::Succeeded);
+    let second_after = reap(&two_pid);
+    assert!(!first_child, "the first job's child outlived it");
+    assert!(
+        second_child,
+        "the first job's end killed the second's child"
+    );
+    assert!(second_going, "the first job's end ended the second");
+    assert!(!second_after, "the second job's child outlived it");
+}
+
+/// t-1757: a runner that restarts leaves a model job and its child running,
+/// and the job's own end still ends the child.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_restarted_runner_leaves_a_model_job_and_its_child_running() {
+    let (setup, pid) = held_with_child("model-job-restart");
+    let key = "t-3-build-1-1";
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&pid);
+    drop(runner);
+    let again = LiveJobRunner::new(setup.harnessed(&[]));
+    let short = Duration::from_millis(500);
+    assert_eq!(again.wait_for(&job, short).unwrap(), None);
+    let child = runs(&pid);
+    fs::remove_file(setup.bin("claude.hold")).unwrap();
+    assert_eq!(again.wait(&job).unwrap(), JobState::Succeeded);
+    assert!(child, "the restart ended the job's child");
+    assert!(!reap(&pid), "the job ended but its child still runs");
+}
+
+/// t-1757: after a model job's supervisor died, the runner that records the
+/// end kills what left the session but kept its environment, by its mark.
+#[test]
+fn a_dead_supervisors_model_job_ends_a_detached_child_by_its_mark() {
+    let setup = Setup::new("model-job-dead-supervisor");
+    setup.record("DONE", "built");
+    let pid = setup.root.join("escaped");
+    fs::write(setup.bin("claude.pre"), escaped_sleeper(&pid, false)).unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_file(&pid);
+    kill_supervisor(&setup, key);
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+    assert!(!reap(&pid), "the job was recorded ended, its child runs");
+}
+
+/// t-1757: Fiber's shared hub, started by the job itself, outlives it, while
+/// a child from before it is ended and one from after it, which could be a
+/// command of another job's session in the hub, is left and named.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_jobs_end_spares_a_hub_it_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let setup = Setup::new("mj-hub");
+    setup.record("DONE", "built");
+    let home = setup.root.join("f");
+    fs::create_dir_all(home.join("run")).unwrap();
+    let [before, hub, after] = ["before", "hub", "after"].map(|name| setup.root.join(name));
+    let script = setup.root.join("hub.py");
+    fs::write(
+        &script,
+        "import os, socket, sys, time\n\
+         os.setsid()\n\
+         s = socket.socket(socket.AF_UNIX)\n\
+         s.bind(sys.argv[1])\n\
+         s.listen(8)\n\
+         open(sys.argv[2] + '.tmp', 'w').write(str(os.getpid()))\n\
+         os.rename(sys.argv[2] + '.tmp', sys.argv[2])\n\
+         time.sleep(300)\n",
+    )
+    .unwrap();
+    // The hub begins at least two clock ticks after the first child.
+    let pre = format!(
+        "{first}; sleep 0.1; \
+         python3 '{script}' '{home}/run/hub' '{hub}' >/dev/null 2>&1 & \
+         while [ ! -e '{hub}' ]; do sleep 0.05; done; {last}",
+        first = escaped_sleeper(&before, true),
+        last = escaped_sleeper(&after, true),
+        script = script.display(),
+        home = home.display(),
+        hub = hub.display(),
+    );
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    let mut config = setup.harnessed(&[]);
+    // The supervisor finds the hub by its own `FIBER_HOME`.
+    let yard = setup.bin("yard-hub");
+    let wrapper = format!(
+        "#!/bin/sh\nFIBER_HOME='{}' exec '{}' \"$@\"\n",
+        home.display(),
+        config.yard.display()
+    );
+    fs::write(&yard, wrapper).unwrap();
+    fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
+    config.yard = yard;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let named = fs::read_to_string(&after).unwrap();
+    let (before, hub, after) = (reap(&before), reap(&hub), reap(&after));
+    let log = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(hub, "the job's end killed the shared hub: {log}");
+    assert!(!before, "a child from before the hub still runs: {log}");
+    assert!(after, "a child that may be another job's was killed: {log}");
+    assert!(log.contains(named.trim()), "{named} is not named: {log}");
+}
+
+/// t-1757: an orphan a model job leaves that ends while the job runs is
+/// reaped then, and the harness's own end is still read.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_adopted_orphan_leaves_no_zombie_while_a_model_job_runs() {
+    let setup = Setup::new("model-job-reaps");
+    setup.record("DONE", "built");
+    let (orphan, seen) = (setup.root.join("orphan"), setup.root.join("seen"));
+    let pre = format!(
+        "/bin/sh -c 'sleep 0.2 & echo $! > {orphan}'; p=$(cat {orphan}); i=0; \
+         while [ -e /proc/$p ] && [ $i -lt 600 ]; do i=$((i+1)); sleep 0.05; done; \
+         if [ -e /proc/$p ]; then echo there; else echo gone; fi > {seen}",
+        orphan = orphan.display(),
+        seen = seen.display(),
+    );
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(fs::read_to_string(&seen).unwrap().trim(), "gone");
 }

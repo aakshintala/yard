@@ -47,6 +47,11 @@
 //! job's key: the older ticket tools refuse to run where they are set, while
 //! they are installed on a lane host.
 //!
+//! Once the harness has ended, however it did, everything the job started is
+//! killed, what left its group, session and environment included, and what
+//! could not be is named in `stderr` ([`super::live::end_started`]). A Fiber
+//! job's end only closes its session (`docs/design/worker.md`, section 7).
+//!
 //! Holds: `yard supervise --builtin`, which holds every model job with the
 //! harness layer.
 //!
@@ -65,7 +70,7 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::activation_tmp;
-use super::live::{ORDER, Order};
+use super::live::{CHECK_ID, ORDER, Order, Reaper, adopt_orphans, end_started, leads_session};
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -253,6 +258,15 @@ pub fn run(
     let mut log = writer(&order, picked)?;
 
     let handle = Handle::default();
+    // A Fiber session runs below the shared hub, out of this process's
+    // reach: its driver closes it (t-1762). Every other harness runs below
+    // this process, which ends all the job started (t-1757).
+    let ends_all = driver != harness::Driver::Fiber && leads_session();
+    if ends_all {
+        adopt_orphans();
+        spec.env
+            .push((CHECK_ID.into(), dir.to_string_lossy().into_owned()));
+    }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some((lease, every)) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
@@ -326,6 +340,11 @@ pub fn run(
     // the run is stopped (a summary job's reserve, console-api.md).
     let mut used = 0u64;
     let mut over_limit = None;
+    let began = Instant::now();
+    let reaper = ends_all.then(|| {
+        let handle = handle.clone();
+        Reaper::start(move || handle.harness_pid())
+    });
     let finished = harness::run(&spec, &handle, &mut |event| {
         // After a compaction the brief is put back: what a summary may not
         // paraphrase. It is given as any message sent to the run is, and
@@ -362,6 +381,15 @@ pub fn run(
             unwritten.get_or_insert(error);
         }
     });
+    if let Some(reaper) = reaper {
+        reaper.stop();
+    }
+    // Before the format step, so nothing the job left still writes to its
+    // worktree.
+    let mut left = match ends_all {
+        true => end_started(dir, true, Some(began.elapsed())),
+        false => None,
+    };
     let turn = &finished.last.last_turn;
     let turn = turn.input + turn.cache_read + turn.cache_write;
     let last_context = after_compaction.or((turn > 0).then_some(turn));
@@ -420,6 +448,14 @@ pub fn run(
         if let Err(error) = super::format::keep_note(dir, &line) {
             unwritten.get_or_insert(error);
         }
+        // What the formatter left goes too; the second look also names what
+        // the first did, if it still runs.
+        if ends_all {
+            left = end_started(dir, true, Some(began.elapsed()));
+        }
+    }
+    if let Some(left) = &left {
+        errors.push_str(&format!("\nyard: {left}\n"));
     }
     if let Some(error) = &kept {
         errors.push_str(&format!(

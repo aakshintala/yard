@@ -165,6 +165,11 @@ pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
     socket_in(&spec.env)
 }
 
+/// [`socket`] for this process, whatever a job sets.
+pub fn default_socket() -> Result<PathBuf, String> {
+    socket_in(&[])
+}
+
 /// [`socket`] for a job whose environment is `env`.
 fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
     let given = env

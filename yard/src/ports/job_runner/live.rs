@@ -1235,6 +1235,7 @@ fn rerun_key(key: &str) -> String {
 }
 
 mod cgroup;
+mod job_end;
 mod job_runner;
 mod launch;
 pub mod outputs;
@@ -1247,6 +1248,7 @@ mod test_phase;
 mod worktree_build;
 
 pub(in crate::ports::job_runner) use self::cgroup::CheckCgroup;
+pub(in crate::ports::job_runner) use self::job_end::{Reaper, end_started, leads_session};
 pub use self::pick::*;
 pub use self::process::*;
 pub use self::record::*;
