@@ -139,7 +139,7 @@ impl Dispatcher {
                 check.name,
                 check.named()
             );
-            for role in self.store.alerts().check_outside_main.names() {
+            for role in self.store.outside_main_roles(repo).names() {
                 if let Err(error) = self.store.alert_once(role, None, &key, &body) {
                     eprintln!("yardd: alerting {key}: {error}");
                 }

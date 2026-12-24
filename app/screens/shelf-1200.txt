@@ -59,7 +59,8 @@ mark-owner "" 317 -271 28 28 empty
 - "11:10" 461 -267 24 12 empty
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 355 -247 252 67 empty
 - "8 replies" 367 -174 45 12 empty
-- "Last reply 12:06" 484 -174 83 12 empty
+- "+3" 484 -174 14 12 empty
+- "Last reply 12:06" 504 -174 83 12 empty
 - "Reply" 324 -105 29 12 empty
 mark-owner "" 317 -144 28 28 empty
 - "Y" 327 -136 8 12 empty
@@ -76,7 +77,9 @@ mark-owner "" 317 -11 28 28 bg=#e0e0e0 ink=#e0e0e0
 - "18:20" 387 -7 28 12 cut by the top
 - "The sign-in page reads like a legal notice." 355 13 252 45 bg=#e0e0e0 ink=#202020
 - "2 replies" 355 64 44 12 bg=#e0e0e0 ink=#202020
-- "Last reply 18:40" 427 64 82 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 427 62 16 16 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 432 64 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "Last reply 18:40" 449 64 82 12 bg=#e0e0e0 ink=#202020
 - "2 Dec" 447 98 30 12 bg=#e0e0e0 ink=#202020
 - "Reply" 324 344 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 317 122 28 28 bg=#e0e0e0 ink=#202020

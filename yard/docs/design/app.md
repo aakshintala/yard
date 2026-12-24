@@ -450,7 +450,7 @@ A Needs you row's second line is "<asker> in <place>". Every row whose thread is
 The standing topic opened or acted on from anywhere else is the Direct conversation too (t-1480, D-1480-1), so a role's conversation has one screen and no action that acts on all of it:
 
 - Its row on a role's sheet, on the Threads tab, opens the role's Direct page, the same page and state as from Direct, not a thread screen. Back returns to the sheet on its Threads tab. From 900 points that page is already beside the sheet, so the press changes nothing.
-- Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. It holds Details when there is any; with nothing left the ⋯ button is not drawn. No thread has the button until it is read, since only the read says whether it is a standing topic. A long press or right click on its Inbox or Home row opens no menu.
+- Its ⋯ offers no action `yardd` refuses for a standing root or that would act on the whole conversation: Rename, Move, Summarise and Unsubscribe are left out. Below 900 points it starts with the subscribers (console-api.md, The thread's bar) and holds Details when there is any; with neither, and from 900 points, the ⋯ button is not drawn. No thread has the button until it is read, since only the read says whether it is a standing topic. A long press or right click on its Inbox or Home row opens no menu.
 
 The Unread heading has "Mark all read" at its right, the words a channel uses, at least 44 points tall on the iPhone; an empty Unread list has none (t-1521).
 

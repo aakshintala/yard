@@ -739,7 +739,8 @@ every_hours = 4
 # activation that can start), hands it on with `yard alert hand`, or has not
 # answered it for owner_after_minutes (at least 1). The keys after it route the
 # wait conditions' alerts (docs/design/parks.md, section 1); `fit` unset goes
-# to the role `host` names.
+# to the role `host` names. `main`, `release` and `check_outside_main` unset go
+# to the repo's role; set one only to send every repo's to the same roles.
 # [alerts]
 # host = "switchyard"
 # github_repo = "switchyard"
@@ -747,13 +748,10 @@ every_hours = 4
 # token_cap = "flywheel"
 # activation_failed = "switchyard"
 # owner_after_minutes = 60
-# main = "flywheel"
-# release = "flywheel"
 # quota = "flywheel"
 # ci = "switchyard"
 # fit = "switchyard"
 # github = ["switchyard", "flywheel"]
-# check_outside_main = "flywheel"
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
 # open PR with no event for 45 minutes, a ticket churning, a host's lanes idle
 # while tickets wait. Name the coordinator role here.
