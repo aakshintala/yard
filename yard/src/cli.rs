@@ -872,7 +872,9 @@ pub(crate) fn reads_only(command: &Command) -> bool {
 }
 
 /// `yard config check`: where each park reason goes under the config file,
-/// set beside where it went before the repo's role. Exit code 1 when any moved.
+/// set beside where it went before the repo's role, and who takes each repo's
+/// stall and churn alerts while their key is unset. Exit code 1 when any park
+/// route moved.
 ///
 /// Reads the file `--config` names and nothing else, kept out of [`run_in`],
 /// whose frame it would grow past clippy's stack limit.
@@ -881,8 +883,13 @@ fn config_check(cli: &Cli) -> Result<Output, CliError> {
     let path = cli.config.as_deref().ok_or_else(|| {
         CliError::Usage("give --config <yard.toml>: the file to check".to_string())
     })?;
-    let (text, found) = crate::config::route_check::report(&Config::load(path)?);
-    let mut output = Output::new(json!({ "changed": found }), text)?;
+    let config = Config::load(path)?;
+    let (mut text, found) = crate::config::route_check::report(&config);
+    let alerts = crate::config::route_check::ticket_alerts(&config);
+    for alert in &alerts {
+        text.push_str(&format!("\n{alert}"));
+    }
+    let mut output = Output::new(json!({ "changed": found, "alerts": alerts }), text)?;
     output.code = u8::from(!found.is_empty());
     Ok(output)
 }

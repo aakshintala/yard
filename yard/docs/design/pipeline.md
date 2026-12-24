@@ -511,7 +511,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 
 ## 8. The watch
 
-Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes to the role `[alerts]` names for its key, which defaults to the `coordinator` role when the config configures one, else `flywheel` (roles.md section 9, "The coordinator's watch duties").
+Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes to the role `[alerts]` names for its key. Unset, `stall` and `churn` go to the role of the ticket's repo, and `idle` to the `coordinator` role when the config configures one, else `flywheel` (D-1598-1; roles.md section 9, "The coordinator's watch duties").
 
 | Condition | Holds while | Key |
 |---|---|---|

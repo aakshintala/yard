@@ -121,14 +121,17 @@ pub struct Alerts {
     #[serde(default)]
     pub check_outside_main: Option<RoleList>,
     /// A claimed ticket or open PR has had no event for 45 minutes
-    /// (`stall:<ticket>`, pipeline.md "The watch").
-    #[serde(default = "pacing")]
-    pub stall: RoleList,
+    /// (`stall:<ticket>`, pipeline.md "The watch"). Unset, the role of the
+    /// ticket's repo.
+    #[serde(default)]
+    pub stall: Option<RoleList>,
     /// A ticket parks for the same reason twice, or merges main 3 times with
-    /// no green head (`churn:<ticket>`).
-    #[serde(default = "pacing")]
-    pub churn: RoleList,
+    /// no green head (`churn:<ticket>`). Unset, the role of the ticket's
+    /// repo.
+    #[serde(default)]
+    pub churn: Option<RoleList>,
     /// A host has free lanes while placeable tickets wait (`idle:<host>`).
+    /// Unset, `coordinator` when the config configures that role.
     #[serde(default = "pacing")]
     pub idle: RoleList,
     /// Minutes an alert may go unanswered by its role before the owner gets
@@ -156,13 +159,22 @@ impl Default for Alerts {
             fit: None,
             github: github(),
             check_outside_main: None,
-            stall: pacing(),
-            churn: pacing(),
+            stall: None,
+            churn: None,
             idle: pacing(),
             owner_after_minutes: owner_after_minutes(),
             present_minutes: present_minutes(),
         }
     }
+}
+
+/// What names the repo a condition is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoOf<'a> {
+    /// The repo itself, by name.
+    Repo(&'a str),
+    /// A ticket of the repo, by id.
+    Ticket(&'a str),
 }
 
 impl Alerts {
@@ -177,8 +189,6 @@ impl Alerts {
             ("quota", &self.quota),
             ("ci", &self.ci),
             ("github", &self.github),
-            ("stall", &self.stall),
-            ("churn", &self.churn),
             ("idle", &self.idle),
         ];
         let optional = [
@@ -186,6 +196,8 @@ impl Alerts {
             ("release", &self.release),
             ("check_outside_main", &self.check_outside_main),
             ("fit", &self.fit),
+            ("stall", &self.stall),
+            ("churn", &self.churn),
         ];
         roles.extend(
             optional
@@ -196,12 +208,14 @@ impl Alerts {
     }
 
     /// The roles condition `name` goes to, or `None` for a condition no
-    /// key routes: the owner takes it. `repo_role` names a repo's role,
-    /// which takes `main:<repo>` and `release:<repo>` when their key is unset.
+    /// key routes: the owner takes it. `repo_role` names the role of the
+    /// repo a condition is about, which takes `main:<repo>`,
+    /// `release:<repo>`, `stall:<ticket>` and `churn:<ticket>` when their
+    /// key is unset.
     pub fn condition(
         &self,
         name: &str,
-        repo_role: impl FnOnce(&str) -> String,
+        repo_role: impl FnOnce(RepoOf<'_>) -> String,
     ) -> Option<RoleList> {
         let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
         let list = match kind {
@@ -211,11 +225,11 @@ impl Alerts {
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
             "ci" => &self.ci,
-            "main" => return Some(of_repo(&self.main, || repo_role(rest))),
-            "release" => return Some(of_repo(&self.release, || repo_role(rest))),
+            "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
+            "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
             "quota" => &self.quota,
-            "stall" => &self.stall,
-            "churn" => &self.churn,
+            "stall" => return Some(of_repo(&self.stall, || repo_role(RepoOf::Ticket(rest)))),
+            "churn" => return Some(of_repo(&self.churn, || repo_role(RepoOf::Ticket(rest)))),
             "idle" => &self.idle,
             _ => return None,
         };
@@ -366,11 +380,21 @@ mod tests {
     fn todays_config_routes_as_today() {
         let config = parse("").unwrap();
         let alerts = &config.alerts;
-        let of = |name: &str| alerts.condition(name, |repo| format!("role-of-{repo}"));
+        let of = |name: &str| {
+            alerts.condition(name, |of| match of {
+                RepoOf::Repo(repo) => format!("role-of-{repo}"),
+                RepoOf::Ticket(ticket) => format!("role-of-the-repo-of-{ticket}"),
+            })
+        };
         for name in ["main:r", "release:r"] {
             assert_eq!(of(name), Some(RoleList::of(&["role-of-r"])));
         }
-        assert_eq!(of("quota:build"), Some(RoleList::of(&["flywheel"])));
+        for name in ["stall:t-1", "churn:t-1"] {
+            assert_eq!(of(name), Some(RoleList::of(&["role-of-the-repo-of-t-1"])));
+        }
+        for name in ["quota:build", "idle:box"] {
+            assert_eq!(of(name), Some(RoleList::of(&["flywheel"])));
+        }
         for name in [
             "ci:r",
             "host:box:disk",

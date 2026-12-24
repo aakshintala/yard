@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{Config, testing};
+use super::{Config, RoleList, testing};
 
 #[test]
 fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
@@ -55,21 +55,58 @@ fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
     }
 }
 
-/// A config with a coordinator routes the watch's keys it leaves unset to
-/// the coordinator; one that sets a key keeps it (pipeline.md section 8).
+/// D-1598-1: a configured coordinator takes `idle` when its key is unset,
+/// and never `stall` or `churn`, which stay unset for the ticket's repo's
+/// role; a set key is kept (pipeline.md section 8).
 #[test]
-fn the_watch_keys_default_to_a_configured_coordinator() {
+fn only_idle_defaults_to_a_configured_coordinator() {
     let text = testing::text("yard.db");
     let none = Config::parse(&text, Path::new("")).unwrap().alerts;
-    assert_eq!(none.stall.first(), "flywheel");
-    let with = format!("{text}\n[roles.coordinator]\n\n[alerts]\nchurn = \"surveyor\"\n");
+    assert_eq!((none.stall, none.churn), (None, None));
+    assert_eq!(none.idle, "flywheel");
+    let with = format!("{text}\n[roles.coordinator]\n");
     let alerts = Config::parse(&with, Path::new("")).unwrap().alerts;
+    assert_eq!((alerts.stall, alerts.churn), (None, None));
+    assert_eq!(alerts.idle, "coordinator");
+    let set = format!(
+        "{with}\n[alerts]\nstall = [\"flywheel\", \"surveyor\"]\nchurn = \"surveyor\"\n\
+         idle = \"switchyard\"\n"
+    );
+    let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+    assert_eq!(alerts.stall, Some(RoleList::of(&["flywheel", "surveyor"])));
+    assert_eq!(alerts.churn, Some(RoleList::of(&["surveyor"])));
+    assert_eq!(alerts.idle, "switchyard");
+}
+
+/// t-1598: `yard config check` lists who takes each repo's stalls and churn
+/// while their key is unset, and leaves out a key that is set.
+#[test]
+fn config_check_lists_unset_stall_and_churn_per_repo() {
+    let text = format!("{}\n[roles.ops]\n", testing::text("yard.db"));
+    let routes = |alerts: &str| {
+        let mut config = Config::parse(&format!("{text}{alerts}"), Path::new("")).unwrap();
+        let mut other = config.repos["example/widgets"].clone();
+        other.role = Some("ops".to_string());
+        config.repos.insert("example/gadgets".to_string(), other);
+        super::route_check::ticket_alerts(&config)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        (
-            alerts.stall.first(),
-            alerts.churn.first(),
-            alerts.idle.first()
-        ),
-        ("coordinator", "surveyor", "coordinator")
+        routes(""),
+        [
+            "example/gadgets stall alerts: ops",
+            "example/gadgets churn alerts: ops",
+            "example/widgets stall alerts: flywheel",
+            "example/widgets churn alerts: flywheel",
+        ]
+    );
+    assert_eq!(
+        routes("\n[alerts]\nstall = \"surveyor\"\n"),
+        [
+            "example/gadgets churn alerts: ops",
+            "example/widgets churn alerts: flywheel",
+        ]
     );
 }

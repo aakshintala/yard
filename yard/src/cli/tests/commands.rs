@@ -1012,6 +1012,21 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
             .as_array()
             .is_some_and(|each| !each.is_empty())
     );
+    assert!(
+        output
+            .text
+            .contains("\naakshintala/fiber stall alerts: flywheel"),
+        "{}",
+        output.text
+    );
+    assert!(
+        output.value["alerts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"repo": "aakshintala/yard", "key": "churn", "role": "coordinator"})),
+        "{}",
+        output.value
+    );
     assert!(!database.exists(), "the check opened no store");
 }
 
