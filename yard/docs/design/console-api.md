@@ -1726,7 +1726,7 @@ A long thread gets a rail on the right of the thread card that gathers what the 
 | Section | What it holds, in this order | Source |
 |---|---|---|
 | Summary | The thread's summary text, then "Summary as of <time>. Update", where Update runs Summarise. With no summary yet, a "Summarise" control only | `topic_summaries`, as Summarise |
-| Waiting on you | Each question in the thread put to the owner (its `to` is `owner`) that is not answered, and each ticket in the two ticket sections below that is parked on the owner (parks.md). A row per item | The thread's posts; `refs[]` |
+| Waiting on you | Each question in the thread put to the owner (its `to` is `owner`) that is not answered, while the thread is open and owes the owner (a question settled without an answer, closed with a note, dismissed or withdrawn, is not listed), and each ticket in the two ticket sections below that is parked on the owner (parks.md). A row per item | The thread's posts; `refs[]` |
 | Decisions | Each answered question in the thread: its question, and under it the option chosen, in bold. Pressing a row scrolls the thread to the card | The thread's posts |
 | On the shelf | Each item that came from this thread, on the channel's shelf or the role's Direct shelf: its files, the tickets filed from it, and links put from it. A pinned item says "Pinned". Pressing a row opens the item | `shelf[]` |
 | Tickets this thread made | Each ticket filed from the thread, open first, then done. Three or more done tickets fold into one row, "<n> done", that opens in place | `refs[]` with `made_here` |
