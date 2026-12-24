@@ -12,17 +12,23 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Vec<Ticket>, ReadError> {
     Ok(read.tickets)
 }
 
-/// `GET <origin>/api/tickets?state=closed`: one page of closed tickets, newest close first, after
-/// the ticket `before` names when given, and the cursor for the next page (`None` on the last).
+/// `GET <origin>/api/tickets?state=closed`: one page of closed tickets, newest close first, of the
+/// repository `repo` (`owner/name`) alone when given and after the ticket `before` names when
+/// given, and the cursor for the next page (`None` on the last).
 pub fn closed(
     fetch: &dyn Fetch,
     origin: &str,
+    repo: Option<&str>,
     before: Option<&str>,
 ) -> Result<(Vec<Ticket>, Option<String>), ReadError> {
-    let url = match before {
-        Some(id) => format!("{origin}/api/tickets?state=closed&before={id}"),
-        None => format!("{origin}/api/tickets?state=closed"),
-    };
+    let mut url = format!("{origin}/api/tickets?state=closed");
+    // An `owner/name` is made of letters, digits, `-`, `_`, `.` and the slash, all safe here.
+    if let Some(repo) = repo {
+        url.push_str(&format!("&repo={repo}"));
+    }
+    if let Some(id) = before {
+        url.push_str(&format!("&before={id}"));
+    }
     let read: Tickets = super::read_slow(fetch, &url)?;
     Ok((read.tickets, read.next_before))
 }
@@ -52,6 +58,9 @@ pub struct Ticket {
     pub group: Option<String>,
     #[serde(default)]
     pub repo: String,
+    /// Its repository's `owner/name`; empty from a console that does not send it.
+    #[serde(default)]
+    pub repo_full: String,
     /// What it is doing or waits on, in a few words.
     #[serde(default)]
     pub position: String,
