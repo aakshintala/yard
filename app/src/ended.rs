@@ -269,7 +269,7 @@ pub fn returned() {
 /// matter of course, so only an end while in front is reported: `running` is kept only then.
 pub fn front(shown: bool) {
     SHOWN.store(shown, Ordering::SeqCst);
-    settle();
+    settle(DIR.get().map(PathBuf::as_path), cfg!(target_os = "ios"));
 }
 
 /// The app became active or inactive. On the iPhone the app switcher, Control Center and a system
@@ -277,25 +277,26 @@ pub fn front(shown: bool) {
 /// removed as it goes inactive and written again as it becomes active (t-1704).
 pub fn focus(active: bool) {
     ACTIVE.store(active, Ordering::SeqCst);
-    settle();
+    settle(DIR.get().map(PathBuf::as_path), cfg!(target_os = "ios"));
 }
 
-/// Sets `running` from what Rune last said about the app: written while the app is in front,
-/// removed when it is not.
-fn settle() {
+/// Sets `running` from what Rune last said about the app (`SHOWN` and `ACTIVE`): written while
+/// the app is in front, removed when it is not. Returns whether it is in front, as `FRONT` now is.
+fn settle(dir: Option<&Path>, ios: bool) -> bool {
     let now = in_front(
-        cfg!(target_os = "ios"),
+        ios,
         SHOWN.load(Ordering::SeqCst),
         ACTIVE.load(Ordering::SeqCst),
     );
     FRONT.store(now, Ordering::SeqCst);
-    if let Some(dir) = DIR.get() {
+    if let Some(dir) = dir {
         if now {
             rewrite(dir);
         } else {
             set_front(dir, "", false);
         }
     }
+    now
 }
 
 /// Whether the app is in front, from what Rune last said: on screen (`shown`) and, on the
@@ -317,8 +318,17 @@ pub fn tick(screen: &str) {
     let Some(dir) = DIR.get() else {
         return;
     };
-    let now = u64::try_from(now_ms()).unwrap_or(u64::MAX);
-    if FRONT.load(Ordering::SeqCst) && due(WRITTEN.load(Ordering::SeqCst), now) {
+    tick_at(
+        dir,
+        FRONT.load(Ordering::SeqCst),
+        u64::try_from(now_ms()).unwrap_or(u64::MAX),
+    );
+}
+
+/// The frame's rewrite, given whether the app is in front and the time: nothing while it is not,
+/// so a frame drawn while inactive does not bring `running` back (t-1704).
+fn tick_at(dir: &Path, front: bool, now: u64) {
+    if front && due(WRITTEN.load(Ordering::SeqCst), now) {
         rewrite(dir);
     }
 }
@@ -735,6 +745,53 @@ mod tests {
     fn on_the_iphone_an_app_inactive_is_not_in_front_whether_shown_or_not() {
         assert!(!in_front(true, false, false));
         assert!(!in_front(true, true, false));
+    }
+
+    #[test]
+    fn on_the_iphone_the_marker_goes_on_inactive_and_comes_back_on_active() {
+        // The switcher trip at the marker, not the rule: `settle` writes and removes `running`,
+        // and `tick_at` gets the value `settle` returned, as a frame does (t-1704). It sets the
+        // process-wide `SHOWN` and `ACTIVE`, so it holds the lock the other focus tests hold.
+        let _alone = FOCUS_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        MARK.get_or_init(|| Mark {
+            build: "0.1.0 (test)".into(),
+            launched: 1_000,
+            platform: "test".into(),
+        });
+        let dir = scratch("focus-marker");
+        let running = dir.join(RUNNING);
+        let far = u64::MAX / 2;
+        // Launched, on screen and active: in front, so written.
+        SHOWN.store(true, Ordering::SeqCst);
+        ACTIVE.store(true, Ordering::SeqCst);
+        assert!(settle(Some(&dir), true));
+        assert!(running.exists());
+        // The app switcher from Yard: inactive, still shown. Removed as it goes inactive.
+        SHOWN.store(true, Ordering::SeqCst);
+        ACTIVE.store(false, Ordering::SeqCst);
+        assert!(!settle(Some(&dir), true));
+        assert!(!running.exists());
+        // A frame drawn while inactive, long after the last write, writes nothing.
+        tick_at(&dir, FRONT.load(Ordering::SeqCst), far);
+        assert!(!running.exists());
+        // Hidden and shown again while still inactive: still nothing.
+        SHOWN.store(false, Ordering::SeqCst);
+        assert!(!settle(Some(&dir), true));
+        SHOWN.store(true, Ordering::SeqCst);
+        assert!(!settle(Some(&dir), true));
+        tick_at(&dir, FRONT.load(Ordering::SeqCst), far);
+        assert!(!running.exists());
+        // Active again: written again, with the launch's mark.
+        ACTIVE.store(true, Ordering::SeqCst);
+        assert!(settle(Some(&dir), true));
+        let text = std::fs::read_to_string(&running).unwrap();
+        assert!(text.contains("build: 0.1.0 (test)"), "{text}");
+        // The Mac keeps it behind another window, as before.
+        ACTIVE.store(false, Ordering::SeqCst);
+        assert!(settle(Some(&dir), false));
+        assert!(running.exists());
+        SHOWN.store(false, Ordering::SeqCst);
+        ACTIVE.store(true, Ordering::SeqCst);
     }
 
     #[test]
