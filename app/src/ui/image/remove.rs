@@ -197,7 +197,7 @@ fn mark(st: &mut State, r: &Removing) {
             _ => {}
         }
     }
-    if matches!(st.top(), Screen::Image(i) if i.id == r.file) {
+    if matches!(st.top(), Screen::Image(i) if i.face.is_none() && i.id == r.file) {
         nav::back(st);
     }
     crate::ui::image::drop_full_of(&r.origin, r.file);
