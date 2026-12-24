@@ -14,6 +14,7 @@ use rune::{El, ScrollPos, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
+use crate::client::works::Change;
 use super::stub::Stub;
 use super::{Device, Screen, State, field, image, mark, needs, open_about};
 use crate::client::inbox::Unread;
@@ -258,6 +259,8 @@ pub(super) fn add_work(st: &mut State, slug: &str, name: &str, kind: &str) {
         lists.nav.works.push(nav::Work {
             slug: slug.to_owned(),
             name: name.to_owned(),
+            scope: String::new(),
+            keeper: None,
             kind: kind.to_owned(),
             open: 0,
             needs_you: 0,
@@ -265,6 +268,18 @@ pub(super) fn add_work(st: &mut State, slug: &str, name: &str, kind: &str) {
             last_at: None,
             hidden: false,
         });
+    }
+}
+
+/// Puts a channel's new settings into the nav Home has, until the next read gives them.
+pub(super) fn edit_work(st: &mut State, slug: &str, change: &Change) {
+    if let Some(Home {
+        read: Read::Ready(lists),
+        ..
+    }) = find(st)
+        && let Some(w) = lists.nav.works.iter_mut().find(|w| w.slug == slug)
+    {
+        change.apply(w);
     }
 }
 

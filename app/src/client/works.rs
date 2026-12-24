@@ -2,10 +2,14 @@
 //! channel does. With no keeper it is a session write; with a keeper it is an action write and
 //! goes signed (console-api.md, Each signed write). The console checks every field and names
 //! what it refuses; the app sends what was typed and shows that reason.
+//!
+//! And `POST /api/works/{slug}`, which edits one: only what changed is sent, and it is signed
+//! when the keeper is among it.
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::auth;
+use super::nav;
 use super::picture::{WriteError, read_reply};
 use super::{Fetch, Method, NoAnswer};
 use crate::platform::Passkey as Signer;
@@ -87,6 +91,97 @@ pub fn open_again(
     Ok(Opened {
         slug,
         text: written.text,
+    })
+}
+
+/// What an edit changes: a field left `None` stays as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Change {
+    pub name: Option<String>,
+    pub scope: Option<String>,
+    /// `Some(None)` removes the keeper.
+    pub keeper: Option<Option<String>>,
+}
+
+impl Change {
+    fn body(&self) -> String {
+        let mut body = Map::new();
+        if let Some(name) = &self.name {
+            body.insert("name".into(), json!(name));
+        }
+        if let Some(scope) = &self.scope {
+            body.insert("scope".into(), json!(scope));
+        }
+        if let Some(keeper) = &self.keeper {
+            body.insert("keeper".into(), json!(keeper));
+        }
+        Value::Object(body).to_string()
+    }
+
+    /// Writes the change into the nav's row of the channel.
+    pub fn apply(&self, work: &mut nav::Work) {
+        if let Some(name) = &self.name {
+            work.name.clone_from(name);
+        }
+        if let Some(scope) = &self.scope {
+            work.scope.clone_from(scope);
+        }
+        if let Some(keeper) = &self.keeper {
+            work.keeper.clone_from(keeper);
+            // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
+            work.kind = if keeper.is_some() { "stream" } else { "work" }.into();
+        }
+    }
+
+    /// Whether the channel the nav gives already holds all of the change.
+    pub fn is_in(&self, work: &nav::Work) -> bool {
+        self.name.as_ref().is_none_or(|n| *n == work.name)
+            && self.scope.as_ref().is_none_or(|s| *s == work.scope)
+            && self.keeper.as_ref().is_none_or(|k| *k == work.keeper)
+    }
+}
+
+/// What a saved edit answered.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Saved {
+    /// The console's own words.
+    pub text: String,
+    /// The tickets that stay in a channel just given a keeper; 0 for any other save, and for an
+    /// answer without the field.
+    pub staying: u64,
+}
+
+/// Changes the channel `slug` (`POST /api/works/{slug}`).
+pub fn edit(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    slug: &str,
+    change: &Change,
+) -> Result<Saved, WriteError> {
+    let path = format!("/api/works/{slug}");
+    let body = change.body();
+    let header = match change.keeper {
+        Some(_) => Some(auth::one_use(fetch, passkey, origin, &path, &body)?),
+        None => None,
+    };
+    let headers: Vec<(&str, &str)> = header.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let answer = fetch
+        .send_with(
+            Method::Json,
+            &format!("{origin}{path}"),
+            body.as_bytes(),
+            &headers,
+        )
+        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    let staying = serde_json::from_str::<Value>(&answer.body)
+        .ok()
+        .and_then(|v| v["staying"].as_u64())
+        .unwrap_or(0);
+    let written = read_reply(answer)?;
+    Ok(Saved {
+        text: written.text,
+        staying,
     })
 }
 

@@ -144,6 +144,8 @@ fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channe
             l.nav.works.push(crate::client::nav::Work {
                 slug: format!("w{i}"),
                 name: format!("W{i}"),
+                scope: String::new(),
+                keeper: None,
                 kind: "work".into(),
                 open: 0,
                 needs_you: 0,
@@ -206,6 +208,8 @@ fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
             l.nav.works.push(crate::client::nav::Work {
                 slug: slug.into(),
                 name: slug.to_uppercase(),
+                scope: String::new(),
+                keeper: None,
                 kind: "work".into(),
                 open: 0,
                 needs_you,

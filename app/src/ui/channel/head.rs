@@ -68,6 +68,19 @@ fn heading(place: &Place, in_card: bool) -> String {
     }
 }
 
+/// The least width a hidden channel's name is given beside its header's controls.
+const NAME_ROOM: f32 = 130.0;
+
+/// Whether the place is a channel that is hidden from the sidebar.
+fn hidden(c: &Channel) -> bool {
+    let Place::Channel(crate::client::topics::Channel::Work(slug), _) = &c.place else {
+        return false;
+    };
+    c.nav
+        .as_ref()
+        .is_some_and(|n| n.works.iter().any(|w| &w.slug == slug && w.hidden))
+}
+
 /// Back when a screen is under it, then the place's name over the quiet line of counts once
 /// the threads are read, the line held blank until then; in a card the counts follow the name
 /// on its line.
@@ -105,7 +118,10 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
     let counts = counts.unwrap_or_else(|| {
         capped(text(" ").font(k.ty.small).color(k.c.text_faint))
     });
-    let words = col().grow(1.0).min_w(0.0).child(name).child(counts);
+    // A hidden channel's header also holds "Show in sidebar": the name keeps room of its own, so
+    // that button goes under it before the name is squeezed.
+    let room = if hidden(c) { NAME_ROOM } else { 0.0 };
+    let words = col().grow(1.0).min_w(room).child(name).child(counts);
     bar.child(about(c, words, k))
 }
 
