@@ -97,6 +97,20 @@ fn the_at_list_takes_escape_first() {
 }
 
 #[test]
+fn the_hash_list_takes_escape_first() {
+    // The channel's box, with the thread beside it: a reply box has no `#` list.
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 10);
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    frames(&mut rt);
+    press(&mut rt, Key::End);
+    press(&mut rt, Key::Text("#".into()));
+    frames(&mut rt);
+    assert!(has(&rt, "choice-general"), "the box lists the channels");
+    closes_first(&mut rt, "compose-panel");
+}
+
+#[test]
 fn the_link_popover_takes_escape_first() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 10);
