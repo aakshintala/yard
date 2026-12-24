@@ -1508,3 +1508,23 @@ fn api_system_and_status_show_a_refused_review_worker() {
     );
     assert!(text.contains(&format!("refused: {why}")), "{text}");
 }
+
+/// D-1694-1 point 4: from a resume on, with no tick since, a ticket whose
+/// open wait is `paused` shows `tick`, not the ended pause.
+#[test]
+fn a_resumed_ticket_shows_tick_with_no_tick_since() {
+    let world = world("system-ended-pause", Duration::from_secs(5));
+    let id = ticket(&world, "t", &[]);
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    yard(&world, &["pause"]);
+    let paused = crate::store::Waiting::new(crate::store::Reason::Paused);
+    world.store.wait_set(id, &paused).unwrap();
+    yard(&world, &["resume"]);
+
+    let answer = yard(&world, &["ticket", "show", &id.to_string()]);
+    let crate::service::server::Response::Ok(shown) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(shown.value["waiting"]["reason"], "tick", "{}", shown.value);
+}
