@@ -79,7 +79,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 2. `tap channel-qa-panes`, `tap entry-<id>` (shot).
    - Expected: at 1100 points the thread sits beside its channel when the left column plus 320 plus 460 plus 16 fits, else covers it (app.md, On the Mac; console-api.md, The thread beside its channel, from 900px). Drawing: `thread-1000.txt`, `thread-1200.txt`.
 3. `back`: Escape closes the thread first.
-4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox, tap the channel again: the thread is closed (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
+4. A place keeps its thread (app.md, On the Mac): open the thread, tap Inbox: the thread closes. Tap the channel again: the thread is open again, scrolled where it was (app.md, On the Mac). Open it, open Settings and leave it: the thread stays (app.md, On the Mac).
 5. Each pane once: Inbox, Tickets, System, Reports, Settings, each as a card (app.md, On the Mac; Tickets in the app; Reports in the app). Drawing: `tickets-wide.txt`, `system-1200.txt`, `reports-wide.txt`.
 6. `size ipad`: a window narrower than 900 points, so the panes are not cards (app.md, On the Mac). Drawing: `pane-899-channel.txt`, `pane-899-thread.txt`.
 
