@@ -3,6 +3,7 @@
 
 use super::super::own_samples::Usage;
 use super::*;
+use crate::config::RoleList;
 use crate::memory::Own;
 use crate::ports::clock::fake::FakeClock;
 use crate::store::{Post, YarddSample};
@@ -28,7 +29,12 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let (config, dir) = config("own-samples");
+        Rig::with(|_| {})
+    }
+
+    fn with(change: impl FnOnce(&mut Config)) -> Rig {
+        let (mut config, dir) = config("own-samples");
+        change(&mut config);
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let reads = Arc::new(Mutex::new(Reads {
@@ -244,4 +250,44 @@ fn a_tick_samples_every_five_minutes_and_status_shows_it() {
     rig.clock.advance(Duration::from_secs(29 * 86_400));
     rig.dispatcher.sample_own();
     assert_eq!(rig.samples().len(), 1);
+}
+
+#[test]
+fn a_share_just_over_the_limit_counts_as_over_it() {
+    let mut rig = Rig::new();
+    // 150.12 s of each 300 s: 50.04%.
+    let used = Mutex::new(Duration::ZERO);
+    rig.dispatcher.own.read = Box::new(move || {
+        let mut used = used.lock().unwrap();
+        *used += Duration::from_millis(150_120);
+        Usage {
+            memory: None,
+            cpu: Some(*used),
+        }
+    });
+    rig.sample(7);
+    assert_eq!(rig.open(), ["yardd:cpu"]);
+    rig.sample(6);
+    assert_eq!(
+        rig.open(),
+        ["yardd:cpu"],
+        "over the limit does not close it"
+    );
+}
+
+#[test]
+fn each_alert_goes_to_the_yardd_role_or_hosts() {
+    for (yardd, to) in [(Some("flywheel"), "flywheel"), (None, "switchyard")] {
+        let mut rig = Rig::with(|config| {
+            config.alerts.host = RoleList::of(&["switchyard"]);
+            config.alerts.yardd = yardd.map(|role| RoleList::of(&[role]));
+        });
+        rig.set(Some(200), Some(90));
+        rig.sample(18);
+        for name in ["yardd:memory", "yardd:cpu"] {
+            let alerts = rig.posts(&format!("Wait {name}: yardd is over"));
+            let addressees: Vec<&str> = alerts.iter().map(|p| p.addressee.as_str()).collect();
+            assert_eq!(addressees, [to], "{name}");
+        }
+    }
 }

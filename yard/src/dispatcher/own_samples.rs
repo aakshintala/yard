@@ -67,7 +67,8 @@ impl Dispatcher {
             let (then, before) = self.own.cpu.replace((now, cpu))?;
             let elapsed = now.saturating_sub(then).as_secs_f64();
             let share = cpu.saturating_sub(before).as_secs_f64() / elapsed * 100.0;
-            (elapsed > 0.0).then_some((share * 10.0).round() / 10.0)
+            // Unrounded: the limit is judged on what was used.
+            (elapsed > 0.0).then_some(share)
         });
         let sample = YarddSample {
             at: self.clock.now(),
