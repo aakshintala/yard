@@ -1,7 +1,7 @@
 //! What an activation's brief reads from the store beyond posts, lessons
 //! and commitments (`docs/design/roles.md`, sections 3 and 6): earlier
-//! activations, tickets joined by a blocker edge, decision times and the
-//! factory's state.
+//! activations, tickets joined by a blocker edge and decision times. The
+//! factory's state is in `factory`.
 //!
 //! Holds: The facts the brief's parts are read from.
 //!
@@ -18,6 +18,8 @@ use crate::types::{TicketId, Timestamp};
 pub struct EarlierActivation {
     pub id: i64,
     pub subject: String,
+    /// The ticket the activation was about, if any.
+    pub ticket: Option<TicketId>,
     pub end_reason: String,
     pub ended_at: Timestamp,
     pub final_text: String,
@@ -50,7 +52,7 @@ impl Store {
         };
         let by_ticket = kind.is_some() && ticket.is_some();
         let mut statement = self.conn.prepare(
-            "SELECT id, subject_kind, subject_id, end_reason, ended_at, log, resumed, resumes
+            "SELECT id, subject_kind, subject_id, end_reason, ended_at, log, resumed, resumes, ticket
              FROM activations
              WHERE role = ?1 AND state = 'ended'
                AND (?2 IS NULL
@@ -76,6 +78,7 @@ impl Store {
                             Some(id) => format!("{kind}:{id}"),
                             None => kind,
                         },
+                        ticket: row.get::<_, Option<i64>>(8)?.map(TicketId),
                         ended_at: Timestamp(row.get(4)?),
                         final_text: String::new(),
                         resumed_text: None,
@@ -188,7 +191,11 @@ impl Store {
     /// fold places it, with the kind of its unfinished job if it has one;
     /// and the host in its claim holder's name, else the host of its latest
     /// run.
-    fn current_step(&self, ticket: TicketId, holder: &str) -> Result<(String, String), StoreError> {
+    pub(super) fn current_step(
+        &self,
+        ticket: TicketId,
+        holder: &str,
+    ) -> Result<(String, String), StoreError> {
         use rusqlite::OptionalExtension;
         let step = self.step_words(ticket)?;
         // The claim holder is where the ticket is now: a run row of an
@@ -206,241 +213,5 @@ impl Store {
                 .unwrap_or_else(|| holder.to_string()),
         };
         Ok((step, host))
-    }
-
-    /// The factory now, one line each, in the order of section 3, part 8:
-    /// tickets running with step and host, parked tickets with reason and
-    /// age, open wait conditions, each repo's main, each host's lanes and builds in use of its
-    /// caps, and the blocker edges on `ticket`. A parked ticket names its
-    /// taker, the addressee of its open park topic, so a moved park names
-    /// the new one. Each open wait condition (parks P2) is a line with its
-    /// role, tickets waiting and age; a red main names its failed checks.
-    pub fn factory_lines(&self, ticket: Option<TicketId>) -> Result<Vec<String>, StoreError> {
-        // One read snapshot, so a park, its taker and its stop event agree
-        // while another connection parks, releases or moves a ticket. A
-        // caller already in a transaction has its own snapshot.
-        let snapshot = match self.conn.is_autocommit() {
-            true => Some(rusqlite::Transaction::new_unchecked(
-                &self.conn,
-                rusqlite::TransactionBehavior::Deferred,
-            )?),
-            false => None,
-        };
-        let lines = self.factory_lines_in_snapshot(ticket)?;
-        drop(snapshot);
-        Ok(lines)
-    }
-
-    fn factory_lines_in_snapshot(
-        &self,
-        ticket: Option<TicketId>,
-    ) -> Result<Vec<String>, StoreError> {
-        let now = self.now().0;
-        let mut lines = Vec::new();
-        let mut claims = self.conn.prepare(
-            "SELECT ticket_id, holder FROM claims WHERE expires_at > ?1 ORDER BY ticket_id",
-        )?;
-        let claims: Vec<(i64, String)> = claims
-            .query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        // A parked ticket keeps its claim and takes no lane (contracts.md),
-        // so only a claim that takes one is running or in use.
-        let mut taking = Vec::new();
-        for (id, holder) in &claims {
-            if crate::dispatcher::takes_lane(self, TicketId(*id))? {
-                taking.push((*id, holder.clone()));
-            }
-        }
-        for (id, holder) in &taking {
-            let (step, host) = self.current_step(TicketId(*id), holder)?;
-            lines.push(format!(
-                "running t-{id}: {step} on {host}, held by {holder}"
-            ));
-        }
-        let mut open = self
-            .conn
-            .prepare("SELECT id FROM tickets WHERE state = 'open' ORDER BY id")?;
-        let open: Vec<i64> = open
-            .query_map([], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        let takers: BTreeMap<i64, String> = self
-            .parks()?
-            .into_iter()
-            .map(|park| (park.ticket.0, park.taker))
-            .collect();
-        for id in open {
-            let events = self.events(TicketId(id))?;
-            if crate::dispatcher::stopped(&events).is_none() {
-                continue;
-            }
-            let Some(stop) = events
-                .iter()
-                .rev()
-                .find(|event| crate::dispatcher::STOPS.contains(&event.name.as_str()))
-            else {
-                continue;
-            };
-            let reason = stop
-                .payload
-                .get("reason")
-                .and_then(|reason| reason.as_str())
-                .unwrap_or(&stop.name);
-            let minutes = (now - stop.at.0).max(0) / 60_000;
-            let taker = match takers.get(&id) {
-                Some(taker) => format!(" for {taker}"),
-                None => String::new(),
-            };
-            lines.push(format!("parked t-{id}: {reason}{taker}, {minutes} min"));
-        }
-        let conditions = self.open_conditions()?;
-        for open in &conditions {
-            let minutes = (now - open.since.0).max(0) / 60_000;
-            let mut line = format!(
-                "wait {} for {}: {} tickets, {minutes} min",
-                open.name,
-                open.role,
-                open.tickets.len()
-            );
-            if let Some(detail) = &open.detail {
-                line += &format!("; {detail}");
-            }
-            lines.push(line);
-        }
-        let mut mains = self.conn.prepare(
-            "SELECT repo, state FROM main_states m
-             WHERE seq = (SELECT max(seq) FROM main_states WHERE repo = m.repo) ORDER BY repo",
-        )?;
-        for row in mains.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })? {
-            let (repo, state) = row?;
-            // A red main names its failed checks as its condition's alert
-            // does, and so when no ticket waits on it and no condition is open.
-            let failed = match state == "red" {
-                true => self.main_failed(&repo)?,
-                false => None,
-            };
-            match failed {
-                Some(failed) => lines.push(format!("main {repo}: {state}; {failed}")),
-                None => lines.push(format!("main {repo}: {state}")),
-            }
-        }
-        let mut hosts = self
-            .conn
-            .prepare("SELECT host, lane_cap, build_cap FROM slots ORDER BY host")?;
-        let hosts: Vec<(String, i64, i64)> = hosts
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (host, lanes, builds) in hosts {
-            let used = taking
-                .iter()
-                .filter(|(_, holder)| *holder == format!("run@{host}"))
-                .count();
-            let building = self
-                .unfinished_jobs_on(&host)?
-                .iter()
-                .filter(|job| crate::service::gate::takes_a_slot(job.kind))
-                .count();
-            lines.push(format!(
-                "host {host}: lanes {used} of {lanes}, builds {building} of {builds}"
-            ));
-        }
-        if let Some(ticket) = ticket {
-            let mut statement = self.conn.prepare(
-                "SELECT ticket_id, blocked_by FROM deps
-                 WHERE ticket_id = ?1 OR blocked_by = ?1 ORDER BY ticket_id, blocked_by",
-            )?;
-            for row in statement.query_map([ticket.0], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-            })? {
-                let (blocked, by) = row?;
-                lines.push(format!("t-{blocked} is blocked by t-{by}"));
-            }
-        }
-        Ok(lines)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::*;
-    use crate::ports::clock::SystemClock;
-    use crate::store::testing::ticket;
-
-    /// A copy of the database at `template`, opened, with another connection
-    /// that parks t-1 (its stop event, then its park topic) at the
-    /// `fire_at`-th progress callback of the store's next statements.
-    fn store_parked_at(
-        template: &std::path::Path,
-        copy: &std::path::Path,
-        fire_at: usize,
-    ) -> (Store, Arc<AtomicUsize>) {
-        std::fs::copy(template, copy).unwrap();
-        let mut store = Store::open(copy, Arc::new(SystemClock)).unwrap();
-        let other = rusqlite::Connection::open(copy).unwrap();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let counter = calls.clone();
-        let _ = store.conn.progress_handler(
-            1,
-            Some(move || {
-                if counter.fetch_add(1, Ordering::SeqCst) + 1 == fire_at {
-                    other
-                        .execute(
-                            "INSERT INTO events (ticket_id, name, payload, at)
-                             VALUES (1, 'parked', '{\"reason\":\"questions\"}', 0)",
-                            [],
-                        )
-                        .unwrap();
-                    other
-                        .execute(
-                            "INSERT INTO posts (at, sender, addressee, kind, ticket, body)
-                             VALUES (0, 'yardd', 'surveyor', 'park', 1, '')",
-                            [],
-                        )
-                        .unwrap();
-                }
-                false
-            }),
-        );
-        (store, calls)
-    }
-
-    #[test]
-    fn a_parked_line_always_names_its_taker_while_another_connection_parks() {
-        let dir = crate::testing::temp_path("factory-snapshot");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let template = dir.join("template.db");
-        drop({
-            let store = Store::open(&template, Arc::new(SystemClock)).unwrap();
-            ticket(&store, "parked meanwhile", &[]);
-            store
-        });
-        let copy = dir.join("copy.db");
-        // How many progress callbacks one call makes.
-        let (store, calls) = store_parked_at(&template, &copy, usize::MAX);
-        store.factory_lines(None).unwrap();
-        let total = calls.load(Ordering::SeqCst);
-        drop(store);
-        assert!(total > 1);
-        // The other connection parks the ticket at the k-th callback, for
-        // every k the call reaches. A parked line must name its taker
-        // whatever k is: the park, its taker and its stop event come from
-        // one snapshot.
-        for k in 1..=total {
-            let (store, _) = store_parked_at(&template, &copy, k);
-            for line in store.factory_lines(None).unwrap() {
-                if line.starts_with("parked ") {
-                    assert!(
-                        line.contains(" for surveyor,"),
-                        "no taker at call {k}: {line}"
-                    );
-                }
-            }
-        }
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -14,7 +14,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard ticket new ... --summary <s> [--visible]`: a follow-up; `<s>`: one plain owner line, no code names; `--visible` if noticed.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: await events; `at:` only for deadlines (`--on-time`). Close ends most unless `--even-if-closed`.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
-- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: how this ends.
+- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer, or exit 1. Over 10 minutes and idle: add `--keep` and end; its end restarts you.
 
 `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: 1-hour token for repos naming the role (chief: all; identities.md §5). Never print or write it to a post, log or file. No git token.
@@ -99,7 +99,7 @@ A line (400 bytes max) wakes nobody; briefs show it. Write when you reject a han
 - Your journal: `yard journal add --text <s> [--closes J-<id>]`, `list`; `yard search --kind journal retry`.
 - Session logs: `yard session list --ticket <n>` gives ids; `yard session show <id>` takes one or a job key
 
-`yard query` tables; a topic is its first post's id:
+`yard query` tables (name columns, `substr` long text; topic: first post id):
 
 - tickets(id, repo, title, state, kind, priority)
 - posts(id, at, sender, addressee, kind, topic, ticket, reply_to, title, body)

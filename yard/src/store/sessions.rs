@@ -51,6 +51,9 @@ pub struct RoleSession {
     /// The newest ticket event seq when its last prompt was built: events
     /// after it are new to the session. None before it was kept.
     pub shown_event: Option<i64>,
+    /// The newest ticket action seq when its last prompt was built. None
+    /// before it was kept: [`Store::shown_action`] reads it.
+    pub shown_action: Option<i64>,
     pub last_ended_at: Option<Timestamp>,
     pub compactions: i64,
     pub reset_at: Option<Timestamp>,
@@ -61,7 +64,7 @@ pub struct RoleSession {
 
 /// A lane's session (kind `lane`) has no role: it reads as `""`.
 const COLUMNS: &str = "id, COALESCE(role, ''), kind, key, job, fixed_hash, shown_seq, last_ended_at, \
-     compactions, reset_at, reset_by, reset_why, created_at, shown_event";
+     compactions, reset_at, reset_by, reset_why, created_at, shown_event, shown_action";
 
 fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
     let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
@@ -82,41 +85,8 @@ fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
         reset_why: row.get(11)?,
         created_at: Timestamp(row.get(12)?),
         shown_event: row.get(13)?,
+        shown_action: row.get(14)?,
     })
-}
-
-/// What kind of write a headline reports (section 10, Headlines).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WriteKind {
-    Decision,
-    Journal,
-    Commitment,
-    Lesson,
-    /// A topic opened: a root post that is not a decision.
-    Topic,
-}
-
-/// One write of a role, as a headline shows it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Write {
-    pub seq: i64,
-    pub kind: WriteKind,
-    /// `P-<id>`, `D-<ticket>-<n>`, `J-<id>`, `C-<id>` or `L-<id>`.
-    pub name: String,
-    /// What happened: `decision`, `journal line`, `topic opened`,
-    /// `commitment added`, `done` or `dropped`, `lesson added`, `replaces
-    /// L-<id>` or `retired`.
-    pub what: String,
-    pub ticket: Option<TicketId>,
-    /// The topic it was written in, or opened.
-    pub topic: Option<i64>,
-    /// The ticket's repo, or a `repo` decision's.
-    pub repo: Option<String>,
-    pub activation: Option<i64>,
-    pub session_id: Option<i64>,
-    pub at: Timestamp,
-    pub text: String,
 }
 
 /// A decision recorded after a session's cursor that corrects one of the
@@ -153,111 +123,6 @@ fn session_key(
         (None, SubjectKind::Improve, _) => ("improve", format!("activation:{activation}"), None),
         _ => ("due", format!("activation:{activation}"), None),
     }
-}
-
-/// The SQL that reads the writes a headline reports, with each one's
-/// ticket, topic, repo and text: decisions (posts and rows), journal lines,
-/// commitments added, done or dropped, lessons added, replaced or retired,
-/// and topics opened. A reply that is not a decision is no headline.
-const WRITES: &str = "
-    WITH w AS (
-        SELECT w.seq, w.kind, w.ref, w.op, w.activation, a.session_id, a.role, w.at,
-               p.kind AS post_kind, p.reply_to, p.topic AS post_topic, p.repo AS post_repo,
-               d.n AS decision_n, l.replaces AS lesson_replaces,
-               CASE w.kind WHEN 'post' THEN p.ticket WHEN 'decision' THEN d.ticket_id
-                           WHEN 'journal' THEN j.ticket WHEN 'commitment' THEN c.ticket END
-                   AS ticket,
-               CASE w.kind WHEN 'post' THEN COALESCE(p.topic, p.id)
-                           WHEN 'decision' THEN d.topic WHEN 'journal' THEN j.topic END
-                   AS topic,
-               CASE w.kind WHEN 'post' THEN p.body WHEN 'decision' THEN d.text
-                           WHEN 'journal' THEN j.text WHEN 'commitment' THEN c.text
-                           WHEN 'lesson' THEN l.text END
-                   AS text
-        FROM writes AS w
-        JOIN activations AS a ON a.id = w.activation
-        LEFT JOIN posts AS p ON w.kind = 'post' AND p.id = w.ref
-        LEFT JOIN decisions AS d ON w.kind = 'decision' AND d.id = w.ref
-        LEFT JOIN journal AS j ON w.kind = 'journal' AND j.id = w.ref
-        LEFT JOIN commitments AS c ON w.kind = 'commitment' AND c.id = w.ref
-        LEFT JOIN lessons AS l ON w.kind = 'lesson' AND l.id = w.ref
-    )
-    SELECT w.seq, w.kind, w.ref, w.op, w.activation, w.session_id, w.at, w.post_kind,
-           w.reply_to, w.ticket, w.topic, COALESCE(t.repo, w.post_repo), w.decision_n,
-           w.lesson_replaces, COALESCE(w.text, '')
-    FROM w LEFT JOIN tickets AS t ON t.id = w.ticket
-    WHERE w.role = ?1
-      AND (w.kind != 'post'
-           OR w.post_kind = 'decision'
-           OR (w.reply_to IS NULL
-               AND w.post_kind IN ('question', 'post', 'alert')))
-      AND NOT (w.kind = 'lesson' AND w.op = 'retired'
-               AND EXISTS (SELECT 1 FROM lessons WHERE replaces = w.ref))";
-
-fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
-    let kind: String = row.get(1)?;
-    let id: i64 = row.get(2)?;
-    let op: String = row.get(3)?;
-    let post_kind: Option<String> = row.get(7)?;
-    let ticket: Option<i64> = row.get(9)?;
-    let decision_n: Option<i64> = row.get(12)?;
-    let replaces: Option<i64> = row.get(13)?;
-    let (kind, name, what) = match kind.as_str() {
-        "post" if post_kind.as_deref() == Some("decision") => (
-            WriteKind::Decision,
-            format!("P-{id}"),
-            "decision".to_string(),
-        ),
-        "post" => (
-            WriteKind::Topic,
-            format!("P-{id}"),
-            "topic opened".to_string(),
-        ),
-        "decision" => (
-            WriteKind::Decision,
-            format!(
-                "D-{}-{}",
-                ticket.unwrap_or_default(),
-                decision_n.unwrap_or_default()
-            ),
-            "decision".to_string(),
-        ),
-        "journal" => (
-            WriteKind::Journal,
-            format!("J-{id}"),
-            "journal line".to_string(),
-        ),
-        "commitment" => (
-            WriteKind::Commitment,
-            format!("C-{id}"),
-            match op.as_str() {
-                "new" => "commitment added".to_string(),
-                op => format!("commitment {op}"),
-            },
-        ),
-        _ => (
-            WriteKind::Lesson,
-            format!("L-{id}"),
-            match (op.as_str(), replaces) {
-                ("retired", _) => "lesson retired".to_string(),
-                (_, Some(old)) => format!("lesson replaces L-{old}"),
-                _ => "lesson added".to_string(),
-            },
-        ),
-    };
-    Ok(Write {
-        seq: row.get(0)?,
-        kind,
-        name,
-        what,
-        ticket: ticket.map(TicketId),
-        topic: row.get(10)?,
-        repo: row.get(11)?,
-        activation: row.get(4)?,
-        session_id: row.get(5)?,
-        at: Timestamp(row.get(6)?),
-        text: row.get(14)?,
-    })
 }
 
 impl Store {
@@ -418,6 +283,37 @@ impl Store {
         )?)
     }
 
+    /// The newest ticket action's seq now, 0 with none: a prompt built from
+    /// here on has read every action up to it. Actions keep their own
+    /// sequence, apart from `writes` and `events`.
+    pub fn action_seq(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE(MAX(seq), 0) FROM ticket_actions",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The newest ticket action `session`'s last prompt can have read: its
+    /// cursor, or for a session from before the cursor was kept the last
+    /// action before `last`, the activation it last ran, was queued. Its
+    /// prompt was built after that, so an action may come twice and none is
+    /// missed.
+    pub fn shown_action(
+        &self,
+        session: &RoleSession,
+        last: &Activation,
+    ) -> Result<i64, StoreError> {
+        match session.shown_action {
+            Some(seq) => Ok(seq),
+            None => Ok(self.conn.query_row(
+                "SELECT COALESCE(MAX(seq), 0) FROM ticket_actions WHERE at < ?1",
+                [last.queued_at.0],
+                |row| row.get(0),
+            )?),
+        }
+    }
+
     /// Whether an earlier activation of `session` ran on `subject`: its
     /// prompt carried the subject already.
     pub fn session_had_subject(
@@ -572,20 +468,29 @@ impl Store {
     }
 
     /// Record a prompt the session was given: the sequence number it read
-    /// the store at, the newest event it read, the stable part it carried or the session already had,
-    /// and the harness conversation it went to.
+    /// the store at, the newest event and ticket action it read, the stable
+    /// part it carried or the session already had, and the harness conversation it went to.
     pub fn record_prompt(
         &self,
         session: i64,
         shown_seq: i64,
         shown_event: Option<i64>,
+        shown_action: i64,
         fixed_hash: &str,
         job: &str,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE sessions SET shown_seq = ?2, shown_event = ?3, fixed_hash = ?4, job = ?5
+            "UPDATE sessions SET shown_seq = ?2, shown_event = ?3, shown_action = ?4,
+                 fixed_hash = ?5, job = ?6
              WHERE id = ?1",
-            params![session, shown_seq, shown_event, fixed_hash, job],
+            params![
+                session,
+                shown_seq,
+                shown_event,
+                shown_action,
+                fixed_hash,
+                job
+            ],
         )?;
         Ok(())
     }
@@ -807,56 +712,25 @@ impl Store {
         ticket: TicketId,
         action: &str,
     ) -> Result<(), StoreError> {
+        self.note_event_action(ticket, action, None)
+    }
+
+    /// [`Store::note_ticket_action`] for an action that is the ticket event
+    /// `event`.
+    pub(super) fn note_event_action(
+        &self,
+        ticket: TicketId,
+        action: &str,
+        event: Option<i64>,
+    ) -> Result<(), StoreError> {
         if let Some((activation, _)) = &self.activation {
             self.conn.execute(
-                "INSERT INTO ticket_actions (ticket_id, action, activation, at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![ticket.0, action, activation, self.now().0],
+                "INSERT INTO ticket_actions (ticket_id, action, activation, at, event)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ticket.0, action, activation, self.now().0, event],
             )?;
         }
         Ok(())
-    }
-
-    /// The writes of `role`'s activations a headline reports, newest first:
-    /// those after `after` when given, of sessions other than `session`
-    /// when given.
-    pub fn role_writes(
-        &self,
-        role: &str,
-        session: Option<i64>,
-        after: Option<i64>,
-    ) -> Result<Vec<Write>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "{WRITES} AND (?2 IS NULL OR w.session_id IS NOT ?2) AND w.seq > COALESCE(?3, 0)
-             ORDER BY w.seq DESC"
-        ))?;
-        let rows = statement.query_map(params![role, session, after], row_write)?;
-        Ok(rows.collect::<Result<_, _>>()?)
-    }
-
-    /// `yard read --by <role> --since <time>`: every write of `role` a
-    /// headline reports, at or after `since`, newest first. Journal lines
-    /// are held to the caller's reach: a role reads only its own.
-    pub fn role_writes_since(
-        &self,
-        role: &str,
-        since: Timestamp,
-    ) -> Result<Vec<Write>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare(&format!("{WRITES} AND w.at >= ?2 ORDER BY w.seq DESC"))?;
-        let rows = statement.query_map(params![role, since.0], row_write)?;
-        let writes: Vec<Write> = rows.collect::<Result<_, _>>()?;
-        let reader = self
-            .caller
-            .as_deref()
-            .filter(|name| !matches!(*name, super::OWNER | "admin"));
-        Ok(writes
-            .into_iter()
-            .filter(|write| {
-                write.kind != WriteKind::Journal || reader.is_none_or(|reader| reader == role)
-            })
-            .collect())
     }
 
     /// Each (`kind`, `ref`) written after `after`: a post, a decision row,

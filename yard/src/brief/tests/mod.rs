@@ -166,7 +166,7 @@ fn a_post_body_with_the_fixed_markers_leaves_the_brief_one_marker_pair() {
 #[test]
 fn a_commitment_text_with_the_fixed_markers_leaves_the_brief_one_marker_pair() {
     let (store, _) = store();
-    ticket(&store, "subject", &[]);
+    let t1 = ticket(&store, "subject", &[]).id;
     store
         .add_commitment(
             ROLE,
@@ -175,7 +175,7 @@ fn a_commitment_text_with_the_fixed_markers_leaves_the_brief_one_marker_pair() {
             30,
         )
         .unwrap();
-    let first = write(&store, PostKind::Post, None, "Look.");
+    let first = write(&store, PostKind::Post, Some(t1), "Look.");
     let brief = brief_with(&store, &Role::default(), &format!("post:{}", first.id));
     let text = brief.framed();
     assert_eq!(text.matches("<yard-fixed>\n").count(), 1, "{text}");
@@ -1912,10 +1912,9 @@ fn the_factory_names_each_parks_taker_and_follows_a_moved_park() {
         factory.contains("- parked t-1: questions for switchyard,"),
         "{factory}"
     );
-    assert!(
-        factory.contains("- parked t-2: ci_failed for flywheel,"),
-        "{factory}"
-    );
+    // Another ticket's park is only counted.
+    assert!(!factory.contains("t-2"), "{factory}");
+    assert!(factory.contains("1 parked,"), "{factory}");
     assert!(!factory.contains("questions for flywheel"), "{factory}");
 }
 
@@ -2689,6 +2688,7 @@ fn a_decisions_part_keeps_a_set_that_fits_whole_though_a_prefix_footer_would_not
 }
 
 mod due_subjects;
+mod other_business;
 
 #[test]
 fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {

@@ -605,6 +605,7 @@ fn start(
     // activation runs, is after it, so the session's next prompt has it
     // and none is skipped (section 10, `shown_seq`).
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
+    let shown_action = store.action_seq().map_err(|error| error.to_string())?;
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
@@ -942,6 +943,9 @@ fn start(
             shown_seq: cursor,
             read_at: shown_seq,
             shown_event: held.shown_event,
+            shown_action: store
+                .shown_action(held, before)
+                .map_err(|error| error.to_string())?,
             fixed_hash: held.fixed_hash.clone().or(before.stable_hash.clone()),
         })
     };
@@ -1187,7 +1191,7 @@ fn start(
         // A one-line resume showed neither the new writes nor the brief's
         // fixed part: the cursor and hash stay where the session last
         // held them, so the next boundary carries what came since.
-        let (seq, hash) = match &one_line {
+        let (seq, action, hash) = match &one_line {
             Some(before) => (
                 match session.shown_seq {
                     Some(seq) => seq,
@@ -1195,16 +1199,19 @@ fn start(
                         .write_seq_at(before.started_at.unwrap_or(before.queued_at))
                         .map_err(|error| error.to_string())?,
                 },
+                store
+                    .shown_action(session, before)
+                    .map_err(|error| error.to_string())?,
                 session
                     .fixed_hash
                     .clone()
                     .or(before.stable_hash.clone())
                     .unwrap_or_default(),
             ),
-            None => (shown_seq, fixed_hash),
+            None => (shown_seq, shown_action, fixed_hash),
         };
         store
-            .record_prompt(session.id, seq, shown_event, &hash, &handle.0)
+            .record_prompt(session.id, seq, shown_event, action, &hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
     // The met commitments this run was told of, used up if it ends cleanly.

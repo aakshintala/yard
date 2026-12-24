@@ -163,6 +163,12 @@ mod tests {
         ),
         ("store/conditions.rs", "\"main\" |", "condition kind"),
         ("store/conditions.rs", "\"main\" =>", "condition kind"),
+        // The same kind, in the names of a ticket's repo's wait conditions.
+        (
+            "store/factory.rs",
+            "[\"github\", \"main\", \"release\"",
+            "condition kind",
+        ),
         // The `[alerts] main` key's name and its lookup: a condition kind
         // routed by config, not a branch.
         ("config/routes.rs", "(\"main\", &self.main)", "config key"),

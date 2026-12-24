@@ -17,6 +17,19 @@ use crate::types::{TicketId, Timestamp};
 /// `merge_hold`.
 pub const TICKET_MERGE_HOLD: &str = "ticket.merge_hold";
 
+/// The ticket actions a [`TICKET_MERGE_HOLD`] event is noted as: the hold
+/// and its release, which its name alone does not tell apart.
+pub(super) const MERGE_HOLD_SET: &str = "merge hold set";
+pub(super) const MERGE_HOLD_CLEARED: &str = "merge hold cleared";
+
+/// The action a [`TICKET_MERGE_HOLD`] event with `payload` is noted as.
+pub(super) fn hold_action(payload: &serde_json::Value) -> &'static str {
+    match payload["set"].as_bool() {
+        Some(false) => MERGE_HOLD_CLEARED,
+        _ => MERGE_HOLD_SET,
+    }
+}
+
 /// A ticket's merge hold: who set it, why, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MergeHold {

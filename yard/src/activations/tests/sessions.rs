@@ -3,6 +3,19 @@
 
 use super::*;
 
+/// The role's post on `ticket`, a reply when `reply_to` names a post.
+fn note(h: &Harness, ticket: TicketId, reply_to: Option<i64>, body: &str) -> i64 {
+    let new = NewPost {
+        sender: ROLE.to_string(),
+        addressee: reply_to.is_none().then(|| "surveyor".to_string()),
+        kind: PostKind::Post,
+        ticket: Some(ticket),
+        reply_to,
+        body: body.to_string(),
+    };
+    h.store.new_post(&new).unwrap().id
+}
+
 #[test]
 fn each_activation_gets_its_session_by_the_table_and_a_ticketless_fire_one_of_its_own() {
     let h = harness("");
@@ -44,12 +57,16 @@ fn each_activation_gets_its_session_by_the_table_and_a_ticketless_fire_one_of_it
 }
 
 #[test]
-fn a_decision_by_another_session_on_a_joined_ticket_is_the_first_headline() {
+fn a_joined_tickets_decision_is_given_once_and_an_unrelated_tickets_is_no_headline() {
     let mut h = harness("");
     h.jobs.resumable();
     let t2 = ticket(&h.store, "two", &[]).id;
     let t1 = ticket(&h.store, "one", &[t2]).id;
     let t3 = ticket(&h.store, "three", &[]).id;
+    // t1 is a slice of a split, so t2's decisions are its headlines' too.
+    h.store
+        .append_event(t1, crate::store::TICKET_SPLIT, &json!({"parent": "t-99"}))
+        .unwrap();
     h.settled_park(t1);
     h.jobs.hold(true);
     h.park(t2);
@@ -58,22 +75,16 @@ fn a_decision_by_another_session_on_a_joined_ticket_is_the_first_headline() {
     h.writing(Some(a2));
     let joined = h.decide(t2, "Read at: none.\nThe shared crate stays.");
     h.clock.advance(Duration::from_secs(60));
-    // Newer, but in the repo only: it comes after.
     h.writing(Some(a3));
     let other = h.decide(t3, "Read at: none.\nOne more round.");
     h.writing(None);
     h.end_all(&[t2, t3]);
     let prompt = h.resumed_park(t1);
+    let decisions = section(&prompt, "Decisions since you last ran");
+    assert!(decisions.contains(&format!("P-{joined}")), "{prompt}");
     let headlines = section(&prompt, crate::brief::HEADLINES);
-    let lines: Vec<&str> = headlines
-        .lines()
-        .filter(|line| line.starts_with("- "))
-        .collect();
-    assert!(
-        lines[0].starts_with(&format!("- decision P-{joined} on {t2}")),
-        "{headlines}"
-    );
-    assert!(lines[1].contains(&format!("P-{other}")), "{headlines}");
+    assert!(!headlines.contains(&format!("P-{joined}")), "{headlines}");
+    assert!(!headlines.contains(&format!("P-{other}")), "{headlines}");
 }
 
 #[test]
@@ -219,32 +230,91 @@ fn a_write_made_while_the_session_ran_is_in_its_next_boundary_prompt() {
     let [_, a2] = h.tick().try_into().unwrap();
     h.clock.advance(Duration::from_secs(60));
     h.writing(Some(a2));
-    let line = h
-        .store
-        .add_journal("held: t-2 waits on the base fix", None)
-        .unwrap();
+    let opened = h.post_on(ROLE, "surveyor", t1);
     h.writing(None);
     h.end_all(&[t1, t2]);
     let prompt = h.resumed_park(t1);
     let headlines = section(&prompt, crate::brief::HEADLINES);
     assert!(
-        headlines.contains(&format!("journal line J-{} on {t2}", line.id)),
+        headlines.contains(&format!("topic opened P-{opened} on {t1}")),
         "{prompt}"
     );
     // Shown once: the prompt after it starts past it.
     h.end_all(&[t1]);
     let again = h.resumed_park(t1);
-    assert!(!again.contains(&format!("J-{}", line.id)), "{again}");
+    assert!(
+        !again.contains(&format!("topic opened P-{opened}")),
+        "{again}"
+    );
+}
+
+/// t-1472: a ticket action made after a prompt read the store and before its
+/// activation started is in neither that prompt nor lost: the next lists it.
+#[test]
+fn a_ticket_action_made_while_a_prompt_was_built_is_in_the_next_one() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let t2 = ticket(&h.store, "two", &[]).id;
+    let first = h.settled_park(t1);
+    let session = h.row(first).session_id.unwrap();
+    h.jobs.hold(true);
+    h.park(t2);
+    let [other] = h.tick().try_into().unwrap();
+    // The next prompt reads the store here, and the other session acts
+    // before that prompt's activation starts.
+    let read = (h.store.write_seq().unwrap(), h.store.action_seq().unwrap());
+    h.writing(Some(other));
+    h.store
+        .append_event(t1, "ticket.edited", &json!({}))
+        .unwrap();
+    h.writing(None);
+    let acted = h.store.action_seq().unwrap();
+    assert!(acted > read.1);
+    h.clock.advance(Duration::from_secs(60));
+    h.resumed_park(t1);
+    h.end_all(&[t1]);
+    let held = h.store.role_session(session).unwrap();
+    assert_eq!(held.shown_action, Some(acted));
+    h.store
+        .record_prompt(
+            session,
+            read.0,
+            held.shown_event,
+            read.1,
+            held.fixed_hash.as_deref().unwrap(),
+            held.job.as_deref().unwrap(),
+        )
+        .unwrap();
+
+    h.clock.advance(Duration::from_secs(60));
+    let prompt = h.resumed_park(t1);
+    let headlines = section(&prompt, crate::brief::HEADLINES);
+    assert!(headlines.contains(&format!("on {t1}, ")), "{prompt}");
+    assert!(headlines.contains("edited"), "{prompt}");
+    // Shown once: the prompt after it starts past it.
+    h.end_all(&[t1]);
+    let again = h.resumed_park(t1);
+    let headlines = section(&again, crate::brief::HEADLINES);
+    assert!(!headlines.contains("edited"), "{again}");
+
+    // A session from before the cursor was kept goes on from when the
+    // activation it last ran was queued.
+    let mut old = h.store.role_session(session).unwrap();
+    old.shown_action = None;
+    assert_eq!(h.store.shown_action(&old, &h.row(first)).unwrap(), 0);
+    let last = h.rows().into_iter().next_back().unwrap();
+    assert_eq!(h.store.shown_action(&old, &last).unwrap(), acted);
 }
 
 #[test]
-fn a_reply_is_not_a_headline_and_a_topic_opened_is() {
+fn a_reply_and_a_topic_opened_on_the_subjects_ticket_are_headlines() {
     let mut h = harness("");
     h.jobs.resumable();
     let t1 = ticket(&h.store, "one", &[]).id;
     let t2 = ticket(&h.store, "two", &[]).id;
     h.settled_park(t1);
-    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let root = h.post_on("surveyor", ROLE, t1);
     h.jobs.hold(true);
     h.park(t2);
     let started = h.tick();
@@ -254,11 +324,10 @@ fn a_reply_is_not_a_headline_and_a_topic_opened_is() {
         .copied()
         .find(|id| h.row(*id).ticket == Some(t2))
         .unwrap();
-    let topic = started.iter().copied().find(|id| *id != a2).unwrap();
-    h.writing(Some(topic));
-    let reply = h.post(ROLE, "", PostKind::Post, Some(root));
     h.writing(Some(a2));
-    let opened = h.post_on(ROLE, "surveyor", t2);
+    let opened = h.post_on(ROLE, "surveyor", t1);
+    let reply = note(&h, t1, Some(root), "on the first ticket");
+    let elsewhere = h.post_on(ROLE, "surveyor", t2);
     h.writing(None);
     h.end_all(&[t2]);
     let prompt = h.resumed_park(t1);
@@ -267,7 +336,14 @@ fn a_reply_is_not_a_headline_and_a_topic_opened_is() {
         headlines.contains(&format!("topic opened P-{opened}")),
         "{headlines}"
     );
-    assert!(!headlines.contains(&format!("P-{reply}")), "{headlines}");
+    assert!(
+        headlines.contains(&format!("reply P-{reply}")),
+        "{headlines}"
+    );
+    assert!(
+        !headlines.contains(&format!("P-{elsewhere}")),
+        "{headlines}"
+    );
 }
 
 #[test]
@@ -477,7 +553,7 @@ fn a_full_brief_carries_headlines_without_journal_lines() {
     h.park(t2);
     let [a2] = h.tick().try_into().unwrap();
     h.writing(Some(a2));
-    let decision = h.decide(t2, "Read at: none.\nSplit it.");
+    let opened = h.post_on(ROLE, "surveyor", t1);
     let line = h
         .store
         .add_journal("why: the split keeps the PR small", None)
@@ -490,7 +566,7 @@ fn a_full_brief_carries_headlines_without_journal_lines() {
     let brief = h.jobs.started().last().unwrap().brief.clone();
     let headlines = section(&brief, crate::brief::HEADLINES);
     assert!(
-        headlines.contains(&format!("decision P-{decision} on {t2}")),
+        headlines.contains(&format!("topic opened P-{opened} on {t1}")),
         "{headlines}"
     );
     assert!(
@@ -514,9 +590,7 @@ fn headlines_past_the_budget_end_with_a_line_whose_read_lists_them() {
     h.writing(Some(a2));
     for n in 0..12 {
         h.clock.advance(Duration::from_secs(60));
-        h.store
-            .add_journal(&format!("held {n}: {}", "x".repeat(200)), None)
-            .unwrap();
+        note(&h, t1, None, &format!("held {n}: {}", "x".repeat(200)));
     }
     h.writing(None);
     h.end_all(&[t2]);
@@ -603,9 +677,7 @@ fn a_correction_comes_ahead_of_the_headlines_and_is_never_cut() {
     let [a2] = h.tick().try_into().unwrap();
     h.writing(Some(a2));
     for n in 0..12 {
-        h.store
-            .add_journal(&format!("held {n}: {}", "x".repeat(200)), None)
-            .unwrap();
+        note(&h, t1, None, &format!("held {n}: {}", "x".repeat(200)));
     }
     h.writing(None);
     h.end_all(&[t2]);
