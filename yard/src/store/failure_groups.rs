@@ -185,6 +185,11 @@ impl Store {
         Ok(post)
     }
 
+    /// The roles told of a failed check outside `repo`'s `main_checks`.
+    pub fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
+        self.routing.alerts.outside_main(|| self.repo_role(repo))
+    }
+
     /// `repo`'s `[repos.<name>] role`, else its triage role.
     pub(super) fn repo_role(&self, repo: &str) -> String {
         match self.routing.repo_roles.get(repo) {

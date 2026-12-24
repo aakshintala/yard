@@ -281,7 +281,7 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
     let repo = config.repos.keys().next().unwrap().clone();
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
     let mut new = crate::store::testing::new_ticket("t", &[]);
     new.repo = repo.clone();
     let id = store.new_ticket(&new).unwrap().id;

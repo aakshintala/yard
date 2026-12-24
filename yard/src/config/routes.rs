@@ -97,12 +97,13 @@ pub struct Alerts {
     /// An activation ended badly twice.
     #[serde(default = "machines")]
     pub activation_failed: RoleList,
-    /// A repo's main is red (`main:<repo>`).
-    #[serde(default = "pacing")]
-    pub main: RoleList,
-    /// A repo's release run is red (`release:<repo>`).
-    #[serde(default = "pacing")]
-    pub release: RoleList,
+    /// A repo's main is red (`main:<repo>`). Unset, the repo's role.
+    #[serde(default)]
+    pub main: Option<RoleList>,
+    /// A repo's release run is red (`release:<repo>`). Unset, the repo's
+    /// role.
+    #[serde(default)]
+    pub release: Option<RoleList>,
     /// A provider's quota holds tickets (`quota:<kind>`).
     #[serde(default = "pacing")]
     pub quota: RoleList,
@@ -115,9 +116,10 @@ pub struct Alerts {
     /// GitHub does not answer at all (`github`).
     #[serde(default = "github")]
     pub github: RoleList,
-    /// A check outside a repo's `main_checks` failed on main.
-    #[serde(default = "pacing")]
-    pub check_outside_main: RoleList,
+    /// A check outside a repo's `main_checks` failed on main. Unset, the
+    /// repo's role.
+    #[serde(default)]
+    pub check_outside_main: Option<RoleList>,
     /// A claimed ticket or open PR has had no event for 45 minutes
     /// (`stall:<ticket>`, pipeline.md "The watch").
     #[serde(default = "pacing")]
@@ -147,13 +149,13 @@ impl Default for Alerts {
             ci_queued: machines(),
             token_cap: pacing(),
             activation_failed: machines(),
-            main: pacing(),
-            release: pacing(),
+            main: None,
+            release: None,
             quota: pacing(),
             ci: machines(),
             fit: None,
             github: github(),
-            check_outside_main: pacing(),
+            check_outside_main: None,
             stall: pacing(),
             churn: pacing(),
             idle: pacing(),
@@ -172,40 +174,65 @@ impl Alerts {
             ("ci_queued", &self.ci_queued),
             ("token_cap", &self.token_cap),
             ("activation_failed", &self.activation_failed),
-            ("main", &self.main),
-            ("release", &self.release),
             ("quota", &self.quota),
             ("ci", &self.ci),
             ("github", &self.github),
-            ("check_outside_main", &self.check_outside_main),
             ("stall", &self.stall),
             ("churn", &self.churn),
             ("idle", &self.idle),
         ];
-        roles.extend(self.fit.as_ref().map(|fit| ("fit", fit)));
+        let optional = [
+            ("main", &self.main),
+            ("release", &self.release),
+            ("check_outside_main", &self.check_outside_main),
+            ("fit", &self.fit),
+        ];
+        roles.extend(
+            optional
+                .into_iter()
+                .filter_map(|(key, list)| Some((key, list.as_ref()?))),
+        );
         roles
     }
 
     /// The roles condition `name` goes to, or `None` for a condition no
-    /// key routes: the owner takes it.
-    pub fn condition(&self, name: &str) -> Option<&RoleList> {
+    /// key routes: the owner takes it. `repo_role` names a repo's role,
+    /// which takes `main:<repo>` and `release:<repo>` when their key is unset.
+    pub fn condition(
+        &self,
+        name: &str,
+        repo_role: impl FnOnce(&str) -> String,
+    ) -> Option<RoleList> {
         let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
-        Some(match kind {
+        let list = match kind {
             "github" if rest.is_empty() => &self.github,
             "github" => &self.github_repo,
             "ci-queued" => &self.ci_queued,
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
             "ci" => &self.ci,
-            "main" => &self.main,
-            "release" => &self.release,
+            "main" => return Some(of_repo(&self.main, || repo_role(rest))),
+            "release" => return Some(of_repo(&self.release, || repo_role(rest))),
             "quota" => &self.quota,
             "stall" => &self.stall,
             "churn" => &self.churn,
             "idle" => &self.idle,
             _ => return None,
-        })
+        };
+        Some(list.clone())
     }
+
+    /// The roles told of a failed check outside the `main_checks` of the
+    /// repo whose role is `repo_role`.
+    pub fn outside_main(&self, repo_role: impl FnOnce() -> String) -> RoleList {
+        of_repo(&self.check_outside_main, repo_role)
+    }
+}
+
+/// The roles a repo's own alert goes to: its key's when set, else the
+/// repo's role alone.
+fn of_repo(key: &Option<RoleList>, repo_role: impl FnOnce() -> String) -> RoleList {
+    key.clone().unwrap_or_else(|| RoleList(vec![repo_role()]))
 }
 
 fn machines() -> RoleList {
@@ -339,9 +366,11 @@ mod tests {
     fn todays_config_routes_as_today() {
         let config = parse("").unwrap();
         let alerts = &config.alerts;
-        for name in ["main:r", "release:r", "quota:build"] {
-            assert_eq!(alerts.condition(name), Some(&RoleList::of(&["flywheel"])));
+        let of = |name: &str| alerts.condition(name, |repo| format!("role-of-{repo}"));
+        for name in ["main:r", "release:r"] {
+            assert_eq!(of(name), Some(RoleList::of(&["role-of-r"])));
         }
+        assert_eq!(of("quota:build"), Some(RoleList::of(&["flywheel"])));
         for name in [
             "ci:r",
             "host:box:disk",
@@ -349,12 +378,13 @@ mod tests {
             "github:r",
             "ci-queued:r",
         ] {
-            assert_eq!(alerts.condition(name), Some(&RoleList::of(&["switchyard"])));
+            assert_eq!(of(name), Some(RoleList::of(&["switchyard"])));
         }
         let github = RoleList::of(&["switchyard", "flywheel"]);
-        assert_eq!(alerts.condition("github"), Some(&github));
-        assert_eq!(alerts.condition("other:x"), None);
-        assert_eq!(alerts.check_outside_main, "flywheel");
+        assert_eq!(of("github"), Some(github));
+        assert_eq!(of("other:x"), None);
+        let outside = alerts.outside_main(|| "role-of-r".to_string());
+        assert_eq!(outside, "role-of-r");
         assert_eq!(config.questions, Questions::default());
         let ratifiers = config.ratifiers();
         assert_eq!(ratifiers["surveyor"], "flywheel");
@@ -392,18 +422,19 @@ mod tests {
         )
         .unwrap();
         let alerts = &config.alerts;
-        assert_eq!(alerts.condition("main:r"), Some(&RoleList::of(&["pace"])));
-        let release = alerts.condition("release:r").unwrap();
+        let of = |name: &str| alerts.condition(name, |_| "switchyard".to_string());
+        assert_eq!(of("main:r"), Some(RoleList::of(&["pace"])));
+        let release = of("release:r").unwrap();
         assert_eq!(
             (release.first(), release.rest()),
             ("pace", &["ops".to_string()][..])
         );
-        assert_eq!(alerts.condition("quota:build").unwrap().first(), "pace");
-        assert_eq!(alerts.condition("ci:r").unwrap().first(), "ops");
-        assert_eq!(alerts.condition("fit:build").unwrap().first(), "design");
-        assert_eq!(alerts.condition("host:box:disk").unwrap().first(), "ops");
-        assert_eq!(alerts.condition("github"), Some(&RoleList::of(&["ops"])));
-        assert_eq!(alerts.check_outside_main, "design");
+        assert_eq!(of("quota:build").unwrap().first(), "pace");
+        assert_eq!(of("ci:r").unwrap().first(), "ops");
+        assert_eq!(of("fit:build").unwrap().first(), "design");
+        assert_eq!(of("host:box:disk").unwrap().first(), "ops");
+        assert_eq!(of("github"), Some(RoleList::of(&["ops"])));
+        assert_eq!(alerts.outside_main(|| "switchyard".to_string()), "design");
         assert_eq!(config.questions.role("design"), Some("design"));
         assert_eq!(config.questions.role("process"), Some("pace"));
         assert_eq!(config.questions.role("tools"), Some("ops"));
@@ -422,14 +453,15 @@ mod tests {
     #[test]
     fn a_role_named_twice_in_a_list_counts_once() {
         let config = parse("[alerts]\nmain = [\"flywheel\", \"flywheel\"]\n").unwrap();
-        assert_eq!(config.alerts.main, "flywheel");
+        assert_eq!(config.alerts.main, Some(RoleList::of(&["flywheel"])));
         let config = parse(
             "[roles.ops]\n\n[alerts]\nmain = [\"flywheel\", \"ops\", \"flywheel\", \"ops\"]\n",
         )
         .unwrap();
-        assert_eq!(config.alerts.main.names(), ["flywheel", "ops"]);
+        let main = config.alerts.main.unwrap();
+        assert_eq!(main.names(), ["flywheel", "ops"]);
         assert_eq!(
-            config.alerts.main.value(),
+            main.value(),
             toml::Value::Array(vec!["flywheel".into(), "ops".into()])
         );
     }

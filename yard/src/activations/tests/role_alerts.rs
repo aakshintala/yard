@@ -660,11 +660,13 @@ fn a_roles_close_is_refused_while_yardd_sees_the_cause_open() {
     let host = raise(&h, AlertKind::Host, "host box", None);
     let cap = raise(&h, AlertKind::TokenCap, "token-cap flywheel 0", None);
     let t = ticket(&h.store, "a", &[]).id;
-    h.store.condition_hold("main:r", t).unwrap();
-    h.store.condition_alert("main:r", 0, None).unwrap();
+    h.store.condition_hold("main:example/widgets", t).unwrap();
+    h.store
+        .condition_alert("main:example/widgets", 0, None)
+        .unwrap();
     assert!(
         h.store
-            .condition_alert("main:r", 0, Some("Failed: ci."))
+            .condition_alert("main:example/widgets", 0, Some("Failed: ci."))
             .unwrap()
     );
     let [main] = to(&h, ROLE).try_into().unwrap();
@@ -681,7 +683,11 @@ fn a_roles_close_is_refused_while_yardd_sees_the_cause_open() {
     // A red main is a root its role replies on, and closes with the
     // clearing line.
     assert_eq!(reply(&h, ROLE, main.id).reply_to, Some(main.id));
-    assert!(h.store.condition_release("main:r", t).unwrap());
+    assert!(
+        h.store
+            .condition_release("main:example/widgets", t)
+            .unwrap()
+    );
     assert!(closing(&h, main.id).is_some());
 }
 
