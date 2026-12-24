@@ -1376,9 +1376,49 @@ fn config_check_compares_a_questions_kind_and_a_spec_gaps_filer() {
     );
 }
 
+/// Opens a red main and a red release run for each repo of `config`, runs
+/// the dispatcher's alert step, and gives every alert written as its
+/// addressee and condition, sorted, with the store.
+fn red_repo_alerts(config: &Config) -> (Vec<(String, String)>, crate::store::Store) {
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = crate::store::Store::in_memory(clock.clone())
+        .unwrap()
+        .with_routing(config.park_routing());
+    let mut names = Vec::new();
+    for repo in config.repos.keys() {
+        for kind in ["main", "release"] {
+            let name = format!("{kind}:{repo}");
+            // The detail is in the alert's text, so it tells which
+            // condition each post is about.
+            let detail = format!("Failed: <{name}>.");
+            store.condition_open(&name, Some(&detail)).unwrap();
+            names.push(name);
+        }
+    }
+    clock.advance(std::time::Duration::from_secs(31 * 60));
+    assert_eq!(store.alert_due_conditions(30).unwrap(), names.len());
+    let mut sent: Vec<(String, String)> = store
+        .posts_since(crate::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|post| {
+            let text = format!("{}\n{}", post.body, post.detail.unwrap_or_default());
+            let about = names
+                .iter()
+                .find(|name| text.contains(&format!("<{name}>")))
+                .unwrap_or_else(|| panic!("a post about no condition: {text}"));
+            (post.addressee, about.clone())
+        })
+        .collect();
+    sent.sort();
+    (sent, store)
+}
+
 /// t-1597: with `[alerts] main` and `release` unset, a repo's red main and
-/// red release run go to that repo's role (console-api.md, Alerts a role
-/// acts on).
+/// red release run are posted to that repo's role once, and to no other
+/// (console-api.md, Alerts a role acts on).
 #[test]
 fn unset_main_and_release_alerts_go_to_each_repos_role() {
     let text = format!(
@@ -1390,22 +1430,14 @@ fn unset_main_and_release_alerts_go_to_each_repos_role() {
     other.role = Some("design".to_string());
     config.repos.insert("example/gadgets".to_string(), other);
     config.repos.get_mut("example/widgets").unwrap().role = Some("ops".to_string());
-    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(
-        crate::types::Timestamp(1_000),
-    ));
-    let store = crate::store::Store::in_memory(clock)
-        .unwrap()
-        .with_routing(config.park_routing());
-    let taken: Vec<String> = [
-        "main:example/widgets",
-        "release:example/widgets",
-        "main:example/gadgets",
-        "release:example/gadgets",
-    ]
-    .into_iter()
-    .map(|name| store.condition_role(name))
-    .collect();
-    assert_eq!(taken, ["ops", "ops", "design", "design"]);
+    let (sent, _) = red_repo_alerts(&config);
+    let expected = [
+        ("design", "main:example/gadgets"),
+        ("design", "release:example/gadgets"),
+        ("ops", "main:example/widgets"),
+        ("ops", "release:example/widgets"),
+    ];
+    assert_eq!(sent, expected.map(|(to, name)| (to.into(), name.into())));
 }
 
 /// t-1597: a set `main`, `release` or `check_outside_main` wins over the
@@ -1426,15 +1458,23 @@ fn a_set_repo_alert_key_wins_over_the_repos_role() {
     assert_eq!(outside.names(), ["ops"]);
 }
 
-/// t-1597: a config that configures no flywheel table and leaves the three
-/// repo alert keys unset loads.
+/// t-1597: a config with no `[roles.flywheel]` table and the three repo
+/// alert keys unset loads, and none of the three alerts goes to flywheel.
+/// flywheel is a built-in role, so it stays a role name without a table
+/// (contracts.md, `[alerts]`).
 #[test]
 fn unset_repo_alert_keys_need_no_flywheel_role() {
     let text = testing::text("yard.db").replace("role = \"flywheel\"", "role = \"ops\"");
     let text = format!("{text}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n");
-    assert!(!text.contains("[roles.flywheel]"));
     let config = Config::parse(&text, Path::new("")).unwrap();
-    assert_eq!(config.alerts.main, None);
-    assert_eq!(config.alerts.release, None);
-    assert_eq!(config.alerts.check_outside_main, None);
+    assert!(!config.roles.as_ref().unwrap().contains_key("flywheel"));
+    assert!(config.role_names().contains(&"flywheel"));
+    let (sent, store) = red_repo_alerts(&config);
+    let expected = [
+        ("ops", "main:example/widgets"),
+        ("ops", "release:example/widgets"),
+    ];
+    assert_eq!(sent, expected.map(|(to, name)| (to.into(), name.into())));
+    let outside = store.outside_main_roles("example/widgets");
+    assert_eq!(outside.names(), ["ops"]);
 }
