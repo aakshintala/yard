@@ -906,7 +906,12 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             search::open(st);
             true
         }
-        Key::Escape => thread::rail::escape(st) || sheet::escape(st) || search::escape(st),
+        Key::Escape => {
+            thread::subscribers::escape(st)
+                || thread::rail::escape(st)
+                || sheet::escape(st)
+                || search::escape(st)
+        }
         Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
             search::key(st, &ev.key, tx)
         }

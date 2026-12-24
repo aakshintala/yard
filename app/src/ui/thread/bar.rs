@@ -48,8 +48,8 @@ pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
     compose::placeholder(&t.draft, !t.files.is_empty(), words)
 }
 
-/// The header: Back below 900 points, "Thread" and the place, which opens it, the rail's glyph,
-/// the thread's ⋯, then Expand and Close from 900 points (`wide`). No title (D-734-1).
+/// The header: Back below 900 points, "Thread" and the place, which opens it, then from 900
+/// points the subscribers (`subscribers.rs`), the rail's glyph, the thread's ⋯, then Expand and Close from 900 points (`wide`). No title (D-734-1).
 pub(super) fn bar(
     t: &Thread,
     thread: Option<&client::Thread>,
@@ -101,6 +101,7 @@ pub(super) fn bar(
             .child(el().grow(1.0));
     }
     let bar = bar
+        .children(thread.and_then(|th| super::subscribers::control(t, th, wide, k)))
         .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
         .children(super::menu::trigger(t.id, t.title.clone(), thread, k))

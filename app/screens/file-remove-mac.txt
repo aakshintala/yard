@@ -77,12 +77,13 @@ thread "" 628 36 464 676 bg=#c0c0c0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#c0c0c0 ink=#202020
 thread-heading "Thread" 644 52 58 21 bg=#c0c0c0 ink=#202020
 thread-place "General" 710 52 48 20 bg=#c0c0c0 ink=#404040 label="General"
+- "1" 885 56 4 12 bg=#c0c0c0 ink=#404040
 thread-more "" 902 40 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 - "Expand" 966 52 46 20 bg=#c0c0c0 ink=#202020
 thread-close "" 1032 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
 thread-posts "" 628 89 464 447 bg=#c0c0c0 ink=#202020
-thread-top "" 644 37 432 16 bg=#c0c0c0 ink=#a0a0a0
-- "Wed 2 Dec 2026" 816 65 88 12 bg=#c0c0c0 ink=#c0c0c0
+thread-top "" 644 37 432 16 bg=#c0c0c0 ink=#404060
+- "Wed 2 Dec 2026" 816 65 88 12 bg=#c0c0c0 ink=#404040
 - "Design" 682 93 43 20 bg=#c0c0c0 ink=#202020
 - "11:10" 731 97 24 12 bg=#c0c0c0 ink=#606060
 - "Here" 682 115 394 22 bg=#c0c0c0 ink=#202020

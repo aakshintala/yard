@@ -20,8 +20,9 @@ bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
 bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Inbox, 4 need you"
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
-- "Find in thread" 32 462 84 20 bg=#e0e0e0 ink=#202020
-- "Rename" 32 506 50 20 bg=#e0e0e0 ink=#202020
-- "Move" 32 550 34 20 bg=#e0e0e0 ink=#202020
-- "Summarise" 32 594 69 20 bg=#e0e0e0 ink=#202020
-- "Subscribe" 32 638 62 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 62 456 55 20 bg=#e0e0e0 ink=#202020
+- "Find in thread" 32 495 84 20 bg=#e0e0e0 ink=#202020
+- "Rename" 32 539 50 20 bg=#e0e0e0 ink=#202020
+- "Move" 32 583 34 20 bg=#e0e0e0 ink=#202020
+- "Summarise" 32 627 69 20 bg=#e0e0e0 ink=#202020
+- "Subscribe" 32 671 62 20 bg=#e0e0e0 ink=#202020

@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rune::{Cx, El, TextEdit, Tx, col, row, text};
+use rune::{Cx, El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, Sheet, SheetDetent, SheetState, TextField};
 use serde_json::{Value, json};
 
@@ -300,6 +300,15 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
                 .on_close(|st: &mut State| st.acts.thread.open = None);
             if let Some([x, y]) = point {
                 menu = menu.at(*x, *y);
+            } else {
+                // A Mac window under 900 points: the ⋯ starts with the subscribers there too.
+                let lines = super::subscribers::lines(st, id, k);
+                if !lines.is_empty() {
+                    for line in lines {
+                        menu = menu.custom(line);
+                    }
+                    menu = menu.separator();
+                }
             }
             if let Some(details) = super::rail::details_item(st, id).filter(|_| m.row.is_none()) {
                 menu = menu.item(details);
@@ -354,7 +363,8 @@ fn find_in_thread(st: &mut State, tx: &mut Tx) {
 }
 
 /// The iPhone's sheet: "Thread details" when the rail holds something, then the actions. `from_bar`
-/// is whether it opened from the thread's own ⋯, which alone offers Find in thread.
+/// is whether it opened from the thread's own ⋯, which alone starts with the subscribers and
+/// offers Find in thread.
 fn actions_sheet(
     st: &State,
     id: u64,
@@ -365,6 +375,12 @@ fn actions_sheet(
     layer: &mut Vec<El>,
 ) {
     let mut rows = col().w_full();
+    let lines = if from_bar { super::subscribers::lines(st, id, k) } else { Vec::new() };
+    if !lines.is_empty() {
+        rows = rows
+            .children(lines)
+            .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden());
+    }
     if let Some(label) = super::rail::details_label(st, id).filter(|_| st.acts.thread.row.is_none()) {
         rows = rows.child(sheet_row("thread-details", &label, k, move |st, _| {
             super::rail::open_details(st, id)
@@ -1005,6 +1021,39 @@ mod tests {
             assert!(has(&rt, "thread-rename"), "the row's menu is open at {size:?}");
             assert!(!has(&rt, "thread-find"), "no Find in thread on a list row at {size:?}");
         }
+    }
+
+    /// console-api.md, The thread's bar: below 900 points the subscribers are the first lines of
+    /// the ⋯ sheet, and from 900 the bar holds their pictures and their count.
+    #[test]
+    fn a_threads_subscribers_are_in_the_phones_sheet_and_the_macs_bar() {
+        let fake = ordinary();
+        let inside = |e: [f32; 4], o: [f32; 4]| e[1] >= o[1] && e[1] + e[3] <= o[1] + o[3] && e[0] >= o[0];
+        let within = |rt: &Runtime<State>, o: [f32; 4]| -> Vec<String> {
+            crate::ui_tests::on_screen(rt)
+                .into_iter()
+                .filter(|e| !e.exiting && inside(e.rect, o))
+                .filter_map(|e| e.text)
+                .collect()
+        };
+
+        let mut rt = opened(&fake, PHONE, 10);
+        crate::ui_tests::tap(&mut rt, "thread-more");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        let sheet = crate::ui_tests::rect(&rt, "thread-actions-sheet-sheet");
+        let find = crate::ui_tests::rect(&rt, "thread-find");
+        let first = within(&rt, [sheet[0], sheet[1], sheet[2], find[1] - sheet[1]]);
+
+        let rt = opened(&fake, WIDE, 10);
+        let bar = within(&rt, crate::ui_tests::rect(&rt, "thread-bar"));
+
+        let name = crate::ui::home::name("surveyor");
+        assert!(
+            first.iter().any(|t| t.contains(&name)) && bar.iter().any(|t| t == "6"),
+            "no subscribers: the sheet above Find in thread draws {first:?}, the Mac's bar {bar:?}"
+        );
     }
 
     /// The Mac's ⋯ holds Find in thread, and it opens the bar with the field focused.

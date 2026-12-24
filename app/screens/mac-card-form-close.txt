@@ -77,7 +77,10 @@ rail "" 628 28 472 2372 bg=#e0e0e0 ink=#202020
 thread "" 628 36 464 2356 bg=#e0e0e0 ink=#202020
 thread-bar "" 628 36 464 52 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 644 52 58 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 710 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-place "#identities" 710 52 34 20 bg=#e0e0e0 ink=#606060 label="#identities"
+mark-owner "" 758 50 24 24 bg=#e0e0e0 ink=#202020
+- "Y" 766 56 8 12 bg=#e0e0e0 ink=#202020
+- "6" 824 56 7 12 bg=#e0e0e0 ink=#606060
 thread-rail "" 843 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
 - "1" 889 56 5 12 bg=#e0e0e0 ink=#806000
 thread-more "" 902 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
@@ -192,7 +195,7 @@ reply "" 646 2275 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 2326 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 718 -80 192 23 empty label="https://example.invalid/x.png"
 - "run it" 690 57 34 23 bg=#e0e0e0 ink=#202020 label="run it"
-- "open it" 745 57 45 23 bg=#e0e0e0 ink=#606060 label="open it"
+- "open it" 745 57 45 23 bg=#e0e0e0 ink=#202020 label="open it"
 - "https://example.com/pull/118" 769 1231 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 752 1411 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
 - "#12" 963 1411 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"
