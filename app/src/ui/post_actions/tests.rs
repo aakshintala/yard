@@ -1041,14 +1041,37 @@ fn the_floating_quote_is_opaque_and_its_hint_stays_off_the_selection() {
     );
 }
 
-/// The fill drawn on the floating Quote once it has settled.
+/// The fill of the floating Quote once it has settled, with a check that the window paints it
+/// solid: an element's opacity is not in its fill, so the pixels left of the label, where the
+/// post's text runs behind, must all be that fill.
 fn quote_fill(rt: &mut Runtime<State>) -> Color {
     frames(rt, 60);
-    crate::ui_tests::on_screen(rt)
+    let fill = crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some("quote-702"))
         .and_then(|e| e.effective_fill)
-        .expect("Quote has a fill")
+        .expect("Quote has a fill");
+    let want = [1, 3, 5].map(|i| u8::from_str_radix(&fill.hex()[i..i + 2], 16).unwrap());
+    let [x, y, _, h] = rect(rt, "quote-702");
+    let screen = rect(rt, "kit-root");
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = w as f32 / screen[2];
+    let px = |v: f32| (v * scale) as u32;
+    for row in px(y - screen[1] + 6.0)..px(y - screen[1] + h - 6.0) {
+        for col in px(x - screen[0] + 3.0)..px(x - screen[0] + 9.0) {
+            let i = ((row * w + col) * 4) as usize;
+            let got = [rgba[i], rgba[i + 1], rgba[i + 2]];
+            assert!(
+                got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 2),
+                "Quote is painted {got:?} at ({col}, {row}), its fill is {want:?}"
+            );
+        }
+    }
+    fill
 }
 
 #[test]
