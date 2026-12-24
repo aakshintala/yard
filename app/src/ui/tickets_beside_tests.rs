@@ -99,10 +99,26 @@ fn done_with_a_ticket_open_reads_the_first_closed_page_again() {
 
 #[test]
 fn the_list_beside_a_ticket_is_read_again_on_the_schedule() {
-    let mut rt = beside(MAC);
-    let mut read_again = false;
-    rt.update(|st, _| read_again = crate::ui::tickets::tick(st));
-    assert!(read_again);
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, MAC);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    open_beside(&mut rt);
+    assert!(!rows(&rt).iter().any(|id| id == "t-999"));
+    fake.serve(
+        "/api/tickets",
+        r#"{"tickets": [{"id":"t-999","title":"New","state":"ready","group":"ready"}]}"#,
+    );
+    // Past the next scheduled read, on the frame clock.
+    for _ in 0..(crate::ui::home::EVERY * 60.0) as u32 + 60 {
+        rt.frame(1.0 / 60.0);
+    }
+    until(&mut rt, |st| {
+        drawn(st).is_some_and(|t| t.open.iter().any(|x| x.id == "t-999"))
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-999"]);
+    ticket_stays(&mut rt);
 }
 
 #[test]
