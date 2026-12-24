@@ -260,7 +260,12 @@ pub(super) fn entry_with(
                 c.rects.insert(id, rect);
             }
         })
-        .child(mark_of(nav, &from, 28.0, k))
+        .child(crate::ui::image::face::button(
+            mark_of(nav, &from, 28.0, k),
+            &from,
+            nav.and_then(|n| n.picture(&from)),
+            28.0,
+        ))
         .child(body);
     crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
 }
