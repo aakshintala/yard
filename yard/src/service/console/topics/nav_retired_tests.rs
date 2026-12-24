@@ -1,0 +1,86 @@
+//! `retired` of `GET /api/nav`: roles that left the config (t-1692).
+
+use serde_json::{Value, json};
+
+use super::nav;
+use crate::store::picture_samples::png;
+use crate::store::{OWNER, Store};
+
+const WITH: [&str; 2] = ["flywheel", "design"];
+const WITHOUT: [&str; 1] = ["flywheel"];
+
+fn read(store: &Store, roles: &[&str]) -> Value {
+    nav(store, roles, &[], false).unwrap()
+}
+
+/// The ids of an object keyed by role.
+fn ids(entries: &Value) -> Vec<&str> {
+    entries
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+#[test]
+fn a_role_that_leaves_the_config_is_retired_with_its_picture_and_name() {
+    let (store, _clock) = crate::store::testing::store();
+    let hash = store
+        .set_picture("design", &png(200, 200), "design")
+        .unwrap()
+        .hash;
+    store.set_role_name("design", "Lantern", &WITH).unwrap();
+    store.set_picture(OWNER, &png(100, 100), OWNER).unwrap();
+    let before = read(&store, &WITH);
+    assert_eq!(before["retired"], json!({}));
+
+    let gone = read(&store, &WITHOUT);
+    assert_eq!(ids(&gone["retired"]), ["design"], "the owner is no role");
+    let entry = &gone["retired"]["design"];
+    assert_eq!(entry["name"], "Lantern");
+    assert_eq!(entry["picture"], hash.as_str());
+    assert_eq!(entry["mark"], before["roles"]["design"]["mark"]);
+    assert_eq!(ids(&gone["roles"]), ["flywheel"]);
+    let direct = gone["direct"].as_array().unwrap();
+    assert!(direct.iter().all(|row| row["role"] != "design"));
+
+    let back = read(&store, &WITH);
+    assert_eq!(back["retired"], json!({}));
+    assert_eq!(back["roles"]["design"], before["roles"]["design"]);
+}
+
+#[test]
+fn a_retired_role_whose_name_another_role_took_has_none() {
+    let (store, _clock) = crate::store::testing::store();
+    store
+        .set_picture("design", &png(200, 200), "design")
+        .unwrap();
+    store.set_role_name("design", "Lantern", &WITH).unwrap();
+    store
+        .set_role_name("flywheel", "Lantern", &WITHOUT)
+        .unwrap();
+    let gone = read(&store, &WITHOUT);
+    assert_eq!(gone["retired"]["design"]["name"], Value::Null);
+    assert_eq!(gone["roles"]["flywheel"]["name"], "Lantern");
+}
+
+/// A name or a picked mark alone keeps a role among the retired.
+#[test]
+fn a_name_or_a_mark_alone_makes_a_retired_role() {
+    let (store, _clock) = crate::store::testing::store();
+    store.set_role_name("design", "Lantern", &WITH).unwrap();
+    store
+        .set_mark(
+            &["switchyard"],
+            "switchyard",
+            Some("key"),
+            None,
+            "switchyard",
+        )
+        .unwrap();
+    let gone = read(&store, &WITHOUT);
+    assert_eq!(ids(&gone["retired"]), ["design", "switchyard"]);
+    assert_eq!(gone["retired"]["switchyard"]["mark"]["glyph"], "key");
+    assert_eq!(gone["retired"]["design"]["picture"], Value::Null);
+}

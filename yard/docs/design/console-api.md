@@ -195,6 +195,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; role_names; pictures |
+| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and still has a row in pictures, role_names or role_marks. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | role_marks, else derived; role_names; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
 
@@ -2038,9 +2039,9 @@ Each role and the owner may set a picture.
 | What is accepted | PNG, JPEG or WebP by its leading bytes, not by its name or a header; at most 512 KB; between 64 and 1024 pixels a side, read from the file's header. Anything else is refused with the reason (400 `type`, `size` or `dimensions`; `size` for a file over the limit), and nothing is stored. A body over the picture route's body cap (1 MiB) gets the same 400 `size` refusal with the same reason, from its declared length and without keeping the rest of the body, not the generic 413 other routes give. SVG is refused: it is a document that can carry script, and the console would have to trust it |
 | Stored | The bytes as sent, in the database, with their type, size, a content hash and when they were set. One per name; setting replaces. The server does not resize or re-encode |
 | Served | `GET /api/pictures/{name}?v=<hash>` to any reader but a job's token (Passkey, Every read wants a reader), with the stored type, `X-Content-Type-Options: nosniff`, `Content-Disposition: inline` and a year's `Cache-Control: private, immutable`. Without a picture: 404 |
-| Drawn | In a circle, cropped to cover from the centre, wherever a mark is drawn. The console draws the mark when the read gives no picture or the image fails to load |
+| Drawn | In a circle, cropped to cover from the centre, wherever a mark is drawn. The console draws the mark when the read gives no picture or the image fails to load. A retired role (nav's `retired`) keeps its picture, drawn without colour, and without one its mark is grayed, wherever the app draws that role's picture or mark, in light and dark. The one exception is the full-size viewer, which shows the stored picture as it is (D-1579-1) |
 | Changing | An operating setting, no release. A change writes an event `picture.set` or `picture.cleared`; it posts nothing and starts no role |
-| In nav | `roles.<name>.picture`: the content hash, or `null`; `owner.picture` the same |
+| In nav | `roles.<name>.picture`: the content hash, or `null`; `retired.<name>.picture` and `owner.picture` the same |
 
 A picture is never fetched by URL: the console would fetch from wherever a role names, and the owner's address would go with it.
 
@@ -2053,7 +2054,7 @@ A role may set the name the owner sees in place of its id. The id (roles.d) stay
 | Setting | A role: `yard role name <text>`, and `yard role name --clear`. Only its own, checked against its token as `yard role picture` is |
 | What is accepted | 1 to 24 characters: ASCII letters, digits, spaces and hyphens, with no space at either end. Compared without case, a name equal to another role's id or display name, or to `owner`, `admin`, `yard`, `yardd`, `you` or `all`, is refused with the reason. A role's own id is its to take. No two roles hold one name: a removed role keeps its name for when it is added again, but another role may take it, and then the removed role has none. A role added under an id that another role shows as its name has the id: `yardd` clears that name at the reload or start that brings the role in |
 | Changing | An operating setting, no release. A change writes the audit action `role.name_set` or `role.name_cleared` (its actor `yardd` when `yardd` cleared it); it posts nothing and starts no role |
-| In nav | `roles.<id>.name`: the display name, or `null` |
+| In nav | `roles.<id>.name`, or `retired.<id>.name` for a retired role: the display name, or `null` |
 | Label | A role's label is its display name, else its id. A name starts a sentence as written; an id is capitalised there |
 | Where it shows | What `yardd` writes to the owner: card titles and texts, alerts and their notifications, and push notification titles. A sentence gets the label when it is written and keeps it: nothing is replaced when read, so a later name rewords nothing already stored. An alert that goes to a role first keeps ids until the owner's card of it is written, which has the names of that moment. The line that ends an alert follows the same rule: names on the owner's card, ids in the role's thread |
 | Where the id stays | Addressing, `--to`, tokens, routes, stored records' role fields, events, the CLI's output (`yard role name` echoes what it set), lines written to or read by roles, and a text that goes to both the owner and a role, such as the owner's card of an alert a role handed on (the role is a member of its thread). A card's buttons name a role by its id |

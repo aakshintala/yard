@@ -358,14 +358,17 @@ pub(in crate::ui) fn nav_landed(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
-    // The posts are drawn with the new names and pictures. Only the roles are taken: the rest of
-    // this read may be older than what the page has since been told, as after Hide. A nav that
-    // names no role takes none away, as in a thread.
+    // The posts are drawn with the new names and pictures. Only the roles, and the retired ones,
+    // are taken: the rest of this read may be older than what the page has since been told, as
+    // after Hide. A nav that names no role, configured or retired, takes none away, as in a
+    // thread. A role now retired loses its Direct row, which would keep it in the `@` list.
     if let Some(nav) = nav
         && let Some(shown) = c.nav.as_mut()
-        && !nav.roles.is_empty()
+        && nav.names_a_role()
     {
+        shown.direct.retain(|d| !nav.retired.contains_key(&d.role));
         shown.roles = nav.roles;
+        shown.retired = nav.retired;
         c.names = names_of(&c.place, Some(shown));
     }
     if c.all.is_none() && !c.nav_hold {

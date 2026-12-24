@@ -407,6 +407,8 @@ fn legacy_nav(
         },
         "direct": direct,
         "roles": role_marks,
+        // None of these boards holds a retired role.
+        "retired": {},
         "owner": { "picture": pictures.get(OWNER) },
         "system": { "state": state },
     }))

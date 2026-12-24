@@ -446,6 +446,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "picture-line",
         "picture-owner",
         "mark-owner",
+        // The roles of `ui/mark/retired_tests.rs`, so the colours of their pictures and mark
+        // are drawn.
+        "picture-archivist",
+        "picture-builder",
+        "mark-scribe",
         "thread",
         "thread-bar",
         "thread-heading",
