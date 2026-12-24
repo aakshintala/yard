@@ -372,6 +372,31 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_line_orders_marks_by_the_display_name_not_the_id() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["zed"] = json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null, "name": "Abe"});
+        nav["roles"]["design"]["name"] = "Yves".into();
+        fake.serve("/api/nav", nav.to_string());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "coordinator".into();
+        row["replies"] = 1.into();
+        row["subscribers"] = json!(["design", "flywheel", "owner", "review", "zed"]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        // Abe (zed), Flywheel, Review, You, Yves (design): by id, design would lead and zed be cut.
+        let x = |role: &str| element(&rt, &format!("mark-{role}")).map(|e| e.rect[0]);
+        let (zed, flywheel, review) = (x("zed"), x("flywheel"), x("review"));
+        assert!(zed.is_some() && zed < flywheel && flywheel < review, "{:?}", texts(&rt));
+        assert_eq!((x("owner"), x("design")), (None, None));
+        assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
+    }
+
+    #[test]
     fn cut_and_fitting_entries_draw_markdown_and_open_links() {
         use rune::rune_a11y::Action;
         for cut in [false, true] {
