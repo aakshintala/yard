@@ -66,6 +66,7 @@ fn a_range_over_both_changes_gives_each_day_once_with_its_start() {
 /// this one.
 #[test]
 fn child_with_the_system_clock() {
+    // hermetic: the test below sets it for this child.
     if std::env::var_os(CHILD).is_none() {
         return;
     }
@@ -79,7 +80,7 @@ fn child_with_the_system_clock() {
 
 #[test]
 fn the_system_clock_gives_the_same_days_in_los_angeles() {
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
+    let out = crate::testing::command(std::env::current_exe().unwrap())
         .args(["--exact", "store::days::tests::child_with_the_system_clock"])
         .env("TZ", "America/Los_Angeles")
         .env(CHILD, "1")
