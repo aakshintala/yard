@@ -119,9 +119,6 @@ use passes::{median, no_model_notice};
 use reserve::held_from;
 pub use reserve::{reserve_use, reserves};
 
-/// A day, in ms.
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
 /// Event names that stop a ticket until one of [`RELEASES`] follows.
 pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
 /// Event names that release a stop: an unpark, or a close request, which

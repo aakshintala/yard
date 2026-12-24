@@ -1518,6 +1518,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
 /// [`run`], with `yard` as the binary the job runner starts supervisors with.
 fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
+    set_command_zone(&config)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
     // The ports read the config in force, as yardd's do: a `yard set` value
@@ -1536,6 +1537,13 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let mut command = cli.command.clone();
     set_by(&mut command, &direct_name(), true);
     execute(&command, &env, &mut std::io::stdin())
+}
+
+/// Count days in `config`'s zone, for a command that runs in this process.
+fn set_command_zone(config: &Config) -> Result<(), CliError> {
+    let console = config.console.as_ref();
+    crate::store::cards::set_command_zone(console.and_then(|console| console.time_zone.as_deref()))
+        .map_err(CliError::Usage)
 }
 
 /// The repo whose base branch and check a `--direct` command reads: the

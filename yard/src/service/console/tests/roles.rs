@@ -760,3 +760,46 @@ fn a_role_added_with_no_restart_is_listed_under_direct_and_a_removed_one_is_not(
         .unwrap();
     assert!(!direct(&world).contains(&"scout".to_string()));
 }
+
+/// `yard activation cost` and the console's role usage count the same
+/// activation on the same day, the owner's.
+#[test]
+fn the_cost_and_the_console_put_an_activation_on_the_same_day_of_the_owners() {
+    let world = world("roles-activations-zone", Duration::from_secs(5));
+    world.clock.set_los_angeles();
+    let ms = |text| crate::store::parse_at(text).unwrap().0;
+    // 11:59 pm on the 23rd and 4:01 pm on the 24th, Pacific.
+    for ended in ["2026-12-24T07:59Z", "2026-12-25T00:01Z"] {
+        crate::store::testing::ended_activation(
+            &world.store,
+            "flywheel",
+            (ms(ended) - 60_000, ms(ended)),
+            [Some(1), Some(1), Some(1), Some(1), Some(1)],
+            "4c1f9a7e20d1b6aa",
+        );
+    }
+    at(&world, ms("2026-12-25T02:00Z"));
+    let cost: Vec<(String, i64)> = world
+        .store
+        .cost_days(&["flywheel"], 3)
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.day, row.activations))
+        .collect();
+    let table = json_of(&world, "/api/roles/flywheel/activations?days=3");
+    let shown: Vec<(String, i64)> = table["days"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|day| {
+            (
+                day["day"].as_str().unwrap().to_string(),
+                day["activations"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    let days = [("2026-12-24", 1), ("2026-12-23", 1), ("2026-12-22", 0)];
+    assert_eq!(cost, days.map(|(day, n)| (day.to_string(), n)));
+    assert_eq!(shown, cost);
+    assert_eq!(table["rows"].as_array().unwrap().len(), 2);
+}

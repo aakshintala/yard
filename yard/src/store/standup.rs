@@ -1263,7 +1263,7 @@ impl Store {
              role's area. {} chairs it and closes it; at the close each change with no \
              standing objection applies and each objected one is dropped.\n",
             standup_name(standup),
-            &format_at(now)[..10],
+            self.date_of(now),
             self.standup_chair()
         );
         body += "\n## Reports\n";
@@ -1951,8 +1951,8 @@ impl Store {
             "session_shows" => counted(lookups("kind = 'session_show'")?),
             "long_sessions" => counted(count(
                 "SELECT count(*) FROM session_days WHERE role = ?1
-                   AND day >= date(?2 / 1000, 'unixepoch')
-                   AND day <= date((?3 - 1) / 1000, 'unixepoch')",
+                   AND day >= zone_date(?2)
+                   AND day <= zone_date(?3 - 1)",
             )?),
             _ => {
                 return Err(refused(format!("`{name}` is not a figure")));
@@ -1977,7 +1977,7 @@ impl Store {
         Ok(0.0)
     }
 
-    /// A `--quality` figure of `role` over the UTC days `[from, to)` touches.
+    /// A `--quality` figure of `role` over the days `[from, to)` touches.
     fn quality_figure(
         &self,
         name: &str,
@@ -1986,10 +1986,10 @@ impl Store {
         to: i64,
     ) -> Result<Measured, StoreError> {
         let mut days = Vec::new();
-        let mut at = from - from.rem_euclid(DAY_MS);
-        while at < to {
-            days.push(format_at(Timestamp(at))[..10].to_string());
-            at += DAY_MS;
+        let mut day = self.day_of(Timestamp(from));
+        while day.start.0 < to {
+            days.push(day.date());
+            day = self.day_numbered(day.number + 1);
         }
         let known: Vec<&str> = self.routing.roles.iter().map(String::as_str).collect();
         let rows = self.quality_days(&[role], &known, &days)?;

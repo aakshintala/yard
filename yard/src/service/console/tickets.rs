@@ -15,7 +15,7 @@ use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
     Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER, format_at,
+    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -23,18 +23,10 @@ use crate::types::{FindingId, TicketId, Timestamp};
 /// asked for with no merge.
 const CLOSES: [&str; 2] = ["after_merge.done", "close.requested"];
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// Midnight, in the time zone of the store's clock (yardd's local zone), of
-/// the day the store's `now` is in: "today" starts here.
+/// Midnight, in the owner's time zone (that of the store's clock), of the day
+/// the store's `now` is in: "today" starts here.
 pub fn start_of_day(store: &Store) -> Timestamp {
-    let now = store.now();
-    start_of_day_at(now, store.utc_offset_ms(now))
-}
-
-/// Midnight of the day `now` is in, in a zone `offset_ms` east of UTC.
-fn start_of_day_at(now: Timestamp, offset_ms: i64) -> Timestamp {
-    Timestamp(now.0 - (now.0 + offset_ms).rem_euclid(DAY_MS))
+    store.today().start
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1420,7 +1412,11 @@ fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
         Some(Group::Parked) => ("parked", Some(capitalised(&position))),
         // Not ready and blocked by no open ticket: held (order.md).
         None if read.blockers.is_empty() => {
-            let holds: Vec<String> = store.holds(read.ticket.id)?.iter().map(held).collect();
+            let holds: Vec<String> = store
+                .holds(read.ticket.id)?
+                .iter()
+                .map(|hold| held(store, hold))
+                .collect();
             let waits = match holds.is_empty() {
                 true => capitalised(&position),
                 false => format!("Held {}", holds.join(" and ")),
@@ -1439,9 +1435,9 @@ fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
 }
 
 /// A hold in a few words, after "Held".
-fn held(hold: &Hold) -> String {
+fn held(store: &Store, hold: &Hold) -> String {
     match hold {
-        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Date { until } => format!("until {}", store.hold_end(*until)),
         Hold::Sighting => "until the next sighting on its issue".to_string(),
         Hold::Issue { issue } => format!("until issue #{issue} closes"),
     }
@@ -1719,31 +1715,5 @@ mod tests {
         );
         assert_eq!(intro("## Done when\n- a\n"), None);
         assert_eq!(intro("Only prose.\n").as_deref(), Some("Only prose."));
-    }
-
-    #[test]
-    fn today_starts_at_midnight_utc() {
-        assert_eq!(
-            start_of_day_at(Timestamp(DAY_MS * 3 + 5), 0),
-            Timestamp(DAY_MS * 3)
-        );
-        assert_eq!(start_of_day_at(Timestamp(DAY_MS), 0), Timestamp(DAY_MS));
-    }
-
-    #[test]
-    fn today_starts_at_midnight_on_the_hosts_clock() {
-        let hour = 60 * 60 * 1000;
-        // 02:00 UTC on day 3 is 21:00 on day 2 five hours west: today began
-        // at 05:00 UTC on day 2.
-        assert_eq!(
-            start_of_day_at(Timestamp(DAY_MS * 3 + 2 * hour), -5 * hour),
-            Timestamp(DAY_MS * 2 + 5 * hour)
-        );
-        // 23:00 UTC on day 3 is 04:30 on day 4 at +5:30: today began at
-        // 18:30 UTC on day 3.
-        assert_eq!(
-            start_of_day_at(Timestamp(DAY_MS * 3 + 23 * hour), 5 * hour + hour / 2),
-            Timestamp(DAY_MS * 3 + 18 * hour + hour / 2)
-        );
     }
 }

@@ -522,7 +522,7 @@ fn a_failed_check_outside_main_checks_is_not_red_and_alerts_once_a_day() {
     assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
     // The headline is cut to the template's 70 characters; the detail
     // opens with it whole.
-    let head = "The check `nightly` failed on main of example/widgets on 1970-01-01 (UTC), \
+    let head = "The check `nightly` failed on main of example/widgets on 1970-01-01, \
                 but it does not make main red";
     assert_eq!(
         alerts[0].lines().next(),

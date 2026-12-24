@@ -1949,7 +1949,12 @@ fn a_press_over_the_days_cap_answers_429_while_the_first_job_runs() {
     );
     assert_eq!(code, "429", "{value}");
     assert_eq!(value["error"], "summary_cap");
-    assert!(value["detail"].as_str().unwrap().contains("00:00 UTC"));
+    assert!(
+        value["detail"]
+            .as_str()
+            .unwrap()
+            .contains("ends at midnight")
+    );
     // The first job still runs; pressing again joins it.
     let joined = ok(
         &world,

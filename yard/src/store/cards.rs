@@ -173,6 +173,24 @@ pub fn set_process_zone(name: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Set the zone of a command that opens the store itself (`--direct`,
+/// `--backup`), before it names a day: the config's `[console] time_zone`,
+/// else the host's zone, never the one the shell's `TZ` names. Call it before
+/// any thread starts, as [`set_process_zone`].
+pub fn set_command_zone(name: Option<&str>) -> Result<(), String> {
+    if name.is_some() {
+        return set_process_zone(name);
+    }
+    if std::env::var_os("TZ").is_some() {
+        // SAFETY: as in `set_process_zone`.
+        unsafe {
+            std::env::remove_var("TZ");
+            tzset();
+        }
+    }
+    Ok(())
+}
+
 /// Refuse a zone name the system's zone database does not hold, changing
 /// nothing: what `set_process_zone` checks before it sets, and a reload
 /// checks alone.
@@ -1020,7 +1038,7 @@ pub fn token_cap_card(
     }
 }
 
-/// The line that closes a token-cap card when the UTC day turns.
+/// The line that closes a token-cap card when the day turns.
 pub fn tokens_back(role: &str, labels: &Labels) -> String {
     format!("A new day began: {} may work again", labels.start(role))
 }

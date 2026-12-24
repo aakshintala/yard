@@ -134,7 +134,7 @@ pub(super) fn admit_caller(
         if used >= cap {
             return Err(format!(
                 "{caller} has used {used} of its {cap} tokens today (max_tokens_per_day): \
-                 it starts no job until the UTC day turns"
+                 it starts no job until the day turns"
             ));
         }
     }

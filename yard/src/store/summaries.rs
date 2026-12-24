@@ -10,13 +10,11 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, StoreError};
 use crate::types::Timestamp;
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
 /// The most bytes a stored summary holds.
 pub const SUMMARY_MAX_BYTES: usize = 600;
 
 /// What a summary job may spend: `reserve` per job, `per_day` across the
-/// UTC day's jobs (`[console] summary_reserve_tokens` and
+/// jobs of one day in the owner's time zone (`[console] summary_reserve_tokens` and
 /// `max_summary_tokens_per_day`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SummaryLimits {
@@ -144,13 +142,12 @@ impl Store {
         Ok(shown.unwrap_or(&topic.root).id)
     }
 
-    /// The tokens summary jobs are charged this UTC day: a job queued or
+    /// The tokens summary jobs are charged today: a job queued or
     /// running its reserve, an ended one what it used. A queued job is
     /// charged to the day it is in, as it starts then or later; any other to
     /// the day it started (or, if it never did, ended).
     pub fn summary_tokens_today(&self) -> Result<u64, StoreError> {
-        let now = self.now().0;
-        let day = now - now.rem_euclid(DAY_MS);
+        let day = self.today().start.0;
         let used: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(CASE WHEN state IN ('queued', 'running') THEN reserve
                                       ELSE COALESCE(tokens, reserve) END), 0)
@@ -226,11 +223,10 @@ impl Store {
         }
         let used = self.summary_tokens_today()?;
         if used.saturating_add(limits.reserve) > limits.per_day {
-            let now = self.now().0;
             return Ok(Pressed::Capped {
                 used,
                 per_day: limits.per_day,
-                day_ends: Timestamp(now - now.rem_euclid(DAY_MS) + DAY_MS),
+                day_ends: self.today().next,
             });
         }
         self.conn.execute(
@@ -362,6 +358,8 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    const DAY_MS: i64 = 24 * 60 * 60 * 1000;
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewPost, PostKind};
 

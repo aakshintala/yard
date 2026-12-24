@@ -15,26 +15,37 @@ pub enum StatsCommand {
         /// Only this repo's tickets.
         #[arg(long)]
         repo: Option<String>,
-        /// The trial's start, `YYYY-MM-DD` or `YYYY-MM-DDTHH:MMZ`, UTC; four
-        /// weeks before now when not given.
+        /// The trial's start: `YYYY-MM-DD`, that day's midnight in the
+        /// owner's time zone, or `YYYY-MM-DDTHH:MMZ`, UTC; four weeks before
+        /// now when not given.
         #[arg(long, value_parser = parse_start)]
-        since: Option<Timestamp>,
+        since: Option<String>,
     },
 }
 
-/// `YYYY-MM-DD`, its midnight UTC, or `YYYY-MM-DDTHH:MMZ`.
-pub(crate) fn parse_start(text: &str) -> Result<Timestamp, String> {
-    let full = match text.len() {
-        10 => format!("{text}T00:00Z"),
-        _ => text.to_string(),
+/// Refuse text that is neither `YYYY-MM-DD` nor `YYYY-MM-DDTHH:MMZ`. It
+/// stays text: a bare date is a day in the owner's time zone, which is known
+/// where the command runs, not where it is typed.
+pub(crate) fn parse_start(text: &str) -> Result<String, String> {
+    let read = match text.len() {
+        10 => crate::store::parse_day(text),
+        _ => crate::store::parse_at(text),
     };
-    crate::store::parse_at(&full)
-        .ok_or_else(|| format!("\"{text}\" is not a date: write YYYY-MM-DD or YYYY-MM-DDTHH:MMZ"))
+    read.map(|_| text.to_string())
+        .ok_or_else(|| not_a_date(text))
 }
 
-/// The date of `at`, `YYYY-MM-DD`.
-fn date(at: Timestamp) -> String {
-    crate::store::format_at(at)[..10].to_string()
+fn not_a_date(text: &str) -> String {
+    format!("\"{text}\" is not a date: write YYYY-MM-DD or YYYY-MM-DDTHH:MMZ")
+}
+
+/// The instant `--since` names.
+fn start(store: &Store, text: &str) -> Result<Timestamp, CliError> {
+    let at = match text.len() {
+        10 => store.day_named(text).map(|day| day.start),
+        _ => crate::store::parse_at(text),
+    };
+    at.ok_or_else(|| CliError::Usage(not_a_date(text)))
 }
 
 fn hours(secs: Option<i64>) -> String {
@@ -92,7 +103,10 @@ pub(super) fn stats_command(
         )));
     }
     let now = store.now();
-    let since = since.unwrap_or(Timestamp(now.0 - 28 * 24 * 60 * 60 * 1000));
+    let since = match since {
+        Some(text) => start(store, text)?,
+        None => Timestamp(now.0 - 28 * 24 * 60 * 60 * 1000),
+    };
     if since > now {
         return Err(CliError::Usage(format!(
             "--since {} is after now",
@@ -101,6 +115,7 @@ pub(super) fn stats_command(
     }
     let stats = store.pipeline_stats(repo.as_deref(), since)?;
     let (trial, baseline) = (&stats.trial, &stats.baseline);
+    let date = |at| store.date_of(at);
     let mut text = format!(
         "trial {} to {}, baseline {} to {}, {}",
         date(trial.from),

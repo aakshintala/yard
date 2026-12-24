@@ -886,7 +886,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     rebuilt("tickets/t-53.json", &one);
     assert_eq!(one["group"], Value::Null);
     assert_eq!(phased(&one), pairs(&[("Filed", "now")]));
-    assert_eq!(one["phases"][0]["outcome"], "Held until 2026-12-07 UTC");
+    assert_eq!(one["phases"][0]["outcome"], "Held until 2026-12-07");
     assert_eq!(one["phases"][0]["to"], Value::Null);
     for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
         let answer = owner_get(&world, path);

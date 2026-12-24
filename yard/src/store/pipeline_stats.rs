@@ -19,7 +19,6 @@ pub const FEWEST_TO_JUDGE: u32 = 5;
 /// the baseline's.
 pub const TOKEN_LIMIT: f64 = 1.5;
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// Which session a merged ticket's fix jobs ran in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -134,13 +133,6 @@ pub struct PipelineStats {
     pub verdict: &'static str,
 }
 
-/// The Monday at 00:00 UTC that begins the week of `at`. Day 0 of the epoch
-/// was a Thursday.
-fn monday(at: i64) -> i64 {
-    let days = at.div_euclid(DAY_MS);
-    (days - (days + 3).rem_euclid(7)) * DAY_MS
-}
-
 fn median(mut values: Vec<i64>) -> Option<i64> {
     if values.is_empty() {
         return None;
@@ -226,7 +218,13 @@ impl Store {
         // ends where the trial begins.
         let now = self.now();
         let trial = self.pipeline_window(repo, since, now, Timestamp(now.0 + 1))?;
-        let from = Timestamp(since.0 - 4 * WEEK_MS);
+        // From a midnight, four weeks are 28 calendar days, however long
+        // each day was.
+        let day = self.day_of(since);
+        let from = match since == day.start {
+            true => self.day_numbered(day.number - 28).start,
+            false => Timestamp(since.0 - 4 * WEEK_MS),
+        };
         let baseline = self.pipeline_window(repo, from, since, since)?;
         let (resumed, base) = (&trial.resumed, &baseline.all);
         let test = |name, resumed: f64, baseline: f64, limit: f64| Test {
@@ -317,11 +315,18 @@ impl Store {
                 .into_iter()
                 .map(|((repo, week), failures)| CiWeek {
                     repo,
-                    week: super::format_at(Timestamp(week))[..10].to_string(),
+                    week: self.date_of(Timestamp(week)),
                     failures,
                 })
                 .collect(),
         })
+    }
+
+    /// The Monday at 00:00, in the owner's time zone, that begins the week
+    /// of `at`. Day 0 of the epoch was a Thursday.
+    fn week_of(&self, at: Timestamp) -> Timestamp {
+        let day = self.day_of(at).number;
+        self.day_numbered(day - (day + 3).rem_euclid(7)).start
     }
 
     /// One merged ticket's facts, from its record and its jobs.
@@ -367,7 +372,7 @@ impl Store {
                 && checked.contains(&commit)
                 && failed.insert(commit)
             {
-                facts.ci_failures.push(monday(at));
+                facts.ci_failures.push(self.week_of(Timestamp(at)).0);
             }
         };
         for event in self.events(ticket)? {

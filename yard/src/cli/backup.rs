@@ -255,6 +255,10 @@ pub(super) fn run(
     refuse_writes(&cli.command)?;
     let config = cli.config.as_deref().map(Config::load).transpose()?;
     let token = token(config.as_ref(), env)?;
+    match &config {
+        Some(config) => super::set_command_zone(config)?,
+        None => crate::store::cards::set_command_zone(None).map_err(CliError::Usage)?,
+    }
     let copy = pick(path)?;
     // Declared before the store, so the store's connection closes first.
     let _scratch;
