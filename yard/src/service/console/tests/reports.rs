@@ -102,7 +102,11 @@ fn the_week_is_seven_days_of_merges_filings_parks_spend_and_findings() {
     assert_eq!(days, dates, "today is the seventh");
     assert_eq!(
         week["days"][3],
-        json!({"day": "2026-12-21", "merged": 0, "filed": 0, "parks": {}, "spend_usd": 0.0}),
+        json!({
+            "day": "2026-12-21", "merged": 0, "filed": 0, "parks": {}, "spend_usd": 0.0,
+            "spend_by_kind": {"build": 0.0, "fix": 0.0, "review": 0.0, "prepare": 0.0,
+                              "roles": 0.0, "other": 0.0},
+        }),
         "a day with nothing"
     );
     // `one`'s ticket was filed on the 18th, parked on the 19th and merged on
@@ -167,6 +171,40 @@ fn another_range_or_none_is_refused_and_no_repo_has_a_report() {
     assert_eq!(json_of(&world, "/api/reports/standing"), json!([]));
     let one = "/api/reports/standing?repo=example%2Fyard";
     assert_eq!(status(&owner_get(&world, one)), "404");
+}
+
+#[test]
+fn one_repo_narrows_every_figure_and_an_unknown_one_is_refused() {
+    let world = world_config("reports-repo", STANDING_REPOS);
+    at(&world, noon(24));
+    for (repo, cost) in [("example/widgets", 1.5), ("example/gadgets", 2.25)] {
+        let id = filed(&world, repo, "One");
+        record(&world, id, "parked", json!({"reason": "questions"}));
+        record(&world, id, "unparked", json!({}));
+        record(&world, id, "merge.done", json!({}));
+        ended(&world, id, JobKind::Build, Some(cost));
+        ended(&world, id, JobKind::Fix, None);
+        super::rounds::reviewed(&world, id, &[Cause::SpecGap]);
+    }
+
+    let one = json_of(&world, "/api/reports?range=week&repo=example%2Fgadgets");
+    let today = &one["days"][6];
+    assert_eq!(
+        (&today["filed"], &today["merged"], &today["parks"]),
+        (&json!(1), &json!(1), &json!({"questions": 1}))
+    );
+    assert_eq!(today["spend_usd"], 2.25);
+    assert_eq!(today["spend_by_kind"]["build"], 2.25);
+    assert_eq!(one["findings"], json!({"spec_gap": 1}));
+    assert_eq!(one["jobs_without_cost"], 1);
+    assert_eq!(one["not_tied_usd"], 0.0);
+    let all = json_of(&world, "/api/reports?range=week");
+    assert_eq!(all["days"][6]["filed"], 2);
+    assert_eq!(all["days"][6]["spend_usd"], 3.75);
+    for repo in ["example%2Fnone", "", "%zz"] {
+        let path = format!("/api/reports?range=week&repo={repo}");
+        assert_eq!(status(&owner_get(&world, &path)), "400", "{path}");
+    }
 }
 
 /// Widgets and gadgets have a report owner and reports; cogs has an owner and
