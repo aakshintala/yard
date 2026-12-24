@@ -1,0 +1,43 @@
+thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
+thread-top "" 16 402 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 430 88 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 458 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 466 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 458 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 84 462 24 12 bg=#e0e0e0 ink=#808080
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 480 320 45 bg=#e0e0e0 ink=#202020
+tick-10 "" 296 511 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Surveyor, 11:10"
+- "Reply" 39 548 29 12 bg=#e0e0e0 ink=#202020
+picture-archivist "" 16 537 28 28 bg=#606060 ink=#e0e0e0
+- "Lantern" 54 537 48 20 bg=#e0e0e0 ink=#202020
+- "11:14" 108 541 24 12 bg=#e0e0e0 ink=#808080
+- "Fine by me." 54 559 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 604 29 12 bg=#e0e0e0 ink=#202020
+picture-builder "" 16 593 28 28 bg=#2040c0 ink=#e0e0e0
+- "Mason" 54 593 42 20 bg=#e0e0e0 ink=#202020
+- "11:52" 102 597 25 12 bg=#e0e0e0 ink=#808080
+- "Fine by me." 54 615 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 661 29 12 bg=#e0e0e0 ink=#202020
+mark-scribe "" 16 650 28 28 bg=#e0e0e0 ink=#808080
+- "Scribe" 54 650 40 20 bg=#e0e0e0 ink=#202020
+- "11:58" 100 654 25 12 bg=#e0e0e0 ink=#808080
+- "Fine by me." 54 672 320 22 bg=#e0e0e0 ink=#202020
+phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+reply "" 68 728 302 34 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

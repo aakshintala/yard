@@ -1,10 +1,11 @@
 //! A role's mark (console-api.md, Role marks): one glyph from the console's `marks.json`, filled
 //! in the role's colour, light or dark by the device's setting. A role or the owner with a
 //! picture (Amendment 2026-12-05 (6)) has it drawn in a circle in place of the mark, once it has
-//! loaded; the mark shows until then, and stays when it fails.
+//! loaded; the mark shows until then, and stays when it fails. A retired role's picture or mark is
+//! drawn grayed wherever this draws it; the full-size viewer alone shows the stored picture.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
 use rune::shape::Shape;
@@ -56,16 +57,53 @@ fn lookup(mark: &Mark, dark: bool) -> Option<(&'static str, rune::Color)> {
     Some((&glyph.path, rune::color::hex(hex)?))
 }
 
+/// The gray of a retired role's mark, and the middle its picture's grays are drawn toward:
+/// neutral, and apart from the background in light and dark.
+const GRAY: u8 = 0x8c;
+
+/// A loaded picture as it is, and as a retired role's is drawn.
+struct Loaded {
+    stored: Pixels,
+    grayed: Pixels,
+}
+
 thread_local! {
     /// The pictures loaded, by content hash, ready to draw. The UI thread's only: the screens
     /// are drawn there, and a picture lands there.
-    static PICTURES: RefCell<HashMap<String, Pixels>> = RefCell::new(HashMap::new());
+    static PICTURES: RefCell<HashMap<String, Loaded>> = RefCell::new(HashMap::new());
+    /// The retired roles of the nav the frame is drawn with.
+    static RETIRED: RefCell<BTreeSet<String>> = RefCell::default();
+}
+
+/// Takes the retired roles of `nav` for what is drawn from now on.
+pub(super) fn set_retired(nav: Option<&Nav>) {
+    let ids = nav.map(|n| n.retired.keys().cloned().collect());
+    RETIRED.with(|r| *r.borrow_mut() = ids.unwrap_or_default());
+}
+
+fn retired(role: &str) -> bool {
+    RETIRED.with(|r| r.borrow().contains(role))
+}
+
+/// `rgba` without its colour, at a lower contrast, so that a picture with little colour of its
+/// own still reads as grayed.
+fn gray(mut rgba: Vec<u8>) -> Vec<u8> {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        let [r, g, b, _] = px.map(u32::from);
+        let light = (r * 54 + g * 183 + b * 19) >> 8;
+        let v = ((light * 3 + u32::from(GRAY) * 2) / 5) as u8;
+        px[..3].fill(v);
+    }
+    rgba
 }
 
 /// Holds the picture at `hash`, decoded, for drawing from the next frame.
 pub fn land(hash: &str, width: u32, height: u32, rgba: Vec<u8>) {
-    let pixels = Pixels::from_rgba(width, height, rgba);
-    PICTURES.with(|p| p.borrow_mut().insert(hash.to_owned(), pixels));
+    let loaded = Loaded {
+        stored: Pixels::from_rgba(width, height, rgba.clone()),
+        grayed: Pixels::from_rgba(width, height, gray(rgba)),
+    };
+    PICTURES.with(|p| p.borrow_mut().insert(hash.to_owned(), loaded));
 }
 
 /// Whether the picture at `hash` is ready to draw.
@@ -73,9 +111,9 @@ pub fn landed(hash: &str) -> bool {
     PICTURES.with(|p| p.borrow().contains_key(hash))
 }
 
-/// The picture at `hash` as it is drawn small, once it has loaded.
+/// The picture at `hash` as it is stored, at the size it is drawn small, once it has loaded.
 pub(super) fn picture(hash: &str) -> Option<Pixels> {
-    PICTURES.with(|p| p.borrow().get(hash).cloned())
+    PICTURES.with(|p| p.borrow().get(hash).map(|l| l.stored.clone()))
 }
 
 /// Loads each picture `nav` names that is not drawn or being loaded, off the UI thread: from
@@ -123,8 +161,8 @@ pub(super) fn forget() {
 
 /// The mark of `role` at `size` points, keyed `mark-<role>`, or its picture at `picture`, the
 /// content hash the nav gives, keyed `picture-<role>` once loaded. A name the file does not hold,
-/// or no mark, draws the role's initial, "Y" for the owner. `running` adds the dot of a session
-/// running.
+/// or no mark, draws the role's initial, "Y" for the owner. A retired role's picture and mark are
+/// grayed. `running` adds the dot of a session running.
 pub fn view(
     mark: Option<&Mark>,
     picture: Option<&str>,
@@ -133,7 +171,12 @@ pub fn view(
     running: bool,
     k: &Kit,
 ) -> El {
-    let pixels = picture.and_then(self::picture);
+    let grayed = retired(role);
+    let pixels = PICTURES.with(|p| {
+        let held = p.borrow();
+        let l = held.get(picture?)?;
+        Some(if grayed { &l.grayed } else { &l.stored }.clone())
+    });
     let drawn = match (pixels, mark.and_then(|m| lookup(m, k.dark))) {
         (Some(pixels), _) => el()
             .w(size)
@@ -141,15 +184,20 @@ pub fn view(
             .radius(size / 2.0)
             .pixels_fit(&pixels, SurfaceFit::Fill)
             .key(format!("picture-{role}")),
-        (None, Some((path, colour))) => el()
-            .w(size)
-            .h(size)
-            .shape(
-                Shape::new()
-                    .view_box(24.0, 24.0)
-                    .fill_svg_with(path, FillRule::EvenOdd, colour),
-            )
-            .key(format!("mark-{role}")),
+        (None, Some((path, mut colour))) => {
+            if grayed {
+                colour =
+                    rune::color::hex(&format!("#{GRAY:02x}{GRAY:02x}{GRAY:02x}")).unwrap_or(colour);
+            }
+            el().w(size)
+                .h(size)
+                .shape(Shape::new().view_box(24.0, 24.0).fill_svg_with(
+                    path,
+                    FillRule::EvenOdd,
+                    colour,
+                ))
+                .key(format!("mark-{role}"))
+        }
         (None, None) => el()
             .w(size)
             .h(size)
@@ -208,6 +256,10 @@ pub fn state_dot(role: &str, state: RoleState, k: &Kit) -> El {
         .center()
         .child(inner)
 }
+
+#[cfg(test)]
+#[path = "mark/retired_tests.rs"]
+mod retired_tests;
 
 #[cfg(test)]
 mod tests {

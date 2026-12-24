@@ -28,17 +28,26 @@ pub struct Nav {
     pub roles: std::collections::BTreeMap<String, Role>,
     #[serde(default)]
     pub owner: Owner,
+    /// Roles no longer configured, for what they wrote; none from a `yardd` that does not send
+    /// them. No mention, picker or list offers one.
+    #[serde(default)]
+    pub retired: std::collections::BTreeMap<String, Role>,
 }
 
 impl Nav {
     /// The mark of `role`, when the nav gives one.
     pub fn mark(&self, role: &str) -> Option<&Mark> {
-        self.roles.get(role).map(|r| &r.mark).or_else(|| {
+        self.role(role).map(|r| &r.mark).or_else(|| {
             self.direct
                 .iter()
                 .find(|d| d.role == role)
                 .and_then(|d| d.mark.as_ref())
         })
+    }
+
+    /// The entry of `role`, configured or retired.
+    fn role(&self, role: &str) -> Option<&Role> {
+        self.roles.get(role).or_else(|| self.retired.get(role))
     }
 
     /// Every configured role, by id: those with a Direct row and those with only a mark.
@@ -50,10 +59,11 @@ impl Nav {
             .collect()
     }
 
-    /// Each role with a display name: its id and the name.
+    /// Each role with a display name, configured or retired: its id and the name.
     pub fn display_names(&self) -> std::collections::BTreeMap<String, String> {
         self.roles
             .iter()
+            .chain(&self.retired)
             .filter_map(|(id, r)| Some((id.clone(), r.name.clone()?)))
             .collect()
     }
@@ -62,15 +72,16 @@ impl Nav {
     pub fn picture(&self, name: &str) -> Option<&str> {
         match name {
             "owner" => self.owner.picture.as_deref(),
-            _ => self.roles.get(name)?.picture.as_deref(),
+            _ => self.role(name)?.picture.as_deref(),
         }
     }
 
-    /// Each name with a picture, and its hash: the roles, then the owner.
+    /// Each name with a picture, and its hash: the roles, the retired ones, then the owner.
     pub fn pictures(&self) -> Vec<(&str, &str)> {
         let roles = self
             .roles
             .iter()
+            .chain(&self.retired)
             .filter_map(|(name, r)| Some((name.as_str(), r.picture.as_deref()?)));
         roles
             .chain(self.owner.picture.as_deref().map(|h| ("owner", h)))
@@ -209,6 +220,7 @@ mod tests {
         assert_eq!(nav.direct[0].role, "surveyor");
         assert_eq!(nav.system.state, "running");
         assert!(nav.pictures().is_empty(), "no picture in the fixture");
+        assert!(nav.retired.is_empty(), "the fixture, as a yardd without it");
     }
 
     #[test]
@@ -221,5 +233,19 @@ mod tests {
         assert_eq!(nav.picture("owner"), Some("0a"));
         assert_eq!(nav.picture("surveyor"), None);
         assert_eq!(nav.pictures(), [("design", "d1"), ("owner", "0a")]);
+    }
+
+    #[test]
+    fn a_retired_role_keeps_its_name_mark_and_picture_and_is_no_role_to_offer() {
+        let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        body["retired"] = serde_json::json!({"surveyor2": {
+            "name": "Lantern", "picture": "e1", "mark": {"glyph": "key", "colour": "green"},
+        }});
+        let nav: Nav = serde_json::from_value(body).unwrap();
+        assert_eq!(nav.picture("surveyor2"), Some("e1"));
+        assert_eq!(nav.pictures(), [("surveyor2", "e1")]);
+        assert_eq!(nav.mark("surveyor2").unwrap().glyph, "key");
+        assert_eq!(nav.display_names()["surveyor2"], "Lantern");
+        assert!(!nav.role_ids().contains("surveyor2"));
     }
 }

@@ -923,6 +923,9 @@ pub use direct::direct;
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;
 #[cfg(test)]
+#[path = "topics/nav_retired_tests.rs"]
+mod nav_retired_tests;
+#[cfg(test)]
 #[path = "topics/nav_state_tests.rs"]
 mod nav_state_tests;
 #[cfg(test)]

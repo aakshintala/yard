@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::store::{OWNER, PostKind, Store, StoreError, TopicNav};
+use crate::store::{OWNER, PostKind, RoleMark, Store, StoreError, TopicNav};
 
 #[derive(Default)]
 struct Counts {
@@ -91,14 +91,26 @@ pub fn nav(
     let marks = store.marks(roles)?;
     let pictures = store.picture_hashes()?;
     let names = store.role_names()?;
-    let role_marks: serde_json::Map<String, Value> = marks
+    let entry = |role: &String, mark: &RoleMark| {
+        let entry =
+            json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role)});
+        (role.clone(), entry)
+    };
+    let role_marks: serde_json::Map<String, Value> =
+        marks.iter().map(|(role, mark)| entry(role, mark)).collect();
+    // Retired marks are resolved beside the configured ones, so an unpicked
+    // one derives as it did; the configured marks are resolved without them.
+    let gone = store.retired_roles(roles)?;
+    let every: Vec<&str> = roles
         .iter()
-        .map(|(role, mark)| {
-            (
-                role.clone(),
-                json!({"mark": mark.mark, "name": names.get(role), "picture": pictures.get(role)}),
-            )
-        })
+        .copied()
+        .chain(gone.iter().map(String::as_str))
+        .collect();
+    let retired: serde_json::Map<String, Value> = store
+        .marks(&every)?
+        .iter()
+        .filter(|(role, _)| gone.contains(*role))
+        .map(|(role, mark)| entry(role, mark))
         .collect();
     let works: Vec<Value> = works
         .iter()
@@ -139,7 +151,7 @@ pub fn nav(
         "merged_today": store.merged_count_since(super::super::tickets::start_of_day(store))?,
         "open_tickets": store.open_ticket_count()?, "works": works,
         "general": {"open": general.open, "needs_you": general.owed, "unread": general.unread, "last_at": general_last},
-        "direct": direct, "roles": role_marks, "owner": {"picture": pictures.get(OWNER)},
+        "direct": direct, "roles": role_marks, "retired": retired, "owner": {"picture": pictures.get(OWNER)},
         "system": {"state": state},
     }))
 }

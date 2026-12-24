@@ -122,6 +122,21 @@ impl Store {
             .collect::<Result<_, _>>()?)
     }
 
+    /// The retired roles, by id, when `roles` are the configured ones: each
+    /// name but `owner` that still has a picture, a display name or a picked
+    /// mark (console-api.md, `GET /api/nav`, `retired`).
+    pub fn retired_roles(&self, roles: &[&str]) -> Result<BTreeSet<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT name FROM pictures UNION SELECT role FROM role_names \
+             UNION SELECT role FROM role_marks",
+        )?;
+        let mut held: BTreeSet<String> = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        held.retain(|name| name != OWNER && !roles.contains(&name.as_str()));
+        Ok(held)
+    }
+
     /// The labels as they stand now.
     pub fn labels(&self) -> Result<Labels, StoreError> {
         Ok(Labels {
