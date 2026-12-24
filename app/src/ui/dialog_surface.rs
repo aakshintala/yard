@@ -1,6 +1,29 @@
 //! The shared raised surface for every app dialog (app.md, Dialog surfaces).
 
+use rune::{Cx, El};
 use rune_kit::{DialogMetrics, Kit};
+
+use super::State;
+
+/// Rune's own layer margin around a dialog, for one that sets none.
+pub(super) const MARGIN: f32 = 16.0;
+
+/// Keeps the dialog just built on `layer` clear of the safe area and the keyboard: a dialog
+/// centres in the whole window, and a tall one would reach under the status bar. `margin` is the
+/// dialog's own layer margin, kept inside them.
+pub(super) fn keep_clear(cx: &Cx<State>, margin: f32, layer: &mut Vec<El>) {
+    let [top, right, bottom, left] = cx.safe_area();
+    let bottom = bottom.max(cx.keyboard_inset());
+    if let Some(boxed) = layer.pop() {
+        layer.push(
+            boxed
+                .pt(margin + top)
+                .pr(margin + right)
+                .pb(margin + bottom)
+                .pl(margin + left),
+        );
+    }
+}
 
 /// Keep Rune's dialog layout and overlay shadow, changing only its surface and edge.
 pub(super) fn apply(k: &mut Kit) {

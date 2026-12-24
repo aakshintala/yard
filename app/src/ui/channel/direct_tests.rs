@@ -1185,6 +1185,49 @@ fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conver
     assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
 }
 
+/// t-1707: a long message scrolls inside Select text, which stays inside the safe area.
+#[test]
+fn on_the_iphone_select_text_of_a_long_message_scrolls_inside_the_safe_area() {
+    let fake = Arc::new(Fake::console());
+    let long = "One more line of the answer.\n\n".repeat(60);
+    serve(&fake, &[(91, 1, "coordinator", &long)]);
+    let mut rt = opened(&fake, PHONE);
+    let safe = [59.0, 0.0, 34.0, 0.0];
+    rt.set_safe_area(safe);
+    frames(&mut rt, 2);
+    // The message is taller than the screen: press it where it shows.
+    let [x, y, w, h] = crate::ui_tests::element(&rt, "body-91").unwrap().visible;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(&mut rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "menu-select");
+    frames(&mut rt, 3);
+    let [_, top, _, height] = rect(&rt, "select-text-dialog");
+    assert!(
+        top >= safe[0] && top + height <= PHONE.1 - safe[2],
+        "the dialog at {top}, {height} tall, leaves the safe area"
+    );
+    let [x, y, w, h] = rect(&rt, "select-scroll");
+    assert!(y + h <= top + height, "the text runs past the dialog");
+    let before = rect(&rt, "select-body-91")[1];
+    let (x, y) = (x + w / 2.0, y + h - 20.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for n in 1..=8 {
+        let at = y - 30.0 * n as f32;
+        rt.touch(1, rune::TouchPhase::Moved, x, at, 0.05 * f64::from(n));
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y - 240.0, 0.5);
+    rt.settle_all();
+    frames(&mut rt, 2);
+    assert!(rect(&rt, "select-body-91")[1] < before, "the text did not scroll");
+    let done = rect(&rt, "select-done");
+    assert!(done[1] >= top && done[1] + done[3] <= top + height);
+    crate::ui_tests::click(&mut rt, "select-done");
+    assert!(crate::ui_tests::element(&rt, "select-body-91").is_none());
+}
+
 /// t-1007 (D-1007-1): Done leaves Select text, with no quote written.
 #[test]
 fn on_the_iphone_done_leaves_select_text() {

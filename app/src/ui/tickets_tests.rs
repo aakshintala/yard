@@ -295,6 +295,83 @@ fn a_long_sheet_on_the_phone_scrolls_to_its_last_row() {
     );
 }
 
+/// Drags a finger up from `from` by `by` points, as a scroll does.
+fn drag_up(rt: &mut Runtime<State>, from: &str, by: f32) {
+    let [x, y, w, h] = rect(rt, from);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for n in 1..=8 {
+        let at = y - by * n as f32 / 8.0;
+        rt.touch(1, rune::TouchPhase::Moved, x, at, 0.05 * f64::from(n));
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y - by, 0.5);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn every_sheet_stays_inside_the_safe_area_and_its_last_row_can_be_pressed() {
+    // Short enough, between a status bar and a home indicator, that State and Filters overflow.
+    let (size, safe) = ((390.0, 420.0), [59.0, 0.0, 34.0, 0.0]);
+    for (pill, pick_) in [
+        ("tickets-tab", Pick::Tab),
+        ("tickets-state", Pick::State),
+        ("tickets-filters", Pick::Filters),
+        ("tickets-sort", Pick::Sort),
+    ] {
+        let mut rt = listed(size);
+        rt.set_safe_area(safe);
+        rt.frame(1.0 / 60.0);
+        if !has(&rt, pill) {
+            assert_eq!(pill, "tickets-tab", "{pill} is not drawn");
+            continue;
+        }
+        click(&mut rt, pill);
+        let name = pick_.name();
+        let n = on_drawn(&mut rt, |t| {
+            entries(t, pick_)
+                .iter()
+                .rposition(|e| matches!(e, Entry::Choice { .. }))
+        })
+        .flatten()
+        .expect("choices");
+        let last = format!("pick-{name}-{n}");
+        let panel = format!("picker-tickets-{name}-dialog");
+        let [_, top, _, height] = rect(&rt, &panel);
+        assert!(
+            top >= safe[0] && top + height <= size.1 - safe[2],
+            "{name}: the sheet at {top}, {height} tall, leaves the safe area"
+        );
+        // The first row of every sheet is its first entry, or the one under its heading.
+        let first = if has(&rt, &format!("pick-{name}-0")) {
+            format!("pick-{name}-0")
+        } else {
+            format!("pick-{name}-1")
+        };
+        for _ in 0..12 {
+            let [_, y, _, h] = rect(&rt, &last);
+            if y + h <= top + height {
+                break;
+            }
+            let from = crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with(&format!("pick-{name}-")))
+                .find(|k| {
+                    let [_, y, _, h] = rect(&rt, k);
+                    y >= top + height / 2.0 && y + h <= top + height
+                })
+                .unwrap_or_else(|| first.clone());
+            drag_up(&mut rt, &from, 120.0);
+            assert!(has(&rt, &panel), "{name}: a drag picked a row");
+        }
+        let [_, y, _, h] = rect(&rt, &last);
+        assert!(y + h <= top + height, "{name}: {last} is not reached");
+        click(&mut rt, &last);
+        assert!(!has(&rt, &panel), "{name}: {last} was not picked");
+    }
+}
+
 fn ticket_ready(st: &State, id: &str) -> bool {
     matches!(st.top(), Screen::Ticket(t) if t.id == id && !matches!(t.read, super::super::ticket::Read::Loading))
 }

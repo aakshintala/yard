@@ -14,7 +14,7 @@
 mod named;
 
 use crate::ui::Fit as _;
-use rune::{El, Key, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, Key, ScrollSpec, Span, TextEdit, Tx, col, el, row, text};
 use rune_kit::search::Fold;
 use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
 use serde_json::Value;
@@ -1102,7 +1102,7 @@ pub fn view(s: &Search, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 /// The open chip's picker: a menu under the chip from 900 points, else a sheet.
-pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+pub(super) fn picker(st: &State, k: &Kit, width: f32, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some(s) = shown(st) else {
         return;
     };
@@ -1133,7 +1133,13 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         menu.build_overlay(k, layer);
         return;
     }
-    let mut body = col().w_full().pb(16.0).scroll(ScrollSpec::default());
+    // The list takes what the title leaves of the screen, and scrolls inside it.
+    let mut body = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .pb(16.0)
+        .scroll(ScrollSpec::default());
     for (n, (value, label)) in choices.into_iter().enumerate() {
         let checked = held.as_deref() == value.as_ref().map(|(_, l)| l.as_str());
         body = body.child(
@@ -1155,9 +1161,11 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     Dialog::new(format!("picker-{name}"), chip.title())
         .open(true)
         .width(width.min(400.0) - 32.0)
+        .fit()
         .child(body)
         .on_close(close_picker)
         .build(k, layer);
+    super::dialog_surface::keep_clear(cx, super::dialog_surface::MARGIN, layer);
 }
 
 /// What the tests wait on.
@@ -1235,6 +1243,47 @@ mod tests {
             .into_iter()
             .filter_map(|u| u.split_once("/api/search?").map(|(_, q)| q.to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn a_long_chip_sheet_on_the_phone_scrolls_to_its_last_row_and_a_drag_picks_nothing() {
+        let fake = Arc::new(Fake::console());
+        // Short, so the places do not all fit.
+        let size = (PHONE.0, 420.0);
+        let mut rt = home(&fake, size);
+        open(&mut rt, "bar-search");
+        let safe = [59.0, 0.0, 34.0, 0.0];
+        rt.set_safe_area(safe);
+        rt.frame(1.0 / 60.0);
+        crate::ui_tests::click(&mut rt, "chip-in");
+        let n = read(&mut rt, |st| {
+            Search::options(Chip::In, home::nav_now(st)).len()
+        });
+        let last = format!("pick-in-{n}");
+        let [_, top, _, height] = crate::ui_tests::rect(&rt, "picker-in-dialog");
+        assert!(top >= safe[0] && top + height <= size.1 - safe[2]);
+        let foot = |rt: &Runtime<State>| {
+            let [_, y, _, h] = crate::ui_tests::rect(rt, &last);
+            y + h
+        };
+        assert!(foot(&rt) > top + height, "the rows fit: nothing to scroll");
+        for _ in 0..4 {
+            let [x, y, w, h] = crate::ui_tests::rect(&rt, "picker-in-dialog");
+            let (x, y) = (x + w / 2.0, y + h - 60.0);
+            rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+            for step in 1..=8 {
+                let at = y - 40.0 * step as f32;
+                rt.touch(1, rune::TouchPhase::Moved, x, at, 0.05 * f64::from(step));
+            }
+            rt.touch(1, rune::TouchPhase::Ended, x, y - 320.0, 0.5);
+            rt.settle_all();
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(has(&rt, "picker-in-dialog"), "a drag picked a row");
+        assert!(foot(&rt) <= top + height, "{last} is not reached");
+        crate::ui_tests::click(&mut rt, &last);
+        assert!(!has(&rt, "picker-in-dialog"), "{last} was not picked");
+        assert!(read(&mut rt, |st| shown(st).unwrap().place.is_some()));
     }
 
     fn ids(rt: &mut Runtime<State>) -> Vec<String> {
