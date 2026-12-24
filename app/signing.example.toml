@@ -20,8 +20,8 @@ bundle_id = "com.example.yard"
 # identity = "Apple Development: Example Name (EXAMPLE000)"
 # A keychain of its own for the signing certificate and key, so an install runs over a remote
 # connection (README.md, A keychain for remote installs). The identity is then looked up only
-# there. It must also be in the user's search list. A relative path is read from this file's
-# directory.
+# there, and the keychain is first in the user's search list while the script signs. A relative
+# path is read from this file's directory.
 # keychain = "~/Library/Keychains/example-signing.keychain-db"
 
 [mac]

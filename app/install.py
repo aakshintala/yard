@@ -13,14 +13,16 @@ settings file, the profile, the toolchain and the signing certificate, which say
 missing and how to add it. --check stops after it. The second form puts the app icon into a
 bundle the run scripts made.
 
-With `keychain` in the settings file, the identity is looked up in that keychain alone and every
-signing call names it. Signing may stop on a Keychain prompt for the certificate's key. Runs on
+With `keychain` in the settings file, the identity is looked up in that keychain alone, and the
+keychain is first in the user's search list while the bundle is signed; the list is then put back
+as it was. Signing may stop on a Keychain prompt for the certificate's key. Runs on
 the Mac's own python3 (3.9), so it reads the settings file itself rather than with tomllib.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -29,6 +31,7 @@ import plistlib
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -646,6 +649,80 @@ def notify_entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
+class Interrupted(BaseException):
+    """A signal that ends the script, raised so that what it changed is put back first."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def ignore_stops() -> None:
+    for each in STOPS:
+        signal.signal(each, signal.SIG_IGN)
+
+
+def interrupted(signum: int, frame: object) -> None:
+    # A second signal must not cut the restore short.
+    ignore_stops()
+    raise Interrupted(signum)
+
+
+def search_list() -> list[str]:
+    """The user's keychain search list, in order. A list that cannot be read whole is refused:
+    putting back a part of it would drop the rest."""
+    listed = run("security", "list-keychains", "-d", "user")
+    lines = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if listed.returncode != 0 or not all(len(line) > 1 and line[0] == line[-1] == '"' for line in lines):
+        why = listed.stderr.strip() or listed.stdout.strip() or listed.returncode
+        raise Refused([f"The keychain search list could not be read: {why}"])
+    return [line[1:-1] for line in lines]
+
+
+def set_search_list(keychains: list[str]) -> subprocess.CompletedProcess:
+    return run("security", "list-keychains", "-d", "user", "-s", *keychains)
+
+
+@contextlib.contextmanager
+def searched_first(keychain: str | None):
+    """Puts `keychain` first in the user's search list for the body, then puts back the list as
+    it was, also when the body fails or SIGINT, SIGTERM or SIGHUP arrives. `codesign` needs
+    this: `--keychain` alone finds nothing outside the list, and fails when a keychain ahead of
+    the named one holds the same certificate. With no `keychain` the list is left alone."""
+    if not keychain:
+        yield
+        return
+    before = search_list()
+    handlers = {each: signal.getsignal(each) for each in STOPS}
+    try:
+        for each, handler in handlers.items():
+            # One already ignored (nohup) stays ignored.
+            if handler != signal.SIG_IGN:
+                signal.signal(each, interrupted)
+        done = set_search_list([keychain] + [k for k in before if k != keychain])
+        if done.returncode != 0:
+            why = done.stderr.strip() or done.returncode
+            raise Refused([f"The keychain search list could not be set: {why}"])
+        yield
+    finally:
+        try:
+            # Ignored signals are inherited, so one sent to the process group spares `security`.
+            ignore_stops()
+        finally:
+            restored = set_search_list(before)
+            for each, handler in handlers.items():
+                signal.signal(each, handler)
+            if restored.returncode != 0:
+                command = " ".join(["security list-keychains -d user -s", *map(shlex.quote, before)])
+                why = restored.stderr.strip() or restored.returncode
+                raise Refused([
+                    f"The keychain search list could not be put back ({why}). Put it back with: {command}"
+                ])
+
+
 def sign(identity: str, ents: dict, path: Path, keychain: str | None = None) -> None:
     only = ["--keychain", keychain] if keychain else []
     with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
@@ -722,8 +799,11 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
         shutil.copy2(binary.with_name(NOTIFY_EXECUTABLE), exe_dir / NOTIFY_EXECUTABLE)
         (inner / "Info.plist").write_bytes(plistlib.dumps(notify_info_plist(platform, settings, commit)))
         (inner / embedded).write_bytes(notify)
-        sign(identity, notify_entitlements(platform, settings), appex, settings.get("keychain"))
-    sign(identity, entitlements(platform, settings), app, settings.get("keychain"))
+    keychain = settings.get("keychain")
+    with searched_first(keychain):
+        if notify is not None:
+            sign(identity, notify_entitlements(platform, settings), appex, keychain)
+        sign(identity, entitlements(platform, settings), app, keychain)
     return app
 
 
@@ -893,6 +973,9 @@ def main(argv: list[str]) -> int:
             install_mac(app, settings)
         else:
             install_iphone(app, settings, profile, notify[0] if notify else None)
+    except Interrupted as e:
+        print(f"install.py {args.platform}: stopped by {signal.Signals(e.signum).name}", file=sys.stderr)
+        return 128 + e.signum
     except Refused as e:
         print(f"install.py {args.platform}: refused:", file=sys.stderr)
         for line in e.problems:

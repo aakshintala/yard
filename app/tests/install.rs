@@ -1035,7 +1035,7 @@ fn a_named_keychain_is_the_only_one_searched_and_every_signing_names_it() {
         &bin,
         "security",
         &format!(
-            "echo \"$*\" >> '{log}'\necho \"{line}\"\n[ $# -gt 4 ] || echo \"{line}\"",
+            "echo \"$*\" >> '{log}'\n[ \"$1\" = find-identity ] || exit 0\necho \"{line}\"\n[ $# -gt 4 ] || echo \"{line}\"",
             log = dir.join("security.log").display(),
         ),
     );
@@ -1075,10 +1075,14 @@ fn a_named_keychain_is_the_only_one_searched_and_every_signing_names_it() {
     let keychain = dir.canonicalize().unwrap().join("signing.keychain-db");
     let keychain = keychain.to_str().unwrap();
     let asked = std::fs::read_to_string(dir.join("security.log")).unwrap();
+    // The search list is read and written only for the run that names a keychain.
     assert_eq!(
         asked.lines().collect::<Vec<_>>(),
         [
             format!("find-identity -v -p codesigning {keychain}"),
+            "list-keychains -d user".to_owned(),
+            format!("list-keychains -d user -s {keychain}"),
+            "list-keychains -d user -s".to_owned(),
             "find-identity -v -p codesigning".to_owned(),
         ],
     );
@@ -1093,6 +1097,121 @@ fn a_named_keychain_is_the_only_one_searched_and_every_signing_names_it() {
     assert!(signs[1].ends_with("Yard.app"), "{signed}");
     assert!(!signs[2..].join("\n").contains("--keychain"), "{signed}");
     std::fs::remove_dir_all(dir).ok();
+}
+
+const LIST: &str = "/k/login.keychain-db\n/k/with space.keychain-db\n";
+
+/// Signs a Mac bundle and its extension with the keychain `/k/signing.keychain-db`, over the
+/// search list `LIST`. `security` is a stand-in that keeps the list in a file, one entry a line,
+/// and fails the call numbered `failing_set` that sets it; `codesign` is one that records the list
+/// it runs under and then does `during`. What the script printed, the list left, and the list as
+/// each signing saw it.
+fn sign_over_search_list(tag: &str, during: &str, failing_set: u32) -> (String, String, String) {
+    let dir = scratch(tag);
+    let bin = dir.join("bin");
+    let (list, seen, sets) = (dir.join("list"), dir.join("seen"), dir.join("sets"));
+    std::fs::write(&list, LIST).unwrap();
+    fake_program(
+        &bin,
+        "security",
+        &format!(
+            r#"if [ "$4" = -s ]; then
+  echo >> '{sets}'
+  [ "$(wc -l < '{sets}')" -eq {failing_set} ] && {{ echo 'no write' >&2; exit 1; }}
+  shift 4
+  : > '{list}'
+  for k; do echo "$k" >> '{list}'; done
+else
+  sed 's/.*/    "&"/' '{list}'
+fi"#,
+            sets = sets.display(),
+            list = list.display(),
+        ),
+    );
+    fake_program(
+        &bin,
+        "codesign",
+        &format!(
+            "cat '{}' >> '{}'\necho -- >> '{}'\n{during}",
+            list.display(),
+            seen.display(),
+            seen.display()
+        ),
+    );
+    std::fs::write(dir.join("yard-app"), b"app").unwrap();
+    std::fs::write(dir.join("yard-notify"), b"extension").unwrap();
+    let out = python_with(
+        &bin,
+        &format!(
+            "import signal, subprocess\n\
+             install.APP_DIR = pathlib.Path({dir:?})\n\
+             install.info_plist = lambda *a: {{'CFBundleShortVersionString': '1', 'CFBundleVersion': '1'}}\n\
+             install.add_icon = lambda *a: None\n\
+             try:\n\
+             \x20   install.bundle('mac', {{'bundle_id': 'org.test.yard', 'team': 'T', 'console_host': 'h', \
+             'keychain': '/k/signing.keychain-db'}}, pathlib.Path({binary:?}), 'ID', 'c', b'APP', b'NOTIFY')\n\
+             \x20   print('signed')\n\
+             except subprocess.CalledProcessError:\n\
+             \x20   print('codesign failed')\n\
+             except install.Interrupted as e:\n\
+             \x20   print('stopped by', signal.Signals(e.signum).name)\n\
+             except install.Refused as e:\n\
+             \x20   print('; '.join(e.problems))\n",
+            dir = dir.to_str().unwrap(),
+            binary = dir.join("yard-app").to_str().unwrap(),
+        ),
+    );
+    let left = std::fs::read_to_string(&list).unwrap();
+    let seen = std::fs::read_to_string(&seen).unwrap();
+    std::fs::remove_dir_all(dir).ok();
+    (out, left, seen)
+}
+
+/// The named keychain is first while `codesign` runs, and the list is as before afterwards:
+/// after a success, a failing `codesign`, and each signal that can stop the script while it signs.
+#[test]
+fn the_named_keychain_is_first_while_signing_and_the_list_is_then_put_back() {
+    let first = format!("/k/signing.keychain-db\n{LIST}--\n");
+    for (tag, during, said, signings) in [
+        ("list-ok", "exit 0", "signed", 2),
+        ("list-fails", "exit 1", "codesign failed", 1),
+        (
+            "list-int",
+            "kill -INT $PPID; exec sleep 30",
+            "stopped by SIGINT",
+            1,
+        ),
+        (
+            "list-term",
+            "kill -TERM $PPID; exec sleep 30",
+            "stopped by SIGTERM",
+            1,
+        ),
+        (
+            "list-hup",
+            "kill -HUP $PPID; exec sleep 30",
+            "stopped by SIGHUP",
+            1,
+        ),
+    ] {
+        let (out, left, seen) = sign_over_search_list(tag, during, 0);
+        assert_eq!(out.lines().last(), Some(said), "{tag}: {out}");
+        assert_eq!(seen, first.repeat(signings), "{tag}");
+        assert_eq!(left, LIST, "{tag}");
+    }
+}
+
+/// A list that cannot be put back fails the install and says how to put it back by hand.
+#[test]
+fn a_search_list_that_cannot_be_put_back_is_refused_with_the_command() {
+    let (out, _, _) = sign_over_search_list("list-stuck", "exit 0", 2);
+    assert!(
+        out.contains(
+            "Put it back with: security list-keychains -d user -s /k/login.keychain-db '/k/with space.keychain-db'"
+        ),
+        "{out}"
+    );
+    assert!(!out.contains("signed\n"), "{out}");
 }
 
 /// `devicectl list devices` that fails is reported with its own error, not as an unpaired
