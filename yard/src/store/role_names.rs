@@ -123,15 +123,28 @@ impl Store {
     }
 
     /// The retired roles, by id, when `roles` are the configured ones: each
-    /// name but `owner` that still has a picture, a display name or a picked
-    /// mark (console-api.md, `GET /api/nav`, `retired`).
+    /// name but `owner` that has posted, or that still has a picture, a
+    /// display name or a picked mark (console-api.md, `GET /api/nav`,
+    /// `retired`). `yardd`, `admin` and a lane (`lane-t-<n>`, which posted
+    /// before lanes were refused) are senders that were never roles.
     pub fn retired_roles(&self, roles: &[&str]) -> Result<BTreeSet<String>, StoreError> {
+        // Each step seeks the next sender, past the other posts of this one,
+        // on the index `posts_sender` and by its expression.
         let mut statement = self.conn.prepare(
-            "SELECT name FROM pictures UNION SELECT role FROM role_names \
+            "WITH RECURSIVE senders (name) AS (
+                 SELECT (SELECT sender || '' FROM posts ORDER BY sender || '' LIMIT 1)
+                 UNION ALL
+                 SELECT (SELECT p.sender || '' FROM posts p
+                         WHERE p.sender || '' > senders.name ORDER BY p.sender || '' LIMIT 1)
+                 FROM senders WHERE senders.name IS NOT NULL)
+             SELECT name FROM senders
+             WHERE name IS NOT NULL AND name NOT IN (?1, 'admin')
+                 AND name NOT GLOB 'lane-t-[0-9]*'
+             UNION SELECT name FROM pictures UNION SELECT role FROM role_names
              UNION SELECT role FROM role_marks",
         )?;
         let mut held: BTreeSet<String> = statement
-            .query_map([], |row| row.get(0))?
+            .query_map([YARDD], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         held.retain(|name| name != OWNER && !roles.contains(&name.as_str()));
         Ok(held)

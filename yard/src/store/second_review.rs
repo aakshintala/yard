@@ -222,11 +222,11 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::{new_ticket, store};
-    use crate::store::{Activating, ActivationState, EndReason, Ended, Exit, ParkRouting};
+    use crate::store::{Activating, ActivationState, EndReason, Ended, Exit};
 
     /// A store whose surveyor takes activations.
     fn activating(store: Store) -> Store {
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {

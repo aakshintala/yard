@@ -947,13 +947,48 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config with no `[roles]` table whose one repo,
-    /// `example/widgets` as in `yard.example.toml`, names flywheel its
-    /// role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of `yard.example.toml`, its three roles and what each
+    /// takes, less its repo's role.
+    pub(crate) fn team() -> super::ParkRouting {
+        use crate::config::RoleList;
+        let switchyard = RoleList::of(&["switchyard"]);
+        let flywheel = RoleList::of(&["flywheel"]);
+        super::ParkRouting {
+            roles: ["surveyor", "flywheel", "switchyard"]
+                .map(String::from)
+                .to_vec(),
+            workflows: vec!["switchyard".to_string()],
+            unknown_filer: "surveyor".to_string(),
+            triage: "surveyor".to_string(),
+            ratifiers: [
+                ("surveyor", "flywheel"),
+                ("flywheel", "surveyor"),
+                ("switchyard", "surveyor"),
+            ]
+            .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
+            .into(),
+            alerts: crate::config::Alerts {
+                host: switchyard.clone(),
+                github_repo: switchyard.clone(),
+                ci_queued: switchyard.clone(),
+                activation_failed: switchyard.clone(),
+                ci: switchyard,
+                token_cap: flywheel.clone(),
+                quota: flywheel.clone(),
+                idle: flywheel,
+                github: RoleList::of(&["switchyard", "flywheel"]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// [`team`] with its one repo, `example/widgets`, as flywheel's: a park
+    /// on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
-            ..Default::default()
+            ..team()
         }
     }
 

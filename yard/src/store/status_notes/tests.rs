@@ -3,8 +3,8 @@ use serde_json::json;
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
+use crate::store::Activating;
 use crate::store::testing::{execute, store, ticket};
-use crate::store::{Activating, ParkRouting};
 use crate::types::JobId;
 use std::sync::Arc;
 
@@ -242,7 +242,7 @@ fn the_pack_names_parks_holds_and_milestones_and_says_none_for_an_empty_list() {
 #[test]
 fn an_unknown_routing_skips_every_repo_silently() {
     let (store, _) = store();
-    let store = store.with_routing(ParkRouting::default());
+    let store = store.with_routing(crate::store::testing::team());
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
     assert!(store.queue_due_status(4).unwrap().is_empty());

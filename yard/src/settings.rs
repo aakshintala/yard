@@ -1181,7 +1181,8 @@ mod tests {
 
     /// The example file, with `extra` appended.
     fn file(extra: &str) -> Config {
-        let text = crate::config::testing::text("yard.db") + extra;
+        let text =
+            crate::config::testing::own_roles(&(crate::config::testing::full("yard.db") + extra));
         Config::parse(&text, Path::new("/srv/yard")).unwrap()
     }
 
@@ -1242,7 +1243,7 @@ mod tests {
         let file = file(POOL);
         assert_eq!(file.models.pool.len(), 3);
         assert_eq!(file.models.pool[1].provider.as_deref(), Some("claude"));
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             + "\n[[models.pool]]\nmodel = \"x\"\nfamily = \"a\"\n\n[[models.pool]]\nmodel = \"x\"\nfamily = \"b\"\n";
         let error = Config::parse(&text, Path::new("/srv")).unwrap_err();
         assert!(
@@ -1397,12 +1398,12 @@ mod tests {
         let why = refusal(set(
             &file,
             &store,
-            "roles.surveyor.model",
+            "roles.design.model",
             Some("[\"model-a\"]"),
             "flywheel",
             "w",
         ));
-        assert!(why.contains("no [roles.surveyor] table"), "{why}");
+        assert!(why.contains("no [roles.design] table"), "{why}");
     }
 
     /// Every bound: the value at each edge is taken, one past it refused.
@@ -1889,9 +1890,10 @@ mod tests {
         std::fs::create_dir_all(dir.join("backups")).unwrap();
         let text = format!(
             "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n",
-            crate::config::testing::text("yard.db")
+            crate::config::testing::full("yard.db")
         );
-        let file = Config::parse(&text, &dir).unwrap();
+        let file = crate::config::testing::parse(&crate::config::testing::team_alerts(&text), &dir)
+            .unwrap();
         let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
             crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
         );
@@ -1947,7 +1949,7 @@ mod tests {
         let dir = crate::testing::TempDir::new("settings", "alerts");
         let dir = dir.to_path_buf();
         std::fs::create_dir_all(dir.join("backups")).unwrap();
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::team_alerts(&crate::config::testing::full("yard.db"));
         let file = Config::parse(&text, &dir).unwrap();
         let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
             crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
@@ -2754,7 +2756,7 @@ mod tests {
         assert_eq!(now.merge_lock_lease_secs, 120);
         assert_eq!(now.service.lane_wait_move_secs, 0);
         // A bound the file's own value must hold at load, as a set one does.
-        let text = |extra: &str| crate::config::testing::text("yard.db") + extra;
+        let text = |extra: &str| crate::config::testing::full("yard.db") + extra;
         for bad in [
             "\n[service]\nlane_wait_move_secs = 299\n",
             "\n[limits]\ngit_timeout_secs = 29\n",

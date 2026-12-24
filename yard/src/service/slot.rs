@@ -713,7 +713,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     fn config(worktrees: &Path) -> Config {
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         let mut config = Config::parse(&text, &crate::testing::temp_path("slot-config")).unwrap();
         config.worktrees = worktrees.to_path_buf();
         config
@@ -1828,7 +1828,7 @@ mod tests {
     fn a_held_slot_past_its_deadline_with_a_survivor_is_expired_end_to_end() {
         use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slot", "expire-e2e");
-        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &root).unwrap();
+        let mut config = Config::parse(&crate::config::testing::full("yard.db"), &root).unwrap();
         config.worktrees = root.join("worktrees");
         let store =
             Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
@@ -2683,7 +2683,7 @@ mod tests {
     /// gate's sweep to expire on the worker.
     #[test]
     fn a_restart_keeps_a_worker_hosts_hold_whose_guard_still_runs() {
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             .replacen(
                 "\n[github]\n",
                 "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",

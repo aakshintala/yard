@@ -4,7 +4,7 @@ use std::sync::Arc;
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::store::{
-    Activating, FileLimits, NewPost, NewTicket, NewWork, ParkRouting, PostKind, Subject, TicketKind,
+    Activating, FileLimits, NewPost, NewTicket, NewWork, PostKind, Subject, TicketKind,
 };
 use crate::types::Tier;
 
@@ -25,13 +25,15 @@ pub(super) fn world(name: &str) -> World {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
-    let store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
+    let store = Store::open(&dir.join("yard.db"), clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     World { dir, store, clock }
 }
 
 /// A store on `world`'s database where the flywheel takes activations.
 pub(super) fn activating(world: &World) -> Store {
-    let mut routing = ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     routing.activating.insert(
         "flywheel".to_string(),
         Activating {

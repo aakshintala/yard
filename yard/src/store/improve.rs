@@ -954,8 +954,8 @@ mod tests {
 
     use super::*;
     use crate::ports::clock::fake::FakeClock;
+    use crate::store::Activating;
     use crate::store::testing::{execute, ticket};
-    use crate::store::{Activating, ParkRouting};
 
     const ROLE: &str = "flywheel";
     const DAY_MS: i64 = 24 * HOUR_MS;
@@ -965,7 +965,7 @@ mod tests {
     fn store(every: u64) -> (Store, Arc<FakeClock>) {
         let (store, clock) = crate::store::testing::store();
         clock.step(Timestamp(10 * DAY_MS));
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             ROLE.to_string(),
             Activating {

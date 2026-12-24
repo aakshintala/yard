@@ -96,6 +96,8 @@ mod second_review_carry;
 mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
+#[path = "support/team.rs"]
+mod team;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]

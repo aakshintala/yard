@@ -731,7 +731,7 @@ mod tests {
     /// The example config with `[tools]` set and every host's jobs in a
     /// worker.
     fn config() -> Config {
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         let mut config = Config::parse(&text, std::path::Path::new("")).unwrap();
         config.tools = Some(crate::config::Tools {
             repo: "example/widgets".to_string(),

@@ -195,7 +195,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; role_names; pictures |
-| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and still has a row in pictures, role_names or role_marks. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | role_marks, else derived; role_names; pictures |
+| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and has written a post or still has a row in pictures, role_names or role_marks. `yardd`, `admin` and a lane (`lane-t-<n>`) are no roles, whatever they post. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | posts.sender; role_marks, else derived; role_names; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
 
@@ -1139,7 +1139,7 @@ A channel is a place to talk: something such as one design being built, or a flo
 | `yard work edit <slug> [--name <text>] [--scope <one line>] [--keeper <role> \| --no-keeper]` | Changes a channel's name, purpose or keeper ("Editing and names") | The owner; a role, for the name and purpose of a channel it opened or keeps |
 | `yard work hide <slug>`, `yard work show <slug>` | Hides or shows a channel | The owner |
 
-The triage role is `[console] triage`; unset, the role of the first repo in config order (amended: owner 2026-12-19, one role per repo).
+The triage role is `[console] triage`; unset, or with no console, the role `[tickets] unknown_filer` names (D-1708-1). It is not the chief of staff: triage is done in an activation, and the chief has none.
 
 | Item | Rule |
 |---|---|
@@ -1339,7 +1339,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `fit:<step>` | `fit`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
 | `stall:<ticket>`, `churn:<ticket>` (pipeline.md section 8, the watch) | `stall`, `churn`, each unset: the role of the ticket's repo (`[repos.<name>] role`) |
-| `idle:<host>` (the watch) | `idle = "<chief of staff>"`; unset, the `coordinator` role when the config configures one |
+| `idle:<host>` (the watch) | `idle = "<chief of staff>"` |
 | A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.

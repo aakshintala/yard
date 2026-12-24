@@ -4,7 +4,7 @@ use super::*;
 
 #[test]
 fn parks_stale_hours_defaults_to_4_and_0_fails_the_load() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.parks.stale_hours, 4);
     let omitted: String = full
@@ -41,7 +41,7 @@ fn parks_stale_hours_defaults_to_4_and_0_fails_the_load() {
 
 #[test]
 fn parks_absent_minutes_defaults_to_30_and_0_fails_the_load() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.parks.absent_minutes, 30);
     let set = full.replace("absent_minutes = 30", "absent_minutes = 10");
@@ -54,7 +54,7 @@ fn parks_absent_minutes_defaults_to_30_and_0_fails_the_load() {
 
 #[test]
 fn merge_lock_lease_secs_defaults_to_60_and_takes_60_to_600() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.merge_lock_lease(), Duration::from_secs(60));
     for (secs, ok) in [
@@ -82,7 +82,7 @@ fn merge_lock_lease_secs_defaults_to_60_and_takes_60_to_600() {
 
 #[test]
 fn dispatch_stop_after_defaults_to_5_and_takes_2_to_50() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.dispatch_stop_after, 5);
     for (after, ok) in [(1, false), (2, true), (50, true), (51, false)] {
@@ -99,7 +99,7 @@ fn dispatch_stop_after_defaults_to_5_and_takes_2_to_50() {
 
 #[test]
 fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.store.wait_days, 90);
     for (days, ok) in [(0, false), (1, true), (30, true), (90, true), (91, false)] {
@@ -113,7 +113,7 @@ fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
 
 #[test]
 fn store_github_call_days_defaults_to_30_and_is_at_least_1() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.store.github_call_days, 30);
     let set = full.replace("github_call_days = 30", "github_call_days = 7");
@@ -126,7 +126,7 @@ fn store_github_call_days_defaults_to_30_and_is_at_least_1() {
 
 #[test]
 fn service_backup_retry_secs_is_at_least_1() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     assert!(full.contains("backup_retry_secs = 300"));
     let zero = full.replace("backup_retry_secs = 300", "backup_retry_secs = 0");
     let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
@@ -143,7 +143,7 @@ fn service_backup_retry_secs_is_at_least_1() {
 
 #[test]
 fn owner_once_days_defaults_to_7_and_is_at_least_1() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     assert_eq!(
         Config::parse(&full, Path::new("")).unwrap().owner.once_days,
         7
@@ -160,11 +160,13 @@ fn owner_once_days_defaults_to_7_and_is_at_least_1() {
 
 #[test]
 fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let text = full
         + "\n[roles]\nstandup_chair = \"flywheel\"\n\n[roles.flywheel]\nparks = [\"ci_failed\", \"round_limit\"]\n\
                \n[roles.surveyor]\nparks = [\"round_limit\"]\n";
-    let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+    let error = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("round_limit"), "{error}");
     assert!(error.contains("[roles.flywheel]"), "{error}");
     assert!(error.contains("[roles.surveyor]"), "{error}");
@@ -172,24 +174,26 @@ fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
 
 #[test]
 fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let text = full.clone()
         + "\n[roles]\nstandup_chair = \"zeta\"\n\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
                \n[roles.alpha]\nmay = [\"workflows\"]\n";
-    let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+    let routing = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .park_routing();
     assert_eq!(
         routing.roles,
-        ["zeta", "alpha", "surveyor", "flywheel", "switchyard"]
+        ["surveyor", "flywheel", "switchyard", "zeta", "alpha"]
     );
-    assert_eq!(routing.workflows, ["zeta", "alpha", "switchyard"]);
+    assert_eq!(routing.workflows, ["switchyard", "zeta", "alpha"]);
     assert_eq!(routing.parks["ci_failed"], "zeta");
     let before = full.clone()
         + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n";
-    let routing = Config::parse(&before, Path::new(""))
+    let routing = crate::config::testing::parse(&before, Path::new(""))
         .unwrap()
         .park_routing();
-    assert_eq!(routing.workflows, ["coordinator", "switchyard"]);
-    let default = Config::parse(&testing::text("yard.db"), Path::new(""))
+    assert_eq!(routing.workflows, ["coordinator"]);
+    let default = crate::config::testing::parse(&testing::full("yard.db"), Path::new(""))
         .unwrap()
         .park_routing();
     assert_eq!(default.workflows, ["switchyard"]);
@@ -197,7 +201,7 @@ fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
 
 #[test]
 fn a_role_name_outside_the_plain_charset_or_reserved_is_refused() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     for name in [
         "\"design team\"",
         "\"worker:mac\"",
@@ -209,7 +213,7 @@ fn a_role_name_outside_the_plain_charset_or_reserved_is_refused() {
         "yardd",
     ] {
         let text = format!("{full}\n[roles.{name}]\n");
-        let error = Config::parse(&text, Path::new("")).unwrap_err();
+        let error = crate::config::testing::parse(&text, Path::new("")).unwrap_err();
         assert!(
             error.to_string().contains("a role name is"),
             "{name}: {error}"
@@ -217,21 +221,27 @@ fn a_role_name_outside_the_plain_charset_or_reserved_is_refused() {
     }
     for name in ["code-review_2", "1st", "_triage"] {
         let text = format!("{full}\n[roles.{name}]\n");
-        assert!(Config::parse(&text, Path::new("")).is_ok(), "{name}");
+        assert!(
+            crate::config::testing::parse(&text, Path::new("")).is_ok(),
+            "{name}"
+        );
     }
 }
 
 #[test]
 fn a_role_or_repo_name_too_long_for_a_left_out_line_is_refused() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let role = "r".repeat(MAX_NAME_BYTES + 1);
-    let error = Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).unwrap_err();
+    let error = crate::config::testing::parse(&format!("{full}\n[roles.{role}]\n"), Path::new(""))
+        .unwrap_err();
     assert!(error.to_string().contains("at most 64 bytes"), "{error}");
     let role = "r".repeat(MAX_NAME_BYTES);
-    assert!(Config::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).is_ok());
+    assert!(
+        crate::config::testing::parse(&format!("{full}\n[roles.{role}]\n"), Path::new("")).is_ok()
+    );
     let repo = format!("example/{}", "w".repeat(MAX_REPO_BYTES));
     let text = format!("{full}\n[repos.\"{repo}\"]\nbase_branch = \"main\"\ncheck = \"true\"\n");
-    let error = Config::parse(&text, Path::new("")).unwrap_err();
+    let error = crate::config::testing::parse(&text, Path::new("")).unwrap_err();
     assert!(
         error.to_string().contains("a repo name is at most"),
         "{error}"
@@ -240,9 +250,11 @@ fn a_role_or_repo_name_too_long_for_a_left_out_line_is_refused() {
 
 #[test]
 fn identity_defaults_to_off_and_refuses_on_and_unknown_values() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let text = &full[..full.find("\n# Optional: who is asking").unwrap()];
-    let config = Config::parse(text, Path::new("etc")).unwrap();
+    let roles = "\n[roles]\nstandup_chair = \"surveyor\"\n\n[roles.surveyor]\n\n[roles.flywheel]\n";
+    let text = text.to_string() + roles;
+    let config = Config::parse(&text, Path::new("etc")).unwrap();
     assert_eq!(config.identity, Identity::default());
     let example = Config::parse(&full, Path::new("etc")).unwrap();
     assert_eq!(example.identity, Identity::default());
@@ -300,9 +312,9 @@ fn an_origin_is_written_as_a_browser_writes_it() {
 
 #[test]
 fn the_triage_role_needs_room_for_its_instructions() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let small = format!("{text}\n[roles.surveyor]\nsubject_max_bytes = 4000\n");
-    let error = Config::parse(&small, Path::new(""))
+    let error = crate::config::testing::parse(&small, Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(
@@ -311,7 +323,7 @@ fn the_triage_role_needs_room_for_its_instructions() {
     );
     // Another role keeps the general least.
     let other = format!("{text}\n[roles.flywheel]\nsubject_max_bytes = 4000\n");
-    Config::parse(&other, Path::new("")).unwrap();
+    crate::config::testing::parse(&other, Path::new("")).unwrap();
 }
 
 /// parks.md section 2, D-741-1: each repo's triage role reaches the park
@@ -320,7 +332,7 @@ fn the_triage_role_needs_room_for_its_instructions() {
 #[test]
 fn park_routing_carries_each_repos_import_triage() {
     // D-1064-1: unset, a repo's import triage is the repo's role.
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert_eq!(config.repo_role("example/widgets"), Some("flywheel"));
     assert_eq!(config.repo_triage("example/widgets"), "flywheel");
@@ -356,7 +368,7 @@ fn park_routing_carries_each_repos_import_triage() {
 /// role must be configured; the load error names the repo.
 #[test]
 fn a_repo_without_a_configured_role_fails_the_load_naming_it() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let unnamed = text.replace("role = \"flywheel\"\n", "");
     assert_ne!(unnamed, text, "the example names its repo's role");
     let error = Config::parse(&unnamed, Path::new(""))
@@ -389,7 +401,7 @@ fn a_repo_without_a_configured_role_fails_the_load_naming_it() {
 
 #[test]
 fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert_eq!(config.triage(), "surveyor");
     assert_eq!(config.park_routing().triage, "surveyor");
@@ -411,7 +423,7 @@ fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
 fn idle_close_days_is_gone_so_a_config_that_sets_it_is_refused() {
     // Threads never close (console-api.md, The board), so nothing closes
     // one for being idle (t-695).
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
     Config::parse(&on, Path::new("")).unwrap();
     let set = format!("{on}idle_close_days = 14\n");
@@ -421,7 +433,7 @@ fn idle_close_days_is_gone_so_a_config_that_sets_it_is_refused() {
 
 #[test]
 fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
     assert_eq!(routing.yardd_replies_to, None);
     assert_eq!(routing.workflow_diff_max_lines, 200);
@@ -442,7 +454,7 @@ fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
 
 #[test]
 fn app_reports_names_a_configured_role_and_is_unset_by_default() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
     let routing = Config::parse(&console(""), Path::new(""))
         .unwrap()
@@ -462,7 +474,7 @@ fn app_reports_names_a_configured_role_and_is_unset_by_default() {
 /// sets it is refused as an unknown key.
 #[test]
 fn quota_warn_pct_is_no_longer_a_console_key() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let set = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\nquota_warn_pct = 20\n");
     let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
     assert!(error.contains("quota_warn_pct"), "{error}");
@@ -470,7 +482,7 @@ fn quota_warn_pct_is_no_longer_a_console_key() {
 
 #[test]
 fn silent_minutes_defaults_to_120_and_is_set_from_10_to_1440() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     assert_eq!(
         Config::parse(&text, Path::new(""))
             .unwrap()
@@ -505,7 +517,7 @@ fn silent_minutes_defaults_to_120_and_is_set_from_10_to_1440() {
 
 #[test]
 fn start_command_is_kept_from_the_file_and_none_by_default() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     assert_eq!(
         Config::parse(&text, Path::new("")).unwrap().start_command(),
         None
@@ -526,7 +538,7 @@ fn start_command_is_kept_from_the_file_and_none_by_default() {
 
 #[test]
 fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
     let config = Config::parse(&on, Path::new("")).unwrap();
     let console = config.console.clone().unwrap();
@@ -586,7 +598,7 @@ fn file_settings_default_and_a_host_that_is_not_bare_stops_the_load() {
 
 #[test]
 fn push_hosts_default_and_push_contact_is_a_mailto_or_https_or_nothing() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
     let console = Config::parse(&on, Path::new("")).unwrap().console.unwrap();
     assert_eq!(console.push_hosts, DEFAULT_PUSH_HOSTS);
@@ -614,7 +626,7 @@ fn push_hosts_default_and_push_contact_is_a_mailto_or_https_or_nothing() {
 
 #[test]
 fn the_upload_floor_is_the_service_hosts_not_a_workers() {
-    let mut config = Config::parse(&testing::text("/data/yard.db"), Path::new("")).unwrap();
+    let mut config = Config::parse(&testing::full("/data/yard.db"), Path::new("")).unwrap();
     let disk = |gb| crate::gauges::DiskFloor {
         path: PathBuf::from("/data"),
         min_free_gb: gb,
@@ -636,7 +648,7 @@ fn the_upload_floor_is_the_service_hosts_not_a_workers() {
 /// (worker.md section 6c).
 #[test]
 fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert_eq!(Host::test_threads_of(&config, "lane-host"), 4);
     assert_eq!(Host::test_threads_of(&config, "unlisted"), 4);
@@ -652,7 +664,7 @@ fn a_hosts_test_threads_is_its_own_with_a_default_of_four() {
 
 #[test]
 fn the_owners_time_zone_is_a_name_or_absent() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
     let zone = |line: &str| {
         Config::parse(&console(line), Path::new(""))
@@ -670,7 +682,7 @@ fn the_owners_time_zone_is_a_name_or_absent() {
 
 #[test]
 fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     assert_eq!(Config::parse(&text, Path::new("")).unwrap().console, None);
 
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
@@ -729,9 +741,9 @@ fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
 
 #[test]
 fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
-    let on = testing::text("yard.db").replacen("enforce = \"off\"", "enforce = \"on\"", 1);
+    let on = testing::full("yard.db").replacen("enforce = \"off\"", "enforce = \"on\"", 1);
     assert!(on.contains("enforce = \"on\""));
-    let off = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+    let off = Config::parse(&testing::full("yard.db"), Path::new("etc")).unwrap();
     assert!(off.runs_in_process());
     assert!(
         off.review_trust_refusal()
@@ -777,7 +789,7 @@ fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
 
 #[test]
 fn a_worker_lease_under_two_minutes_is_refused() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "worker_lease_secs = 7200\n",
         "worker_lease_secs = 119\n",
         1,
@@ -791,7 +803,7 @@ fn a_worker_lease_under_two_minutes_is_refused() {
 
 #[test]
 fn a_worker_token_is_read_against_the_file_and_needs_worker_listen() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let config = Config::parse(&text, Path::new("etc")).unwrap();
     assert_eq!(config.service.worker_listen, None);
     let token = text.replacen(
@@ -828,19 +840,19 @@ fn a_worker_token_is_read_against_the_file_and_needs_worker_listen() {
 
 #[test]
 fn tickets_unknown_filer_is_required_and_must_name_a_role() {
-    let full = testing::text("yard.db");
-    let config = Config::parse(&full, Path::new("")).unwrap();
+    let full = testing::full("yard.db");
+    let config = crate::config::testing::parse(&full, Path::new("")).unwrap();
     assert_eq!(config.tickets.unknown_filer, "surveyor");
     assert_eq!(config.park_routing().unknown_filer, "surveyor");
     let line = "[tickets]\nunknown_filer = \"surveyor\"\ntitle_max = 80\n";
     assert!(full.contains(line));
     let absent = full.replacen(line, "", 1);
-    let error = Config::parse(&absent, Path::new(""))
+    let error = crate::config::testing::parse(&absent, Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(error.contains("[tickets] unknown_filer"), "{error}");
     let empty = full.replacen(line, "[tickets]\n", 1);
-    let error = Config::parse(&empty, Path::new(""))
+    let error = crate::config::testing::parse(&empty, Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(error.contains("[tickets] unknown_filer"), "{error}");
@@ -850,7 +862,9 @@ fn tickets_unknown_filer_is_required_and_must_name_a_role() {
             &format!("unknown_filer = \"{name}\""),
             1,
         );
-        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&text, Path::new(""))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("[tickets] unknown_filer"), "{error}");
     }
     let added = full.replacen(
@@ -858,13 +872,13 @@ fn tickets_unknown_filer_is_required_and_must_name_a_role() {
         "unknown_filer = \"triage\"",
         1,
     ) + "\n[roles.triage]\n";
-    let config = Config::parse(&added, Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&added, Path::new("")).unwrap();
     assert_eq!(config.park_routing().unknown_filer, "triage");
 }
 
 #[test]
 fn tickets_title_max_loads_and_defaults_to_80() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     assert!(full.contains("\ntitle_max = 80\n"));
     let absent = full.replacen("\ntitle_max = 80\n", "\n", 1);
     let config = Config::parse(&absent, Path::new("")).unwrap();
@@ -889,7 +903,7 @@ fn tickets_title_max_loads_and_defaults_to_80() {
 
 #[test]
 fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
-    let base = testing::text("yard.db");
+    let base = testing::full("yard.db");
     let credential = base.replacen(
         "key_path = \"keys/agents.pem\"",
         "key_credential = \"agents.pem\"",
@@ -923,7 +937,7 @@ fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
 
 #[test]
 fn a_missing_key_is_an_error() {
-    let text = testing::text("yard.db").replacen("base_branch = \"main\"\n", "", 1);
+    let text = testing::full("yard.db").replacen("base_branch = \"main\"\n", "", 1);
     let error = Config::parse(&text, Path::new("")).unwrap_err();
     assert!(
         error.to_string().contains("missing field `base_branch`"),
@@ -974,7 +988,7 @@ fn load_makes_every_path_absolute_against_the_files_dir() {
 #[test]
 fn a_repos_briefs_resolves_as_jobs_briefs_does_for_that_repo_only() {
     let dir = crate::testing::TempDir::new("config", "repo-briefs");
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nbriefs = \"widgets-briefs\"\n",
         1,
@@ -996,7 +1010,7 @@ fn a_repos_briefs_resolves_as_jobs_briefs_does_for_that_repo_only() {
 fn the_templates_load_and_a_bad_one_fails_naming_its_file() {
     let dir = crate::testing::TempDir::new("config", "templates");
     let with = |jobs: &str, repo: &str| {
-        let text = testing::text("yard.db")
+        let text = testing::full("yard.db")
             .replacen("[jobs]\n", &format!("[jobs]\n{jobs}"), 1)
             .replacen(
                 "[repos.\"example/widgets\"]\n",
@@ -1123,8 +1137,8 @@ fn a_display_matches_the_recorded_identity_with_its_effort() {
 #[test]
 fn every_park_reason_routes_where_it_did_before_the_repos_role() {
     let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
-    let text = format!("{}\n{fixture}", testing::text("yard.db"));
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let text = format!("{}\n{fixture}", testing::full("yard.db"));
+    let config = crate::config::testing::parse(&text, Path::new("")).unwrap();
     assert_eq!(config.repo_role("aakshintala/yard"), Some("coordinator"));
     assert_eq!(config.repo_role("aakshintala/fiber"), Some("flywheel"));
     let routing = config.park_routing();
@@ -1176,8 +1190,8 @@ fn every_park_reason_routes_where_it_did_before_the_repos_role() {
 /// after it.
 fn routed(extra: &str) -> Config {
     let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
-    let text = format!("{}\n{fixture}\n{extra}", testing::text("yard.db"));
-    Config::parse(&text, Path::new("")).unwrap()
+    let text = format!("{}\n{fixture}\n{extra}", testing::full("yard.db"));
+    crate::config::testing::parse(&text, Path::new("")).unwrap()
 }
 
 /// D-1064-3: `yard config check` reports no difference for a park whose route
@@ -1237,8 +1251,8 @@ fn config_check_names_each_route_that_moved() {
     // The coordinator's list no longer holds `merge_workflow`: fiber's goes
     // to its role, flywheel, and yard's still to its role, coordinator.
     let moved = fixture.replace("parks = [\"merge_workflow\"]", "parks = []");
-    let text = format!("{}\n{moved}", testing::text("yard.db"));
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let text = format!("{}\n{moved}", testing::full("yard.db"));
+    let config = crate::config::testing::parse(&text, Path::new("")).unwrap();
     let found = super::super::route_check::differences(&config);
     assert!(
         found.iter().any(|each| each.reason == "merge_workflow"
@@ -1294,8 +1308,8 @@ fn config_check_reports_no_move_where_the_import_triage_is_the_new_role() {
             "role = \"coordinator\"",
             "role = \"switchyard\"\n[repos.\"aakshintala/yard\".import]\ntriage = \"switchyard\"",
         );
-    let config = Config::parse(
-        &format!("{}\n{text}", testing::text("yard.db")),
+    let config = crate::config::testing::parse(
+        &format!("{}\n{text}", testing::full("yard.db")),
         Path::new(""),
     )
     .unwrap();
@@ -1309,10 +1323,10 @@ fn config_check_reports_no_move_where_the_import_triage_is_the_new_role() {
     );
     // A move away from a non-surveyor triage role is reported: the repo
     // triaged to flywheel and its role is now switchyard.
-    let config = Config::parse(
+    let config = crate::config::testing::parse(
         &format!(
             "{}\n{}",
-            testing::text("yard.db"),
+            testing::full("yard.db"),
             text.replace("triage = \"switchyard\"", "triage = \"flywheel\"")
         ),
         Path::new(""),
@@ -1340,9 +1354,9 @@ fn config_check_compares_a_questions_kind_and_a_spec_gaps_filer() {
         .replace("\"imported\", \"question\", ", "\"imported\", ");
     let text = format!(
         "{}\n{fixture}\n[questions]\ndesign = \"surveyor\"\n",
-        testing::text("yard.db")
+        testing::full("yard.db")
     );
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&text, Path::new("")).unwrap();
     let found = super::super::route_check::differences(&config);
     let of = |repo: &str, case: &str| {
         found.iter().find(|each| {
@@ -1423,9 +1437,9 @@ fn red_repo_alerts(config: &Config) -> (Vec<(String, String)>, crate::store::Sto
 fn unset_main_and_release_alerts_go_to_each_repos_role() {
     let text = format!(
         "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n",
-        testing::text("yard.db")
+        testing::full("yard.db")
     );
-    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    let mut config = crate::config::testing::parse(&text, Path::new("")).unwrap();
     let mut other = config.repos["example/widgets"].clone();
     other.role = Some("design".to_string());
     config.repos.insert("example/gadgets".to_string(), other);
@@ -1447,9 +1461,11 @@ fn a_set_repo_alert_key_wins_over_the_repos_role() {
     let text = format!(
         "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
          main = [\"ops\", \"design\"]\nrelease = \"design\"\ncheck_outside_main = \"ops\"\n",
-        testing::text("yard.db")
+        testing::full("yard.db")
     );
-    let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+    let routing = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .park_routing();
     let of = |name: &str| routing.alerts.condition(name, |_| "surveyor".to_string());
     let main = of("main:example/widgets").unwrap();
     assert_eq!(main.names(), ["ops", "design"]);
@@ -1460,15 +1476,12 @@ fn a_set_repo_alert_key_wins_over_the_repos_role() {
 
 /// t-1597: a config with no `[roles.flywheel]` table and the three repo
 /// alert keys unset loads, and none of the three alerts goes to flywheel.
-/// flywheel is a built-in role, so it stays a role name without a table
-/// (contracts.md, `[alerts]`).
 #[test]
 fn unset_repo_alert_keys_need_no_flywheel_role() {
-    let text = testing::text("yard.db").replace("role = \"flywheel\"", "role = \"ops\"");
-    let text = format!("{text}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n");
+    let text = testing::only("yard.db", "ops") + "\n[roles.ops]\n";
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert!(!config.roles.as_ref().unwrap().contains_key("flywheel"));
-    assert!(config.role_names().contains(&"flywheel"));
+    assert_eq!(config.role_names(), ["ops"]);
     let (sent, store) = red_repo_alerts(&config);
     let expected = [
         ("ops", "main:example/widgets"),

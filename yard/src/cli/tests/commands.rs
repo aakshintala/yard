@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn a_repos_check_timeout_reaches_its_check() {
     let dir = temp_dir("repo-check-timeout");
-    let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+    let text = testing::full(dir.join("yard.db").to_str().unwrap()).replacen(
         "check = \"cargo test\"\n",
         "check = \"cargo test\"\ncheck_timeout_secs = 5400\ncheck_env = [\"CI\"]\n\
              failed_test_pattern = '^FAIL (\\S+)$'\nrunning_test_pattern = '^SLOW (\\S+)$'\n",
@@ -67,7 +67,7 @@ fn a_repos_check_timeout_reaches_its_check() {
     assert_eq!(check.running_test_pattern.as_deref(), Some("^SLOW (\\S+)$"));
 
     let global =
-        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        Config::parse(&testing::full(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
     let check = order(&global);
     assert_eq!(check.check_timeout_ms, 1_800_000);
     assert_eq!(check.base_timeout_ms, Some(1_800_000));
@@ -83,7 +83,7 @@ fn a_repos_check_timeout_reaches_its_check() {
 #[test]
 fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() {
     let dir = temp_dir("repo-own-briefs");
-    let text = testing::text(dir.join("yard.db").to_str().unwrap()).replacen(
+    let text = testing::full(dir.join("yard.db").to_str().unwrap()).replacen(
         "check = \"cargo test\"\n",
         "check = \"cargo test\"\nbriefs = \"own-briefs\"\n",
         1,
@@ -146,7 +146,7 @@ fn live_ports_built_twice_share_one_token() {
         },
     );
     let key = key_file("cli-shared-token");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "api = \"https://api.github.com\"",
             &format!("api = {:?}", stub.url),
@@ -177,7 +177,7 @@ fn live_ports_built_twice_share_one_token() {
 
 #[test]
 fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "# token_file = \"surveyor.token\"",
         "token_file = \"missing.token\"",
         1,
@@ -242,7 +242,7 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
 /// the request would otherwise fail.
 #[test]
 fn the_credential_helper_answers_with_a_github_token_it_is_given() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "# token_file = \"surveyor.token\"",
         "token_file = \"missing.token\"",
         1,
@@ -263,7 +263,7 @@ fn the_credential_helper_answers_with_a_github_token_it_is_given() {
 
 #[test]
 fn the_credential_helper_answers_only_get_for_a_configured_github_repo() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("etc")).unwrap();
     let asked = std::cell::RefCell::new(Vec::new());
     let gh_token = |repo: &str| {
         asked.borrow_mut().push(repo.to_string());
@@ -841,7 +841,10 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
 #[test]
 fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
     use crate::store::alerts::{AlertKind, Raise};
-    let world = World::new("alert-hand");
+    let world = World::on(
+        "alert-hand",
+        &testing::team_alerts(&testing::full("yard.db")),
+    );
     world.store.waiter_opened("switchyard", None).unwrap();
     let alert = world
         .store
@@ -987,7 +990,10 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
     let database = dir.join("yard.db");
     let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml")
         .replace("parks = [\"merge_workflow\"]", "parks = []");
-    let text = format!("{}\n{fixture}", testing::text(database.to_str().unwrap()));
+    let text = testing::own_roles(&format!(
+        "{}\n{fixture}",
+        testing::full(database.to_str().unwrap())
+    ));
     let path = dir.join("candidate.toml");
     std::fs::write(&path, text).unwrap();
     let cli = Cli::try_parse_from([
@@ -1038,7 +1044,7 @@ fn pipeline_show_names_a_nodes_label_gate() {
     use crate::conductor::pipeline_load::Loaded;
     let dir = temp_dir("pipeline-show-label");
     let mut config =
-        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+        Config::parse(&testing::full(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
     let mut pipeline = Pipeline::default_pipeline().clone();
     pipeline.name = "gated".to_string();
     pipeline

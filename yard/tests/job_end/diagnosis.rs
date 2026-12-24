@@ -395,7 +395,7 @@ fn a_question_parks_for_the_role_its_kind_names() {
             let routing = ParkRouting {
                 questions,
                 repo_roles: [(REPO.to_string(), "coordinator".to_string())].into(),
-                ..ParkRouting::default()
+                ..crate::team::team()
             };
             world.store.set_routing(routing).unwrap();
             let ticket = world.ticket();

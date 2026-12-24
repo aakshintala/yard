@@ -204,8 +204,8 @@ pub struct ParkRouting {
     pub alerts: crate::config::Alerts,
     /// `[questions]`: the role a question of each kind parks for.
     pub questions: crate::config::Questions,
-    /// Each role's ratifier, `[roles.<name>] ratifier` or the default
-    /// (roles.md section 2b).
+    /// Each role's ratifier, as `Config::ratifiers` resolves it (roles.md
+    /// section 2b).
     pub ratifiers: BTreeMap<String, String>,
     /// `[console] workflow_diff_max_lines`: the lines of a workflow file's
     /// diff a permissions question draws first.
@@ -217,8 +217,8 @@ pub struct ParkRouting {
     /// Roles with a `max_tokens_per_day`, whether or not `activations` is on.
     /// Their unstarted posts are forgotten when the store opens.
     pub budgeted: Vec<String>,
-    /// Roles `yardd` starts activations for: a `[roles.<name>]` table with
-    /// `activations` on. A role with no table is a long session.
+    /// Roles `yardd` starts activations for: those with `activations`
+    /// on. A role with it off is a long session.
     pub starting: Vec<String>,
     /// `[console] triage`: the role that places threads and opens streams
     /// beside the owner (console-api.md, "Pieces of work and streams").
@@ -246,29 +246,24 @@ pub struct ParkRouting {
 }
 
 impl Default for ParkRouting {
-    /// A config with no `[roles]` table.
+    /// The routing of a store opened with no config: it knows no role, so
+    /// nothing in it is sent to one.
     fn default() -> ParkRouting {
         ParkRouting {
-            roles: crate::config::DEFAULT_ROLES.map(String::from).to_vec(),
+            roles: Vec::new(),
             parks: BTreeMap::new(),
-            workflows: vec!["switchyard".to_string()],
-            unknown_filer: "surveyor".to_string(),
+            workflows: Vec::new(),
+            unknown_filer: String::new(),
             yardd_replies_to: None,
             app_reports: None,
             alerts: crate::config::Alerts::default(),
             questions: crate::config::Questions::default(),
-            ratifiers: crate::config::DEFAULT_ROLES
-                .iter()
-                .filter_map(|role| {
-                    let ratifier = crate::config::routes::default_ratifier(role)?;
-                    Some((role.to_string(), ratifier.to_string()))
-                })
-                .collect(),
+            ratifiers: BTreeMap::new(),
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
             unbudgeted: Vec::new(),
             budgeted: Vec::new(),
             starting: Vec::new(),
-            triage: crate::config::DEFAULT_TRIAGE.to_string(),
+            triage: String::new(),
             repo_triage: BTreeMap::new(),
             repo_roles: BTreeMap::new(),
             activating: BTreeMap::new(),
@@ -478,7 +473,7 @@ fn note_body(ticket: TicketId, text: &str) -> String {
 
 impl Store {
     /// The store with `routing` as who takes each park. A store opened
-    /// without it uses the default roles. Panics when the store cannot be
+    /// without it knows no role. Panics when the store cannot be
     /// written: production opens through [`Store::try_with_routing`].
     ///
     /// A role that has a budget under `routing`, with activations on or off,

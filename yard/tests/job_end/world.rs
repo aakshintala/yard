@@ -59,8 +59,10 @@ impl World {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let mut store = Store::open(&dir.join("yard.db"), clock.clone()).unwrap();
+        store.set_routing(crate::team::team()).unwrap();
         World {
-            store: Store::open(&dir.join("yard.db"), clock.clone()).unwrap(),
+            store,
             dir,
             clock,
             github: FakeGitHub::new(),

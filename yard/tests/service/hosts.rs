@@ -37,7 +37,9 @@ pub(super) fn placed_on(world: &World, ticket: TicketId) -> Option<String> {
 fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
     use yard::store::{PostFilter, PostKind};
 
-    let mut world = two_hosts("host-wait", |text| text);
+    let mut world = two_hosts("host-wait", |text| {
+        text + "\n[alerts]\nhost = \"switchyard\"\n"
+    });
     let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
     let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
     assert_eq!(world.tick(), [a, b]);

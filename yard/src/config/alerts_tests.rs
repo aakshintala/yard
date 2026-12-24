@@ -3,27 +3,30 @@
 
 use std::path::Path;
 
-use super::{Config, RoleList, testing};
+use super::{RoleList, testing};
 
 #[test]
 fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
-    let text = testing::text("yard.db");
-    let alerts = Config::parse(&text, Path::new(""))
+    let text = testing::full("yard.db");
+    let alerts = crate::config::testing::parse(&text, Path::new(""))
         .unwrap()
         .park_routing()
         .alerts;
-    assert_eq!(alerts.host, "switchyard");
-    assert_eq!(alerts.github_repo, "switchyard");
-    assert_eq!(alerts.ci_queued, "switchyard");
-    assert_eq!(alerts.token_cap, "flywheel");
-    assert_eq!(alerts.activation_failed, "switchyard");
+    // No chief: the role `[tickets] unknown_filer` names (D-1708-1).
+    assert_eq!(alerts.host, "surveyor");
+    assert_eq!(alerts.github_repo, "surveyor");
+    assert_eq!(alerts.ci_queued, "surveyor");
+    assert_eq!(alerts.token_cap, "surveyor");
+    assert_eq!(alerts.activation_failed, "surveyor");
     assert_eq!(alerts.owner_after_minutes, 60);
     assert_eq!(alerts.present_minutes, 20);
     let set = format!(
         "{text}\n[roles.machines]\n\n[alerts]\nhost = \"machines\"\ntoken_cap = \"surveyor\"\n\
          owner_after_minutes = 5\n"
     );
-    let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+    let alerts = crate::config::testing::parse(&set, Path::new(""))
+        .unwrap()
+        .alerts;
     assert_eq!(
         (
             alerts.host.first(),
@@ -40,7 +43,9 @@ fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
         "activation_failed",
     ] {
         let bad = format!("{text}\n[alerts]\n{key} = \"nobody\"\n");
-        let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&bad, Path::new(""))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains(&format!(
                 "[alerts] {key} = \"nobody\" names no configured role"
@@ -50,29 +55,37 @@ fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
     }
     for key in ["owner_after_minutes", "present_minutes"] {
         let zero = format!("{text}\n[alerts]\n{key} = 0\n");
-        let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&zero, Path::new(""))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains(&format!("{key} is 0")), "{error}");
     }
 }
 
-/// D-1598-1: a configured coordinator takes `idle` when its key is unset,
-/// and never `stall` or `churn`, which stay unset for the ticket's repo's
+/// D-1708-1: a role named coordinator is like any other and takes no unset
+/// `idle`. `stall` and `churn` stay unset for the ticket's repo's
 /// role; a set key is kept (pipeline.md section 8).
 #[test]
-fn only_idle_defaults_to_a_configured_coordinator() {
-    let text = testing::text("yard.db");
-    let none = Config::parse(&text, Path::new("")).unwrap().alerts;
+fn unset_idle_goes_to_no_role_by_its_name() {
+    let text = testing::full("yard.db");
+    let none = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .alerts;
     assert_eq!((none.stall, none.churn), (None, None));
-    assert_eq!(none.idle, "flywheel");
+    assert_eq!(none.idle, "surveyor");
     let with = format!("{text}\n[roles.coordinator]\n");
-    let alerts = Config::parse(&with, Path::new("")).unwrap().alerts;
+    let alerts = crate::config::testing::parse(&with, Path::new(""))
+        .unwrap()
+        .alerts;
     assert_eq!((alerts.stall, alerts.churn), (None, None));
-    assert_eq!(alerts.idle, "coordinator");
+    assert_eq!(alerts.idle, "surveyor");
     let set = format!(
         "{with}\n[alerts]\nstall = [\"flywheel\", \"surveyor\"]\nchurn = \"surveyor\"\n\
          idle = \"switchyard\"\n"
     );
-    let alerts = Config::parse(&set, Path::new("")).unwrap().alerts;
+    let alerts = crate::config::testing::parse(&set, Path::new(""))
+        .unwrap()
+        .alerts;
     assert_eq!(alerts.stall, Some(RoleList::of(&["flywheel", "surveyor"])));
     assert_eq!(alerts.churn, Some(RoleList::of(&["surveyor"])));
     assert_eq!(alerts.idle, "switchyard");
@@ -82,9 +95,10 @@ fn only_idle_defaults_to_a_configured_coordinator() {
 /// while their key is unset, and leaves out a key that is set.
 #[test]
 fn config_check_lists_unset_stall_and_churn_per_repo() {
-    let text = format!("{}\n[roles.ops]\n", testing::text("yard.db"));
+    let text = format!("{}\n[roles.ops]\n", testing::full("yard.db"));
     let routes = |alerts: &str| {
-        let mut config = Config::parse(&format!("{text}{alerts}"), Path::new("")).unwrap();
+        let mut config =
+            crate::config::testing::parse(&format!("{text}{alerts}"), Path::new("")).unwrap();
         let mut other = config.repos["example/widgets"].clone();
         other.role = Some("ops".to_string());
         config.repos.insert("example/gadgets".to_string(), other);

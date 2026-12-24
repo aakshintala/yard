@@ -182,12 +182,16 @@ pub(crate) mod tests {
     /// Write `dir/yard.toml`: the example config with its briefs found,
     /// as `edit` changes it.
     pub(crate) fn write(dir: &Path, edit: impl Fn(String) -> String) -> PathBuf {
+        let own = crate::config::testing::own_roles;
+        write_from(dir, crate::config::testing::full("yard.db"), |text| {
+            own(&edit(text))
+        })
+    }
+
+    /// [`write`], from the config text `base` with `edit` alone to change it.
+    pub(crate) fn write_from(dir: &Path, base: String, edit: impl Fn(String) -> String) -> PathBuf {
         let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let text = crate::config::testing::text("yard.db").replacen(
-            "\"briefs\"",
-            &format!("{briefs:?}"),
-            1,
-        );
+        let text = base.replacen("\"briefs\"", &format!("{briefs:?}"), 1);
         let text = text + &crate::config::testing::authority(dir);
         let path = dir.join("yard.toml");
         std::fs::write(&path, edit(text)).unwrap();

@@ -17,7 +17,7 @@ const ROLE: &str = "yard_role_testtokenforthenetworkapi";
 /// The example config with `enforce = "on"`, which needs its host to have
 /// a worker token.
 fn enforced() -> String {
-    crate::config::testing::text("yard.db")
+    crate::config::testing::full("yard.db")
         .replacen(
             "[hosts.lane-host]\n",
             "[hosts.lane-host]\nworker_token = \"worker.token\"\n",
@@ -906,7 +906,7 @@ fn the_network_api_takes_only_a_lane_or_worker_bearer_token() {
 #[test]
 fn a_role_token_is_refused_over_the_network_whatever_enforce_says() {
     for (name, text) in [
-        ("command-off", crate::config::testing::text("yard.db")),
+        ("command-off", crate::config::testing::full("yard.db")),
         ("command-on", enforced()),
     ] {
         let world = world_from(name, Duration::from_secs(5), None, None, &text);
@@ -1030,7 +1030,7 @@ fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
         Duration::from_secs(5),
         None,
         Some(false),
-        &crate::config::testing::text("yard.db"),
+        &crate::config::testing::full("yard.db"),
     );
     assert_eq!(world.config.client.url, None);
     let address = world.config.job_api_url().unwrap();
@@ -1052,7 +1052,7 @@ fn a_job_given_yardds_environment_ends_as_its_lane_over_the_network_api() {
         .unwrap();
     // `yardd`'s config, which its environment names.
     let config = world.dir.join("yard.toml");
-    std::fs::write(&config, crate::config::testing::text("yard.db")).unwrap();
+    std::fs::write(&config, crate::config::testing::full("yard.db")).unwrap();
 
     let mut command = crate::testing::command(crate::testing::yard_binary());
     command

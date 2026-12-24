@@ -94,9 +94,9 @@ mod tests {
             "{}\n[roles]\n{roles}\n[roles.coordinator]\ncharter = \"charter.md\"\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
              activations = {activations}\n",
-            testing::text("yard.db")
+            testing::full("yard.db")
         );
-        Config::parse(&text, dir).map_err(|error| error.to_string())
+        crate::config::testing::parse(&text, dir).map_err(|error| error.to_string())
     }
 
     const AUTHORITY: &str = "authority = \"authority.md\"\n";
@@ -178,7 +178,7 @@ mod tests {
         let gone = format!("{AUTHORITY}auto_mode_rules = \"gone.json\"\n");
         load(dir.path(), &gone, false).unwrap();
         // No role table at all: neither key.
-        Config::parse(&testing::text("yard.db"), dir.path()).unwrap();
+        Config::parse(&testing::full("yard.db"), dir.path()).unwrap();
         // A chartered role with activations off, both keys absent.
         load(dir.path(), "", false).unwrap();
         assert_eq!(check(&Authority::default(), None), Ok(()));

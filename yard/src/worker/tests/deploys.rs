@@ -138,7 +138,7 @@ fn world_on(name: &str, own: Host, from: &'static str, broken: Option<&'static s
         shared.helpers.set(own, &commit[..12], "ghs_x");
         close_links(shared);
     });
-    let config = Config::parse(&yardd.text, &yardd.dir).unwrap();
+    let config = crate::config::testing::parse(&yardd.text, &yardd.dir).unwrap();
     *database.lock().unwrap() = Some(config.database.clone());
     let clock = Arc::new(FakeClock::new(SystemClock.now()));
     let store = Store::open(&config.database, clock.clone()).unwrap();

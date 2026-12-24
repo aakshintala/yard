@@ -434,7 +434,7 @@ fn a_review_counts_its_findings_across_fix_rounds_and_survives_a_new_head() {
 /// entry with one: the page names the reviewer by the review entry's.
 #[test]
 fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replace(
             "diagnose = { model = \"model-a\", effort = \"high\", family = \"family-a\" }",
             "diagnose = { model = \"model-b\", family = \"family-b\" }",
@@ -478,7 +478,7 @@ fn a_reviewer_is_named_by_its_review_entry_whatever_an_earlier_entry_says() {
 /// under a tier whose entry has none: the page shows the recorded model id.
 #[test]
 fn a_reviewer_takes_no_display_from_another_tiers_entry() {
-    let text = crate::config::testing::text("yard.db").replace(
+    let text = crate::config::testing::full("yard.db").replace(
         "[models.review.deep]\nmodel = \"model-b\"\n",
         "[models.review.deep]\nmodel = \"model-b\"\ndisplay = \"Deep Reviewer\"\n",
     );
@@ -899,7 +899,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 /// among the conditions.
 #[test]
 fn a_ticket_waiting_for_a_harness_says_so_and_the_system_lists_the_wait() {
-    let world = world("tickets-harness", Duration::from_secs(5));
+    let world = world_config("tickets-harness", "\n[alerts]\nhost = \"switchyard\"\n");
     let id = ticket(&world, "example/yard", "Marked", "", None);
     to_ci(&world, id, 7);
     let name = crate::store::harness_condition("mac");

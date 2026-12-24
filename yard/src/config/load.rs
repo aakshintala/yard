@@ -143,8 +143,10 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
     Ok(())
 }
 
-/// The role names of a config with no `[roles]` table.
-pub const DEFAULT_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+/// The roles whose tokens were once stored under a bare name, with no
+/// `role:` before it: for reading those old rows only. They are not roles
+/// unless `[roles]` names them.
+pub const BARE_TOKEN_ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
 
 impl Config {
     /// The hosts in the order the config file lists them.
@@ -231,9 +233,9 @@ fn deserialize(
 
 impl Config {
     /// The roles: the keys of `[roles]` in the order the file gives them,
-    /// then the [`DEFAULT_ROLES`] it leaves out, which stay roles. The names
-    /// `yard status --role` takes and the console lists; the order is the
-    /// "config order" of `docs/design/parks.md` section 2.
+    /// and no other name. The names `yard status --role` takes and the
+    /// console lists; the order is the "config order" of
+    /// `docs/design/parks.md` section 2.
     pub fn role_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = Vec::new();
         if let Some(roles) = &self.roles {
@@ -248,11 +250,6 @@ impl Config {
                 if !names.contains(&name) {
                     names.push(name);
                 }
-            }
-        }
-        for name in DEFAULT_ROLES {
-            if !names.contains(&name) {
-                names.push(name);
             }
         }
         names
@@ -490,11 +487,14 @@ impl Config {
             })
     }
 
-    /// `[console] triage`, or `surveyor` with no console.
+    /// `[console] triage`. Unset, or with no console, the role `[tickets]
+    /// unknown_filer` names, not the chief: triage is done in an activation
+    /// and the chief has none (console-api.md, Triage).
     pub fn triage(&self) -> &str {
         self.console
             .as_ref()
-            .map_or(DEFAULT_TRIAGE, |console| console.triage.as_str())
+            .and_then(|console| console.triage.as_deref())
+            .unwrap_or(&self.tickets.unknown_filer)
     }
 
     /// The role that triages `repo`: its `[repos.<repo>.import] triage`
@@ -508,6 +508,17 @@ impl Config {
         self.repos
             .get(repo)
             .and_then(|settings| settings.import.triage.as_deref())
+            .or_else(|| self.repo_role(repo))
+            .unwrap_or_else(|| self.triage())
+    }
+
+    /// The role that takes a park file's park on an issue of `repo` when the
+    /// file names none: `[repos.<repo>.import] scheduler`, else the repo's
+    /// role (move.md section 3).
+    pub fn repo_scheduler(&self, repo: &str) -> &str {
+        self.repos
+            .get(repo)
+            .and_then(|settings| settings.import.scheduler.as_deref())
             .or_else(|| self.repo_role(repo))
             .unwrap_or_else(|| self.triage())
     }
@@ -561,19 +572,13 @@ impl Config {
         table.cloned().unwrap_or_default()
     }
 
-    /// The grants of role `name`: a built-in's defaults plus its `may` and
-    /// less its `may_not`, or a configured role's `may`. None for a name
-    /// that is neither a built-in nor a `[roles.<name>]` table: no role.
+    /// The grants of role `name`: its `may`, less its `may_not`. None for a
+    /// name with no `[roles.<name>]` table: no role.
     pub fn grants(&self, name: &str) -> Option<BTreeSet<Grant>> {
-        let table = self.roles.as_ref().and_then(|roles| roles.get(name));
-        if table.is_none() && !DEFAULT_ROLES.contains(&name) {
-            return None;
-        }
-        let role = table.cloned().unwrap_or_default();
-        let mut grants: BTreeSet<Grant> = Grant::defaults(name).iter().copied().collect();
-        grants.extend(role.may);
-        for grant in role.may_not {
-            grants.remove(&grant);
+        let role = self.roles.as_ref()?.get(name)?;
+        let mut grants: BTreeSet<Grant> = role.may.iter().copied().collect();
+        for grant in &role.may_not {
+            grants.remove(grant);
         }
         Some(grants)
     }
@@ -701,21 +706,7 @@ impl Config {
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
         let as_written = sets.is_empty() && !authority_given;
-        let idle_unset = table
-            .get("alerts")
-            .and_then(toml::Value::as_table)
-            .is_none_or(|alerts| !alerts.contains_key("idle"));
         let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
-        // A config that names a coordinator sends it the idle hosts when the
-        // key is unset, not the pacing role (pipeline.md section 8).
-        if idle_unset
-            && config
-                .roles
-                .as_ref()
-                .is_some_and(|roles| roles.contains_key("coordinator"))
-        {
-            config.alerts.idle = RoleList::of(&["coordinator"]);
-        }
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         config.authority = authority;
@@ -1193,6 +1184,29 @@ impl Config {
                 Some(_) => {}
             }
         }
+        // Before the routes that fall back to it, so an error names this key.
+        let filer = &config.tickets.unknown_filer;
+        if filer.is_empty() {
+            return Err(serde::de::Error::custom(
+                "[tickets] unknown_filer is required: name the role that hears of tickets \
+                 whose filer is not a role",
+            ));
+        }
+        if !config.role_names().contains(&filer.as_str()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} names no configured role"
+            )));
+        }
+        // The note is a post to this name, and a post's addressee starts
+        // with a letter.
+        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(serde::de::Error::custom(format!(
+                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
+                 hears of tickets starts with a lowercase letter"
+            )));
+        }
+        let unset = config.chief().unwrap_or(filer).to_string();
+        config.alerts.fill(&unset);
         if !config.role_names().contains(&config.triage()) {
             return Err(serde::de::Error::custom(format!(
                 "[console] triage {:?} is not a configured role",
@@ -1273,26 +1287,6 @@ impl Config {
             return Err(serde::de::Error::custom(format!(
                 "[tickets] title_max is {}: it is at least 2",
                 config.tickets.title_max
-            )));
-        }
-        let filer = &config.tickets.unknown_filer;
-        if filer.is_empty() {
-            return Err(serde::de::Error::custom(
-                "[tickets] unknown_filer is required: name the role that hears of tickets \
-                 whose filer is not a role",
-            ));
-        }
-        if !config.role_names().contains(&filer.as_str()) {
-            return Err(serde::de::Error::custom(format!(
-                "[tickets] unknown_filer = {filer:?} names no configured role"
-            )));
-        }
-        // The note is a post to this name, and a post's addressee starts
-        // with a letter.
-        if !filer.starts_with(|c: char| c.is_ascii_lowercase()) {
-            return Err(serde::de::Error::custom(format!(
-                "[tickets] unknown_filer = {filer:?} cannot be written to: a role that \
-                 hears of tickets starts with a lowercase letter"
             )));
         }
         Ok(config)
