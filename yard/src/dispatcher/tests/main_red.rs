@@ -917,7 +917,9 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
     assert!(store.open_conditions().unwrap().is_empty());
     let alerts = store
         .read_posts(&PostFilter {
-            addressee: "switchyard",
+            // This store has no config's routing: the repo's role is its
+            // triage role.
+            addressee: "surveyor",
             after: 0,
             kind: Some(PostKind::Alert),
             open_questions: false,

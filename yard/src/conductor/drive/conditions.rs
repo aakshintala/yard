@@ -8,7 +8,7 @@ impl Conductor<'_> {
     /// `github` (switchyard's) and `github:<repo>` (the owner's), each
     /// alerted once it has been open `[waits] alert_after_minutes`. One that
     /// has waited on one head's checks for `[waits] ci_minutes` holds
-    /// `ci:<repo>` (switchyard's), alerted when it opens; one with a
+    /// `ci:<repo>` (the repo role's), alerted when it opens; one with a
     /// required check queued on its head holds `ci-queued:<repo>` (the
     /// owner's) from the pass that first saw it queued, once it has been
     /// queued `ci_minutes`. A pass past a condition releases it; the last
