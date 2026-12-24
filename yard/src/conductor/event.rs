@@ -480,6 +480,11 @@ pub enum Event {
         /// not forgive, by full identity.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         new: Vec<String>,
+        /// The entries of `new` that name a job and no test (the verdict's
+        /// `Failures::other`), which the failure groups count on no ticket
+        /// (t-1720).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        jobs: Vec<String>,
         /// For a repo without `ci_verdict`: each test the logs of the failed
         /// `checks` name, and `job:<workflow>/<job>` for a check whose log
         /// names none. Only the failure groups read it (t-1213); `new` is
@@ -1225,6 +1230,12 @@ pub enum Event {
         /// entry (models.md, section 3); absent for a pick over the list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen_by: Option<String>,
+        /// Under `[models] review_family = "prefer_different"`, a review,
+        /// behaviour, verify or plan verify job, a second review included,
+        /// picked on a family that wrote what it reads (the planner's, for a
+        /// plan verify). Left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        author_family: bool,
     },
     /// `yard job stop --why` (or `job cancel`) stopped the job `job`, which had
     /// not ended. `head` and `uncommitted` are the worktree's head and the
@@ -1774,6 +1785,7 @@ mod tests {
             checks: vec!["test".to_string()],
             rerun_failed: true,
             new: vec!["t::a".to_string()],
+            jobs: Vec::new(),
             tests: Vec::new(),
         };
         let (name, payload) = failed.to_row().unwrap();
@@ -1788,6 +1800,7 @@ mod tests {
             checks: vec!["test".to_string()],
             rerun_failed: false,
             new: Vec::new(),
+            jobs: Vec::new(),
             tests: vec!["t::a".to_string(), "job:ci/lint".to_string()],
         };
         let (_, payload) = logged.to_row().unwrap();

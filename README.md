@@ -51,6 +51,7 @@ A job is one agent session doing one step; a build is one compile and test run.
 
 ## Read more
 
+- [Install](yard/deploy/INSTALL.md): from a clean Linux machine to a running yard.
 - [The spec](yard/docs/spec.md): why yard exists, its constraints, its vocabulary and its parts.
 - [Contracts](yard/docs/contracts.md): what each module holds and what must not break between them.
 - [Pipeline](yard/docs/design/pipeline.md) and [parks](yard/docs/design/parks.md): how a ticket's steps are configured, and who acts when a ticket is blocked.

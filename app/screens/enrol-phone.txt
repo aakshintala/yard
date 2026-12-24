@@ -5,51 +5,51 @@ thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "#identities" 124 14 64 20 bg=#c0c0c0 ink=#404040 label="#identities"
 thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
-thread-top "" 16 -1861 358 16 empty
-- "Wed 2 Dec 2026" 151 -1833 88 12 empty
-mark-owner "" 16 -1805 28 28 empty
-- "Y" 26 -1797 8 12 empty
-- "You" 54 -1805 24 20 empty
-- "11:10" 84 -1801 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -1783 320 45 empty
-tick-10 "" 296 -1753 8 8 empty label="Picked up by Surveyor, 11:10"
-- "Surveyor put this in Identities and added design." 16 -1733 358 12 empty
-- "Reply" 39 -1259 29 12 empty
-- "Design" 54 -1705 43 20 empty
-- "11:14" 103 -1701 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -1683 320 112 empty
-- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -1559 320 90 empty
-- "a diagram" 54 -1445 66 22 empty
-- ", run it or open it." 54 -1399 320 22 empty
-- "PDF" 64 -821 35 22 empty
-- "rollout-plan.pdf" 109 -820 95 20 empty
-- "182.0 KB" 214 -816 46 12 empty
-- "Reply" 39 -747 29 12 empty
-mark-owner "" 16 -779 28 28 empty
-- "Y" 26 -771 8 12 empty
-- "You" 54 -779 24 20 empty
-- "11:21" 84 -775 23 12 empty
-- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -757 320 22 empty
-tick-13 "" 271 -749 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
-- "HTML" 64 -723 46 22 empty
-- "timeline.html" 120 -722 78 20 empty
-- "6.1 KB" 208 -718 31 12 empty
-- "Reply" 39 -461 29 12 empty
-- "Design" 54 -681 43 20 empty
-- "11:40" 103 -677 26 12 empty
-- "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -659 320 67 empty
-- "Role" 65 -573 76 22 empty
-- "Asked" 161 -573 405 22 empty
-- "Why it matters to the change" 586 -573 774 22 empty
-- "switchyard" 65 -538 76 22 empty
-- "Can an agent drive a browser that is signed in to the console?" 161 -538 405 22 empty
-- "It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day" 586 -538 774 22 empty
-- "flywheel" 65 -504 76 22 empty
-- "Should Resume ask again after a paused reason?" 161 -504 405 22 empty
-- "It runs the pause and resume buttons every day" 586 -504 774 22 empty
-- "coordinator" 65 -469 76 22 empty
-- "Can the merge wait for your answer?" 161 -469 405 22 empty
-- "It holds the merge" 586 -469 774 22 empty
+thread-top "" 16 -2242 358 16 empty
+- "Wed 2 Dec 2026" 151 -2214 88 12 empty
+mark-owner "" 16 -2186 28 28 empty
+- "Y" 26 -2178 8 12 empty
+- "You" 54 -2186 24 20 empty
+- "11:10" 84 -2182 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -2164 320 45 empty
+tick-10 "" 296 -2133 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 16 -2113 358 12 empty
+- "Reply" 39 -1640 29 12 empty
+- "Design" 54 -2085 43 20 empty
+- "11:14" 103 -2081 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -2063 320 112 empty
+- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -1939 320 90 empty
+- "a diagram" 54 -1826 66 22 empty
+- ", run it or open it." 54 -1779 320 22 empty
+- "PDF" 64 -1202 35 22 empty
+- "rollout-plan.pdf" 109 -1201 95 20 empty
+- "182.0 KB" 214 -1197 46 12 empty
+- "Reply" 39 -1128 29 12 empty
+mark-owner "" 16 -1160 28 28 empty
+- "Y" 26 -1152 8 12 empty
+- "You" 54 -1160 24 20 empty
+- "11:21" 84 -1156 23 12 empty
+- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -1138 320 22 empty
+tick-13 "" 271 -1130 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 64 -1104 46 22 empty
+- "timeline.html" 120 -1103 78 20 empty
+- "6.1 KB" 208 -1099 31 12 empty
+- "Reply" 39 -652 29 12 empty
+- "Design" 54 -1062 43 20 empty
+- "11:40" 103 -1058 26 12 empty
+- "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -1040 320 67 empty
+- "Role" 65 -954 76 22 empty
+- "Asked" 161 -954 79 22 empty
+- "Why it matters to the change" 259 -954 104 45 empty
+- "switchyard" 65 -897 76 22 empty
+- "Can an agent drive a browser that is signed in to the console?" 161 -897 79 157 empty
+- "It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day" 259 -897 104 202 empty
+- "flywheel" 65 -683 76 22 empty
+- "Should Resume ask again after a paused reason?" 161 -683 79 134 empty
+- "It runs the pause and resume buttons every day" 259 -683 104 90 empty
+- "coordinator" 65 -536 76 22 empty
+- "Can the merge wait for your answer?" 161 -536 79 90 empty
+- "It holds the merge" 259 -536 104 45 empty
 - "•" 54 -424 32 75 empty
 - "Changed" 86 -424 288 22 empty
 - "•" 86 -397 32 22 empty
@@ -107,9 +107,9 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "abcde-12345" 40 450 310 16 bg=#e0e0e0 ink=#202020 label="Code"
 - "Enrol" 44 486 32 20 bg=#e0e0e0 ink=#202020
 - "Cancel" 108 486 43 20 bg=#e0e0e0 ink=#202020
-- "https://example.invalid/x.png" 90 -1536 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 -1399 34 23 empty label="run it"
-- "open it" 117 -1399 45 23 empty label="open it"
+- "https://example.invalid/x.png" 90 -1917 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -1779 34 23 empty label="run it"
+- "open it" 117 -1779 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 -242 190 23 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 54 -40 178 23 empty label="https://example.com/notes"
 - "#12" 264 -40 23 23 empty label="#12"

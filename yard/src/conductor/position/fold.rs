@@ -441,6 +441,7 @@ impl Facts {
                     facts.recheck = false;
                     facts.repair_unchanged = None;
                     facts.checked = Some(commit.clone());
+                    facts.check_before_fix = false;
                     facts.check_failed = None;
                     facts.failed_last.clear();
                     facts.unnamed_checks = 0;
@@ -912,6 +913,7 @@ impl Facts {
                     checks,
                     rerun_failed,
                     new,
+                    jobs,
                     ..
                 } => {
                     facts.flake_owed = None;
@@ -926,6 +928,7 @@ impl Facts {
                         checks: checks.clone(),
                         rerun_failed: *rerun_failed,
                         new: new.clone(),
+                        jobs: jobs.clone(),
                     });
                 }
                 // A suspected flake is a round: its failed jobs run once
@@ -1025,6 +1028,7 @@ impl Facts {
                     }
                     facts.unquoted.clear();
                     facts.commands_before_fix = facts.commands.len();
+                    facts.check_before_fix = true;
                 }
                 Event::FindingEvidence { job, finding, text } => {
                     match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {

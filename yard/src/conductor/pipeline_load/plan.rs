@@ -142,6 +142,13 @@ fn plan_verify_needs_another_family_for_each_the_planner_can_pick() {
         assert_eq!(faults, Vec::<String>::new(), "{fine:?}");
     }
     let alone = loaded.plan_family_refusals(&models(&list(&["a"])));
+    // Under `prefer_different` a list of the planner's family alone loads.
+    let mut preferred = models(&list(&["a"]));
+    preferred.review_family = crate::config::ReviewFamily::PreferDifferent;
+    assert_eq!(
+        loaded.plan_family_refusals(&preferred),
+        Vec::<String>::new()
+    );
     has(&alone, "[pipeline.p.plan_verify] at tier small");
     has(
         &alone,

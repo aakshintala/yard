@@ -206,6 +206,7 @@ fn start(
         revision: 0,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         // The step's small list: a summary is a small job.
         tier: Tier::Small,

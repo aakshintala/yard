@@ -29,16 +29,19 @@ fn md(words: &str, key: String, k: &Kit) -> El {
         .list(k.text_size(9.0) + 3.5, 4.0)
         .list_markers_outside(true)
         .muted(k.c.text_base);
-    let m = Markdown::new(words)
-        .style(style)
-        .html_as_text(true)
-        .wrap_anywhere(true)
-        .missing_image(MissingImage::AltText)
-        .selectable(true)
-        .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-            let _ = tx.open_url(url);
-        })
-        .build(k);
+    let m = crate::ui::tables::build_styled(
+        Markdown::new(words)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(true)
+            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
+                let _ = tx.open_url(url);
+            }),
+        words,
+        style,
+        k,
+    );
     let m = crate::ui::theme::select_tree(m, k);
     el().key(key).w_full().min_w(0.0).child(m)
 }

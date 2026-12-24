@@ -469,6 +469,10 @@ impl Key {
     /// gives `authors`, every author list's families: the edit needs one
     /// outside them. `None` for a step the rule does not name.
     fn family_rule(&self, config: &Config) -> Option<Value> {
+        // Under `prefer_different` config load bars no list for its families.
+        if config.models.review_family == crate::config::ReviewFamily::PreferDifferent {
+            return None;
+        }
         if self.path[0] != "models" {
             return None;
         }
@@ -1693,6 +1697,7 @@ mod tests {
             revision: 1,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: Tier::Normal,
             repair: None,
@@ -2932,6 +2937,31 @@ mod tests {
             let input = Key::of(&file, key).unwrap().input(&file, &config);
             assert!(input.get("family").is_none(), "{key}: {input}");
         }
+    }
+
+    /// Under `prefer_different` no list is barred by its family, so no
+    /// input gives one, and the set accepts a list of the authors' alone.
+    #[test]
+    fn under_prefer_different_no_input_gives_a_family() {
+        let text = crate::config::testing::text("yard.db").replacen(
+            "\n[models]\n",
+            "\n[models]\nreview_family = \"prefer_different\"\n",
+            1,
+        ) + POOL;
+        let file = Config::parse(&text, Path::new("/srv/yard")).unwrap();
+        assert_eq!(
+            file.models.review_family,
+            crate::config::ReviewFamily::PreferDifferent
+        );
+        let (first, _) = store();
+        let config = in_force(&file, &first).unwrap();
+        for key in ["models.build", "models.review", "models.verify.deep"] {
+            let input = Key::of(&file, key).unwrap().input(&file, &config);
+            assert!(input.get("family").is_none(), "{key}: {input}");
+        }
+        let (store, _) = store();
+        let list = Some("[\"model-a\"]");
+        set(&file, &store, "models.review", list, "flywheel", "w").unwrap();
     }
 
     /// `model`'s "None": `[]` takes the role's model away, and a clear puts
