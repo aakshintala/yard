@@ -317,7 +317,7 @@ mod tests {
             matches!(c, '\u{2190}'..='\u{2bff}' | '•' | '‖' | '‹' | '›' | '×')
                 && !matches!(c, '⌘' | '⌥' | '⇧' | '⌃' | '⏎')
         }
-        /// The double-quoted literals of one line of Rust, `\u{..}` read as its character.
+        /// The double-quoted literals of one line of Rust, each escape read as its character.
         fn literals(line: &str) -> Vec<String> {
             let mut out = Vec::new();
             let mut chars = line.chars().peekable();
@@ -329,15 +329,28 @@ mod tests {
                     while let Some(c) = chars.next() {
                         match c {
                             '"' => break,
-                            '\\' => {
-                                if chars.next() == Some('u') {
-                                    chars.next();
-                                    let hex: String =
-                                        chars.by_ref().take_while(|c| *c != '}').collect();
-                                    let n = u32::from_str_radix(&hex, 16).ok();
-                                    s.extend(n.and_then(char::from_u32));
+                            '\\' => s.extend(match chars.next() {
+                                Some('n') => Some('\n'),
+                                Some('r') => Some('\r'),
+                                Some('t') => Some('\t'),
+                                Some('0') => Some('\0'),
+                                Some('x') => {
+                                    let hex: String = chars.by_ref().take(2).collect();
+                                    u8::from_str_radix(&hex, 16).ok().map(char::from)
                                 }
-                            }
+                                Some('u') => {
+                                    let hex: String = chars
+                                        .by_ref()
+                                        .skip(1)
+                                        .take_while(|c| *c != '}')
+                                        .filter(|c| *c != '_')
+                                        .collect();
+                                    let n = u32::from_str_radix(&hex, 16).ok();
+                                    n.and_then(char::from_u32)
+                                }
+                                // A quote or a backslash; nothing where the line ends.
+                                other => other,
+                            }),
                             c => s.push(c),
                         }
                     }
@@ -388,6 +401,18 @@ mod tests {
         }
         assert!(typed("☺+") && typed("✓ {name}") && typed("{} \u{25be}") && typed("+"));
         assert_eq!(literals(r#"text("\u{2713}")"#), ["✓"]);
+        for escaped in [
+            r"\x2b",
+            r"\x21",
+            r"\x23",
+            r"\u{00_2b}",
+            r"\n+\t",
+            r"\x2b {name}\u{25be}",
+        ] {
+            let line = format!(r#"text("{escaped}")"#);
+            assert!(literals(&line).iter().any(|s| typed(s)), "{line}");
+        }
+        assert_eq!(literals(r#"f("a\"\\", "\x2b")"#), ["a\"\\", "+"]);
         assert!(!typed("a → b") && !typed("⌘K") && !typed("+1"));
         let mut found = Vec::new();
         walk(
