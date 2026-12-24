@@ -1163,6 +1163,36 @@ fn on_the_iphone_a_direct_messages_text_is_not_selectable_until_select_text() {
     assert!(!has(&rt, "quote-91"), "the body took a selection");
 }
 
+/// t-1709: a table in a Direct message wraps to the screen's width, and so does the same table
+/// shown to select.
+#[test]
+fn on_the_iphone_a_direct_messages_table_wraps_in_the_row_and_in_select_text() {
+    let sentence = "The deploy waits for the owner to approve the change before it starts.";
+    let table = format!("| Step | What happens |\n|---|---|\n| Wait | {sentence} |");
+    let fake = Arc::new(Fake::console());
+    serve(&fake, &[(91, 1, "owner", table.as_str())]);
+    let mut rt = opened(&fake, PHONE);
+    // Every drawing of the sentence on screen wraps inside the window.
+    let wrapped = |rt: &Runtime<State>| {
+        let all = rt.elements();
+        let of = |words: &str| {
+            all.iter()
+                .rev()
+                .find(|e| e.text.as_deref() == Some(words))
+                .map(|e| e.rect)
+                .unwrap_or_else(|| panic!("no {words:?}"))
+        };
+        let ([x, _, w, h], [_, _, _, line]) = (of(sentence), of("Wait"));
+        assert!(x >= 0.0 && x + w <= PHONE.0 && h > line * 1.5, "{w} by {h} at {x}");
+    };
+    wrapped(&rt);
+    long_press(&mut rt, "body-91");
+    tap(&mut rt, "menu-select");
+    frames(&mut rt, 3);
+    assert!(has(&rt, "select-body-91"), "no selectable text shown");
+    wrapped(&rt);
+}
+
 /// t-1007 (D-1007-1): the sheet's Select text shows the text selectable with Quote below the
 /// selection; Quote goes into the box and returns to the conversation.
 #[test]

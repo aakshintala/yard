@@ -209,6 +209,19 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 | The Settings row | "Text size", its value as a percentage, opening a screen with the seven steps as a list, the current one checked, and a line of sample text drawn at the step under the pointer or the selection. "Actual size" resets it |
 | Layouts | A layout that changes with text size, such as a wide table that gives way to cards, decides by whether its content fits at the size drawn, never by a fixed scale |
 
+### Tables
+
+A table drawn from Markdown, wherever one is drawn (a thread, a channel entry, a Direct message and its Select text, a ticket, a session, a Markdown file, a question card, an answer, the standing report), fits its columns to the text's width in a window under 900 points. From 900 points it is drawn as Rune draws it (D-1709-1).
+
+| Step | Rule |
+|---|---|
+| First | Each column shrinks no further than the library's floor, 120 points or its longest word if that is shorter, so ordinary words stay whole. A short column keeps its words whole while a long one takes the room left, and a row grows to hold its tallest cell |
+| Only if that does not fit | Columns go down towards 80 points, or their longest word if shorter. A longer word, such as a link, a hash or a path, breaks inside its cell |
+| Only if 80 does not fit | The table scrolls sideways, to its last column. Nothing is clipped |
+| Text size | The 80 points are at the default text size and grow with it, so larger text scrolls sooner. A column is measured as the library measures its floor, without the cell's padding |
+
+This changes tables only. A code block that scrolls sideways, with its lines whole, still does, beside a table too.
+
 ## Accessibility
 
 - Every control has a name and a role in the accessibility tree. A test walks the tree of each screen and fails on an unnamed control.
@@ -229,6 +242,71 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 - No done-when line needs a real window from a lane: a lane's shell may have no screen to open one on. A real window is looked at in an owner step, or by a role in its own session.
 - The repository's check command covers `app/` as well as `yard/`, so a lane's gate compiles and tests the app. The CI job for `app/` runs on every pull request, ends early when nothing under `app/` changed, and is a required check.
 - Nothing can press a control on an iPhone or in its simulator from a script. Each ticket that needs a hand on the phone names an owner step, and parks for it.
+
+## Platforms
+
+Linux desktop and the web were tried on 2026-12-24 (t-1726): the app at af993e4d53fe, Rune 080b6271e3f0, a lane host with no GPU, a throwaway `yardd` filled by `yard/examples/app_store.rs`. Sizes: S, one small change; M, a ticket with new platform code; L, a design first or several tickets.
+
+### Linux desktop
+
+The unchanged app builds, and its own binary starts and draws the sample data in a window on a virtual display, in software. With the throwaway `yardd`'s `http` address written into its settings (the address screen wants `https`), its first screen is sign-in, which fails. With one stub (the session token read from the environment) it listed and opened threads, sent a message that reached the store, drew Settings and Notifications, pasted with Ctrl+V and kept the theme across a relaunch. It needs the libraries `app/README.md` lists. Only Latin fonts were installed: CJK and emoji drew as boxes until Noto fonts were added.
+
+| Gap | Cause | Size |
+|---|---|---|
+| Sign-in: "this device cannot use a passkey" | The passkey is Apple only (`platform.rs`, `NoPasskey`) | L |
+| No notifications and no badge | Both are Apple only, and the server pushes to APNs only | L |
+| Attach (+) says file dialogs need Rune's `native-file-dialog` feature | `Cargo.toml` turns it on for the Mac only; on Linux it adds D-Bus | S |
+| Ctrl+K does nothing, and labels show ⌘ | On Linux Ctrl+letter arrives as a command key, and `ui.rs` matches the text key | S |
+| Formatting shortcuts and plain paste are dead (read in code, not pressed) | `ui/rich.rs` and `ui/mac_box.rs` refuse a press with Ctrl held, which is Linux's command key | S |
+| The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
+| Share… does nothing | Rune has no share sheet on Linux, and the error is dropped | S |
+| No package or installer | `install.py` is for the Mac | M |
+| Signed out, the sidebar says "Could not reach Yard" behind the sign-in sheet | Home counts each refused read (401 `sign_in`) as a failed one, and draws that line after three with nothing read (`ui/home/reads.rs`; not Linux's alone) | S |
+
+Untested: opening a file or picture, and a picture's Share (in code it would say "Couldn't share", and nothing else saves a file); the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, drag and drop, opening links, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
+
+### The web
+
+The unchanged app does not build for `wasm32-unknown-unknown`: `getrandom` 0.2 and 0.4 have no browser backend selected, and `aws-lc-sys`, which `ureq` brings in, is C that does not compile there. The app's own code was never reached.
+
+With the stubs below it builds and draws the sample data in headless Chromium 161 and Firefox 162. Both drew with Rune's CPU fallback by default. Chromium also drew with WebGPU on a software adapter (SwiftShader), only with the fallback forced off and flags for a software Vulkan. Firefox offered no adapter. Safari and every real GPU are untried.
+
+The stubs, none committed, and why each was needed:
+
+- Build: `ureq` left out of the web build, the `getrandom` browser features, a library target and a web entry point.
+- Network: synchronous `XMLHttpRequest` behind `client.rs`'s `Fetch`. It freezes the page, and has no timeout, upload or redirect rule.
+- Crashes: the browser's clock for `SystemTime::now`, no temporary-directory sweep, and no clock-refresh threads, so times on screen go stale.
+- Sign-in: a session token and the console's address put in the browser's storage (the address screen refuses `http`).
+- Serving: a throwaway proxy served the bundle and forwarded `/api`, `/auth` and `/files` to `yardd`.
+
+So stubbed, threads opened, a typed message sent, Ctrl+V pasted, Settings drew, and the draft and place survived a reload.
+
+Files, from a post and from the shelf, tried in Chromium: pictures and text open in the app. A PDF opens `yardd`'s viewer in a new tab, which asks for the passkey again (not pressed). A picture's Share, the app's only way to save a file, stops the whole app (Chromium and Firefox).
+
+| Gap | Cause | Size |
+|---|---|---|
+| Does not build; no library target or entry point | `getrandom` features; the library is not a `cdylib` and exports no entry | S |
+| No network calls | `ureq` needs sockets, and the app's calls block; the browser's `fetch` does not | L |
+| Crashes at start | `std::fs`, `SystemTime::now` and `std::thread::spawn` are missing in a browser | S |
+| Times do not refresh | No threads; the refresh timers need another source | S |
+| Sign-in: "this device cannot use a passkey" | No web passkey code | M |
+| The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app | M |
+| `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
+| No notifications | Apple only; the server would need Web Push | L |
+| Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
+| A picture's Share crashes the app; no file can be saved | `ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
+| CJK and emoji draw as boxes (Firefox drew one emoji) | Rune embeds Latin fonts and finds no system fonts | M |
+| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | As on Linux; the same change closes both | S |
+| The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
+| The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
+
+Also not measured or tried: a release build and its size (the debug one is 65 MB), input methods, time zones. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
+
+A web app needs no build per person if the user's own `yardd` serves it: its page is then at the console's address, which the passkey already belongs to, and the app can take the address from the page. It must be that origin, as `yardd` allows no cross-origin calls. UNVERIFIED: read in code; no browser signed in with a passkey.
+
+### Android and Windows
+
+Read in code only; neither was built or run. Android: Rune's host loads a `cdylib` that exports `rune::android_main!`, and the app's library is neither; it has no passkey or notification code for Android (M for the entry point; passkey and notifications L each). Windows: the Apple parts are gated out, but the tests would not compile, as `live_tests.rs` imports `std::os::unix` (S); it has no passkey, notifications or installer (L, L, M).
 
 ## Budget
 
