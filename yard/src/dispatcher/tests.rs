@@ -19,6 +19,7 @@ mod limits;
 mod main_fix;
 mod main_read;
 mod main_red;
+mod main_waits;
 mod mark_refusals;
 mod open_prs;
 mod output_retention;

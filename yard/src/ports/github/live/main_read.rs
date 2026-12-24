@@ -16,8 +16,8 @@
 use serde::Deserialize;
 
 use super::{
-    App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PortError,
-    query,
+    App, BaseCi, BaseRun, BaseRuns, Check, CheckState, CommitSha, GitHub, LiveGitHub, PAGE,
+    PortError, query,
 };
 use crate::ports::github::CommitCi;
 
@@ -117,16 +117,39 @@ impl LiveGitHub {
         commit: &str,
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
+        Ok(base_state(&self.counted_checks(repo, commit, counted)?))
+    }
+
+    /// Whether main passed at one commit: green as
+    /// [`Self::read_commit_main_state`] reads it, with every check of
+    /// `counted` there. Workflows of one push start apart, so the checks
+    /// listed may be those of the first alone.
+    pub(super) fn read_commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        let checks = self.counted_checks(repo, commit, counted)?;
+        let there = |name: &String| checks.iter().any(|check| check.name == *name);
+        Ok(base_state(&checks) == BaseCi::Green && counted.iter().all(there))
+    }
+
+    /// The checks of `counted` (all when empty) listed on one commit of the
+    /// base branch: none while no push run is listed or one has not finished.
+    fn counted_checks(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<Vec<Check>, PortError> {
         let runs = self.push_runs(repo, commit)?;
         if runs.is_empty() || unfinished(&runs) {
-            return Ok(BaseCi::Pending);
+            return Ok(Vec::new());
         }
-        let checks: Vec<Check> = self
-            .checks(repo, commit)?
-            .into_iter()
-            .filter(|check| counted.is_empty() || counted.contains(&check.name))
-            .collect();
-        Ok(base_state(&checks))
+        let mut checks = self.checks(repo, commit)?;
+        checks.retain(|check| counted.is_empty() || counted.contains(&check.name));
+        Ok(checks)
     }
 
     /// The checks that failed on `commit`, each once.
@@ -175,6 +198,62 @@ impl LiveGitHub {
             .take(n)
             .map(|c| CommitSha(c.sha))
             .collect())
+    }
+
+    /// `commit` and every commit of the base branch after it, newest first,
+    /// from GitHub's comparison of the two: `None` when the head does not
+    /// descend from it. The head is read first, so every page is of one
+    /// history though main moves.
+    pub(super) fn read_base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Comparison {
+            status: String,
+            base_commit: Listed,
+            commits: Vec<Listed>,
+        }
+        let Some(head) = self.base_head(repo)? else {
+            return Ok(None);
+        };
+        let what = format!("compare {commit} with {head}");
+        // GitHub lists them oldest first.
+        let mut commits = Vec::new();
+        for page in 1.. {
+            let paging = query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())]);
+            let answer = self.call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/compare/{basehead}",
+                &format!("/repos/{repo}/compare/{commit}...{head}?{paging}"),
+                None,
+            )?;
+            // No such commit, or no history in common.
+            if answer.status == 404 {
+                return Ok(None);
+            }
+            let read: Comparison = answer.expect_ok(&what)?.json(&what)?;
+            if !matches!(read.status.as_str(), "ahead" | "identical") {
+                return Ok(None);
+            }
+            if page == 1 {
+                commits.push(CommitSha(read.base_commit.sha));
+            }
+            let last = read.commits.len() < PAGE;
+            commits.extend(read.commits.into_iter().map(|listed| CommitSha(listed.sha)));
+            if last {
+                break;
+            }
+        }
+        commits.reverse();
+        Ok(Some(commits))
     }
 
     /// The push runs on the base branch at `commit`.

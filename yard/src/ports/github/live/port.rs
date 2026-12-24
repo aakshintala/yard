@@ -953,6 +953,14 @@ impl GitHub for LiveGitHub {
         self.read_base_commits(repo, n)
     }
 
+    fn base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        self.read_base_commits_from(repo, commit)
+    }
+
     fn commit_ci(&self, repo: &str, commit: &str) -> Result<super::super::CommitCi, PortError> {
         self.read_commit_ci(repo, commit)
     }
@@ -964,6 +972,15 @@ impl GitHub for LiveGitHub {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.read_commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        self.read_commit_passed(repo, commit, counted)
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {

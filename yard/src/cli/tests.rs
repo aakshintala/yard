@@ -23,6 +23,7 @@ mod board;
 mod cards;
 mod charter;
 mod commands;
+mod commitment_waits;
 mod decisions;
 mod entry;
 mod environment_evidence;

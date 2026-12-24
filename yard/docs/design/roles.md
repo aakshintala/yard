@@ -258,9 +258,10 @@ Trigger forms. Each names something `yardd` already records.
 | `job:<id>:ended` | The end of that job, in the store call that writes it. `yard job run --keep` records one by itself, which starts the role on its subject again in place of a `due` post (section 3, An activation delegates) |
 | `ticket:<id>:job_ended` | The end of the next job on the ticket |
 | `ticket:<id>:ci_ended` | The end of CI on the ticket's current head: the draft checks while its PR is a draft, else the required checks (CI ending on a head, below) |
+| `main:<owner>/<name>:green:<sha>` | main passing at that commit or a later one on that repo (main passing at a commit, below) |
 | `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
 | `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
-| `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. For a real deadline only (below) |
+| `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. For a real deadline only, with `--no-event` (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 
@@ -282,6 +283,7 @@ Rules:
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 - A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep, up to 10 minutes". With an event trigger: "--on-time works with at: or in: only; an event reminder starts its run when the event happens". A refused add stores nothing. Event reminders start their run when they fire.
+- A one-time timed reminder says what it stands in for: `yard commitment add` with `at:` or `in:` is refused without `--no-event "<what you are waiting for>"` (at most 400 bytes, not blank), and the refusal lists the event triggers to wait on instead. The text is kept in `commitments.no_event`, so `yard query` finds the events still missing. `--no-event` is refused on an event trigger and on `every:`; repeating reminders are unchanged (t-1581).
 
 #### CI ending on a head
 
@@ -302,6 +304,12 @@ Which of two cases applies is decided when the checks end, not at `add`:
 
 With no head pushed yet the add is accepted, and waits for the first one; it is refused only when both sets are empty. If the set that then applies is empty, it fires once and says there were no checks to wait for. A ticket that closes or merges before the commitment fires leaves it `met`, as the other `ticket:<id>:` triggers. `yard park --until` does not take this trigger. `yardd` keeps each verdict in table `ci_ends` (migration `202612232300_ci_ends`), by ticket, head and set.
 
+#### Main passing at a commit
+
+`main:<owner>/<name>:green:<sha>` wakes a role once main has passed at `<sha>` or a later commit of main (t-1581). `<sha>` is 7 to 40 lowercase hex digits. A commit passes when every push run listed on it has finished and each of the repo's `main_checks` (its `required_checks` when that is empty; repos.md section 4) is there and passed. A check that is missing leaves the commit not passed, since its workflow may not have started, so a repo that names a check which never runs on main never passes for this trigger. With both lists empty there is no name to look for, and the checks listed decide. A failed run does not count, so a wait stays open through it and fires on the next pass. On its PR refresh the dispatcher reads main back to `<sha>`, however far main has moved, so a pass while `yardd` was down is still found, and the `due` post's event line says "main passed at <sha>". `yard park --until` and `wake_on` do not take this trigger.
+
+`add` is refused, saying why, when the repo is not configured, when the commit is not on main, or when main has passed at it or after it already, so the role acts now instead. If a force push takes `<sha>` off main after the add, no commit of the new history is at or after it: the wait stays open and does not fire unless main holds `<sha>` again, and the role drops it and adds one on a commit of the new history.
+
 Table `commitments`:
 
 | Column | Meaning |
@@ -318,6 +326,7 @@ Table `commitments`:
 | `fires` | How many times it has fired |
 | `even_if_closed` | 1 when added with `--even-if-closed`, else 0 |
 | `on_time` | 1 when added with `--on-time`, else 0 |
+| `no_event` | For a one-time `at:` or `in:` one, what it waits for; NULL otherwise and on older rows |
 | `waiting_since` | For a timed one waiting for a sweep, ms: its fire or return; NULL otherwise |
 | `clean_runs` | How many clean runs left this `at:` or `in:` one open |
 | `listed_at` | For a `met` one, ms: when an activation whose brief listed it ended cleanly; NULL until then. Table `commitment_listings` (`activation`, `commitment`) holds which activations' briefs listed which |
@@ -330,7 +339,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time] [--ticket <id>]` | Adds an open commitment. Refused at `commitments_cap`. `--ticket` names the ticket a timed reminder is about (section 3, Reminder sweeps). With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time] [--no-event <text>] [--ticket <id>]` | Adds an open commitment. Refused at `commitments_cap`. `--no-event` is required for a one-time `at:` or `in:` and refused otherwise. `--ticket` names the ticket a timed reminder is about (section 3, Reminder sweeps). With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |

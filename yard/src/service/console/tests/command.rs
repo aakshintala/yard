@@ -616,7 +616,7 @@ fn the_network_api_answers_each_command_body() {
         prep(running, row(&["job", "cancel", "t-1", "--why", "W"], No, No, Writes("stopped build job"))),
         row(&["caps", "--host", "lane-host", "--lanes", "3"], No, No, Writes("lanes 3")),
         row(&["commitment", "add", "--role", "surveyor", "--when", "post:post", "--then", "T"], No, No, Writes("C-1")),
-        row(&["commitment", "add", "--role", "surveyor", "--when", "in:2h", "--then", "T"], No, No, Writes("C-2")),
+        row(&["commitment", "add", "--role", "surveyor", "--when", "in:2h", "--then", "T", "--no-event", "E"], No, No, Writes("C-2")),
         row(&["commitment", "list"], Reads("C-2"), Reads("C-2"), Reads("C-2")),
         row(&["commitment", "done", "1", "--text", "D"], No, No, Writes("done")),
         row(&["commitment", "drop", "2", "--why", "W"], No, No, Writes("dropped")),

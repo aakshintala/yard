@@ -20,12 +20,14 @@ pub(super) fn commitment_command(
             even_if_closed,
             on_time,
             ticket,
+            no_event,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
             if *on_time {
                 store.check_on_time(when)?;
             }
+            store.check_no_event(when, *repeat, no_event.as_deref())?;
             let add = || match repeat {
                 true => store.add_repeating_commitment(
                     role,
@@ -42,9 +44,13 @@ pub(super) fn commitment_command(
                 }
                 false => store.add_commitment(role, when, then, cap),
             };
-            match ticket {
-                Some(ticket) => store.add_commitment_about(*ticket, when, add)?,
-                None => add()?,
+            let about = || match ticket {
+                Some(ticket) => store.add_commitment_about(*ticket, when, add),
+                None => add(),
+            };
+            match no_event {
+                Some(no_event) => store.add_commitment_standing_in(no_event, about)?,
+                None => about()?,
             }
         }
         CommitmentCommand::List { role, state } => {

@@ -195,6 +195,13 @@ mod tests {
             "HOLD_PASSED => \"main\"",
             "label",
         ),
+        // The first word of the `main:<owner>/<name>:green:<sha>` trigger;
+        // the branch it waits on is the repo's `base_branch`.
+        (
+            "store/commitments.rs",
+            "(Some(\"main\"), (Some(\"green\")",
+            "trigger word",
+        ),
     ];
 
     fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
