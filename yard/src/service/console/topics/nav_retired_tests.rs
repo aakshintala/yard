@@ -84,3 +84,21 @@ fn a_name_or_a_mark_alone_makes_a_retired_role() {
     assert_eq!(gone["retired"]["switchyard"]["mark"]["glyph"], "key");
     assert_eq!(gone["retired"]["design"]["picture"], Value::Null);
 }
+
+/// Only the roles `[roles]` names are current (t-1708).
+#[test]
+fn a_config_naming_its_roles_has_no_others() {
+    let tables =
+        "\n[roles]\nstandup_chair = \"chief\"\n[roles.chief]\n[roles.fiber]\n[roles.yard]\n";
+    let text = format!("{}{tables}", crate::config::testing::text("yard.db"))
+        .replacen("role = \"flywheel\"", "role = \"yard\"", 1)
+        .replacen(
+            "unknown_filer = \"surveyor\"",
+            "unknown_filer = \"yard\"",
+            1,
+        );
+    let config = crate::config::Config::parse(&text, std::path::Path::new("")).unwrap();
+    let (store, _clock) = crate::store::testing::store();
+    let gone = read(&store, &config.role_names());
+    assert_eq!(ids(&gone["roles"]), ["chief", "fiber", "yard"]);
+}
