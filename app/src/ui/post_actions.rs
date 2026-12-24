@@ -15,8 +15,8 @@ use rune::{
     text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem,
-    SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextField,
+    Button, ButtonSkin, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, Menu,
+    MenuItem, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextField, over,
 };
 
 use super::channel::Place;
@@ -186,12 +186,20 @@ fn quote_float(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         true => (last[0], last[1] + last[3] + QUOTE_GAP),
         false => (first[0], (first[1] - QUOTE_H - QUOTE_GAP).max(0.0)),
     };
+    // It floats over the post's text, so its fill is opaque and its hover and press tints are
+    // laid over that fill. It has no hint: one would open over the selected lines.
+    let fill = k.c.layer_01;
+    let skin = ButtonSkin::for_variant(k, ButtonVariant::Outline);
+    let skin = skin
+        .fill(fill)
+        .hover(over(k.c.hover, fill))
+        .pressed(over(k.c.pressed, fill));
     layer.push(
         Button::new("Quote")
-            .variant(ButtonVariant::Outline)
-            .help("Quote the selection in the reply")
+            .skin(skin)
             .on_press(|st: &mut State, tx: &mut Tx| quote_selected(st, tx))
             .build(k)
+            .description("Quote the selection in the reply")
             .key(format!("quote-{}", at.post))
             .keeps_text_selection()
             .pin(Some(x), Some(y), None, None),
