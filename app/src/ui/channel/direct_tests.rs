@@ -1298,3 +1298,24 @@ fn a_direct_message_file_removed_elsewhere_shows_as_removed_with_only_the_page_o
     assert!(has(&rt, "menu-share"));
     assert!(!has(&rt, "menu-remove-file"), "the message shows the file as removed");
 }
+
+#[test]
+fn a_marked_message_with_no_new_reply_shows_the_unread_sign_and_no_number() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut page: Value = serde_json::from_str(include_str!(
+        "../../../../yard/console/fixtures/direct/coordinator.json"
+    ))
+    .unwrap();
+    page["marked"] = json!([92]);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let mut rt = opened(&fake, PHONE);
+    let sign = crate::ui_tests::element(&rt, "new-92").and_then(|e| e.accessible_name);
+    assert_eq!(sign.as_deref(), Some("Unread"));
+    assert!(!has(&rt, "replies-92") && !has(&rt, "new-91"), "one sign, and no line of replies");
+    // Reading on screen leaves it.
+    rt.frame(2.0);
+    assert!(has(&rt, "new-92"));
+    assert!(!seen_writes(&fake).contains(&92), "{:?}", seen_writes(&fake));
+    compare(&mut rt, "direct-unread-mark");
+}

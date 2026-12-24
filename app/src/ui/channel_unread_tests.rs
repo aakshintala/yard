@@ -141,7 +141,7 @@ fn a_thread_with_no_reply_is_read_after_its_foot_is_on_screen_for_a_second() {
     until(&mut rt, |_| !seen_sent(&fake).is_empty());
     assert_eq!(
         seen_sent(&fake),
-        vec![(format!("{KEPT}/api/topics/12/seen"), json!({ "post": 12 }))]
+        vec![(format!("{KEPT}/api/topics/12/seen"), json!({ "post": 12, "mark": 0 }))]
     );
     assert!(channel(&mut rt, Channel::unseen).is_empty());
     assert!(!has(&rt, "new-replies"));
@@ -885,4 +885,38 @@ fn an_older_thread_that_gained_a_post_before_the_press_read_stays_unread() {
     });
     assert_eq!(channel(&mut rt, Channel::unseen), vec![3]);
     fake.release_writes();
+}
+
+#[test]
+fn a_marked_thread_with_no_reply_stays_marked_after_its_channel_is_scrolled_past() {
+    let (fake, mut rt) = eval_with(|t| {
+        t["unread"] = (t["id"] == 12).into();
+        if t["id"] == 12 {
+            t["replies"] = 0.into();
+            t["marked"] = true.into();
+        }
+    });
+    assert!(foot_shown(&mut rt, 12));
+    rt.frame(1.1);
+    rt.frame(1.0 / 60.0);
+    scroll_up(&mut rt, 600.0);
+    rt.frame(2.0);
+    assert!(seen_sent(&fake).is_empty(), "{:?}", seen_sent(&fake));
+    assert_eq!(channel(&mut rt, Channel::unseen), vec![12]);
+    assert!(has(&rt, "new-replies"));
+}
+
+#[test]
+fn the_fold_shows_a_mark_alone_as_the_sign_and_keeps_new_replies_as_they_are() {
+    let (_, rt) = eval_with(|t| {
+        let id = t["id"].as_i64().unwrap();
+        t["unread"] = (id >= 11).into();
+        t["marked"] = (id >= 11).into();
+        t["replies"] = (if id == 11 { 2 } else { 0 }).into();
+    });
+    let label = |key: &str| crate::ui_tests::element(&rt, key).and_then(|e| e.accessible_name);
+    assert_eq!(label("new-12").as_deref(), Some("Unread"), "a mark alone");
+    assert!(!has(&rt, "replies-12"), "no line of replies, and no number");
+    assert!(has(&rt, "replies-11") && has(&rt, "new-11"));
+    assert!(texts(&rt).contains(&"2 replies".to_owned()), "{:?}", texts(&rt));
 }

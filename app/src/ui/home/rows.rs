@@ -7,6 +7,7 @@ use rune_kit::Kit;
 use super::{channel, find, name, open_direct};
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
+use crate::ui::thread::menu::RowThread;
 use crate::ui::{Fit as _, State, about, mark, places, thread, ticket, when};
 
 /// A row that opens what it names.
@@ -19,28 +20,21 @@ pub(in crate::ui) fn press_row(
 }
 
 /// A list row's thread menu: a long press opens the thread's ⋯, and a right click on the Mac too
-/// (app.md, A row in a list). `in_conversation` is the row's own data, that the thread is inside a
-/// Direct conversation, so the menu offers Move alone.
+/// (app.md, A row in a list). `of` is the row's own data of its thread.
 pub(in crate::ui) fn with_thread_menu(
     row: El,
     id: u64,
     title: String,
-    in_conversation: bool,
+    of: RowThread,
 ) -> El {
     let right = title.clone();
     row.on_long_press(
         move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
-            thread::menu::open_row_at(
-                st,
-                id,
-                title.clone(),
-                [e.window_x, e.window_y],
-                in_conversation,
-            )
+            thread::menu::open_row_at(st, id, title.clone(), [e.window_x, e.window_y], of)
         },
     )
     .on_secondary_press(move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
-        thread::menu::open_row_at(st, id, right.clone(), [p.x, p.y], in_conversation)
+        thread::menu::open_row_at(st, id, right.clone(), [p.x, p.y], of)
     })
 }
 
@@ -110,8 +104,9 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
     // The thread's ⋯ on a long press or a right click; rows in lists have no swipe (console-api.md,
     // app.md). A conversation's own row has none (D-1480-1, D-1517-1).
     let row = match owed_menu(t) {
-        Some((tid, title, in_conversation)) => {
-            with_thread_menu(row, tid, title, in_conversation)
+        Some((tid, title, inside)) => {
+            let unread = t.last_id.filter(|_| t.unread);
+            with_thread_menu(row, tid, title, RowThread { inside, unread })
         }
         None => row,
     };

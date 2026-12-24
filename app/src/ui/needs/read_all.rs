@@ -1,5 +1,6 @@
 //! Inbox's "Mark all read", at the right of the Unread heading (app.md, Inbox rows; t-1521):
-//! one write, `POST /api/seen?in=inbox`, with the newest post the Inbox's read held. The rows
+//! one write, `POST /api/seen?in=inbox`, with the newest post and the newest unread mark the
+//! Inbox's read held. The rows
 //! stay while it is out and go once the console takes it; a refusal leaves them, with its
 //! words under the heading.
 
@@ -13,14 +14,23 @@ use crate::client::{Fetch, topics};
 use crate::ui::home::{self, Home, Read};
 use crate::ui::{Screen, State};
 
-/// The newest post any row of the Inbox's read holds: what the write marks posts up to.
-pub(super) fn through(unread: &[Unread]) -> Option<u64> {
-    unread.iter().filter_map(|u| u.last_id).max()
+/// What the write marks read: posts up to `post`, and unread marks up to `mark`.
+#[derive(Clone, Copy)]
+pub(super) struct Through {
+    post: u64,
+    mark: u64,
+}
+
+/// The newest post any row of the Inbox's read holds, and the newest mark that read saw.
+pub(super) fn through(unread: &[Unread]) -> Option<Through> {
+    let post = unread.iter().filter_map(|u| u.last_id).max()?;
+    let mark = unread.iter().map(|u| u.mark).max().unwrap_or(0);
+    Some(Through { post, mark })
 }
 
 /// The Unread heading. With rows listed, `through` is given and the control is at its right, at
 /// least 44 points tall on the iPhone, and a refusal is under both.
-pub(super) fn unread_heading(through: Option<u64>, d: &Dismissing, mac: bool, k: &Kit) -> El {
+pub(super) fn unread_heading(through: Option<Through>, d: &Dismissing, mac: bool, k: &Kit) -> El {
     let words = heading("Unread", "inbox-unread", k);
     let Some(through) = through else {
         return words;
@@ -61,7 +71,7 @@ pub(super) fn unread_heading(through: Option<u64>, d: &Dismissing, mac: bool, k:
 }
 
 /// Sends the write, unless one is out. It and its answer are `State`'s, as a dismissal's are.
-fn read_all(st: &mut State, through: u64) {
+fn read_all(st: &mut State, through: Through) {
     if st.dismissals.reading_all {
         return;
     }
@@ -73,11 +83,11 @@ fn read_all(st: &mut State, through: u64) {
 
 /// The write. A 401 `sign_in` opens the sign-in sheet, and a signed-in owner's write is sent
 /// once more.
-fn send(st: &mut State, through: u64, again: bool) {
+fn send(st: &mut State, through: Through, again: bool) {
     let Some(origin) = st.kept() else {
         return settled(st, through, Err(WriteError::NoAnswer));
     };
-    let work = move |fetch: &dyn Fetch| topics::seen_inbox(fetch, &origin, through);
+    let work = move |fetch: &dyn Fetch| topics::seen_inbox(fetch, &origin, through.post, through.mark);
     let started = crate::ui::run(st, work, move |st, answer, _| match answer {
         Err(WriteError::SignIn) if !again => {
             let then: crate::ui::signin::Again = Box::new(move |st, signed| match signed {
@@ -95,12 +105,12 @@ fn send(st: &mut State, through: u64, again: bool) {
 
 /// The console's answer: taken, the rows it marked go and Home reads again, which also drops
 /// the answer of a read sent before the write.
-fn settled(st: &mut State, through: u64, answer: Result<(), WriteError>) {
+fn settled(st: &mut State, through: Through, answer: Result<(), WriteError>) {
     st.dismissals.reading_all = false;
     match answer {
         Ok(()) => {
             // A read that landed while the write was out may hold a later post.
-            let later = |u: &Unread| u.last_id.is_some_and(|id| id > through);
+            let later = |u: &Unread| u.last_id.is_some_and(|id| id > through.post);
             for (_, s) in &mut st.screens {
                 let held = match s {
                     Screen::Needs(n) => n.unread.as_mut(),
