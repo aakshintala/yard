@@ -7,7 +7,8 @@
 //! refusals of `yard status --note`, the status channel's slug, the pack.
 //!
 //! Edit it for: what a facts pack holds, what counts as activity, the
-//! schedule. The template the role writes to is `briefs/status.md`.
+//! schedule. The template the role writes to is `briefs/status.md`. The
+//! pack's Cost section is `status_notes/cost.rs`.
 
 use rusqlite::{OptionalExtension, params};
 
@@ -19,6 +20,8 @@ use super::works::NewWork;
 use super::{Store, StoreError, Subject, SubjectKind};
 use crate::brief::{cut, when};
 use crate::types::{TicketId, Timestamp};
+
+mod cost;
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -430,7 +433,10 @@ impl Store {
             "Stopped or failed the same way twice or more (7 days)",
             self.repeats(repo, Timestamp(now.0 - WEEK_MS))?,
         );
-        out.push_str(&format!("### Cost\n\n{}\n\n", self.repo_cost(repo, now)?));
+        out.push_str(&format!(
+            "### Cost\n\n{}\n\n",
+            self.cost_section(repo, now, since)?
+        ));
         section(
             &mut out,
             "Merged and visible since the last note (not yet seen by the owner)",
@@ -515,24 +521,6 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(rows)
-    }
-
-    /// The cost of `repo`'s jobs in the last 24 hours against the daily
-    /// average of the 7 days before them.
-    fn repo_cost(&self, repo: &str, now: Timestamp) -> Result<String, StoreError> {
-        let (today, jobs, week): (f64, i64, f64) = self.conn.query_row(
-            "SELECT COALESCE(SUM(CASE WHEN j.started_at >= ?2 THEN j.cost_usd END), 0.0),
-                    COUNT(CASE WHEN j.started_at >= ?2 THEN 1 END),
-                    COALESCE(SUM(CASE WHEN j.started_at < ?2 THEN j.cost_usd END), 0.0)
-             FROM jobs j JOIN runs r ON r.id = j.run_id JOIN tickets t ON t.id = r.ticket_id
-             WHERE t.repo = ?1 AND j.started_at >= ?3",
-            params![repo, now.0 - DAY_MS, now.0 - DAY_MS - WEEK_MS],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )?;
-        Ok(format!(
-            "Last 24 hours: ${today:.2} over {jobs} jobs. Daily average of the 7 days before: ${:.2}.",
-            week / 7.0
-        ))
     }
 
     /// Each `visible` ticket of `repo` merged since `since`, with its
