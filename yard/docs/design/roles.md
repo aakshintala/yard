@@ -1085,15 +1085,15 @@ The first role moved is the build coordinator: the session that today files yard
 
 ### The coordinator's watch duties
 
-The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert addressed to the coordinator only while it holds (D-1148-1). Alerts wait for the fixed-clock batch described in Alert sweeps (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
+The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert only while it holds (D-1148-1). The stall and churn alerts go to the role of the ticket's repo unless their `[alerts]` key is set; the idle alert goes to the coordinator when one is configured and its key is unset (D-1598-1). The duties below are those of whichever role takes the alert. Alerts wait for the fixed-clock batch described in Alert sweeps (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
 
-| Duty | The alert | What the coordinator does |
+| Duty | The alert | What the role that takes it does |
 |---|---|---|
 | A dead job | `stall:<ticket>`: a running job with no activity of its own for 45 minutes, or an open PR with no running job and no event for 45 minutes (pipeline.md section 8) | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
 | Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
 | Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
 
-Each alert's key in `[alerts]` (`stall`, `churn`, `idle`) must name the coordinator in the deployed config; the defaults name the pacing role, since a key may name only a configured role. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.
+With no coordinator configured, an unset `idle` goes to the pacing role. A key that is set may name only configured roles. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.
 
 Steps:
 1. Commitments with ticket triggers, lessons, misses and recorded session usage (sections 2a, 2c and 6) are built. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6). Misses are marked with `yard miss`.

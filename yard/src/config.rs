@@ -38,7 +38,7 @@ pub use live::Live;
 pub use load::*;
 pub use repo::*;
 pub use role::*;
-pub use routes::{Alerts, Questions, RoleList};
+pub use routes::{Alerts, Questions, RepoOf, RoleList};
 pub use sections::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

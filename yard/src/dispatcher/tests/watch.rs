@@ -88,7 +88,7 @@ impl Watched {
         self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
     }
 
-    /// The alerts flywheel, the default route of the watch's keys, has.
+    /// The alerts flywheel has: the test repo's role, and `idle`'s default.
     fn alerts(&self) -> Vec<String> {
         self.store
             .read_posts(&crate::store::PostFilter {
@@ -141,7 +141,7 @@ impl Watched {
 }
 
 /// A ticket whose job died with its PR open has no event after: within an
-/// hour its stall reaches the coordinator's route, once, and its next event
+/// hour its stall reaches its repo's role, once, and its next event
 /// clears it.
 #[test]
 fn startup_tick_reads_existing_pr_before_watch_and_throttles_refresh() {

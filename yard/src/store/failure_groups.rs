@@ -192,10 +192,7 @@ impl Store {
 
     /// `repo`'s `[repos.<name>] role`, else its triage role.
     pub(super) fn repo_role(&self, repo: &str) -> String {
-        match self.routing.repo_roles.get(repo) {
-            Some(role) => role.clone(),
-            None => self.routing.repo_triage(repo).to_string(),
-        }
+        self.routing.repo_role(repo).to_string()
     }
 
     /// The open ticket of `repo` that main's quarantine listed `test` under

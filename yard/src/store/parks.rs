@@ -287,6 +287,15 @@ impl ParkRouting {
         self.repo_triage.get(repo).unwrap_or(&self.triage)
     }
 
+    /// The role that owns `repo`: its `[repos.<name>] role`, else the role
+    /// that triages it.
+    pub fn repo_role(&self, repo: &str) -> &str {
+        match self.repo_roles.get(repo) {
+            Some(role) => role,
+            None => self.repo_triage(repo),
+        }
+    }
+
     /// The taker of a park with `reason` on a ticket of `repo` that
     /// `filed_by` filed (parks.md section 2, D-1064-1), in this order:
     ///

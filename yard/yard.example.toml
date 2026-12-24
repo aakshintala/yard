@@ -747,9 +747,9 @@ every_hours = 4
 # github = ["switchyard", "flywheel"]
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
 # open PR with no event for 45 minutes, a ticket churning, a host's lanes idle
-# while tickets wait. Name the coordinator role here.
-# stall = "flywheel"
-# churn = "flywheel"
+# while tickets wait. `stall` and `churn` unset go to the role of the ticket's
+# repo; set one only to send every repo's to the same roles. `idle` unset goes
+# to the coordinator role when one is configured, else to flywheel.
 # idle = "flywheel"
 
 # Who takes a question park, by its kind (docs/design/pipeline.md, section 2).
