@@ -74,16 +74,16 @@ The keychain is locked again after a restart. In the remote session, before the 
 
 ```sh
 security unlock-keychain "$HOME/Library/Keychains/signing.keychain-db"   # asks for its password
+security list-keychains -d user > "$HOME/.config/yard/app/keychains.before"   # the search list, to put back by hand
 ```
 
-A script killed with `SIGKILL` cannot put the search list back, and leaves the signing keychain first in it. Look at the list, then set it again without that keychain (`-s` replaces the whole list, so name every other entry; leave the signing keychain in only if it was there before, and then not first):
+A script killed with `SIGKILL` cannot put the search list back, and may leave the signing keychain first in it. Put back the saved list, in its order:
 
 ```sh
-security list-keychains -d user
-security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db"   # and any other entry
+xargs security list-keychains -d user -s < "$HOME/.config/yard/app/keychains.before"
 ```
 
-If the script cannot put the list back itself, it exits with an error and prints this command with the list as it was.
+Do this before you save the list or run the script again: both would take the changed list for the original. If the script cannot put the list back itself, it exits with an error and prints a command that does, with the list as it was.
 
 A profile lasts a year. To renew it, make it again on the developer site, replace the file the settings name, and run the script again.
 
