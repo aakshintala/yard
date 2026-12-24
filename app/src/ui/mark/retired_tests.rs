@@ -215,6 +215,68 @@ fn a_retired_role_is_not_offered_to_mention_pick_or_write_to() {
     );
 }
 
+/// The nav with only the roles `keep` configured, and every other one retired as "Old <id>".
+fn retiring(keep: &[&str]) -> String {
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    let mut roles = nav["roles"].take();
+    let roles = roles.as_object_mut().unwrap();
+    nav["roles"] = json!({});
+    for (id, role) in roles.iter_mut() {
+        let kept = keep.contains(&id.as_str());
+        if !kept {
+            role["name"] = json!(format!("Old {id}"));
+        }
+        nav[if kept { "roles" } else { "retired" }][id] = role.take();
+    }
+    nav["direct"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| keep.iter().any(|id| row["role"] == *id));
+    nav.to_string()
+}
+
+/// An open channel and an open thread take a nav that retires roles, the last configured one
+/// too: what they wrote has the name it gives, and the open `@` list offers them no more.
+#[test]
+fn an_open_page_takes_a_nav_that_retires_a_role_and_one_that_retires_the_last() {
+    let pages = [("compose-text", "choice"), ("reply", "reply-choice")];
+    for (keep, (field, choice)) in [&["surveyor"][..], &[]]
+        .into_iter()
+        .flat_map(|keep| pages.map(|page| (keep, page)))
+    {
+        let fake = Arc::new(Fake::console());
+        let mut rt = match field {
+            "reply" => opened(&fake, PHONE, 10),
+            _ => crate::ui::channel::tests::opened(&fake, PHONE, "channel-flaky-tests"),
+        };
+        tap(&mut rt, field);
+        rt.frame(1.0 / 60.0);
+        press(&mut rt, Key::Text("@".into()));
+        rt.frame(1.0 / 60.0);
+        let offers = |rt: &Runtime<State>, id: &str| has(rt, &format!("{choice}-{id}"));
+        assert!(
+            offers(&rt, "flywheel") && offers(&rt, "surveyor"),
+            "{field}"
+        );
+        let named = |rt: &Runtime<State>| texts(rt).iter().any(|t| t.contains("Old "));
+        assert!(!named(&rt), "{field}");
+
+        fake.serve("/api/nav", retiring(keep));
+        rt.update(|st, _| {
+            crate::ui::home::tick_nav(st);
+        });
+        until(&mut rt, |st| {
+            crate::ui::home::nav_now(st).is_some_and(|nav| !nav.retired.is_empty())
+        });
+        rt.frame(1.0 / 60.0);
+        let at = format!("{field}, configured {keep:?}");
+        assert!(named(&rt), "{at}: {:?}", texts(&rt));
+        assert!(offers(&rt, "all"), "{at}: the list is still open");
+        assert!(!offers(&rt, "flywheel"), "{at}");
+        assert_eq!(offers(&rt, "surveyor"), !keep.is_empty(), "{at}");
+    }
+}
+
 #[test]
 fn a_thread_with_a_retired_role_on_the_phone_and_the_mac() {
     for (size, name) in [(PHONE, "thread-retired-390"), (MAC, "thread-retired-1100")] {

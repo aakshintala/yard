@@ -258,12 +258,12 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
 
 /// Gives every thread of console `origin` the nav just read: a thread that opened while Home
 /// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
-/// A nav that names no role does not replace one that names some.
+/// A nav that names no role, configured or retired, does not replace one that names some.
 pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
     for (_, s) in st.screens.iter_mut() {
         if let Screen::Thread(t) = s
             && t.origin == origin
-            && (!nav.roles.is_empty() || roles(t.nav.as_ref()).is_empty())
+            && (nav.names_a_role() || roles(t.nav.as_ref()).is_empty())
         {
             t.nav = Some(nav.clone());
         }

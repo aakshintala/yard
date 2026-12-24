@@ -50,6 +50,12 @@ impl Nav {
         self.roles.get(role).or_else(|| self.retired.get(role))
     }
 
+    /// Whether it names a role at all, configured or retired. One that names none tells nothing of
+    /// the roles, so an open page keeps those it has.
+    pub fn names_a_role(&self) -> bool {
+        !self.roles.is_empty() || !self.retired.is_empty()
+    }
+
     /// Every configured role, by id: those with a Direct row and those with only a mark.
     pub fn role_ids(&self) -> std::collections::BTreeSet<&str> {
         self.direct
@@ -220,7 +226,19 @@ mod tests {
         assert_eq!(nav.direct[0].role, "surveyor");
         assert_eq!(nav.system.state, "running");
         assert!(nav.pictures().is_empty(), "no picture in the fixture");
-        assert!(nav.retired.is_empty(), "the fixture, as a yardd without it");
+    }
+
+    /// An older `yardd` sends no `retired`: the shared fixture has the field, so it is taken out.
+    #[test]
+    fn a_nav_without_retired_reads_as_the_same_nav_with_none_retired() {
+        let whole: Nav = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        let sent = body.as_object_mut().unwrap().remove("retired");
+        assert!(sent.is_some(), "the fixture was to have the field");
+        let nav: Nav = serde_json::from_value(body).unwrap();
+        assert!(nav.retired.is_empty());
+        assert_eq!(nav.mark("surveyor").unwrap().glyph, "key");
+        assert_eq!(nav, whole);
     }
 
     #[test]
