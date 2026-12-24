@@ -1,7 +1,8 @@
 //! One CI failure on many tickets (pipeline.md, "One failure on many
 //! tickets"): the same test failing on two or more of a repo's tickets
 //! within the repo's `failure_group_hours` raises one alert to the repo's
-//! role, once per test per window.
+//! role, once per test per window. A failure known only by its job's name is
+//! in no group: the name shows no shared cause (t-1720).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,8 +54,10 @@ impl Store {
     /// that time. A failure is a `flake.seen` (a pass on rerun included) or
     /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
     /// `tests`, on a pipeline with no `fix_ci` job), so one main's own red
-    /// forgave does not count; a failed job whose log named no test is its
-    /// `job:<workflow>/<job>` name; a stale quarantine entry is none.
+    /// forgave does not count. A failure that names only its job or check
+    /// ([`crate::conductor::names_no_test`]) and a stale quarantine entry are
+    /// none. A repo's `failed_test_pattern` can name the cause a job with no
+    /// tests prints, which then groups as a test does.
     /// Returns the posts written.
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
@@ -108,6 +111,9 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut tests: BTreeMap<String, BTreeSet<TicketId>> = BTreeMap::new();
         for (test, ticket) in rows {
+            // A job's name alone shows no shared cause: a job that checks each
+            // branch's own diff fails for each branch's own reason (t-1720).
+            let test = test.filter(|test| !crate::conductor::names_no_test(test));
             // The verdict spells a test in full and marks a `fixes_main`
             // target; both are the one test a sighting names.
             // A stale quarantine entry is the branch's own file, never a test
@@ -356,15 +362,15 @@ mod tests {
         other.repo = "example/other".to_string();
         let b = store.new_ticket(&other).unwrap().id;
         let c = ticket(&store, "c", &[]).id;
-        seen(&store, a, "job:ci/test");
-        seen(&store, b, "job:ci/test");
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
         // A failure main's red forgave is in `checks` only, not `new`.
         failed(&store, c, &[]);
         assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
-        seen(&store, c, "job:ci/test");
+        seen(&store, c, "t::flaky");
         let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
         assert_eq!(posts.len(), 1);
-        assert!(posts[0].body.contains("\nTest: job:ci/test\n"));
+        assert!(posts[0].body.contains("\nTest: t::flaky\n"));
         assert!(
             store
                 .group_failures("example/other", 24 * HOUR_MS)
@@ -453,6 +459,66 @@ mod tests {
         failed_with(&store, b, &[], &[job]);
         let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
         assert!(posts.is_empty(), "{posts:?}");
+    }
+
+    /// The same holds for a sighting of a job or a whole check, and for a
+    /// verdict's entries that name a job and no test (t-1720).
+    #[test]
+    fn no_spelling_of_a_failure_without_a_test_groups() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        for id in [a, b] {
+            seen(&store, id, "job:ci/lint");
+            seen(&store, id, "check:example/widgets");
+            failed(
+                &store,
+                id,
+                &[
+                    "ci/mutants ended failure",
+                    "ci/test: no junit.xml in the artifact",
+                ],
+            );
+        }
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+    }
+
+    /// A cause the repo's `failed_test_pattern` reads from a job's log
+    /// groups when two tickets share it, and not when each has its own
+    /// (t-1720).
+    #[test]
+    fn a_cause_the_repos_pattern_names_groups_only_when_it_is_the_same() {
+        use crate::ports::github::{FailedTestPattern, log_failed_tests};
+        let pattern = FailedTestPattern::new(r"^MISSED (\S+): ").unwrap();
+        let cause = |at: &str| {
+            let log = format!("2026-12-24T10:00:00.0000000Z MISSED {at}: replace f with ()");
+            log_failed_tests(Some(&pattern), &log)
+        };
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let c = ticket(&store, "c", &[]).id;
+        store
+            .note_failed_tests(a, "c1", &cause("src/lua.rs:1112:9"))
+            .unwrap();
+        store
+            .note_failed_tests(b, "c2", &cause("src/delete.rs:325:47"))
+            .unwrap();
+        assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
+
+        store
+            .note_failed_tests(c, "c3", &cause("src/lua.rs:1112:9"))
+            .unwrap();
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(
+            posts[0].body.contains(&format!(
+                "\nTest: src/lua.rs:1112:9\nTickets of {REPO}: {a}, {c}\n"
+            )),
+            "{}",
+            posts[0].body
+        );
     }
 
     /// An open fix for red main covers only the tests its filing names, and
