@@ -1120,3 +1120,23 @@ fn a_failed_log_read_that_errors_records_nothing_and_the_retry_names_the_test() 
     assert_eq!(merges.len(), 1);
     assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
 }
+
+/// A CI fix's change is read by a scoped verify before it is pushed, as a
+/// review fix's is (ci-throughput.md, section 2; t-1774).
+#[test]
+fn a_ci_fixs_change_is_verified_before_it_is_pushed_again() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let fixed = record.iter().position(|n| n == "fix.done").unwrap();
+    let after = &record[fixed..];
+    let verified = after.iter().position(|n| n == "verify.done");
+    let pushed = after.iter().position(|n| n == "push.done");
+    assert!(
+        verified.is_some() && pushed.is_none_or(|pushed| verified.unwrap() < pushed),
+        "{after:?}"
+    );
+}
