@@ -1528,3 +1528,53 @@ fn a_resumed_ticket_shows_tick_with_no_tick_since() {
     };
     assert_eq!(shown.value["waiting"]["reason"], "tick", "{}", shown.value);
 }
+
+/// The same for a repo's own pause, on the ticket read, the ticket page and
+/// System's list; while either pause still holds, all show `paused`.
+#[test]
+fn a_ticket_shows_paused_until_both_pauses_are_lifted() {
+    let world = world("system-ended-repo-pause", Duration::from_secs(5));
+    let id = ticket(&world, "t", &[]);
+    let repo = world.store.ticket(id).unwrap().repo;
+    world.store.start_yardd_run().unwrap();
+    world.store.yardd_ticked().unwrap();
+    yard(&world, &["pause"]);
+    yard(&world, &["pause", "--repo", &repo]);
+    let paused = crate::store::Waiting::new(crate::store::Reason::Paused).detail(&repo);
+    world.store.wait_set(id, &paused).unwrap();
+    let shows = |reason: &str, detail: Value| {
+        let answer = yard(&world, &["ticket", "show", &id.to_string()]);
+        let crate::service::server::Response::Ok(shown) = answer else {
+            panic!("{answer:?}");
+        };
+        assert!(
+            shown.text.contains(&format!("\nwaiting: {reason} since ")),
+            "{}",
+            shown.text
+        );
+        let page = crate::service::console::tickets::one(&world.store, &world.config.models, id)
+            .unwrap()
+            .unwrap();
+        let list = crate::service::console::tickets::waiting(&world.store).unwrap();
+        for waiting in [&shown.value["waiting"], &page["waiting"], &list[0]["why"]] {
+            assert_eq!(waiting["reason"], reason);
+            assert_eq!(waiting["detail"], detail);
+        }
+    };
+    shows("paused", json!(repo));
+    // The global pause is lifted, the repo's holds; then the other way.
+    yard(&world, &["resume"]);
+    shows("paused", json!(repo));
+    yard(&world, &["pause"]);
+    yard(&world, &["resume", "--repo", &repo]);
+    shows("paused", json!(repo));
+    yard(&world, &["resume"]);
+    shows("tick", Value::Null);
+    // The repo's alone.
+    yard(&world, &["pause", "--repo", &repo]);
+    shows("paused", json!(repo));
+    yard(&world, &["resume", "--repo", &repo]);
+    shows("tick", Value::Null);
+    // The stored row is the dispatcher's to change.
+    assert_eq!(world.store.open_wait(id).unwrap().unwrap().reason, "paused");
+}

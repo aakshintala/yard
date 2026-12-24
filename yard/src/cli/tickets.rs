@@ -934,7 +934,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         }
     }
     // Why it waits now (worker.md section 6b).
-    let waiting = store.open_wait(id)?;
+    let waiting = store.shown_wait(id)?;
     if let Some(waiting) = &waiting {
         text += &format!("\n{}", waiting.line());
         // A merge wait names its cause: a merge hold, a red release run or

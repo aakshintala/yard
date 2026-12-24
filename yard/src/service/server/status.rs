@@ -289,7 +289,9 @@ fn serving(
 /// `stale_quarantine` (each quarantine entry on a repo's main whose first
 /// line names a closed ticket, as the merge step last read main, closed as of this read: `repo`,
 /// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
-/// line under its repo, t-1228).
+/// line under its repo, t-1228), and `long_tick` (`{running_secs, step}` of a
+/// dispatcher tick that has run [`dispatcher::LONG_TICK_MINUTES`] or more,
+/// else null; the text line `dispatcher: this tick has run <age>, now <step>`).
 /// `GET /api/status` returns the same payload.
 pub fn status(
     config: &Config,
@@ -338,6 +340,7 @@ pub fn status(
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
+    let long_tick = shared.tick.long(clock.monotonic());
     // Worked out at each ask from the config and key file as they now stand,
     // as each send does, so a chmod or a reload shows at once.
     let push_off = crate::push::apns::off_or_key_refused(config);
@@ -669,6 +672,10 @@ pub fn status(
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
         "stale_quarantine": stale_quarantine,
+        "long_tick": long_tick.map(|tick| json!({
+            "running_secs": tick.ran.as_secs(),
+            "step": tick.step,
+        })),
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -692,6 +699,14 @@ pub fn status(
         if let Some(reason) = &pause.reason {
             text += &format!(": {reason}");
         }
+    }
+    if let Some(tick) = long_tick {
+        let minutes = i64::try_from(tick.ran.as_secs() / 60).unwrap_or(i64::MAX);
+        text += &format!(
+            "\ndispatcher: this tick has run {}, now {}",
+            age(minutes),
+            tick.step
+        );
     }
     text += &format!("\nred main, merges held: {}", list(red_held));
     let mut repo_lines: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();

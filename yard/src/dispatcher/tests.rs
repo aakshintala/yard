@@ -16,6 +16,7 @@ mod host_fit;
 mod kinds;
 mod lane_wait_moves;
 mod limits;
+mod long_tick;
 mod main_fix;
 mod main_read;
 mod main_red;

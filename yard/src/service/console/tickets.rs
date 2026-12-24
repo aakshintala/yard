@@ -400,7 +400,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         }
     }
     let waits: std::collections::BTreeMap<TicketId, crate::store::OpenWait> = store
-        .open_waits()?
+        .shown_waits()?
         .into_iter()
         .map(|wait| (wait.ticket, wait))
         .collect();
@@ -628,7 +628,7 @@ fn detail(
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
         "waiting": store
-            .open_wait(ticket.id)?
+            .shown_wait(ticket.id)?
             .map_or(Value::Null, |waiting| waiting.json()),
     });
     if let (Value::Object(value), Value::Object(fields)) = (&mut value, fields) {
