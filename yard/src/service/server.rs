@@ -385,7 +385,10 @@ impl Server {
                 }
             );
             let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
-            set_by(&mut request.command, &caller.actor.name(), files && !typed);
+            // `work edit` takes no `--by`: a request carrying one is
+            // overwritten too.
+            let overwrite = (files && !typed) || authz::edits_a_channel(&request.command);
+            set_by(&mut request.command, &caller.actor.name(), overwrite);
             if let Command::Claim(ClaimArgs { holder, .. }) = &mut request.command
                 && holder.is_none()
             {
@@ -584,8 +587,12 @@ impl Server {
         // A reviewer job's token ends its own job and runs its builds, and
         // nothing else, under every `enforce` value (pipeline.md, section 2).
         if name.starts_with("reviewer:") && !authz::reviewer_may(command) {
-            let only = authz::REVIEWER_ONLY;
-            return Err(CliError::Service(format!("{name} may not {only}")));
+            // It is told who may edit a channel (console-api.md, Channels).
+            let why = match authz::edits_a_channel(command) {
+                true => authz::CHANNEL_EDITORS,
+                false => authz::REVIEWER_ONLY,
+            };
+            return Err(CliError::Service(format!("{name} may not {why}")));
         }
         // The owner token runs its own helper jobs and a role's reads, and
         // nothing else, under every `enforce` value (identities.md, section

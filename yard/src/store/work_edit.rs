@@ -34,6 +34,17 @@ pub struct Edited {
     pub staying: u32,
 }
 
+impl Edited {
+    /// What the writer is told: how many tickets stay, when any do.
+    pub fn text(&self) -> String {
+        match self.staying {
+            0 => format!("Channel {} saved", self.work.name),
+            1 => "1 ticket stays in this channel; new ones can't be added".to_string(),
+            n => format!("{n} tickets stay in this channel; new ones can't be added"),
+        }
+    }
+}
+
 /// A row of `work_events`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WorkEvent {
@@ -73,15 +84,22 @@ impl Store {
         }
     }
 
-    /// Change the channel `slug`. Only the owner, or admin, may. Writes one
-    /// [`WORK_EDITED`] event when anything changed, and posts nothing. Fails,
-    /// writing nothing, on General, a slug no channel has, a bad name or
-    /// scope, a keeper that is no configured role, and a name another place
-    /// shows.
+    /// Change the channel `slug`. The owner, or admin, changes any; a
+    /// configured role changes the name and scope of one it opened or keeps,
+    /// and never a keeper. Writes one [`WORK_EDITED`] event when anything
+    /// changed, and posts nothing. Fails, writing nothing, for any other
+    /// writer, on General, a slug no channel has, a bad name or scope, a
+    /// keeper that is no configured role, and a name another place shows.
     pub fn edit_work(&self, slug: &str, edit: &WorkEdit, by: &str) -> Result<Edited, StoreError> {
-        if by != OWNER && by != super::ADMIN {
+        let owner = by == OWNER || by == super::ADMIN;
+        if !owner && !self.is_role(by) {
             return Err(StoreError::Board(format!(
-                "{by} may not edit a channel: only the owner may"
+                "{by} may not edit a channel: only the owner, or a role that opened or keeps it, may"
+            )));
+        }
+        if !owner && edit.keeper.is_some() {
+            return Err(StoreError::Board(format!(
+                "{by} may not change a keeper: only the owner may"
             )));
         }
         if slug == GENERAL {
@@ -102,6 +120,16 @@ impl Store {
         }
         let tx = self.join()?;
         let old = self.work(slug)?;
+        if !owner && old.opened_by != by && old.keeper.as_deref() != Some(by) {
+            let keeper = old
+                .keeper
+                .as_ref()
+                .map_or_else(String::new, |keeper| format!(", its keeper {keeper}"));
+            return Err(StoreError::Board(format!(
+                "{by} may not edit {slug}: only the owner{keeper} or {}, who opened it, may",
+                old.opened_by
+            )));
+        }
         let name = edit.name.as_deref().map_or(old.name.as_str(), str::trim);
         let scope = edit.scope.as_deref().map_or(old.scope.as_str(), str::trim);
         let keeper = edit.keeper.clone().unwrap_or_else(|| old.keeper.clone());
