@@ -91,7 +91,8 @@ reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "Find in thread" 1016 98 84 16 bg=#e0e0e0 ink=#202020
 - "⌘F" 1156 101 17 11 bg=#e0e0e0 ink=#808080
-- "Rename" 1016 126 50 16 bg=#e0e0e0 ink=#202020
-- "Move" 1016 154 34 16 bg=#e0e0e0 ink=#202020
-- "Summarise" 1016 182 69 16 bg=#e0e0e0 ink=#202020
-- "Subscribe" 1016 210 62 16 bg=#e0e0e0 ink=#202020
+- "Mark unread" 1016 126 78 16 bg=#e0e0e0 ink=#202020
+- "Rename" 1016 154 50 16 bg=#e0e0e0 ink=#202020
+- "Move" 1016 182 34 16 bg=#e0e0e0 ink=#202020
+- "Summarise" 1016 210 69 16 bg=#e0e0e0 ink=#202020
+- "Subscribe" 1016 238 62 16 bg=#e0e0e0 ink=#202020

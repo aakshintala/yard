@@ -18,12 +18,19 @@ impl Channel {
             .iter()
             .filter(|r| r.new_replies())
             .map(|r| r.id)
-            .chain(self.threads.iter().filter(|t| t.unread > 0).map(|t| t.root))
+            .chain(self.threads.iter().filter(|t| t.unread > 0 || t.marked).map(|t| t.root))
+            .chain(self.marked_alone())
             .collect();
-        if !self.threads.is_empty() {
+        if !self.threads.is_empty() || !self.unread_marks.is_empty() {
             ids.sort_unstable();
         }
         ids
+    }
+
+    /// The marked messages of a Direct conversation that have no thread.
+    fn marked_alone(&self) -> impl Iterator<Item = u64> + '_ {
+        let alone = |id: &u64| self.threads.iter().all(|t| t.root != *id);
+        self.unread_marks.iter().copied().filter(alone)
     }
 
     /// Every unread thread in the channel, loaded or not: it moves only when a thread is read or
@@ -34,15 +41,25 @@ impl Channel {
 
     /// Reads thread `id` here, and takes it from the count. Whether it was unread.
     fn read_row(&mut self, id: u64) -> bool {
-        if let Some(t) = self.threads.iter_mut().find(|t| t.root == id && t.unread > 0) {
-            t.unread = 0;
+        let marked = self.unread_marks.iter().position(|m| *m == id);
+        let marked = marked.map(|i| self.unread_marks.remove(i)).is_some();
+        if let Some(t) = self
+            .threads
+            .iter_mut()
+            .find(|t| t.root == id && (t.unread > 0 || t.marked))
+        {
+            (t.unread, t.marked) = (0, false);
             self.count = self.count.saturating_sub(1);
             return true;
         }
         let Some(r) = self.rows.iter_mut().find(|r| r.id == id && r.new_replies()) else {
-            return false;
+            // A marked message with no thread.
+            if marked {
+                self.count = self.count.saturating_sub(1);
+            }
+            return marked;
         };
-        r.unread = false;
+        (r.unread, r.marked) = (false, false);
         self.count = self.count.saturating_sub(1);
         true
     }
@@ -115,6 +132,7 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
         && oldest < first
         && c.next_before.is_some()
         && !c.threads.iter().any(|t| t.root == oldest)
+        && !c.unread_marks.contains(&oldest)
         && c.standing != Some(oldest)
     {
         c.seek = Some(oldest);
@@ -137,7 +155,12 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
     };
     if let Some(&id) = above.or_else(below) {
         c.stepped = Some(id);
-        tx.scroll_into_view(format!("entry-{id}"));
+        let kind = if c.marked_alone().any(|m| m == id) {
+            "message"
+        } else {
+            "entry"
+        };
+        tx.scroll_into_view(format!("{kind}-{id}"));
     }
 }
 
@@ -192,7 +215,7 @@ fn drawn(st: &State) -> bool {
 }
 
 /// Reads each unread thread with no reply whose entry's foot has been on screen for
-/// [`DWELL`]: its entry shows its only post. Runs each frame; returns whether one was read.
+/// [`DWELL`]: its entry shows its only post. A marked one is not read this way. Runs each frame; returns whether one was read.
 pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let shown = drawn(st);
     let Some(c) = find(st) else {
@@ -202,7 +225,7 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let on_screen: Vec<u64> = c
         .rows
         .iter()
-        .filter(|r| r.new_replies() && r.replies == 0)
+        .filter(|r| r.new_replies() && r.replies == 0 && !r.marked)
         .filter(|r| {
             let foot = c.feet.get(&r.id).map(|[_, y, _, fh]| y + fh);
             matches!((view, foot), (Some([_, top, _, h]), Some(foot)) if foot > top && foot <= top + h + 0.5)
@@ -238,7 +261,7 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         let (origin, place) = (origin.clone(), place.clone());
         // The root is the thread's only post, and has the thread's id.
         let work = move |fetch: &dyn crate::client::Fetch| {
-            crate::client::thread::seen(fetch, &origin, id, id)
+            crate::client::thread::seen(fetch, &origin, id, id, 0)
         };
         // A tell that fails leaves the thread unread: its flag comes back, and the count with it,
         // unless a read of the channel has landed since: its count is the console's, and has the

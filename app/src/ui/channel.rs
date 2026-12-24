@@ -173,6 +173,8 @@ pub struct Channel {
     pub messages: Vec<Post>,
     /// The threads rooted at those messages, from the Direct read (D-998-1).
     pub threads: Vec<crate::client::topics::DmThread>,
+    /// The messages that hold the owner's unread mark, from the Direct read.
+    pub unread_marks: Vec<u64>,
     /// The newest standing post `yardd` was told the owner has seen.
     marked: u64,
     /// A tell of the newest standing post is out.
@@ -232,6 +234,7 @@ impl Channel {
             standing: None,
             messages: Vec::new(),
             threads: Vec::new(),
+            unread_marks: Vec::new(),
             marked: 0,
             marking: false,
             held: false,
@@ -538,6 +541,10 @@ fn landed(
             let mut moved = false;
             if page.threads != c.threads {
                 c.threads = std::mem::take(&mut page.threads);
+                moved = true;
+            }
+            if page.marked != c.unread_marks {
+                c.unread_marks = std::mem::take(&mut page.marked);
                 moved = true;
             }
             if let Some(s) = standing {

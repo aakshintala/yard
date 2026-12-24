@@ -55,6 +55,9 @@ pub struct Owed {
     /// The newest post's id; in a standing topic, its newest unread post's.
     #[serde(default)]
     pub last_id: Option<u64>,
+    /// Unread by its posts or by the owner's mark.
+    #[serde(default)]
+    pub unread: bool,
     /// The role, when the thread is that role's standing topic with the owner (t-1169).
     #[serde(default)]
     pub direct_role: Option<String>,

@@ -498,6 +498,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "phone-shell",
         "attach-plus",
         "new-replies",
+        "new-92",
         "bar-search",
         "side-search",
         "search",

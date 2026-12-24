@@ -873,6 +873,53 @@ fn pressed_file(st: &State, at: At, point: [f32; 2]) -> Option<image::remove::Re
 
 /// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
 /// offers it), Copy text, Copy link, Put on shelf and Share….
+/// What a channel entry's or a Direct message's menu knows of its thread: the thread, whether it
+/// is unread, and its newest post where the page says.
+fn listed(st: &State, at: At) -> Option<(u64, bool, Option<u64>)> {
+    if !(at.entry || at.direct) {
+        return None;
+    }
+    st.open().find_map(|s| {
+        let Screen::Channel(c) = s else {
+            return None;
+        };
+        if at.direct {
+            // A message with no thread: it is its own newest post.
+            return (c.standing == Some(at.thread))
+                .then(|| (at.post, c.unread_marks.contains(&at.post), Some(at.post)));
+        }
+        match c.rows.iter().find(|r| r.id == at.post) {
+            Some(r) => Some((r.id, r.unread || r.marked, r.last_id)),
+            None => c
+                .threads
+                .iter()
+                .find(|t| t.root == at.post)
+                .map(|t| (t.root, t.unread > 0 || t.marked, None)),
+        }
+    })
+}
+
+/// Mark unread, or Mark read on a thread that is unread, where the menu is a list row's.
+fn read_item(st: &State, at: At) -> Option<MenuItem> {
+    let (id, unread, post) = listed(st, at)?;
+    Some(match unread {
+        true => MenuItem::new("Mark read")
+            .key("menu-read")
+            .on_select(move |st: &mut State| {
+                close(st);
+                super::thread::menu::mark_read_listed(st, id, post);
+            }),
+        false => {
+            MenuItem::new("Mark unread")
+                .key("menu-unread")
+                .on_select(move |st: &mut State| {
+                    close(st);
+                    super::thread::menu::mark_unread(st, id);
+                })
+        }
+    })
+}
+
 fn menu(
     st: &State,
     at: At,
@@ -908,6 +955,9 @@ fn menu(
                 .key("menu-edit")
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| edit(st, at, tx)),
         );
+    }
+    if let Some(item) = read_item(st, at) {
+        m = m.item(item);
     }
     m = m
         .item(MenuItem::new("Forward").key("menu-forward").on_select_tx(
@@ -1118,6 +1168,9 @@ fn menu_items(
                 .key("menu-edit")
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| edit(st, at, tx)),
         );
+    }
+    if let Some(item) = read_item(st, at) {
+        m = add(m, item);
     }
     m = add(
         m,

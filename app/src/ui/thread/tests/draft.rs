@@ -6,7 +6,7 @@ use super::*;
 fn opening_a_thread_tells_yardd_the_newest_post_seen() {
     let fake = Arc::new(Fake::console());
     let _rt = opened(&fake, PHONE, 10);
-    assert_eq!(writes(&fake, 10, "seen"), [serde_json::json!({"post": 18})]);
+    assert_eq!(writes(&fake, 10, "seen"), [serde_json::json!({"post": 18, "mark": 0})]);
 }
 
 #[test]
@@ -17,7 +17,7 @@ fn a_post_that_arrives_in_the_open_thread_is_told_too_and_one_off_screen_is_not(
     fake.serve("/api/topics/500", long(41));
     rt.update(|st, _| refresh(st, 500));
     until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
-    assert_eq!(writes(&fake, 500, "seen"), [serde_json::json!({"post": 40}), serde_json::json!({"post": 41})]);
+    assert_eq!(writes(&fake, 500, "seen"), [serde_json::json!({"post": 40, "mark": 0}), serde_json::json!({"post": 41, "mark": 0})]);
     // Reading back, a new post is not seen until the owner is at the foot again.
     wheel_up(&mut rt, 600.0);
     fake.serve("/api/topics/500", long(42));
@@ -26,7 +26,7 @@ fn a_post_that_arrives_in_the_open_thread_is_told_too_and_one_off_screen_is_not(
     assert_eq!(writes(&fake, 500, "seen").len(), 2);
     crate::ui_tests::tap(&mut rt, "new-messages");
     until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
-    assert_eq!(writes(&fake, 500, "seen").last(), Some(&serde_json::json!({"post": 42})));
+    assert_eq!(writes(&fake, 500, "seen").last(), Some(&serde_json::json!({"post": 42, "mark": 0})));
 }
 
 #[test]

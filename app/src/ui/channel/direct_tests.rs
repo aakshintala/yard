@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::super::{Check, Read, Screen, State, home, now_ms, tick};
 use crate::fixtures::Fake;
 use crate::ui_tests::{
+    MAC, texts,
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, tap, until,
 };
 
@@ -1297,4 +1298,101 @@ fn a_direct_message_file_removed_elsewhere_shows_as_removed_with_only_the_page_o
     secondary_at(&mut rt, "file-8");
     assert!(has(&rt, "menu-share"));
     assert!(!has(&rt, "menu-remove-file"), "the message shows the file as removed");
+}
+
+#[test]
+fn a_marked_message_with_no_new_reply_shows_the_unread_sign_and_no_number() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut page: Value = serde_json::from_str(include_str!(
+        "../../../../yard/console/fixtures/direct/coordinator.json"
+    ))
+    .unwrap();
+    page["marked"] = json!([92]);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let mut rt = opened(&fake, PHONE);
+    let sign = crate::ui_tests::element(&rt, "new-92").and_then(|e| e.accessible_name);
+    assert_eq!(sign.as_deref(), Some("Unread"));
+    assert!(!has(&rt, "replies-92") && !has(&rt, "new-91"), "one sign, and no line of replies");
+    // Reading on screen leaves it.
+    rt.frame(2.0);
+    assert!(has(&rt, "new-92"));
+    assert!(!seen_writes(&fake).contains(&92), "{:?}", seen_writes(&fake));
+    compare(&mut rt, "direct-unread-mark");
+}
+
+#[test]
+fn a_direct_folds_and_messages_menus_mark_unread_and_read() {
+    let posts: Vec<_> = THREE
+        .iter()
+        .copied()
+        .chain([(94, 8, "coordinator", "Done."), (96, 9, "coordinator", "One more.")])
+        .collect();
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, &posts);
+        let mut page: Value = serde_json::from_str(include_str!(
+            "../../../../yard/console/fixtures/direct/coordinator.json"
+        ))
+        .unwrap();
+        // 91 is marked with no reply, 92 marked with two new replies, 94 marked with no thread.
+        let fold = |root: u64, replies: u32| {
+            json!({"root": root, "replies": replies, "last_at": T0 + 20 * MINUTE,
+                "repliers": [], "unread": replies, "marked": true})
+        };
+        page["marked"] = json!([91, 92, 94]);
+        page["threads"] = json!([fold(91, 0), fold(92, 2)]);
+        fake.serve("/api/direct/coordinator", page.to_string());
+        let thread: Value = serde_json::from_str(&standing(&[(400, 9, "coordinator", "Last.")])).unwrap();
+        fake.serve("/api/topics/92", thread.to_string());
+        let mut rt = opened(&fake, size);
+        frames(&mut rt, 30);
+        let label = |rt: &Runtime<State>| {
+            crate::ui_tests::element(rt, "new-91").and_then(|e| e.accessible_name)
+        };
+        assert_eq!(label(&rt).as_deref(), Some("Unread"), "a mark alone");
+        assert!(!has(&rt, "replies-91"), "no line of replies, and no number");
+        assert!(has(&rt, "replies-92") && has(&rt, "new-92"));
+        assert!(texts(&rt).contains(&"2 replies".to_owned()), "{:?}", texts(&rt));
+
+        let menu = |rt: &mut Runtime<State>, key: &str| {
+            if size == PHONE {
+                long_press(rt, key);
+            } else {
+                let [x, y, w, h] = rect(rt, key);
+                rt.secondary_down(x + w / 2.0, y + h / 2.0);
+                rt.secondary_up(x + w / 2.0, y + h / 2.0);
+            }
+            frames(rt, 30);
+        };
+        let sent = |what: &str| {
+            let tail = format!("{KEPT}/api/topics/{what}");
+            fake.written()
+                .into_iter()
+                .filter(|(_, url, _)| *url == tail)
+                .map(|(_, _, body)| serde_json::from_slice::<Value>(&body).unwrap())
+                .collect::<Vec<_>>()
+        };
+        // A message with no thread and no mark.
+        menu(&mut rt, "message-96");
+        assert!(has(&rt, "menu-unread") && !has(&rt, "menu-read"), "{:?}", texts(&rt));
+        if size == PHONE {
+            compare(&mut rt, "direct-message-menu");
+        }
+        crate::ui_tests::tap(&mut rt, "menu-unread");
+        until(&mut rt, |_| !sent("96/unread").is_empty());
+        frames(&mut rt, 30);
+        // A marked message with no thread is its own newest post.
+        menu(&mut rt, "message-94");
+        crate::ui_tests::tap(&mut rt, "menu-read");
+        until(&mut rt, |_| !sent("94/seen").is_empty());
+        assert_eq!(sent("94/seen"), [json!({"post": 94})]);
+        frames(&mut rt, 30);
+        // A fold's page says no newest post: the thread is read for it.
+        menu(&mut rt, "acts-entry-92-row");
+        assert!(has(&rt, "menu-read") && !has(&rt, "menu-unread"), "{:?}", texts(&rt));
+        crate::ui_tests::tap(&mut rt, "menu-read");
+        until(&mut rt, |_| !sent("92/seen").is_empty());
+        assert_eq!(sent("92/seen"), [json!({"post": 400})]);
+    }
 }

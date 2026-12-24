@@ -48,7 +48,8 @@ inbox-unread "Unread" 300 153 891 28 bg=#e0e0e0 ink=#808080
 - "#console" 316 189 859 12 bg=#e0e0e0 ink=#808080
 - "A root." 316 203 859 20 bg=#e0e0e0 ink=#202020
 - "Surveyor: A line." 316 225 859 12 bg=#e0e0e0 ink=#202020
-- "Rename" 760 221 50 16 bg=#e0e0e0 ink=#202020
-- "Move" 760 249 34 16 bg=#e0e0e0 ink=#202020
-- "Summarise" 760 277 69 16 bg=#e0e0e0 ink=#202020
-- "Unsubscribe" 760 305 78 16 bg=#e0e0e0 ink=#202020
+- "Mark unread" 760 221 78 16 bg=#e0e0e0 ink=#202020
+- "Rename" 760 249 50 16 bg=#e0e0e0 ink=#202020
+- "Move" 760 277 34 16 bg=#e0e0e0 ink=#202020
+- "Summarise" 760 305 69 16 bg=#e0e0e0 ink=#202020
+- "Unsubscribe" 760 333 78 16 bg=#e0e0e0 ink=#202020
