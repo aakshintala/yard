@@ -151,7 +151,7 @@ fn a_yardd_started_in_a_deploy_only_answers_until_the_result_says_installed() {
             "post",
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
             "--kind",
             "post",

@@ -144,7 +144,7 @@ fn an_activation_that_ends_in_a_deploy_is_ended_once_it_is_kept() {
     let mut pass = with_role("deploy-role", Held::Build);
     pass.start();
     let post = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "Look.",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "Look.",
     ];
     let sent = yard(&pass, &post);
     assert!(sent.status.success(), "{sent:?}");

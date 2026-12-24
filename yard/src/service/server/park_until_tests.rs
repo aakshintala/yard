@@ -209,6 +209,7 @@ fn a_refused_until_stops_nothing() {
     let id = ticket.to_string();
     let job = world.store.unfinished_jobs(ticket).unwrap()[0].id.0;
     let topic = post(&world.store, PostKind::Post, Some(ticket), None);
+    world.store.subscribe_topic(topic, "flywheel").unwrap();
     let reply = post(&world.store, PostKind::Post, Some(ticket), Some(topic));
     let asked = post(&world.store, PostKind::Question, Some(ticket), None);
     let elsewhere = post(&world.store, PostKind::Post, None, None);

@@ -2069,6 +2069,7 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
     assert!(listed(alert));
     let alerts = json_of(&world, "/api/needs-you")["alerts"].clone();
     assert!(!alerts.to_string().contains("Main broke."), "{alerts}");
+    world.store.subscribe_topic(alert, "surveyor").unwrap();
     reply(&world, "flywheel", alert, "Looking.");
     assert_eq!(needs_you(), 1);
     ok(

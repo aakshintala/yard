@@ -393,6 +393,7 @@ fn a_typed_no_reaches_the_running_sessions_in_the_owners_words() {
 fn a_typed_yes_after_a_later_post_leaves_the_question_open() {
     let (world, phone) = enrolled_with("typed-later-post", false);
     let question = ask(&world, &asks(&[]));
+    world.store.subscribe_topic(question, "flywheel").unwrap();
     let later = NewPost {
         sender: "switchyard".to_string(),
         addressee: None,
@@ -470,6 +471,7 @@ fn a_typed_yes_after_the_owners_later_post_answers_the_question() {
 fn a_yes_quoting_the_question_answers_it_after_later_posts() {
     let (world, phone) = enrolled_with("typed-quoted-later", false);
     let question = ask(&world, &asks(&[]));
+    world.store.subscribe_topic(question, "flywheel").unwrap();
     later(
         &world,
         "switchyard",
@@ -490,6 +492,7 @@ fn a_yes_quoting_the_question_answers_it_after_later_posts() {
 fn a_typed_yes_after_a_later_post_is_told_the_question_is_still_open() {
     let (world, phone) = enrolled_with("typed-waiting-note", false);
     let question = ask(&world, &asks(&[]));
+    world.store.subscribe_topic(question, "flywheel").unwrap();
     later(
         &world,
         "switchyard",
