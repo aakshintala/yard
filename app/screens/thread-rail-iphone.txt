@@ -5,29 +5,33 @@ thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "#fiber-cutover" 124 14 88 20 bg=#c0c0c0 ink=#404040 label="#fiber-cutover"
 thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -489 358 44 empty
-thread-continues "Continues The box's first week." 16 -477 358 12 empty
-thread-continued-in "Continued in The third worker." 16 -461 358 12 empty
-- "Wed 2 Dec 2026" 151 -433 88 12 empty
-mark-owner "" 16 -405 28 28 empty
-- "Y" 26 -397 8 12 empty
-- "You" 54 -405 24 20 empty
-- "10:00" 84 -401 28 12 empty
-- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -383 320 45 empty
-- "Surveyor put this in Fiber cutover and added flywheel." 16 -332 358 12 empty
-- "Reply" 39 -282 29 12 empty
-- "Flywheel" 54 -304 56 20 empty
-- "10:09" 116 -300 28 12 empty
-- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 -282 320 45 empty
-- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 -231 358 48 empty
-- "Reply" 39 -29 29 12 empty
-- "Flywheel" 54 -167 56 20 empty
-- "10:15" 116 -163 26 12 empty
-question-34 "" 54 -145 320 277 bg=#e0e0e0 ink=#202020
-- "Move the queue now, or after the third box worker?" 94 -133 30 200 cut by the top
-- "A. Move now with 2 workers" 140 -39 147 12 empty
-- "Show" 315 -43 35 20 empty
-mark-owner "" 16 244 28 28 bg=#e0e0e0 ink=#606080
+thread-top "" 16 -603 358 44 empty
+thread-continues "Continues The box's first week." 16 -591 358 12 empty
+thread-continued-in "Continued in The third worker." 16 -575 358 12 empty
+- "Wed 2 Dec 2026" 151 -547 88 12 empty
+mark-owner "" 16 -519 28 28 empty
+- "Y" 26 -511 8 12 empty
+- "You" 54 -519 24 20 empty
+- "10:00" 84 -515 28 12 empty
+- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -497 320 45 empty
+- "Surveyor put this in Fiber cutover and added flywheel." 16 -446 358 12 empty
+- "Reply" 39 -396 29 12 empty
+- "Flywheel" 54 -418 56 20 empty
+- "10:09" 116 -414 28 12 empty
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 -396 320 45 empty
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 -345 358 48 empty
+- "Reply" 39 -143 29 12 empty
+- "Flywheel" 54 -281 56 20 empty
+- "10:15" 116 -277 26 12 empty
+question-34 "" 54 -259 320 277 bg=#c0c0c0 ink=#c0c0c0
+- "Move the queue now, or after the third box worker?" 94 -247 30 200 empty
+- "A. Move now with 2 workers" 140 -153 147 12 empty
+- "Show" 315 -157 35 20 empty
+- "The box's disk is fast enough that 2 workers keep up with a normal day." 66 -39 296 45 cut by the top
+- "Switchyard copied in design." 16 24 358 12 bg=#c0c0c0 ink=#202020
+- "Coordinator" 54 52 74 20 bg=#c0c0c0 ink=#202020
+- "10:40" 134 56 29 12 bg=#c0c0c0 ink=#606060
+mark-owner "" 16 130 28 28 bg=#e0e0e0 ink=#806000
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#e0e0e0
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#e0e0e0
@@ -61,5 +65,5 @@ rail-body "" 32 126 326 536 bg=#e0e0e0 ink=#202020
 - "Continues, Continued in" 32 584 326 14 bg=#e0e0e0 ink=#606060
 - "The box's first week" 50 604 308 20 bg=#e0e0e0 ink=#202020
 - "The third worker" 50 636 308 20 bg=#e0e0e0 ink=#202020
-- "#50" 158 188 26 23 bg=#e0e0e0 ink=#202020 label="#50"
-- "@flywheel" 56 289 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"
+- "#50" 158 74 26 23 bg=#e0e0e0 ink=#e0e0e0 label="#50"
+- "@flywheel" 56 175 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"

@@ -89,21 +89,19 @@ fn an_answered_card_with_a_word_key_shows_the_label_alone_on_its_chip_and_answer
     assert!(drawn(&rt).iter().any(|t| t == "Move now with 2 workers"));
     assert!(!drawn(&rt).iter().any(|t| t.starts_with("move")));
     click(&mut rt, "unfold-34");
-    assert!(shows(&rt, "Switchyard's answer: Move now with 2 workers"));
+    assert!(shows(&rt, "Switchyard's answer"));
+    assert!(drawn(&rt).iter().any(|t| t == "Move now with 2 workers"));
     assert!(!drawn(&rt).iter().any(|t| t == "move"));
 }
 
 #[test]
-fn a_key_of_one_character_is_drawn_in_its_square_and_on_its_button() {
+fn a_key_of_one_character_is_drawn_beside_the_name_and_each_name_is_drawn_once() {
     let fake = Arc::new(Fake::console());
     let rt = opened(&fake, TALL, 10);
     let label = "Keep the touch for approvals and buttons only";
-    assert!(texts(&rt).iter().any(|t| t == "B"), "the square");
-    let button = format!("B, {label}");
-    assert!(texts(&rt).contains(&button));
-    assert_eq!(name(&rt, "pick-18-B"), button);
-    assert_eq!(
-        left(&rt, label),
-        left(&rt, "Closes the gap in any browser.")
-    );
+    assert!(texts(&rt).iter().any(|t| t == "B"), "the key");
+    assert_eq!(texts(&rt).iter().filter(|t| t.contains(label)).count(), 1);
+    assert_eq!(name(&rt, "pick-18-B"), format!("B, {label}"));
+    // The prose starts on the inset under the choice mark, left of the key and the name.
+    assert!(left(&rt, "B") >= left(&rt, "Closes the gap in any browser."));
 }
