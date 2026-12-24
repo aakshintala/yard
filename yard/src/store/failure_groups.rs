@@ -575,4 +575,42 @@ mod tests {
         let body = covered(&store);
         assert!(body.ends_with("No open ticket covers it."), "{body}");
     }
+
+    /// The dispatcher groups on every tick, so what a repo's repeat
+    /// failures cost must not be one read of the window's events each
+    /// (t-1748).
+    #[test]
+    fn grouping_reads_the_window_no_more_often_for_more_failing_tests() {
+        let (mut store, clock) = store();
+        let work = crate::store::testing::count_work(&mut store);
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        // The window's other events, older than the failures.
+        store
+            .atomically(|| {
+                for n in 0..2_000 {
+                    store.append_event(a, "other", &json!({ "n": n }))?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        clock.advance(Duration::from_secs(60));
+        // The SQL steps, in thousands, of a tick with nothing new to say.
+        let quiet_tick = |tests: std::ops::Range<usize>| {
+            for n in tests {
+                seen(&store, a, &format!("t::flaky_{n}"));
+                seen(&store, b, &format!("t::flaky_{n}"));
+            }
+            store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+            let before = work.taken().1;
+            assert!(store.group_failures(REPO, 24 * HOUR_MS).unwrap().is_empty());
+            work.taken().1 - before
+        };
+        let one = quiet_tick(0..1);
+        let twenty = quiet_tick(1..20);
+        assert!(
+            twenty < 3 * one,
+            "{one}k steps with one failing test, {twenty}k with twenty"
+        );
+    }
 }
