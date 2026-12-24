@@ -21,21 +21,21 @@ ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 - "Runs" 261 262 26 12 bg=#e0e0e0 ink=#202020
 ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#202020
 - "Expand all" 298 314 64 20 bg=#e0e0e0 ink=#202020
-- "Parked" 37 354 44 20 bg=#e0e0e0 ink=#202020
-- "waits on flywheel" 89 358 192 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 289 358 64 12 bg=#e0e0e0 ink=#808080
-- "2 Dec 08:26" 40 384 64 20 bg=#e0e0e0 ink=#808080
-- "Parked: the job failed twice" 112 384 262 20 bg=#e0e0e0 ink=#202020
-- "Build" 37 427 31 20 bg=#e0e0e0 ink=#202020
-- "failed once" 76 431 129 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 213 431 140 12 bg=#e0e0e0 ink=#808080
-- "2 Dec 08:26" 40 457 64 20 bg=#e0e0e0 ink=#808080
-- "Build started" 112 457 262 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 40 483 64 20 bg=#e0e0e0 ink=#808080
-- "The gate failed" 112 483 262 20 bg=#e0e0e0 ink=#202020
-- "Plan" 37 526 27 20 bg=#e0e0e0 ink=#202020
-- "planned" 72 530 134 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 213 530 140 12 bg=#e0e0e0 ink=#808080
+- "Parked" 37 354 243 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26" 288 358 65 12 bg=#e0e0e0 ink=#808080
+- "waits on flywheel" 37 378 316 12 bg=#e0e0e0 ink=#606060
+- "Parked: the job failed twice" 37 400 277 20 bg=#e0e0e0 ink=#202020
+- "08:26" 322 404 31 12 bg=#e0e0e0 ink=#808080
+- "Build" 37 443 198 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26 · <1 min" 243 447 110 12 bg=#e0e0e0 ink=#808080 label="2 Dec 08:26, under a minute"
+- "failed once" 37 467 316 12 bg=#e0e0e0 ink=#606060
+- "Build started" 37 489 277 20 bg=#e0e0e0 ink=#606060
+- "08:26" 322 493 31 12 bg=#e0e0e0 ink=#808080
+- "The gate failed" 37 515 277 20 bg=#e0e0e0 ink=#202020
+- "08:26" 322 519 31 12 bg=#e0e0e0 ink=#808080
+- "Plan" 37 558 198 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26 · <1 min" 243 562 110 12 bg=#e0e0e0 ink=#808080 label="2 Dec 08:26, under a minute"
+- "planned" 37 582 316 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

@@ -64,6 +64,8 @@ pub struct Ticket {
     sought: Option<String>,
     /// The open tab, kept per ticket in `State::ticket_tabs`.
     tab: Tab,
+    /// How wide Activity was last laid out, to fit its times; 0 before.
+    activity_width: f32,
     /// "For the builder" is unfolded.
     builder: bool,
     /// The decisions whose question is shown, by id.
@@ -142,6 +144,7 @@ fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
         goto: decision,
         sought: None,
         tab,
+        activity_width: 0.0,
         builder: false,
         asked: Vec::new(),
         room: super::tabbed::Room::default(),
@@ -584,6 +587,10 @@ mod tests;
 #[cfg(test)]
 #[path = "ticket/tab_tests.rs"]
 mod tab_tests;
+
+#[cfg(test)]
+#[path = "ticket/activity_tests.rs"]
+mod activity_tests;
 
 #[cfg(test)]
 #[path = "ticket/ruling_tests.rs"]

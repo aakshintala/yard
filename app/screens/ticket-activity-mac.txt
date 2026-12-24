@@ -62,18 +62,18 @@ ticket-tab-runs "" 575 264 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 - "Runs" 585 274 26 12 bg=#e0e0e0 ink=#202020
 ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
 - "Expand all" 976 326 64 20 bg=#e0e0e0 ink=#202020
-- "Parked" 361 366 44 20 bg=#e0e0e0 ink=#202020
-- "waits on flywheel" 413 370 546 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 967 370 64 12 bg=#e0e0e0 ink=#808080
-- "2 Dec 08:26" 364 396 64 20 bg=#e0e0e0 ink=#808080
-- "Parked: the job failed twice" 436 396 616 20 bg=#e0e0e0 ink=#202020
-- "Build" 361 439 31 20 bg=#e0e0e0 ink=#202020
-- "failed once" 400 443 483 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 891 443 140 12 bg=#e0e0e0 ink=#808080
-- "2 Dec 08:26" 364 469 64 20 bg=#e0e0e0 ink=#808080
-- "Build started" 436 469 616 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 364 495 64 20 bg=#e0e0e0 ink=#808080
-- "The gate failed" 436 495 616 20 bg=#e0e0e0 ink=#202020
-- "Plan" 361 538 27 20 bg=#e0e0e0 ink=#202020
-- "planned" 396 542 488 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 891 542 140 12 bg=#e0e0e0 ink=#808080
+- "Parked" 361 366 597 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26" 966 370 65 12 bg=#e0e0e0 ink=#808080
+- "waits on flywheel" 361 390 670 12 bg=#e0e0e0 ink=#606060
+- "Parked: the job failed twice" 361 412 631 20 bg=#e0e0e0 ink=#202020
+- "08:26" 1000 416 31 12 bg=#e0e0e0 ink=#808080
+- "Build" 361 455 552 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26 · <1 min" 921 459 110 12 bg=#e0e0e0 ink=#808080 label="2 Dec 08:26, under a minute"
+- "failed once" 361 479 670 12 bg=#e0e0e0 ink=#606060
+- "Build started" 361 501 631 20 bg=#e0e0e0 ink=#606060
+- "08:26" 1000 505 31 12 bg=#e0e0e0 ink=#808080
+- "The gate failed" 361 527 631 20 bg=#e0e0e0 ink=#202020
+- "08:26" 1000 531 31 12 bg=#e0e0e0 ink=#808080
+- "Plan" 361 570 552 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26 · <1 min" 921 574 110 12 bg=#e0e0e0 ink=#808080 label="2 Dec 08:26, under a minute"
+- "planned" 361 594 670 12 bg=#e0e0e0 ink=#606060
