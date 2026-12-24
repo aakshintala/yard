@@ -85,6 +85,8 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod progress;
+pub use progress::{LONG_TICK_MINUTES, LongTick, TickProgress};
 mod quarantine_read;
 mod reserve;
 mod serving;
@@ -511,8 +513,14 @@ impl Dispatcher {
 
     /// One look for work. Returns the tickets it launched a pass for.
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
+        // What `yard status` says of a tick that runs long: each step names
+        // itself before it starts, and the drop, on any end, clears it.
+        let shared = self.shared.clone();
+        let progress = shared.tick.begin(self.clock.monotonic());
         self.passes.retain(|pass| !pass.is_finished());
+        progress.step("taking the config in force");
         self.take_config()?;
+        progress.step("checking on a deploy of yard");
         // Until a deploy's build is kept, yardd only answers: work done now
         // would be forgotten by a store restored from before it.
         let monotonic = self.clock.monotonic();
@@ -527,6 +535,7 @@ impl Dispatcher {
             }
             return Ok(Vec::new());
         }
+        progress.step("freeing job and build slots");
         // The jobs a worker listed in that time are handled now.
         self.shared.workers.close_deferred();
         // The job slots given in the last tick no longer explain a refusal.
@@ -550,8 +559,10 @@ impl Dispatcher {
                 dir.display()
             );
         }
+        progress.step("starting the hourly backup");
         let now = self.clock.now();
         let backup = self.backup(now);
+        progress.step("firing what is due by time");
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
@@ -569,8 +580,11 @@ impl Dispatcher {
             eprintln!("yardd: closing token-cap cards of past days: {error}");
         }
         self.store.set_runner_up(true); // Activations use yardd's local runner, not a lane worker.
+        progress.step("removing old check worktrees");
         self.sweep_check_worktrees();
+        progress.step("running the console's summary jobs");
         self.summarise();
+        progress.step("reading the wait conditions");
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
         }
@@ -580,17 +594,29 @@ impl Dispatcher {
         if let Err(error) = self.end_fit_parks() {
             eprintln!("yardd: reading the host_fit parks: {error}");
         }
+        progress.step("reading main's CI");
         self.read_main();
+        progress.step("reading the release runs");
         self.read_releases();
+        progress.step("reading the pull requests made by hand");
         self.read_hand_prs();
+        progress.step("reading the quarantined tests");
         self.read_quarantine();
+        progress.step("starting the issue polls");
         self.sync_issues();
+        progress.step("asking for triage");
         self.ask_triage();
+        progress.step("grouping failures");
         self.group_failures();
+        progress.step("reading the hosts");
         self.read_hosts();
+        progress.step("reading which repos each host serves");
         self.read_serving();
+        progress.step("reading the tickets' pull requests");
         self.refresh_ticket_prs();
+        progress.step("watching for stalled tickets");
         self.watch();
+        progress.step("sending the alerts that are due");
         // Idle alerts wait for the claim attempt below.
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2). A
@@ -623,18 +649,24 @@ impl Dispatcher {
         {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
         }
+        progress.step("deleting old records");
         self.delete_old_saves(now);
         self.delete_old_outputs(now);
         self.keep_session_log();
         self.delete_old_spans(now);
+        progress.step("stopping jobs again whose stop failed");
         self.stop_again();
+        progress.step("reading this host's disk and memory");
         self.read_local_gauges();
         if let Err(error) = self.store.yardd_ticked() {
             eprintln!("yardd: recording the tick: {error}");
         }
+        progress.step("clearing build directories");
         self.clear_builds(now);
+        progress.step("reading the quota feed");
         let since = self.clock.monotonic();
         self.quota_feed.turn(&self.store, &self.config.quota, since);
+        progress.step("making room for a red main's fix");
         // A red main's fix goes first (ci-throughput.md, section 6): an
         // eviction that is over ends before a new one is chosen, and the
         // lane an eviction frees goes to the fix in this tick's launch.
@@ -644,13 +676,17 @@ impl Dispatcher {
         if let Err(error) = self.evict_for_fixes() {
             eprintln!("yardd: evicting for a red main's fix: {error}");
         }
+        progress.step("launching tickets");
         let launched = self.launch();
+        progress.step("reading the free lanes");
         // After the launch: a lane a merge freed and this launch refilled
         // is full here, so it never starts the idle clock (t-1235).
         if let Err(error) = self.note_lanes(self.clock.now()) {
             eprintln!("yardd: reading the free lanes: {error}");
         }
+        progress.step("reading the hosts' limits");
         self.read_guards();
+        progress.step("watching for idle lanes");
         // Only after placement has tried to claim the free lanes.
         if let Err(error) = self.note_idle_tick(self.clock.now()) {
             eprintln!("yardd: idle claim-attempt reading: {error}");
@@ -658,7 +694,9 @@ impl Dispatcher {
         if let Err(error) = self.watch_idle() {
             eprintln!("yardd: idle watch: {error}");
         }
+        progress.step("starting role activations");
         self.activate();
+        progress.step("finishing the edits of posts");
         self.finish_edits();
         backup?;
         Ok(launched?)

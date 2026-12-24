@@ -409,6 +409,39 @@ impl Store {
             .optional()?)
     }
 
+    /// What `ticket` is shown to wait on: its open row, but `tick` for a
+    /// `paused` row once neither the global pause nor its repo's holds. The
+    /// row itself changes at the next launch scan, which may be long in
+    /// coming (D-1694-1). `since` stays the row's: it has waited that long.
+    pub fn shown_wait(&self, ticket: TicketId) -> Result<Option<OpenWait>, StoreError> {
+        let open = self.open_wait(ticket)?;
+        open.map(|open| self.past_pause(open)).transpose()
+    }
+
+    /// [`Store::shown_wait`] of every ticket with an open row, by ticket.
+    pub fn shown_waits(&self) -> Result<Vec<OpenWait>, StoreError> {
+        let open = self.open_waits()?.into_iter();
+        open.map(|open| self.past_pause(open)).collect()
+    }
+
+    /// `open` as [`Store::shown_wait`] shows it.
+    fn past_pause(&self, open: OpenWait) -> Result<OpenWait, StoreError> {
+        if open.reason != Reason::Paused.name()
+            || self.pause()?.is_some()
+            || self
+                .repo_pauses()?
+                .contains_key(&self.ticket(open.ticket)?.repo)
+        {
+            return Ok(open);
+        }
+        Ok(OpenWait {
+            reason: Reason::Tick.name().to_string(),
+            cause: None,
+            detail: None,
+            ..open
+        })
+    }
+
     /// Every open row, by ticket.
     pub fn open_waits(&self) -> Result<Vec<OpenWait>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

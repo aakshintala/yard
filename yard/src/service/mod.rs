@@ -125,6 +125,9 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub wake: dispatcher::Wake,
+    /// How long the dispatcher's tick has run and its step, for
+    /// `yard status` to say when it is stuck.
+    pub tick: dispatcher::TickProgress,
     /// The store backups and pushes running now.
     pub backups: dispatcher::BackupRuns,
     /// Per repo, held while its issues are polled or imported, so the two
@@ -435,6 +438,7 @@ impl Shared {
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: dispatcher::Wake::default(),
+            tick: dispatcher::TickProgress::default(),
             backups: dispatcher::BackupRuns::default(),
             issue_turns: Mutex::new(HashMap::new()),
         }
