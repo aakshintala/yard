@@ -1947,3 +1947,69 @@ fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
         "{archived:?}"
     );
 }
+
+/// Import issue 1 as `yard import github` does, with its text holding
+/// [`SECRET`], and triage it. Returns its ticket.
+fn imported_and_triaged(store: &Store, github: &FakeGitHub) -> TicketId {
+    let mut imported = issue(1, "member", &["yard"]);
+    imported.body = SECRET.to_string();
+    github.add_issue(imported.clone());
+    let ticket = polled_ticket(&config().repos[REPO], REPO, "surveyor", &imported);
+    let id = store
+        .import_ticket(&ticket, "surveyor")
+        .unwrap()
+        .unwrap()
+        .id;
+    triage(store, id);
+    id
+}
+
+#[test]
+fn a_redacted_import_edited_in_yard_is_published_without_a_notice() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let id = imported_and_triaged(&store, &github);
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some("It leaks more."),
+                by: "surveyor",
+                running: false,
+            },
+        )
+        .unwrap();
+    publish(&store, &config(), &github, REPO, &clean).unwrap();
+    assert_eq!(github.issue(IssueNumber(1)).unwrap().body, "It leaks more.");
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-")),
+        "{archived:?}"
+    );
+}
+
+#[test]
+fn a_real_edit_of_a_redacted_import_is_kept_and_reported_once() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    imported_and_triaged(&store, &github);
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "Someone's real edit.".into()
+    });
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    let rows: Vec<_> = archived
+        .iter()
+        .filter(|row| row.url.contains("#yard-replaced-"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{archived:?}");
+    assert!(rows[0].body.contains("Someone's real edit."), "{rows:?}");
+}
