@@ -85,9 +85,11 @@ impl Store {
             .optional()?)
     }
 
-    /// Fire every open `ci_ended` commitment on the ticket with `line`.
+    /// Fire every open `ci_ended` commitment on the ticket with `line`, and
+    /// meet each merge hold that waits for it.
     pub fn fire_ci_ends(&self, ticket: TicketId, line: &str) -> Result<(), StoreError> {
         self.joined(|| {
+            self.meet_merge_holds(&Trigger::CiEnded(ticket))?;
             for commitment in self.open_on(ticket)? {
                 if matches!(Trigger::parse(&commitment.trigger), Ok(Trigger::CiEnded(_))) {
                     self.fire(&commitment, line, None)?;
@@ -121,7 +123,8 @@ impl Store {
         })
     }
 
-    /// The tickets with an open `ci_ended` commitment.
+    /// The tickets with an open `ci_ended` commitment or a merge hold that
+    /// waits for their CI.
     pub fn ci_waits(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT ticket FROM commitments
@@ -130,7 +133,15 @@ impl Store {
         let rows = statement.query_map(params![text_of(CommitmentState::Open)?], |row| {
             row.get(0).map(TicketId)
         })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut waits: Vec<TicketId> = rows.collect::<Result<_, _>>()?;
+        for trigger in self.merge_hold_waits()? {
+            if let Trigger::CiEnded(ticket) = trigger {
+                waits.push(ticket);
+            }
+        }
+        waits.sort_by_key(|ticket| ticket.0);
+        waits.dedup();
+        Ok(waits)
     }
 
     /// Whether a hold keeps the ticket from starting.

@@ -25,10 +25,9 @@ use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
-    BackupCommand, BuildCommand, CacheCommand, CliError, Command, CommitmentCommand, ConfigCommand,
-    HostCommand, JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand,
-    SlotCommand, TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs,
-    variant_args::*,
+    BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
+    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
+    TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
@@ -695,10 +694,9 @@ impl Server {
                 "{field} names a path; yardd takes content only: send the text as stdin"
             )));
         }
-        if let Command::Commitment {
-            command: CommitmentCommand::Add { when, .. },
-        } = &request.command
-        {
+        // What a `ci_ended` or `main:` wait needs from GitHub, before it is
+        // written: whether it has happened already.
+        if let Some(when) = crate::cli::awaited_trigger(&request.command) {
             let config = self.config.get();
             let store = Store::open_configured(&config, self.clock.clone())?;
             crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
@@ -1221,6 +1219,8 @@ mod deploy_start_tests;
 mod deploy_tests;
 #[cfg(test)]
 mod kept_tests;
+#[cfg(test)]
+mod merge_hold_until_tests;
 #[cfg(test)]
 mod output_tests;
 #[cfg(test)]

@@ -1534,24 +1534,38 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
         | Command::Unpark(UnparkArgs { ticket, .. }) => Some(store.ticket(*ticket)?.repo),
         // `ci_ended` is refused on what the ticket's PR shows, `main:` on
         // what main's history does.
-        Command::Commitment {
-            command: CommitmentCommand::Add { when, .. },
-        } => match Trigger::parse(when) {
-            Ok(Trigger::CiEnded(ticket)) => Some(store.ticket(ticket)?.repo),
-            Ok(Trigger::MainGreen { repo, .. }) => Some(repo),
+        command => match awaited_trigger(command).map(Trigger::parse) {
+            Some(Ok(Trigger::CiEnded(ticket))) => Some(store.ticket(ticket)?.repo),
+            Some(Ok(Trigger::MainGreen { repo, .. })) => Some(repo),
             _ => None,
         },
-        _ => None,
     })
+}
+
+/// The trigger a command is about to wait for, which may need GitHub to say
+/// whether it has happened: a commitment's, or a merge hold's `--until`.
+pub(crate) fn awaited_trigger(command: &Command) -> Option<&str> {
+    match command {
+        Command::Commitment {
+            command: CommitmentCommand::Add { when, .. },
+        } => Some(when),
+        Command::Ticket {
+            command:
+                TicketCommand::Hold(HoldArgs {
+                    merge_only: true,
+                    clear: false,
+                    until,
+                    ..
+                }),
+        } => until.as_deref(),
+        _ => None,
+    }
 }
 
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
 pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
-    if let Command::Commitment {
-        command: CommitmentCommand::Add { when, .. },
-    } = command
-    {
+    if let Some(when) = awaited_trigger(command) {
         let config = Arc::new(env.config.clone());
         conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
             Ok::<_, CliError>(Some(

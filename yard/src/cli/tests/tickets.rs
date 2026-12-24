@@ -941,20 +941,32 @@ fn labels_milestones_holds_and_diagnose_first_are_set_shown_and_filtered() {
     assert!(shown.contains("\nmerge held by flywheel since "), "{shown}");
     assert!(shown.contains(": measure first"), "{shown}");
     // A merge hold takes no start-hold kind, and --why needs it.
-    for bad in [
-        &["ticket", "hold", "t-1", "--merge-only", "--sighting"][..],
-        &[
-            "ticket",
-            "hold",
-            "t-1",
-            "--merge-only",
-            "--until",
-            "2026-12-25",
-        ],
-    ] {
-        let args = ["yard", "--config", "c"].iter().chain(bad);
-        assert!(Cli::try_parse_from(args).is_err(), "{bad:?}");
-    }
+    let bad = [
+        "yard",
+        "--config",
+        "c",
+        "ticket",
+        "hold",
+        "t-1",
+        "--merge-only",
+        "--sighting",
+    ];
+    assert!(Cli::try_parse_from(bad).is_err());
+    // A merge hold's --until is a trigger, never a day.
+    let day = [
+        "ticket",
+        "hold",
+        "t-1",
+        "--merge-only",
+        "--why",
+        "x",
+        "--until",
+        "2026-12-25",
+        "--by",
+        "flywheel",
+    ];
+    let said = format!("{:?}", world.yard(&day));
+    assert!(said.contains("not a one-shot trigger"), "{said}");
     let bad = ["ticket", "hold", "t-1", "--why", "x", "--sighting"];
     assert!(matches!(world.yard(&bad), Err(CliError::Usage(_))));
 }
