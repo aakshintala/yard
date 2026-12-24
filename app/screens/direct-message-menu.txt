@@ -1,0 +1,61 @@
+channel "" 0 0 390 778 bg=#c0c0c0 ink=#202020
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+channel-about "" 68 2 95 44 bg=#c0c0c0 ink=#202020 label="About Coordinator, 0 threads"
+- "Coordinator" 76 8 79 21 bg=#c0c0c0 ink=#202020
+channel-counts "0 threads" 76 29 79 12 bg=#c0c0c0 ink=#606060
+channel-shelf "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
+channel-list "" 0 49 390 662 bg=#c0c0c0 ink=#202020
+- "2 Dec" 180 317 30 12 bg=#e0e0e0 ink=#e0e0e0
+- "Reply" 23 374 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 341 74 20 bg=#e0e0e0 ink=#e0e0e0
+- "12:21" 136 345 26 12 bg=#e0e0e0 ink=#e0e0e0
+- "About two hours. The ticket is ready and ninth in line." 54 365 320 45 bg=#e0e0e0 ink=#202020
+- "Reply" 23 461 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 435 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 443 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "You" 54 435 24 20 bg=#e0e0e0 ink=#e0e0e0
+- "12:22" 86 439 28 12 bg=#e0e0e0 ink=#e0e0e0
+- "Thanks. Tell me when it starts." 54 459 320 22 bg=#e0e0e0 ink=#202020
+new-92 "" 54 489 6 6 bg=#e0e0e0 ink=#e0e0e0
+- "2 replies" 66 486 45 12 bg=#e0e0e0 ink=#e0e0e0
+- "Last reply 12:40" 117 486 83 12 bg=#e0e0e0 ink=#e0e0e0
+- "Reply" 23 531 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 514 74 20 bg=#e0e0e0 ink=#202020
+- "12:26" 136 518 28 12 bg=#e0e0e0 ink=#e0e0e0
+- "It started." 54 538 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 23 598 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 576 74 20 bg=#e0e0e0 ink=#202020
+- "12:28" 136 580 28 12 bg=#e0e0e0 ink=#606060
+- "Done." 54 600 320 22 bg=#c0c0c0 ink=#202020
+- "Reply" 23 666 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 54 649 74 20 bg=#e0e0e0 ink=#202020
+- "12:29" 136 653 28 12 bg=#e0e0e0 ink=#808080
+- "One more." 54 673 320 22 bg=#e0e0e0 ink=#202020
+new-replies "" 71 61 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 83 63 111 20 bg=#c0c0c0 ink=#202020
+- "Mark all read" 226 63 81 20 bg=#c0c0c0 ink=#202020
+phone-shell "" 12 715 366 51 bg=#c0c0c0 ink=#202020
+attach-plus "" 16 719 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
+- "+" 31 730 15 22 bg=#c0c0c0 ink=#202020
+compose-text "" 64 724 310 34 bg=#c0c0c0 ink=#606060
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
+- "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
+- "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
+- "Reply" 26 279 35 20 bg=#e0e0e0 ink=#202020
+- "Mark unread" 26 323 79 20 bg=#e0e0e0 ink=#202020
+- "Forward" 26 367 51 20 bg=#e0e0e0 ink=#202020
+- "Copy text" 26 411 60 20 bg=#e0e0e0 ink=#202020
+- "Select text" 26 455 66 20 bg=#e0e0e0 ink=#202020
+- "Copy link" 26 499 58 20 bg=#e0e0e0 ink=#202020
+- "Share…" 26 543 48 20 bg=#e0e0e0 ink=#202020
+- "+1" 31 601 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 80 601 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 126 601 9 20 bg=#e0e0e0 ink=#202020
+- "☺+" 167 601 17 20 bg=#e0e0e0 ink=#202020

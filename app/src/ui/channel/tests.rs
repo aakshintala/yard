@@ -917,6 +917,7 @@ fn an_answer_to_a_read_before_the_send_does_not_hide_the_thread_it_started() {
         standing: None,
         unread: None,
         threads: vec![],
+        marked: vec![],
     };
     rt.update(|st, _| {
         landed(st, &place, None, new, Ok(sent.clone()), Proof::default());
@@ -932,6 +933,7 @@ fn an_answer_to_a_read_before_the_send_does_not_hide_the_thread_it_started() {
                 standing: None,
                 unread: None,
                 threads: vec![],
+                marked: vec![],
             }),
             Proof::default(),
         );
