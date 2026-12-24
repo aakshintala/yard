@@ -200,6 +200,50 @@ pub(crate) fn assert_glyph(rt: &rune::Runtime<super::State>, key: &str, name: &s
     assert!(drawn.count() > 0, "{key} draws no icon");
 }
 
+/// Tests only: the one icon in the element keyed `key` is an arrow pointing up, told by the
+/// pixels it renders: Rune's element list does not say which icon an element is.
+#[cfg(test)]
+pub(crate) fn assert_up_arrow(rt: &mut rune::Runtime<super::State>, key: &str) {
+    let all = rt.elements();
+    let root = all.iter().find(|e| e.key.as_deref() == Some("kit-root"));
+    let root = root.expect("the kit's root is keyed").rect;
+    let within = format!("{key}/");
+    let icons: Vec<_> = all
+        .iter()
+        .filter(|e| e.role == "icon" && e.path.contains(&within))
+        .map(|e| e.rect)
+        .collect();
+    let [[x, y, w, h]] = icons[..] else {
+        panic!("{key} draws {icons:?}, not one icon");
+    };
+    let (pw, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = pw as f32 / root[2];
+    // The colour at a point of the icon's 24-unit view.
+    let at = |(ux, uy): (f32, f32)| {
+        let px = ((x - root[0] + ux / 24.0 * w) * scale) as u32;
+        let py = ((y - root[1] + uy / 24.0 * h) * scale) as u32;
+        let i = ((py * pw + px) * 4) as usize;
+        [rgba[i], rgba[i + 1], rgba[i + 2]]
+    };
+    let ground = at((1.0, 1.0));
+    let inked = |point| {
+        let off = at(point).into_iter().zip(ground);
+        off.map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>() > 96
+    };
+    // The tip, both sides of the head below it and the foot of the stem.
+    for point in [(12.0, 5.5), (8.5, 8.5), (15.5, 8.5), (12.0, 18.0)] {
+        assert!(inked(point), "{key}'s arrow has nothing at {point:?}");
+    }
+    // Beside the stem's foot and above the head's ends.
+    for point in [(6.0, 18.0), (18.0, 18.0), (5.0, 5.0), (19.0, 5.0)] {
+        assert!(!inked(point), "{key}'s arrow has ink at {point:?}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SHELF, assert_glyph};
@@ -308,49 +352,92 @@ mod tests {
         }
     }
 
-    /// No string the app draws is only a typed glyph or mark, or starts or ends with one
-    /// (app.md, "Glyphs and words on buttons"): it is an icon from this file. Emoji reactions,
-    /// keyboard keys and a diff's signs are not glyphs.
+    /// No string or character the app draws is only a typed glyph or mark, or starts or ends
+    /// with one (app.md, "Glyphs and words on buttons"): it is an icon from this file. Emoji
+    /// reactions, keyboard keys and a diff's signs are not glyphs.
     #[test]
     fn no_string_the_app_draws_is_a_typed_glyph() {
         fn glyph(c: char) -> bool {
             matches!(c, '\u{2190}'..='\u{2bff}' | '•' | '‖' | '‹' | '›' | '×')
                 && !matches!(c, '⌘' | '⌥' | '⇧' | '⌃' | '⏎')
         }
-        /// The double-quoted literals of one line of Rust, each escape read as its character.
+        /// One escape, read from after its backslash: nothing where the line ends.
+        fn unescape(chars: &mut std::str::Chars) -> Option<char> {
+            match chars.next() {
+                Some('n') => Some('\n'),
+                Some('r') => Some('\r'),
+                Some('t') => Some('\t'),
+                Some('0') => Some('\0'),
+                Some('x') => {
+                    let hex: String = chars.by_ref().take(2).collect();
+                    u8::from_str_radix(&hex, 16).ok().map(char::from)
+                }
+                Some('u') => {
+                    let hex: String = chars
+                        .by_ref()
+                        .skip(1)
+                        .take_while(|c| *c != '}')
+                        .filter(|c| *c != '_')
+                        .collect();
+                    u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32)
+                }
+                // A quote or a backslash.
+                other => other,
+            }
+        }
+        /// Whether a character literal after `before` is compared or searched for, not drawn.
+        fn only_read(before: &str) -> bool {
+            // A byte.
+            if let Some(head) = before.strip_suffix('b')
+                && !head.ends_with(|c: char| c.is_alphanumeric() || c == '_')
+            {
+                return true;
+            }
+            let before = before.trim_end_matches(['[', ' ']);
+            ["strip_prefix(", "starts_with(", "_matches(", "==", "!="]
+                .iter()
+                .any(|read| before.ends_with(read))
+                // The first pattern of `matches!`.
+                || before.rsplit_once("matches!(").is_some_and(|(_, args)| {
+                    args.strip_suffix(',')
+                        .is_some_and(|value| !value.contains([',', '(', ')']))
+                })
+        }
+        /// The literals of one line of Rust that may be drawn, each escape read as its
+        /// character: every string, and every character that is not only read.
         fn literals(line: &str) -> Vec<String> {
             let mut out = Vec::new();
-            let mut chars = line.chars().peekable();
+            let mut chars = line.chars();
+            // Where the last character only read ended: those listed after it are read too.
+            let mut read_to = None;
             while let Some(c) = chars.next() {
-                if c == '\'' && chars.peek() == Some(&'"') {
-                    chars.next();
+                if c == '\'' {
+                    let start = line.len() - chars.as_str().len() - 1;
+                    let mut ahead = chars.clone();
+                    let held = match ahead.next() {
+                        Some('\\') => unescape(&mut ahead),
+                        other => other,
+                    };
+                    // With no closing quote it is a lifetime or a loop's label.
+                    if ahead.next() != Some('\'') {
+                        continue;
+                    }
+                    chars = ahead;
+                    let listed = read_to.is_some_and(|at| {
+                        let between: &str = &line[at..start];
+                        between.chars().all(|c| matches!(c, ' ' | ',' | '|'))
+                    });
+                    if listed || only_read(&line[..start]) {
+                        read_to = Some(line.len() - chars.as_str().len());
+                    } else {
+                        out.extend(held.map(String::from));
+                    }
                 } else if c == '"' {
                     let mut s = String::new();
                     while let Some(c) = chars.next() {
                         match c {
                             '"' => break,
-                            '\\' => s.extend(match chars.next() {
-                                Some('n') => Some('\n'),
-                                Some('r') => Some('\r'),
-                                Some('t') => Some('\t'),
-                                Some('0') => Some('\0'),
-                                Some('x') => {
-                                    let hex: String = chars.by_ref().take(2).collect();
-                                    u8::from_str_radix(&hex, 16).ok().map(char::from)
-                                }
-                                Some('u') => {
-                                    let hex: String = chars
-                                        .by_ref()
-                                        .skip(1)
-                                        .take_while(|c| *c != '}')
-                                        .filter(|c| *c != '_')
-                                        .collect();
-                                    let n = u32::from_str_radix(&hex, 16).ok();
-                                    n.and_then(char::from_u32)
-                                }
-                                // A quote or a backslash; nothing where the line ends.
-                                other => other,
-                            }),
+                            '\\' => s.extend(unescape(&mut chars)),
                             c => s.push(c),
                         }
                     }
@@ -386,10 +473,13 @@ mod tests {
                     })
                     .map_or(source.as_str(), |(at, _)| &source[..at]);
                 for (n, line) in code.lines().enumerate() {
-                    // Read, not drawn: the "#" the owner just typed, and Markdown's list marks.
+                    // Read, not drawn: the "#" the owner just typed, and Markdown's list
+                    // marks. Drawn, but no glyph: a diff's signs.
                     if line.trim_start().starts_with("//")
                         || line.contains(r#"inserted == "#)
                         || line.contains(r#"["- ", "* ", "+ ""#)
+                        || line.contains("side('−'")
+                        || line.contains("side('+'")
                     {
                         continue;
                     }
@@ -413,6 +503,26 @@ mod tests {
             assert!(literals(&line).iter().any(|s| typed(s)), "{line}");
         }
         assert_eq!(literals(r#"f("a\"\\", "\x2b")"#), ["a\"\\", "+"]);
+        for drawn in [
+            "text('✓'.to_string())",
+            r"text('\u{2713}'.to_string())",
+            r"text(String::from('\x2b'))",
+            "label.push('▾')",
+            "let fold = if open { '▾' } else { '▸' };",
+            "if c == ' ' { text('•'.to_string()) }",
+        ] {
+            assert!(literals(drawn).iter().any(|s| typed(s)), "{drawn}");
+        }
+        for read in [
+            "rest.strip_prefix(['-', '*', '+'])",
+            "url.trim_end_matches(['.', '!'])",
+            "if c == '#' && n != '+' {",
+            "matches!(n, '/' | '!' | '?')",
+            "b'#' => {}",
+            "fn f<'a>(x: &'a str) -> &'a str {",
+        ] {
+            assert!(!literals(read).iter().any(|s| typed(s)), "{read}");
+        }
         assert!(!typed("a → b") && !typed("⌘K") && !typed("+1"));
         let mut found = Vec::new();
         walk(

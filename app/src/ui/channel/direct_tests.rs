@@ -857,6 +857,7 @@ fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
         "{:?}",
         crate::ui_tests::texts(&rt)
     );
+    crate::ui::icons::assert_up_arrow(&mut rt, "new-replies");
     crate::ui_tests::tap(&mut rt, "new-replies");
     rt.frame(1.0 / 60.0);
     let seek = channel(&mut rt, |c| c.seek);

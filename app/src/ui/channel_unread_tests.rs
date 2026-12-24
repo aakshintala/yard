@@ -117,8 +117,7 @@ fn the_pill_stays_while_the_only_unread_entry_is_below_the_view_and_steps_to_it(
     }
     assert_eq!(side(&mut rt, 12), 1, "the only unread entry is below the view");
     assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
-    let drawn_up = |e: rune::ElementInfo| e.role == "icon" && e.path.contains("new-replies/");
-    assert!(rt.elements().into_iter().any(drawn_up), "the pill's arrow is drawn");
+    crate::ui::icons::assert_up_arrow(&mut rt, "new-replies");
     // Not `rt.click`: its settle pins the list back to its end before the press.
     let [x, y, w, h] = rect(&rt, "new-replies");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
