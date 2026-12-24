@@ -73,6 +73,11 @@ pub fn landed(hash: &str) -> bool {
     PICTURES.with(|p| p.borrow().contains_key(hash))
 }
 
+/// The picture at `hash` as it is drawn small, once it has loaded.
+pub(super) fn picture(hash: &str) -> Option<Pixels> {
+    PICTURES.with(|p| p.borrow().get(hash).cloned())
+}
+
 /// Loads each picture `nav` names that is not drawn or being loaded, off the UI thread: from
 /// where it is kept, else from the console at `origin`. One that fails is asked for again after
 /// the next read of the nav, as the page does.
@@ -128,7 +133,7 @@ pub fn view(
     running: bool,
     k: &Kit,
 ) -> El {
-    let pixels = picture.and_then(|h| PICTURES.with(|p| p.borrow().get(h).cloned()));
+    let pixels = picture.and_then(self::picture);
     let drawn = match (pixels, mark.and_then(|m| lookup(m, k.dark))) {
         (Some(pixels), _) => el()
             .w(size)

@@ -15,8 +15,11 @@
 //! the pixels are ready. The cache holds an image only while a handle to it lives, so the app
 //! keeps the handles: the tiles under [`TILE_BYTES`], and the one full-size image.
 //!
+//! A role's picture opens on the same screen (`face.rs`).
+//!
 //! The owner removes a file from a sent post from the post's menu (`remove.rs`).
 
+pub mod face;
 pub mod remove;
 
 use crate::ui::Fit as _;
@@ -35,7 +38,7 @@ use rune::{
 };
 use rune_kit::{Kit, Stage, StageZoom};
 
-use super::{Device, Screen, State, attach};
+use super::{Device, Screen, State, attach, mark};
 use crate::client::files::{self, File};
 
 /// The tallest an image draws in a post.
@@ -137,6 +140,7 @@ pub(super) fn with_cache<R>(f: impl FnOnce(&ImageCache) -> R) -> Option<R> {
 /// Lets go of the full-size image, as its screen closes.
 pub fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);
+    face::drop_shown();
 }
 
 /// Lets go of the full-size image only when it is image `id` of `origin`: another image shown
@@ -353,11 +357,29 @@ pub struct Image {
     pub origin: String,
     pub id: u64,
     pub name: String,
+    /// The role's picture shown in place of a file; `id` is then 0.
+    pub face: Option<face::Face>,
     natural: [f32; 2],
     pub zoom: StageZoom,
     dismiss: Dismiss,
     /// When the fade that closes the viewer under Reduce Motion ends, on the frame clock.
     closing: Option<f64>,
+}
+
+impl Image {
+    /// The screen for a role's picture, titled `name`. Its size comes with its pixels.
+    fn of_face(origin: String, name: String, face: face::Face) -> Image {
+        Image {
+            origin,
+            id: 0,
+            name,
+            face: Some(face),
+            natural: [1.0, 1.0],
+            zoom: StageZoom::default(),
+            dismiss: Dismiss::default(),
+            closing: None,
+        }
+    }
 }
 
 /// Where a drag that may close the image has carried it: its offset, its scale and how much of
@@ -527,6 +549,7 @@ pub fn open(st: &mut State, origin: String, file: &File) {
             origin,
             id: file.id,
             name: file.name.clone(),
+            face: None,
             natural: [w as f32, h as f32],
             zoom: StageZoom::default(),
             dismiss: Dismiss::default(),
@@ -570,7 +593,12 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         .pr(16.0)
         .gap(8.0)
         .center_y();
-    let (pixels, failed) = full(&i.origin, i.id);
+    let (pixels, failed) = match &i.face {
+        Some(f) => face::full(&i.origin, f),
+        None => full(&i.origin, i.id),
+    };
+    // A role's picture shows the mark's small one, enlarged, until the full one is here.
+    let small = i.face.as_ref().filter(|_| pixels.is_none()).and_then(|f| mark::picture(&f.hash));
     if back {
         bar = bar.child(
             super::icons::back(k),
@@ -588,11 +616,14 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     // Share is absent when the read failed; while it reads it is drawn and disabled. Its
     // original bytes are the read's own, so nothing is read again to share them.
     if !failed {
-        let (origin, id, name) = (i.origin.clone(), i.id, i.name.clone());
+        let (origin, id, name, face) = (i.origin.clone(), i.id, i.name.clone(), i.face.clone());
         bar = bar.child(
             glyph(&SHARE, "Share")
                 .disabled(pixels.is_none())
-                .on_press(move |st: &mut State, tx: &mut Tx| share::press(st, &origin, id, &name, tx))
+                .on_press(move |st: &mut State, tx: &mut Tx| match &face {
+                    Some(face) => share::press_face(st, &origin, face, &name, tx),
+                    None => share::press(st, &origin, id, &name, tx),
+                })
                 .build(k)
                 .key("image-share"),
         );
@@ -601,11 +632,51 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
     // room clear (`bar::CLEAR`) on this screen too, so the picture fits that height at every text
     // size. From 900 points the image has no bar (layout.rs, `narrow`), so it takes that height.
     let clear = if device.pane[0] >= super::WIDE { 0.0 } else { super::bar::CLEAR };
-    let size = [
+    let mut size = [
         device.pane[0],
         (device.pane[1] - bar_h - device.band - clear).max(0.0),
     ];
-    let body = match pixels {
+    let retry = || {
+        let (origin, id, face) = (i.origin.clone(), i.id, i.face.clone());
+        col()
+            .gap(8.0)
+            .items_center()
+            .child(
+                text("This image could not be loaded.")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .key("image-failed"),
+            )
+            .child(
+                glyph(&RETRY, "Retry")
+                    .on_press(move |st: &mut State| match &face {
+                        Some(face) => face::want(st, &origin, face),
+                        None => want_full(st, &origin, id),
+                    })
+                    .build(k)
+                    .key("image-retry"),
+            )
+    };
+    // With the small picture kept after a failed read, the line and Retry go under it.
+    let under = (failed && small.is_some()).then(|| {
+        let h = 2.0 * bar_h + 16.0;
+        size[1] = (size[1] - h).max(0.0);
+        el().w_full().h(h).center().child(retry())
+    });
+    // The full picture's own size; the small one is fitted as a picture of the largest would be.
+    let natural = match (&pixels, &small) {
+        (Some(p), _) if i.face.is_some() => {
+            let (w, h) = p.size();
+            [w as f32, h as f32]
+        }
+        (None, Some(p)) => {
+            let (w, h) = p.size();
+            let up = crate::pictures::MAX_SIDE as f32 / w.max(h).max(1) as f32;
+            [w as f32 * up, h as f32 * up]
+        }
+        _ => i.natural,
+    };
+    let body = match pixels.or(small) {
         Some(p) => {
             // The pixels take the image's presses themselves, ahead of the stage's own drag
             // (whose single click zooms), and draw where a closing drag carries them.
@@ -627,33 +698,19 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                 .fill(k.c.layer_01)
                 .live_opacity(i.dismiss.fade.smooth(SPRING_BACK))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-            el().key("image-stage")
+            let stage = el()
+                .key("image-stage")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .child(backdrop)
-                .child(Stage::new(zoom, i.natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size))
+                .child(Stage::new(zoom, natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size));
+            match under {
+                Some(under) => col().w_full().grow(1.0).min_h(0.0).child(stage).child(under),
+                None => stage,
+            }
         }
-        None if failed => {
-            let (origin, id) = (i.origin.clone(), i.id);
-            el().key("image-stage").w_full().grow(1.0).center().child(
-                col()
-                    .gap(8.0)
-                    .items_center()
-                    .child(
-                        text("This image could not be loaded.")
-                            .font(k.ty.ui)
-                            .color(k.c.text_muted)
-                            .key("image-failed"),
-                    )
-                    .child(
-                        glyph(&RETRY, "Retry")
-                            .on_press(move |st: &mut State| want_full(st, &origin, id))
-                            .build(k)
-                            .key("image-retry"),
-                    ),
-            )
-        }
+        None if failed => el().key("image-stage").w_full().grow(1.0).center().child(retry()),
         None => el().key("image-stage").w_full().grow(1.0).center().child(
             text("Loading")
                 .font(k.ty.ui)

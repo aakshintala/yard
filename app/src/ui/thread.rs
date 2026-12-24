@@ -1445,14 +1445,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
-            out.child(side.child(mark::view(
-                nav.and_then(|n| n.mark(&p.sender)),
-                nav.and_then(|n| n.picture(&p.sender)),
-                &p.sender,
-                28.0,
-                false,
-                k,
-            )))
+            let picture = nav.and_then(|n| n.picture(&p.sender));
+            let drawn = mark::view(nav.and_then(|n| n.mark(&p.sender)), picture, &p.sender, 28.0, false, k);
+            out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
         }
     };
     let mut main = col().grow(1.0).min_w(0.0).gap(2.0);

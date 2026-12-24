@@ -15,7 +15,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
 use super::stub::Stub;
-use super::{Device, Screen, State, field, mark, needs, open_about};
+use super::{Device, Screen, State, field, image, mark, needs, open_about};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
 use crate::client::needs_you::NeedsYou;
@@ -610,21 +610,27 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             Some(state) => format!("{shown}, {}", state.word()),
             None => shown.clone(),
         };
+        let picture = nav.picture(&d.role);
         let mut face = mark::view(
             d.mark.as_ref(),
-            nav.picture(&d.role),
+            picture,
             &d.role,
             22.0,
             // A state's dot has the corner the session's dot would.
             d.reading && state.is_none(),
             k,
         );
-        if let Some(state) = state {
-            face = face.child(mark::state_dot(&d.role, state, k));
+        let dot = state.map(|state| mark::state_dot(&d.role, state, k));
+        // The dot stands beside the picture's control, not in it: a press on it is the row's.
+        if image::face::opens(&d.role, picture).is_some() {
+            face = el().w(22.0).h(22.0).child(image::face::in_row(face, &d.role, picture, 22.0)).children(dot);
+        } else {
+            face = face.children(dot);
         }
         let role = d.role.clone();
         let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
-        let mut line = press_row(format!("role-{}", d.role), label, open)
+        let row = press_row(format!("role-{}", d.role), label, open);
+        let mut line = image::face::action(row, &d.role, picture)
             .child(face)
             .child(
                 text(shown)
