@@ -248,9 +248,9 @@ The unchanged app builds, and its own binary starts and draws the sample data in
 | The emoji button does nothing | `character_palette` is a no-op off the Mac | S |
 | Share… does nothing | Rune has no share sheet on Linux, and the error is dropped | S |
 | No package or installer | `install.py` is for the Mac | M |
-| Signed out, the sidebar says "Could not reach Yard" behind the sign-in sheet | Not traced | S |
+| Signed out, the sidebar says "Could not reach Yard" behind the sign-in sheet | Home counts each refused read (401 `sign_in`) as a failed one, and draws that line after three with nothing read (`ui/home/reads.rs`; not Linux's alone) | S |
 
-Untested: the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, drag and drop, opening links, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
+Untested: opening a file or picture, and a picture's Share (in code it would say "Couldn't share", and nothing else saves a file); the kept session token (Rune uses the Secret Service over D-Bus, and the trial had neither), input methods and dead keys, drag and drop, opening links, a device time zone other than UTC, a console certificate from a private authority (`ureq` trusts only the public roots it ships). OS threads, and calls over `http` on localhost, worked.
 
 ### The web
 
@@ -264,9 +264,11 @@ The stubs, none committed, and why each was needed:
 - Network: synchronous `XMLHttpRequest` behind `client.rs`'s `Fetch`. It freezes the page, and has no timeout, upload or redirect rule.
 - Crashes: the browser's clock for `SystemTime::now`, no temporary-directory sweep, and no clock-refresh threads, so times on screen go stale.
 - Sign-in: a session token and the console's address put in the browser's storage (the address screen refuses `http`).
-- Serving: a throwaway proxy served the bundle and forwarded `/api` and `/auth` to `yardd`.
+- Serving: a throwaway proxy served the bundle and forwarded `/api`, `/auth` and `/files` to `yardd`.
 
 So stubbed, threads opened, a typed message sent, Ctrl+V pasted, Settings drew, and the draft and place survived a reload.
+
+Files, from a post and from the shelf, tried in Chromium: pictures and text open in the app. A PDF opens `yardd`'s viewer in a new tab, which asks for the passkey again (not pressed). A picture's Share, the app's only way to save a file, stops the whole app (Chromium and Firefox).
 
 | Gap | Cause | Size |
 |---|---|---|
@@ -279,10 +281,11 @@ So stubbed, threads opened, a typed message sent, Ctrl+V pasted, Settings drew, 
 | `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
 | No notifications | Apple only; the server would need Web Push | L |
 | Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
+| A picture's Share crashes the app; no file can be saved | `ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
 | CJK and emoji draw as boxes (Firefox drew one emoji) | Rune embeds Latin fonts and finds no system fonts | M |
-| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | As on Linux | with Linux's |
-| The sign-in sheet stayed over a loaded app | Not traced; the token stub or the order of web tasks | S |
-| The address field needs a click before typing | Not traced | S |
+| Ctrl+K, the emoji button, ⌘ labels and the Ctrl shortcuts | As on Linux; the same change closes both | S |
+| The sign-in sheet stayed over a loaded app | Rune reports window focus before `on_ready`, so Home reads before the kept session is restored; the refused read opens the sheet and the restore does not close it (traced with the stubbed token) | S |
+| The address field needs a click before typing | The screen never focuses it (`ui/field.rs`, read in code, so every platform) | S |
 
 Also not measured or tried: a release build and its size (the debug one is 65 MB), input methods, time zones. Rune's `WEB.md` says browsers without JSPI, Safari among them, need its `jspi` feature off; Firefox drew with it on. A follow-up check in Safari and on a real GPU is size S.
 
