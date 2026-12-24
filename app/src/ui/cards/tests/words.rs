@@ -107,3 +107,39 @@ fn a_key_of_one_character_is_drawn_in_its_square_and_on_its_button() {
         left(&rt, "Closes the gap in any browser.")
     );
 }
+
+#[test]
+fn a_context_dot_is_centred_on_its_first_line_of_text() {
+    for scale in [1.0, 3.0] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            post(t, 18)["question"]["context"] = json!(["Short."]);
+        });
+        let mut rt = opened(&fake, TALL, 10);
+        rt.set_system_text_scale(scale);
+        still(&mut rt);
+        let all = crate::ui_tests::on_screen(&rt);
+        let line = all
+            .iter()
+            .find(|e| e.text.as_deref() == Some("Short."))
+            .expect("the context entry")
+            .rect;
+        let middle = |r: [f32; 4]| r[1] + r[3] / 2.0;
+        // The dot is the square icon left of the entry, on its line.
+        let dot = all
+            .iter()
+            .map(|e| e.rect)
+            .find(|r| {
+                r[2] > 0.0
+                    && r[2] == r[3]
+                    && r[2] < line[3]
+                    && r[0] + r[2] <= line[0]
+                    && (middle(*r) - middle(line)).abs() < line[3] / 2.0
+            })
+            .expect("the dot");
+        assert!(
+            (middle(dot) - middle(line)).abs() <= 0.5,
+            "text size {scale}: dot {dot:?} is not centred on line {line:?}"
+        );
+    }
+}
