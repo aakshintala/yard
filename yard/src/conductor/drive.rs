@@ -1296,6 +1296,12 @@ fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Nod
         .iter()
         .find(|node| node.kind == NodeType::Job(brief))
         .or_else(|| pipeline.author_node(name))
+        // A group's check is repaired with no `repair` node (D-1737-1): as
+        // the built-in one, on the author's session.
+        .or_else(|| match brief {
+            Brief::Repair => Pipeline::default_pipeline().node("repair"),
+            _ => None,
+        })
 }
 
 /// Which session a job runs in (`docs/design/pipeline.md`, section 4).
