@@ -1334,6 +1334,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 |---|---|
 | `main:<repo>` | `main`, unset: the repo's role (`[repos.<name>] role`) |
 | `release:<repo>` | `release`, unset: the repo's role (`[repos.<name>] role`) |
+| `workflow:<repo>:<workflow>:<run>.<attempt>` (order.md, A failed listed workflow starts the repo's role) | `workflow_failed`, unset: the repo's role (`[repos.<name>] role`) |
 | `quota:<step>` | `quota = "<chief of staff>"` |
 | `ci:<repo>` | `ci = "<chief of staff>"` |
 | `fit:<step>` | `fit`, unset: the role `host` names |
@@ -1346,7 +1347,7 @@ The post to the role is the owner's card less the lines written to the owner ("N
 
 One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the six alerts, so they get no owner card, hand-on or time limit. Amended: owner 2026-12-19, one role per repo. The machines' alerts and quota go to the chief of staff; a repo's own conditions go to its role.
 
-An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so its notes stay with the alert. It waits for the fixed-clock `alerts` activation described in roles.md, Alert sweeps, except for the immediate second-review alerts and reminders named there.
+An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so its notes stay with the alert. It waits for the fixed-clock `alerts` activation described in roles.md, Alert sweeps, except for the immediate ones named there: second-review alerts and reminders, `release:<repo>` and `workflow:` alerts.
 
 An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it, and the clearing line is the resolving post in the alert's own thread, never a new root (t-1194). An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved explicitly by its role with `yard resolve`, ending the owner's time limit. `yardd` also resolves a failed-activation alert when an activation of the failing role next ends well (A role that keeps failing, below). Only the role's reply naming the alert post with `--reply-to` marks delivery; a reply does not resolve it. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
 

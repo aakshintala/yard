@@ -559,7 +559,9 @@ Replies update only delivery state, not the alert's condition or resolution.
 
 Every yardd alert to a role is batched except an alert for a merge waiting on
 that role's second review (move.md, "A second review for named paths"), including
-its reminder card. Each such exception starts its own activation immediately
+its reminder card, and the alerts of a red release run (`release:<repo>`) and a
+failed listed workflow (`workflow:`; order.md, "A failed listed workflow starts
+the repo's role"; t-1721). Each such exception starts its own activation immediately
 and pulls no pending alert forward. Owner, role and lane posts keep their
 existing immediate wake rules.
 
@@ -660,7 +662,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 
 A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
-An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
+An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, and the `release:<repo>` and `workflow:` alerts, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
 
 ### The brief
 

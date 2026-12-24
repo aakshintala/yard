@@ -191,6 +191,7 @@ pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
 mod work_edit;
+mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};

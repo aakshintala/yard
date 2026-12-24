@@ -104,6 +104,10 @@ pub struct Alerts {
     /// role.
     #[serde(default)]
     pub release: Option<RoleList>,
+    /// A run of one of a repo's `alert_workflows` failed
+    /// (`workflow:<repo>:<workflow>:<run>.<attempt>`). Unset, the repo's role.
+    #[serde(default)]
+    pub workflow_failed: Option<RoleList>,
     /// A provider's quota holds tickets (`quota:<kind>`).
     #[serde(default = "pacing")]
     pub quota: RoleList,
@@ -154,6 +158,7 @@ impl Default for Alerts {
             activation_failed: machines(),
             main: None,
             release: None,
+            workflow_failed: None,
             quota: pacing(),
             ci: machines(),
             fit: None,
@@ -194,6 +199,7 @@ impl Alerts {
         let optional = [
             ("main", &self.main),
             ("release", &self.release),
+            ("workflow_failed", &self.workflow_failed),
             ("check_outside_main", &self.check_outside_main),
             ("fit", &self.fit),
             ("stall", &self.stall),
@@ -210,8 +216,8 @@ impl Alerts {
     /// The roles condition `name` goes to, or `None` for a condition no
     /// key routes: the owner takes it. `repo_role` names the role of the
     /// repo a condition is about, which takes `main:<repo>`,
-    /// `release:<repo>`, `stall:<ticket>` and `churn:<ticket>` when their
-    /// key is unset.
+    /// `release:<repo>`, `workflow:<repo>:...`, `stall:<ticket>` and
+    /// `churn:<ticket>` when their key is unset.
     pub fn condition(
         &self,
         name: &str,
@@ -227,6 +233,12 @@ impl Alerts {
             "ci" => &self.ci,
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
+            "workflow" => {
+                let repo = rest.split(':').next().unwrap_or_default();
+                return Some(of_repo(&self.workflow_failed, || {
+                    repo_role(RepoOf::Repo(repo))
+                }));
+            }
             "quota" => &self.quota,
             "stall" => return Some(of_repo(&self.stall, || repo_role(RepoOf::Ticket(rest)))),
             "churn" => return Some(of_repo(&self.churn, || repo_role(RepoOf::Ticket(rest)))),

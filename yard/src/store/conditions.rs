@@ -14,6 +14,7 @@
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | `[alerts] main` |
 //! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
+//! | `workflow:<repo>:<workflow>:<run>.<attempt>` | that red run of a listed workflow (order.md, "A failed listed workflow starts the repo's role") | `[alerts] workflow_failed` |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
@@ -21,6 +22,10 @@
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
+//!
+//! A `release:` and a `workflow:` alert are not batched: each starts its
+//! role's activation as it is written. A `workflow:` condition holds no
+//! ticket and `store::workflow_alerts` opens and closes it.
 //!
 //! The watch's three hold no ticket: `dispatcher::watch` opens and closes
 //! them on what it reads each pass, so a parked holder cannot close one.
@@ -133,6 +138,12 @@ fn names_out(why: &str, provider: &str) -> bool {
 /// kept in the post's detail.
 fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    // The run and its failed jobs are what is read, so no `Wait` line comes
+    // before them.
+    if let Some((repo, workflow, _)) = super::workflow_alerts::parts(name) {
+        let headline = super::fit_template(&format!("{workflow} failed on {repo}"));
+        return super::headed(&headline, detail.unwrap_or_default());
+    }
     let short = match kind {
         "github" => "GitHub does not answer".to_string(),
         "host" => match what.rsplit_once(':') {
@@ -232,6 +243,9 @@ fn clearing_note(name: &str, minutes: i64) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
     if kind == "release" {
         return release_cleared(what);
+    }
+    if let Some((repo, workflow, _)) = super::workflow_alerts::parts(name) {
+        return format!("A later run of {workflow} passed on {repo}.");
     }
     let what = match kind {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
@@ -1163,6 +1177,13 @@ impl Store {
                 (None, None),
                 None,
             )?;
+            // A red run's alert waits for no sweep (roles.md, "Alert
+            // sweeps").
+            if kind == PostKind::Alert
+                && (name.starts_with("release:") || name.starts_with("workflow:"))
+            {
+                self.immediate_alert(&post)?;
+            }
             match to == role {
                 true => first = post.id,
                 // Kept, so the clearing finds it whatever `[alerts]` says
