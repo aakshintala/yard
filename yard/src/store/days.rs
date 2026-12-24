@@ -74,17 +74,24 @@ fn midnight<C: Clock + ?Sized>(clock: &C, number: i64) -> Timestamp {
 
 /// When a date hold ends, as printed after "until": the date, `2026-12-26`,
 /// for an end at midnight in the zone; otherwise the date and time there,
-/// `2026-12-25 4:00 pm PST`.
+/// `2026-12-25 4:00 pm PST`. Seconds and milliseconds are written when the
+/// end has them, `4:00:59 pm`, so the time shown is never before the end.
 pub fn hold_end<C: Clock + ?Sized>(clock: &C, until: Timestamp) -> String {
     let day = Day::of(clock, until);
     if day.start == until {
         return day.date();
     }
     let local = until.0 + clock.utc_offset_ms(until);
-    let minutes = local.rem_euclid(DAY_MS) / 60_000;
+    let of_day = local.rem_euclid(DAY_MS);
+    let minutes = of_day / 60_000;
+    let seconds = match (of_day / 1000 % 60, of_day % 1000) {
+        (0, 0) => String::new(),
+        (second, 0) => format!(":{second:02}"),
+        (second, ms) => format!(":{second:02}.{ms:03}"),
+    };
     let (hour, half) = (minutes / 60, if minutes < 720 { "am" } else { "pm" });
     format!(
-        "{} {}:{:02} {half} {}",
+        "{} {}:{:02}{seconds} {half} {}",
         date_of_number(local.div_euclid(DAY_MS)),
         (hour + 11) % 12 + 1,
         minutes % 60,

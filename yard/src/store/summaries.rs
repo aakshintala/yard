@@ -361,6 +361,7 @@ mod tests {
 
     const DAY_MS: i64 = 24 * 60 * 60 * 1000;
     use crate::ports::clock::fake::FakeClock;
+    use crate::store::commitments::parse_at;
     use crate::store::{NewPost, PostKind};
 
     const LIMITS: SummaryLimits = SummaryLimits {
@@ -510,6 +511,42 @@ mod tests {
         };
         let job = store.live_summary_jobs().unwrap().remove(0);
         assert_eq!((view.pending, job.upto), (Some(job.id), event));
+    }
+
+    #[test]
+    fn the_cap_counts_one_day_from_midnight_to_midnight_in_the_zone() {
+        let at = |text| parse_at(text).unwrap();
+        // 11:59 pm PDT on 31 October; 1 November is 25 hours long.
+        let clock = Arc::new(FakeClock::new(at("2026-11-01T06:59Z")));
+        clock.set_los_angeles();
+        let store = Store::in_memory(clock.clone()).unwrap();
+        let spend = |tokens| {
+            let Pressed::Started(view) = store.press_summary(note(&store), LIMITS).unwrap() else {
+                panic!("starts");
+            };
+            let end = SummaryEnd::Wrote("s".into());
+            store
+                .end_summary_job(view.pending.unwrap(), &end, Some(tokens))
+                .unwrap();
+        };
+        spend(200);
+        assert_eq!(store.summary_tokens_today().unwrap(), 200);
+        // Midnight there, in the same UTC day.
+        clock.step(at("2026-11-01T07:00Z"));
+        assert_eq!(store.summary_tokens_today().unwrap(), 0);
+        spend(200);
+        // 11:30 pm PST, more than 24 hours after that midnight.
+        clock.step(at("2026-11-02T07:30Z"));
+        assert_eq!(
+            store.press_summary(note(&store), LIMITS).unwrap(),
+            Pressed::Capped {
+                used: 200,
+                per_day: LIMITS.per_day,
+                day_ends: at("2026-11-02T08:00Z"),
+            }
+        );
+        clock.step(at("2026-11-02T08:00Z"));
+        assert_eq!(store.summary_tokens_today().unwrap(), 0);
     }
 
     #[test]

@@ -128,6 +128,15 @@ fn a_hold_ending_at_midnight_is_its_date_and_any_other_has_its_time() {
         hold_end(&clock, at("2027-06-01T19:05Z")),
         "2027-06-01 12:05 pm PDT"
     );
+    // Its seconds and milliseconds too, when it has them.
+    assert_eq!(
+        hold_end(&clock, Timestamp(at("2026-12-26T00:00Z").0 + 59_000)),
+        "2026-12-25 4:00:59 pm PST"
+    );
+    assert_eq!(
+        hold_end(&clock, Timestamp(day.start.0 + 5)),
+        "2026-12-26 12:00:00.005 am PST"
+    );
     let utc = FakeClock::new(Timestamp(0));
     assert_eq!(hold_end(&utc, at("2026-12-26T00:00Z")), "2026-12-26");
 }
