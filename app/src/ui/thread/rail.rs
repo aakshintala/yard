@@ -161,7 +161,7 @@ impl Rail {
         for p in posts {
             let Some(q) = &p.question else { continue };
             match cards::answer_of(p, q, posts) {
-                None if p.to.as_deref() == Some("owner") => waiting.push(Line {
+                None if cards::waits_on_owner(thread, p) => waiting.push(Line {
                     mark: Mark::Waiting,
                     title: first_line(&p.text),
                     chosen: None,
@@ -537,6 +537,7 @@ mod tests {
         let mut thread: serde_json::Value =
             serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
         thread["id"] = 500.into();
+        thread["owes"] = serde_json::json!(["owner"]);
         let posts = thread["posts"].as_array_mut().unwrap();
         let mut ask = posts.iter().find(|p| p["id"] == 34).unwrap().clone();
         ask["id"] = 39.into();
@@ -894,6 +895,58 @@ mod tests {
         ask["answered"] = serde_json::Value::Null;
         let thread: client::Thread = serde_json::from_value(thread).unwrap();
         assert_eq!(Rail::of(&thread, false).waiting, 0);
+    }
+
+    /// Thread 500 with nothing for its rail but `asks` unanswered questions to the owner, each
+    /// with later posts after it.
+    fn asked(state: &str, resolution: Option<&str>, asks: u64) -> serde_json::Value {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["state"] = state.into();
+        thread["owes"] = serde_json::json!(if state == "open" { vec!["owner"] } else { vec![] });
+        thread["resolution"] = resolution.into();
+        for none in ["refs", "shelf", "continues", "continued_in"] {
+            thread.as_object_mut().unwrap().remove(none);
+        }
+        let posts = thread["posts"].as_array_mut().unwrap();
+        let ask = posts.iter_mut().find(|p| p["id"] == 34).unwrap();
+        ask["to"] = "owner".into();
+        ask["answered"] = serde_json::Value::Null;
+        let ask = ask.clone();
+        for i in 1..asks {
+            let mut more = ask.clone();
+            more["id"] = (1000 + i).into();
+            posts.push(more);
+        }
+        thread
+    }
+
+    #[test]
+    fn a_question_settled_without_an_answer_shows_no_count_and_no_control() {
+        for resolution in [
+            "Closed by the owner with a note",
+            "Dismissed by the owner",
+            "Withdrawn by surveyor: no longer needed",
+        ] {
+            for size in [WIDE, PHONE] {
+                let fake = Arc::new(Fake::console());
+                fake.serve("/api/topics/500", asked("closed", Some(resolution), 1).to_string());
+                let mut rt = opened(&fake, size, 500);
+                assert!(!has(&rt, "thread-rail"), "{resolution} {size:?}");
+                if size == PHONE {
+                    crate::ui_tests::tap(&mut rt, "thread-more");
+                    rt.frame(1.0 / 60.0);
+                    assert!(!has(&rt, "thread-details"), "{resolution}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_unanswered_question_in_a_thread_that_owes_the_owner_is_listed() {
+        let thread: client::Thread = serde_json::from_value(asked("open", None, 2)).unwrap();
+        assert_eq!(Rail::of(&thread, false).waiting, 2);
     }
 
     #[test]
