@@ -143,7 +143,7 @@ fn a_pipeline_with_no_fix_ci_records_the_failed_test_for_the_failure_groups() {
     let other = world.ticket(TicketKind::Task, &[]);
     world
         .store
-        .note_failed_tests(other, "c9", &[TEST.to_string()])
+        .note_failed_tests(other, "c9", &[TEST.to_string()], &[])
         .unwrap();
     let posts = world
         .store
@@ -670,7 +670,7 @@ fn a_stale_quarantine_entry_goes_to_the_fix_with_no_rerun_and_never_groups() {
     let other = world.ticket(TicketKind::Task, &[]);
     world
         .store
-        .note_failed_tests(other, "c9", std::slice::from_ref(&stale))
+        .note_failed_tests(other, "c9", std::slice::from_ref(&stale), &[])
         .unwrap();
     let posts = world
         .store

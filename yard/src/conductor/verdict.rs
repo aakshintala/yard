@@ -313,6 +313,20 @@ pub fn is_stale_quarantine(failure: &str) -> bool {
     failure.starts_with(STALE_QUARANTINE)
 }
 
+/// Whether a failure's name, as an event or a sighting spells it, is
+/// `job:<workflow>/<job>` or `check:<owner>/<repo>`: a job or a whole check
+/// and no test. It says where something failed, not what, so two tickets with
+/// it share no known cause (t-1720). A test in a module `job` or `check`
+/// (`job::t`) is a test. A verdict's own entries for a job are not told by
+/// their text, which a test's name can match: they are [`Failures::other`].
+pub fn names_no_test(failure: &str) -> bool {
+    ["job:", "check:"].iter().any(|prefix| {
+        failure
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.starts_with(':'))
+    })
+}
+
 /// Conditions 4 and 5: lay main's failing tests over a head's failures.
 /// `targets` are the test names a `fixes_main` ticket was filed for.
 pub fn judge(

@@ -912,6 +912,7 @@ impl Facts {
                     checks,
                     rerun_failed,
                     new,
+                    jobs,
                     ..
                 } => {
                     facts.flake_owed = None;
@@ -926,6 +927,7 @@ impl Facts {
                         checks: checks.clone(),
                         rerun_failed: *rerun_failed,
                         new: new.clone(),
+                        jobs: jobs.clone(),
                     });
                 }
                 // A suspected flake is a round: its failed jobs run once
