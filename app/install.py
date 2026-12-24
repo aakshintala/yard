@@ -13,8 +13,9 @@ settings file, the profile, the toolchain and the signing certificate, which say
 missing and how to add it. --check stops after it. The second form puts the app icon into a
 bundle the run scripts made.
 
-Signing may stop on a Keychain prompt for the certificate's key. Runs on the Mac's own
-python3 (3.9), so it reads the settings file itself rather than with tomllib.
+With `keychain` in the settings file, the identity is looked up in that keychain alone and every
+signing call names it. Signing may stop on a Keychain prompt for the certificate's key. Runs on
+the Mac's own python3 (3.9), so it reads the settings file itself rather than with tomllib.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -59,7 +61,7 @@ CLOCK = time.monotonic
 SLEEP = time.sleep
 
 KEYS = {
-    "": {"team", "bundle_id", "console_host", "identity"},
+    "": {"team", "bundle_id", "console_host", "identity", "keychain"},
     "mac": {"profile", "notify_profile"},
     "iphone": {"profile", "device", "notify_profile"},
 }
@@ -172,8 +174,9 @@ def yard_rp_id(path: Path) -> str:
 def load_settings(path: Path, platform: str, yard_config: Path | None = None) -> dict[str, str]:
     """The settings for `platform`, flattened (both platforms' profiles are required, so that
     each is checked before any build): team, bundle_id, console_host, profile (absolute),
-    and identity, device and notify_profile (absolute) when set. console_host is `[console]
-    rp_id` of `yard_config` when one is named, else the settings file's own; the two must agree."""
+    and identity, keychain (absolute), device and notify_profile (absolute) when set. console_host
+    is `[console] rp_id` of `yard_config` when one is named, else the settings file's own; the two
+    must agree."""
     if not path.is_file():
         raise Refused([
             f"No settings file at {path}. Copy {EXAMPLE} there and fill it in, "
@@ -241,6 +244,10 @@ def load_settings(path: Path, platform: str, yard_config: Path | None = None) ->
         flat["notify_profile"] = absolute(own["notify_profile"])
     if top.get("identity"):
         flat["identity"] = top["identity"]
+    if top.get("keychain"):
+        # Absolute even beside a relative --settings: `security` and `codesign` look for a relative
+        # name under ~/Library/Keychains.
+        flat["keychain"] = os.path.abspath(absolute(top["keychain"]))
     if own.get("device"):
         flat["device"] = own["device"]
     return flat
@@ -422,9 +429,13 @@ def toolchain_problems() -> list[str]:
 
 
 def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> str:
-    """The keychain's signing identity among the certificates the profile allows: the one named
-    by `identity`, or the only one."""
-    listed = run("security", "find-identity", "-v", "-p", "codesigning").stdout
+    """The signing identity among the certificates the profile allows: the one named by
+    `identity`, or the only one. With `keychain` set, only that keychain is looked in, so a
+    certificate that another keychain holds too is counted once."""
+    keychain = settings.get("keychain")
+    only = [keychain] if keychain else []
+    where = f"the keychain {keychain}" if keychain else "the keychain"
+    listed = run("security", "find-identity", "-v", "-p", "codesigning", *only).stdout
     identities = re.findall(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"([^"]+)"', listed, re.M)
     allowed = {hashlib.sha1(c).hexdigest().upper() for c in profile.get("DeveloperCertificates", [])}
     fitting = [(h, n) for h, n in identities if h in allowed]
@@ -433,20 +444,25 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
         named = [(h, n) for h, n in fitting if want in (h, n)]
         if named:
             return named[0][0]
+        command = " ".join(["security find-identity -v -p codesigning", *map(shlex.quote, only)])
         raise Refused([
-            f'identity "{want}" is not a certificate in the keychain that the {NAME[platform]} '
-            "profile allows. `security find-identity -v -p codesigning` lists the keychain's"
+            f'identity "{want}" is not a certificate in {where} that the {NAME[platform]} '
+            f"profile allows. `{command}` lists the keychain's"
         ])
     if len(fitting) == 1:
         return fitting[0][0]
     if not fitting:
+        add = "into that keychain" if keychain else "on this Mac"
         raise Refused([
-            f"No certificate in the keychain is one the {NAME[platform]} profile allows: install "
-            "the Apple Development certificate and its key on this Mac, or add this Mac's "
+            f"No certificate in {where} is one the {NAME[platform]} profile allows: install "
+            f"the Apple Development certificate and its key {add}, or add this Mac's "
             "certificate to the profile and download it again"
         ])
     names = "; ".join(n for _, n in fitting)
-    raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
+    raise Refused([
+        f"{where[0].upper()}{where[1:]} holds more than one certificate the profile allows ({names}): "
+        "name one as identity"
+    ])
 
 
 def preflight(settings_path: Path, platform: str,
@@ -630,12 +646,14 @@ def notify_entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
-def sign(identity: str, ents: dict, path: Path) -> None:
+def sign(identity: str, ents: dict, path: Path, keychain: str | None = None) -> None:
+    only = ["--keychain", keychain] if keychain else []
     with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
         f.write(plistlib.dumps(ents))
     try:
         subprocess.run(
-            ["codesign", "--force", "--timestamp=none", "--sign", identity, "--entitlements", f.name, str(path)],
+            ["codesign", "--force", "--timestamp=none", *only, "--sign", identity,
+             "--entitlements", f.name, str(path)],
             check=True,
         )
     finally:
@@ -704,8 +722,8 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
         shutil.copy2(binary.with_name(NOTIFY_EXECUTABLE), exe_dir / NOTIFY_EXECUTABLE)
         (inner / "Info.plist").write_bytes(plistlib.dumps(notify_info_plist(platform, settings, commit)))
         (inner / embedded).write_bytes(notify)
-        sign(identity, notify_entitlements(platform, settings), appex)
-    sign(identity, entitlements(platform, settings), app)
+        sign(identity, notify_entitlements(platform, settings), appex, settings.get("keychain"))
+    sign(identity, entitlements(platform, settings), app, settings.get("keychain"))
     return app
 
 

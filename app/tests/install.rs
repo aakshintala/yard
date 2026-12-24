@@ -1021,6 +1021,80 @@ fn the_bundle_embeds_the_checked_profile_not_a_replacement() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// With `keychain` set, the identity is looked up in that keychain alone, so a certificate the
+/// search list holds twice is one there, and every signing call names the keychain. With none
+/// set, neither program is given one. `security` and `codesign` are stand-ins that record what
+/// they were asked; `security` lists the certificate twice unless it is given a keychain.
+#[test]
+fn a_named_keychain_is_the_only_one_searched_and_every_signing_names_it() {
+    let dir = scratch("keychain");
+    let bin = dir.join("bin");
+    // The SHA-1 of `cert`.
+    let line = r#"  1) CD1B5069963D9878F92F1CFBE77F8912CDD5B2ED \"Apple Development: Test\""#;
+    fake_program(
+        &bin,
+        "security",
+        &format!(
+            "echo \"$*\" >> '{log}'\necho \"{line}\"\n[ $# -gt 4 ] || echo \"{line}\"",
+            log = dir.join("security.log").display(),
+        ),
+    );
+    fake_program(
+        &bin,
+        "codesign",
+        &format!("echo \"$*\" >> '{}'", dir.join("codesign.log").display()),
+    );
+    std::fs::write(dir.join("yard-app"), b"app").unwrap();
+    std::fs::write(dir.join("yard-notify"), b"extension").unwrap();
+    std::fs::write(dir.join("plain.toml"), SETTINGS).unwrap();
+    std::fs::write(
+        dir.join("named.toml"),
+        format!("keychain = \"signing.keychain-db\"\n{SETTINGS}"),
+    )
+    .unwrap();
+    let out = python_with(
+        &bin,
+        &format!(
+            "import os\n\
+             os.chdir({dir:?})\n\
+             install.APP_DIR = pathlib.Path({dir:?})\n\
+             install.info_plist = lambda *a: {{'CFBundleShortVersionString': '1', 'CFBundleVersion': '1'}}\n\
+             install.add_icon = lambda *a: None\n\
+             for name in ('named.toml', 'plain.toml'):\n\
+             \x20   settings = install.load_settings(pathlib.Path(name), 'iphone')\n\
+             \x20   try:\n\
+             \x20       identity = install.choose_identity(settings, {{'DeveloperCertificates': [b'cert']}}, 'iphone')\n\
+             \x20   except install.Refused as e:\n\
+             \x20       print('; '.join(e.problems))\n\
+             \x20       identity = 'ID'\n\
+             \x20   install.bundle('iphone', settings, pathlib.Path('yard-app').resolve(), identity, 'c', b'APP', b'NOTIFY')\n",
+            dir = dir.to_str().unwrap(),
+        ),
+    );
+    // The script's own working directory, as python resolves it.
+    let keychain = dir.canonicalize().unwrap().join("signing.keychain-db");
+    let keychain = keychain.to_str().unwrap();
+    let asked = std::fs::read_to_string(dir.join("security.log")).unwrap();
+    assert_eq!(
+        asked.lines().collect::<Vec<_>>(),
+        [
+            format!("find-identity -v -p codesigning {keychain}"),
+            "find-identity -v -p codesigning".to_owned(),
+        ],
+    );
+    // Only the run with no keychain finds two.
+    assert_eq!(out.matches("more than one certificate").count(), 1, "{out}");
+    let signed = std::fs::read_to_string(dir.join("codesign.log")).unwrap();
+    let signs: Vec<&str> = signed.lines().collect();
+    assert_eq!(signs.len(), 4, "{signed}");
+    let named = format!("--force --timestamp=none --keychain {keychain} --sign CD1B");
+    assert!(signs[..2].iter().all(|s| s.starts_with(&named)), "{signed}");
+    assert!(signs[0].ends_with("YardNotify.appex"), "{signed}");
+    assert!(signs[1].ends_with("Yard.app"), "{signed}");
+    assert!(!signs[2..].join("\n").contains("--keychain"), "{signed}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// `devicectl list devices` that fails is reported with its own error, not as an unpaired
 /// iPhone.
 #[test]
@@ -1710,7 +1784,7 @@ fn bundle_with(platform: &str, tag: &str, notify: &str) -> (PathBuf, Vec<String>
              install.APP_DIR = pathlib.Path({dir:?})\n\
              install.info_plist = lambda *a: {{'CFBundleShortVersionString': '1.2', 'CFBundleVersion': '7'}}\n\
              install.add_icon = lambda *a: None\n\
-             install.sign = lambda identity, ents, path: print('SIGN', path.name, json.dumps(ents, sort_keys=True))\n\
+             install.sign = lambda identity, ents, path, keychain: print('SIGN', path.name, json.dumps(ents, sort_keys=True))\n\
              app = install.bundle('{platform}', {{'bundle_id': 'org.test.yard', 'team': 'ABCDE12345', \
              'console_host': 'h'}}, pathlib.Path({binary:?}), 'ID', 'c', b'APP', {notify})\n\
              appex = {appex}\n\
