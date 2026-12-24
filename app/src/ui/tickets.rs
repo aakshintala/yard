@@ -13,7 +13,7 @@
 //! with Open as a page and Close. The folds go by the width the list is drawn in (app.md,
 //! Tickets in the app).
 
-use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Dialog, IconButtonVariant, Kit, Menu, MenuItem, TextField};
 
 use super::ticket::{self, Kind};
@@ -1303,7 +1303,7 @@ pub fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 /// The open menu: under its pill from 900 points, else a sheet.
-pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
+pub(super) fn picker(st: &State, k: &Kit, width: f32, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some(t) = drawn(st) else { return };
     let Some(pick) = t.picker else { return };
     let uid = t.uid;
@@ -1340,7 +1340,13 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
         menu.build_overlay(k, layer);
         return;
     }
-    let mut list = col().w_full().pb(16.0).scroll(ScrollSpec::default());
+    // The list takes what the title leaves of the screen, and scrolls inside it.
+    let mut list = col()
+        .w_full()
+        .shrink()
+        .min_h(0.0)
+        .pb(16.0)
+        .scroll(ScrollSpec::default());
     for (n, e) in entries(t, pick).into_iter().enumerate() {
         list = list.child(match e {
             Entry::Group(g) => super::settings::heading(g, k),
@@ -1378,9 +1384,11 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     Dialog::new(format!("picker-tickets-{name}"), pick.title())
         .open(true)
         .width(width.min(400.0) - 32.0)
+        .fit()
         .child(list)
         .on_close(close)
         .build(k, layer);
+    super::dialog_surface::keep_clear(cx, super::dialog_surface::MARGIN, layer);
 }
 
 /// What the tests read of a list: its tab, label and milestone, and whether every other filter

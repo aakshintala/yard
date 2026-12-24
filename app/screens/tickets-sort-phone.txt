@@ -4,70 +4,63 @@ tickets-title "Tickets" 70 14 49 21 bg=#c0c0c0 ink=#202020
 tickets-tab "" 129 10 86 28 bg=#c0c0c0 ink=#202020 label="Open 11"
 - "Open 11" 139 18 40 12 bg=#c0c0c0 ink=#202020
 tickets-find "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Filter tickets"
-tickets-repo-all "" 16 56 37 28 bg=#a0a0a0 ink=#202020 label="All"
-- "All" 28 64 13 12 bg=#a0a0a0 ink=#202020
-tickets-repo-example/fiber "" 57 56 50 28 bg=#c0c0c0 ink=#202020 label="example/fiber"
-- "Fiber" 69 64 26 12 bg=#c0c0c0 ink=#202020
-tickets-repo-example/yard "" 112 56 48 28 bg=#c0c0c0 ink=#202020 label="example/yard"
-- "Yard" 124 64 24 12 bg=#c0c0c0 ink=#202020
-tickets-state "" 16 92 73 28 bg=#c0c0c0 ink=#202020 label="State"
-- "State" 26 100 27 12 bg=#c0c0c0 ink=#202020
-tickets-filters "" 97 92 78 28 bg=#c0c0c0 ink=#202020 label="Filters"
-- "Filters" 107 100 32 12 bg=#c0c0c0 ink=#202020
-tickets-sort "" 265 92 110 28 bg=#c0c0c0 ink=#202020 label="Newest first"
-- "Newest first" 275 100 64 12 bg=#c0c0c0 ink=#202020
-tickets-list "" 0 131 390 647 bg=#e0e0e0 ink=#202020
-- "Status bar shows the git branch of the focused pane" 44 143 330 20 bg=#c0c0c0 ink=#202020
-- "t-58" 44 169 22 12 bg=#c0c0c0 ink=#404040
-- "Fiber" 72 169 26 12 bg=#c0c0c0 ink=#404040
-- "5 days ago" 104 169 57 12 bg=#c0c0c0 ink=#404040
-- "no milestone" 167 169 66 12 bg=#c0c0c0 ink=#404040
-- "area:status" 240 166 72 18 bg=#c0c0c0 ink=#006020
-- "Tab titles follow the shell's working directory" 44 209 330 20 bg=#c0c0c0 ink=#202020
-- "t-57" 44 232 21 12 bg=#e0e0e0 ink=#404040
-- "Fiber" 71 232 26 12 bg=#e0e0e0 ink=#404040
-- "4 days ago" 104 232 58 12 bg=#e0e0e0 ink=#404040
-- "v0.5" 167 232 22 12 bg=#e0e0e0 ink=#404040
-tickets-row-t-55 "" 0 352 390 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
-- "t-49" 44 603 22 12 bg=#e0e0e0 ink=#404040
-- "Fiber" 72 603 26 12 bg=#e0e0e0 ink=#404040
-- "3 days ago" 105 603 57 12 bg=#e0e0e0 ink=#404040
-- "no milestone" 168 603 66 12 bg=#e0e0e0 ink=#404040
-- "for surveyor: questions, 2 hours ago" 44 618 330 12 bg=#c0c0c0 ink=#604000
-- "Scrollback search keeps the current match in view" 44 655 330 20 bg=#c0c0c0 ink=#202020
-- "t-47" 44 681 22 12 bg=#c0c0c0 ink=#404040
-- "Fiber" 72 681 26 12 bg=#c0c0c0 ink=#404040
-- "7 days ago" 104 681 57 12 bg=#c0c0c0 ink=#404040
-- "v0.4" 167 681 23 12 bg=#c0c0c0 ink=#404040
-- "urgent" 196 678 48 18 bg=#c0c0c0 ink=#604000 label="urgent, as t-52 is"
-- "area:search" 250 678 75 18 bg=#c0c0c0 ink=#006020
-- "building on box" 44 699 330 12 bg=#c0c0c0 ink=#404040
-- "Replay a Mac lane's events after a network break" 44 736 330 20 bg=#c0c0c0 ink=#202020
-- "A Mac lane picks up where it left off after the network drops, losing no work" 44 759 330 24 under the bar
-- "t-44" 44 789 23 12 under the bar
-- "Yard" 73 789 24 12 under the bar
-- "4 days ago" 102 789 58 12 under the bar
-- "#49" 166 789 21 12 under the bar
-- "Lanes" 193 789 31 12 under the bar
-- "improve" 230 786 56 18 under the bar
-- "review round 2 on mac" 44 807 330 12 under the bar
-tickets-row-t-41 "" 0 832 390 101 under the bar label="t-41 Fade the abandoned-extension notice after 10 s"
-- "Fade the abandoned-extension notice after 10 s" 44 844 330 20 empty
-- "The notice that an extension stopped working fades on its own after ten seconds" 44 867 330 24 empty
-- "t-41" 44 894 20 12 empty
-- "Fiber" 70 894 26 12 empty
-- "8 days ago" 102 894 57 12 empty
-- "#5302" 166 894 34 12 empty
-- "no milestone" 205 894 66 12 empty
-- "waiting on CI on box" 44 909 330 12 empty
-- "Ready list skips tickets whose claim lease expired" 44 946 330 20 empty
-- "t-38" 44 972 22 12 empty
-- "Yard" 72 972 24 12 empty
-- "5 days ago" 101 972 57 12 empty
-- "#45" 164 972 21 12 empty
-- "Lanes" 191 972 31 12 empty
-- "bug" 228 969 34 18 empty
-- "for flywheel: merge conflict, just now" 44 990 330 12 empty
+tickets-state "" 16 48 73 28 bg=#c0c0c0 ink=#202020 label="State"
+- "State" 26 56 27 12 bg=#c0c0c0 ink=#202020
+tickets-filters "" 97 48 78 28 bg=#c0c0c0 ink=#202020 label="Filters"
+- "Filters" 107 56 32 12 bg=#c0c0c0 ink=#202020
+tickets-sort "" 265 48 110 28 bg=#c0c0c0 ink=#202020 label="Newest first"
+- "Newest first" 275 56 64 12 bg=#c0c0c0 ink=#202020
+tickets-list "" 0 87 390 691 bg=#c0c0c0 ink=#202020
+- "Status bar shows the git branch of the focused pane" 44 99 330 20 bg=#c0c0c0 ink=#202020
+- "t-58" 44 125 22 12 bg=#c0c0c0 ink=#404040
+- "5 days ago" 72 125 57 12 bg=#c0c0c0 ink=#404040
+- "no milestone" 135 125 66 12 bg=#c0c0c0 ink=#404040
+- "area:status" 207 122 72 18 bg=#c0c0c0 ink=#006020
+- "Tab titles follow the shell's working directory" 44 165 330 20 bg=#c0c0c0 ink=#202020
+- "t-57" 44 188 21 12 bg=#c0c0c0 ink=#404040
+- "4 days ago" 71 188 58 12 bg=#c0c0c0 ink=#404040
+- "v0.5" 135 188 22 12 bg=#c0c0c0 ink=#404040
+- "held until 17 Dec" 44 203 330 12 bg=#c0c0c0 ink=#404040
+- "Show a version skew between the box and a Mac lane host" 44 240 330 40 bg=#c0c0c0 ink=#202020
+- "t-56" 44 283 22 12 bg=#e0e0e0 ink=#404040
+- "3 days ago" 72 283 57 12 bg=#e0e0e0 ink=#404040
+- "no milestone" 135 283 66 12 bg=#e0e0e0 ink=#404040
+tickets-row-t-55 "" 0 308 390 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
+- "Renamed panes show their new name in the tab" 44 536 330 20 bg=#e0e0e0 ink=#8080a0
+- "t-49" 44 559 22 12 bg=#a0a0a0 ink=#404040
+- "3 days ago" 72 559 57 12 bg=#a0a0a0 ink=#404040
+- "no milestone" 136 559 66 12 bg=#a0a0a0 ink=#404040
+- "for surveyor: questions, 2 hours ago" 44 574 330 12 bg=#c0c0c0 ink=#604000
+- "Scrollback search keeps the current match in view" 44 611 330 20 bg=#c0c0c0 ink=#202020
+- "t-47" 44 637 22 12 bg=#c0c0c0 ink=#404040
+- "7 days ago" 72 637 57 12 bg=#c0c0c0 ink=#404040
+- "v0.4" 134 637 23 12 bg=#c0c0c0 ink=#404040
+- "urgent" 164 634 48 18 bg=#c0c0c0 ink=#604000 label="urgent, as t-52 is"
+- "area:search" 217 634 75 18 bg=#c0c0c0 ink=#006020
+- "building on box" 44 655 330 12 bg=#c0c0c0 ink=#404040
+- "Replay a Mac lane's events after a network break" 44 692 330 20 bg=#c0c0c0 ink=#202020
+- "A Mac lane picks up where it left off after the network drops, losing no work" 44 715 330 24 bg=#c0c0c0 ink=#404040
+- "t-44" 44 745 23 12 bg=#c0c0c0 ink=#404040
+- "4 days ago" 73 745 58 12 bg=#c0c0c0 ink=#404040
+- "#49" 136 745 21 12 bg=#c0c0c0 ink=#404040
+- "Lanes" 163 745 31 12 bg=#c0c0c0 ink=#404040
+- "improve" 200 742 56 18 bg=#c0c0c0 ink=#006020
+- "review round 2 on mac" 44 763 330 12 bg=#c0c0c0 ink=#404040
+tickets-row-t-41 "" 0 788 390 101 under the bar label="t-41 Fade the abandoned-extension notice after 10 s"
+- "Fade the abandoned-extension notice after 10 s" 44 800 330 20 under the bar
+- "The notice that an extension stopped working fades on its own after ten seconds" 44 823 330 24 under the bar
+- "t-41" 44 850 20 12 empty
+- "8 days ago" 70 850 57 12 empty
+- "#5302" 133 850 34 12 empty
+- "no milestone" 173 850 66 12 empty
+- "waiting on CI on box" 44 865 330 12 empty
+- "Ready list skips tickets whose claim lease expired" 44 902 330 20 empty
+- "t-38" 44 928 22 12 empty
+- "5 days ago" 72 928 57 12 empty
+- "#45" 135 928 21 12 empty
+- "Lanes" 162 928 31 12 empty
+- "bug" 199 925 34 18 empty
+- "for flywheel: merge conflict, just now" 44 946 330 12 empty
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#c0c0c0 ink=#404040 label="Home"
 - "Home" 45 813 31 12 bg=#c0c0c0 ink=#404040
@@ -78,10 +71,10 @@ bar-tickets "" 195 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#a0a0a0 ink=#2060a0
 bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
-- "Sort" 32 254 308 16 bg=#e0e0e0 ink=#202020
-pick-sort-0 "" 16 288 358 40 bg=#e0e0e0 ink=#202020 label="Newest first"
-- "Newest first" 32 298 298 20 bg=#e0e0e0 ink=#202020
-- "Oldest first" 32 338 326 20 bg=#e0e0e0 ink=#202020
-- "Recently updated" 32 378 326 20 bg=#e0e0e0 ink=#202020
-- "Milestone order" 32 418 326 20 bg=#e0e0e0 ink=#202020
-- "By milestone" 32 458 326 20 bg=#e0e0e0 ink=#202020
+- "Sort" 32 305 308 16 bg=#e0e0e0 ink=#202020
+pick-sort-0 "" 16 339 358 40 bg=#e0e0e0 ink=#202020 label="Newest first"
+- "Newest first" 32 349 298 20 bg=#e0e0e0 ink=#202020
+- "Oldest first" 32 389 326 20 bg=#e0e0e0 ink=#202020
+- "Recently updated" 32 429 326 20 bg=#e0e0e0 ink=#202020
+- "Milestone order" 32 469 326 20 bg=#e0e0e0 ink=#202020
+- "By milestone" 32 509 326 20 bg=#e0e0e0 ink=#202020
