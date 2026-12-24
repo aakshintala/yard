@@ -1851,6 +1851,9 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .key("thread")
         .w_full()
         .h_full()
+        // Escape closes the thread as its bar's Close does. A menu, a list or an edit that is
+        // open takes Escape first (console-api.md, The thread beside its channel, Closing).
+        .on_escape(|st: &mut State, _: &mut Tx| crate::ui::places::close_thread(st))
         .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k, device))
         .child(middle)
         .children(finder::bar(t, k))

@@ -15,6 +15,7 @@ use crate::ui_tests::{
 
 mod draft;
 mod edit;
+mod escape;
 mod files;
 mod images;
 mod read;

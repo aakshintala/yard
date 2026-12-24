@@ -2184,9 +2184,14 @@ mod tests {
         press(&mut rt, Key::Down);
         press(&mut rt, Key::Enter);
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+        // The thread went to its channel: show the panel beside it again.
+        cmd(&mut rt, Key::Text("k".into()));
+        assert!(has(&rt, "search"), "the panel is beside the thread");
         press(&mut rt, Key::Escape);
         assert!(!has(&rt, "search"), "Escape closes the panel");
         assert!(has(&rt, "rail"), "the thread stays in the rail");
+        press(&mut rt, Key::Escape);
+        assert!(!has(&rt, "thread-bar"), "the next Escape closes the thread");
     }
 
     #[test]
