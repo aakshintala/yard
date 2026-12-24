@@ -1,0 +1,67 @@
+{
+  "days": [
+    {
+      "day": "2026-12-18",
+      "filed": 1,
+      "merged": 0,
+      "parks": {},
+      "spend_usd": 0.0
+    },
+    {
+      "day": "2026-12-19",
+      "filed": 0,
+      "merged": 0,
+      "parks": {
+        "questions": 1
+      },
+      "spend_usd": 0.0
+    },
+    {
+      "day": "2026-12-20",
+      "filed": 0,
+      "merged": 1,
+      "parks": {},
+      "spend_usd": 1.5
+    },
+    {
+      "day": "2026-12-21",
+      "filed": 0,
+      "merged": 0,
+      "parks": {},
+      "spend_usd": 0.0
+    },
+    {
+      "day": "2026-12-22",
+      "filed": 1,
+      "merged": 1,
+      "parks": {},
+      "spend_usd": 2.25
+    },
+    {
+      "day": "2026-12-23",
+      "filed": 0,
+      "merged": 0,
+      "parks": {
+        "job_failed": 1
+      },
+      "spend_usd": 0.0
+    },
+    {
+      "day": "2026-12-24",
+      "filed": 0,
+      "merged": 0,
+      "parks": {},
+      "spend_usd": 0.0
+    }
+  ],
+  "findings": {
+    "implementation": 1,
+    "spec_gap": 1
+  },
+  "jobs_without_cost": 1,
+  "lead_time": {
+    "median_hours": 12.0,
+    "p90_hours": 48.0
+  },
+  "range": "week"
+}

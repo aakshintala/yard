@@ -210,6 +210,7 @@ struct Wall {
     minute: i64,
     month: usize,
     mday: i64,
+    year: i64,
 }
 
 /// `at` on the wall clock of this process's time zone.
@@ -228,7 +229,14 @@ fn wall(at: Timestamp) -> Wall {
         minute: i64::from(tm.tm_min),
         month: tm.tm_mon.clamp(0, 11) as usize,
         mday: i64::from(tm.tm_mday),
+        year: i64::from(tm.tm_year) + 1900,
     }
+}
+
+/// The calendar day of `at` in the owner's time zone, `2026-12-24`.
+pub(super) fn local_date(at: Timestamp) -> String {
+    let then = wall(at);
+    format!("{:04}-{:02}-{:02}", then.year, then.month + 1, then.mday)
 }
 
 const MONTHS: [&str; 12] = [

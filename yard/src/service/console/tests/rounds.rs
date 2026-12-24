@@ -581,3 +581,11 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
     assert_eq!(one["findings"][1]["closed"], 1);
     assert_eq!(one["findings"][0]["closed"], Value::Null);
 }
+
+#[test]
+fn the_reports_reads_the_app_makes_are_served() {
+    let world = world("reports-reads", Duration::from_secs(5));
+    assert_eq!(json_of(&world, "/api/reports/standing"), json!([]));
+    let week = json_of(&world, "/api/reports?range=week");
+    assert_eq!(week["days"].as_array().map(Vec::len), Some(7), "{week}");
+}

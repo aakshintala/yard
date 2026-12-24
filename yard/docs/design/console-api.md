@@ -2306,7 +2306,10 @@ The page is a list at the left and the open report beside it. The list has two g
 | Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, This week: a value on each bar's total, always. With 30 and 90 days: a value on the highest bar and on the latest day only, and every day's numbers in the hover (on iPhone, press and hold), and as one VoiceOver element per day (app.md, Reports in the app) |
 | Findings | Review findings by cause over the range, as one line of counts |
 | Spend | Dollars from jobs' recorded cost, which are absolute. Quota is not here; it is fuel, in System |
-| The read | `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone |
+| The read | `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone. Another range, or none, is a 400 |
+| The days | `week` is the last 7 calendar days in the owner's time zone, today included; `30d` and `90d` are 30 and 90 days the same way (D-1591-1). Every day has an entry, oldest first, with zeros and an empty `parks` when nothing happened. A day runs midnight to midnight, so a day the clocks change is 23 or 25 hours |
+| What is counted | Every repo yard serves. A ticket counts in `filed` the day it was filed and in `merged` the day of its first `merge.done`. A park counts the day it began, under its reason. `spend_usd` and `jobs_without_cost` take a job the day it ended; a check, which runs no model, and a job that never started are not jobs without a cost. `findings` counts every finding of a review in the range, whatever became of it |
+| Lead time | Hours from filed to merged over the tickets merged in the range, the median and 90th percentile by nearest rank; both null when none merged |
 
 ### Standing reports
 
@@ -2321,6 +2324,7 @@ Yard can count; it cannot say which count matters this week or what is being don
 | An old report | A standing report written more than 24 hours ago carries the watch mark in the list and "written <n> days ago" in its byline |
 | The write | `yard report write --repo <owner>/<name> --file <json> --from <role>`, from that repo's report owner or admin; anyone else is refused, "only <role> writes <title>'s report". The file is `{verdict: {state, line}, path: [{name, note, here}], findings: [{state, claim, doing, figure: {value, unit, series}, body}], detail: [{name, summary, body}]}` with `state` one of `good`, `watch`, `bad`; `path`, `figure` and `detail` are optional, and a file that breaks the shape is refused naming the field. Each write is kept in `reports` (`repo`, `by`, `at`, `body`), and the page shows the latest |
 | The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole, `{repo, title, by, at, verdict, path, findings, detail}`, in the write's shape |
+| No report | The list leaves out a repo with no report, and the page shows "No reports yet" under Standing for an empty list; a failed read is "Could not read it". Until the write is built (t-1596) no report can exist: the list is `[]` and `?repo=` is a 404 |
 | Not here | What a report measures and when its owner writes it. Those are the owning role's, by its charter |
 
 ## Sessions
