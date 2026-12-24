@@ -67,26 +67,83 @@ fn on_iphone_an_options_press_and_send_answer_are_at_least_44pt_high() {
     }
 }
 
+/// Turns the thread's question 18 into one with a form card beside its options.
+fn form_beside_options(t: &mut Value) {
+    let p = post(t, 18);
+    p["question"]["context"] = json!(["Where this stands."]);
+    p["card"] = every_field();
+    p["card_text"] = json!("Pick a window for the restart.");
+}
+
 #[test]
 fn a_form_cards_options_have_no_mark_and_no_control() {
-    let fake = Arc::new(Fake::console());
-    serve(&fake, 10, |t| {
-        let p = post(t, 18);
-        p["question"]["context"] = json!(["Where this stands."]);
-        p["card"] = every_field();
-        p["card_text"] = json!("Pick a window for the restart.");
-    });
-    let rt = opened(&fake, TALL, 10);
-    for key in ["A", "B"] {
-        assert!(has(&rt, &format!("option-18-{key}")));
-        assert!(!has(&rt, &format!("pick-18-{key}")), "a control for {key}");
-        assert!(!has(&rt, &format!("mark-18-{key}")), "a mark for {key}");
+    // Open, answered by a button of the card, and answered by a reply that names an option.
+    for (answered, by_button) in [(false, false), (true, true), (true, false)] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            if answered {
+                answered_elsewhere(t);
+            }
+            if by_button {
+                let answer = post(t, 900);
+                answer["text"] = json!("Schedule the window");
+                answer["card_answer"] = json!({"source": "go", "values": {"why": "", "hours": 2,
+                    "lanes": 3, "day": "2026-12-10", "warn": false, "host": "box", "hosts": []},
+                    "changed": [], "signed": false});
+            }
+            form_beside_options(t);
+        });
+        let mut rt = opened(&fake, TALL, 10);
+        let case = format!("answered {answered}, by a button {by_button}");
+        assert_eq!(has(&rt, "pressed-18"), by_button, "{case}");
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
+        let colour = |x: f32, y: f32| {
+            let (x, y) = ((x * 2.0) as u32, (y * 2.0) as u32);
+            rgba[((y * w + x) * 4) as usize..][..3].to_vec()
+        };
+        // The card's text edge, and its background there.
+        let [edge, above, ..] = placed(&rt, "Where this stands.");
+        let ground = colour(edge - 8.0, above);
+        for (key, label) in [
+            (
+                "A",
+                "Keep it off, and use the console in a browser no agent drives",
+            ),
+            ("B", "Keep the touch for approvals and buttons only"),
+        ] {
+            let block = format!("option-18-{key}");
+            assert!(has(&rt, &block), "{case}");
+            assert!(!has(&rt, &format!("pick-18-{key}")), "{case}: a control");
+            assert!(!has(&rt, &format!("mark-18-{key}")), "{case}: a mark");
+            // No name for a screen reader says an option is chosen.
+            let chosen = rt
+                .elements()
+                .into_iter()
+                .filter_map(|e| e.label)
+                .find(|l| l.ends_with(", chosen"));
+            assert_eq!(chosen, None, "{case}");
+            let [x, y, _, h] = rect(&rt, &block);
+            assert_eq!(
+                colour(x + 2.0, y + h / 2.0),
+                ground,
+                "{case}: {key} is picked"
+            );
+            // The name and its key: the name starts at the edge, the key beside it.
+            let name = placed(&rt, label);
+            assert_eq!(name[0], edge, "{case}: the name of {key}");
+            let [x, y, ..] = placed(&rt, key);
+            assert!(
+                x >= name[0] + name[2] && y == name[1],
+                "{case}: key {key} at {x},{y}, its name at {name:?}"
+            );
+        }
+        assert!(has(&rt, "recommended-18"));
+        assert_eq!(rect(&rt, "opt-18-A-0")[0], edge, "{case}: the explanation");
     }
-    assert!(has(&rt, "button-18-go") && has(&rt, "recommended-18"));
-    // The name and the explanation start at the card's text edge.
-    let edge = placed(&rt, "Where this stands.")[0];
-    assert_eq!(placed(&rt, "A")[0], edge, "the name");
-    assert_eq!(rect(&rt, "opt-18-A-0")[0], edge, "the explanation");
 }
 
 #[test]

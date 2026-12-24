@@ -170,17 +170,19 @@ fn option(
         let mark = choice_mark(marked, k.text_size(22.0), k);
         name = name.child(mark.key(format!("mark-{}-{}", p.id, o.key)));
     }
-    if let Some(key) = drawn_key(o) {
-        name = name.child(text(key.to_owned()).font(font).color(k.c.text_muted));
-    }
-    name = name.child(
-        text(o.label.clone())
-            .font(font)
-            .color(k.c.text_base)
-            .wrap()
-            .shrink()
-            .min_w(0.0),
-    );
+    let key = drawn_key(o).map(|key| text(key.to_owned()).font(font).color(k.c.text_muted));
+    let label = text(o.label.clone())
+        .font(font)
+        .color(k.c.text_base)
+        .wrap()
+        .shrink()
+        .min_w(0.0);
+    // With no mark the name itself starts at the text edge, so its key follows it.
+    name = if look.form {
+        name.child(label).children(key)
+    } else {
+        name.children(key).child(label)
+    };
     // The mark sits left of the inset, so a tag that wraps under the name starts on it.
     let mut press = row().min_w(0.0).shrink().ml(-inset).child(name);
     if look.live {
