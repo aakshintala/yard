@@ -16,7 +16,7 @@
       "decision": "D-131-1",
       "ends_when": null,
       "for": [
-        "coordinator"
+        "flywheel"
       ],
       "holds": false,
       "keep_list": "credentials",

@@ -426,6 +426,9 @@ pub struct ReadArgs {
     /// answer its questions, not retracted, oldest said first: name,
     /// said at, `owner`, the recording role, `owner_session`, ticket,
     /// topic and words, then `in_session` and `holds` or `replaced`.
+    /// Every form gives a keep-list record for its recorder only whole to
+    /// that role alone, and to another as one line with no words: it
+    /// needs a confirmed record.
     /// From an activation, every form first prints each `repo` decision
     /// recorded in any repo since it last read decisions, marked `new:`,
     /// and moves that point to now, so a decision the guard refused can
@@ -513,7 +516,9 @@ pub struct AnswerArgs {
     /// The owner's answer, given in this role's session: their words,
     /// quoted, with nothing added. Recorded as the owner's answer
     /// (kind `owner_session`), with the caller as `recorded_by`. A role
-    /// only.
+    /// only. An answer to a `keep_list` question is pending until the
+    /// owner confirms it; when the caller asked it, the answer is for the
+    /// caller only and the ticket stays parked.
     #[arg(long)]
     pub owner_said: Option<String>,
     /// When the owner said it: RFC 3339 with an offset, or Unix

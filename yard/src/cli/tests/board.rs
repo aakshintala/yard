@@ -193,6 +193,38 @@ fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
     assert_eq!(all.value.as_array().unwrap().len(), 3);
     let live = world.yard(&["commitment", "list"]).unwrap();
     assert_eq!(live.value.as_array().unwrap().len(), 1);
+
+    // --ticket is for a timed reminder, and refuses storing nothing.
+    let about = |when: &str, ticket: &str| {
+        world.yard(&[
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            when,
+            "--then",
+            "look",
+            "--ticket",
+            ticket,
+        ])
+    };
+    let open = |world: &World| {
+        let open = [crate::store::CommitmentState::Open];
+        world.store.commitments(None, &open).unwrap()
+    };
+    let held = open(&world).len();
+    let event = about("ticket:1:merged", "t-1").unwrap_err();
+    assert!(
+        event
+            .to_string()
+            .contains("--ticket is for a timed reminder")
+    );
+    assert!(about("in:5m", "t-99").is_err());
+    assert_eq!(open(&world).len(), held);
+    about("in:5m", "t-1").unwrap();
+    let added = open(&world).pop().unwrap();
+    assert_eq!(added.about_ticket, Some(TicketId(1)));
 }
 
 #[test]

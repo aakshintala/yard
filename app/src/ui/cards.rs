@@ -35,14 +35,21 @@ pub struct Cards {
     /// Each live form card's controls, from its starting values.
     forms: HashMap<u64, Form>,
     /// Each question card's own note, opened with its Add a note, by post: the note its Send
-    /// answer sends with the option (t-1166).
+    /// answer sends with the option (t-1166), and the one "Close with note" sends alone.
     notes: HashMap<u64, TextEdit>,
+    /// The form cards whose note field is open in place of their buttons. Never kept: a screen
+    /// opens it again from a kept note that is not blank (D-1576-1).
+    noting: HashSet<u64>,
+    /// Cards whose close `yardd` refused, or whose lost close a read did not find: each keeps
+    /// its note and its line while this screen is open, even once a read shows the question
+    /// settled.
+    held: HashSet<u64>,
     /// An answer of a card is out.
     pub sending: bool,
     /// Why a card's answer was not taken, by its post.
     errors: HashMap<u64, String>,
-    /// Cards whose answer got no reply: the console may have it, and the next read says. Each
-    /// holds what the answer sent besides its option, to clear from the reply box once the read
+    /// Cards whose answer or close got no reply: the console may have it, and the next read says.
+    /// Each holds what was sent besides an option, to clear from the reply box once the read
     /// shows it was taken.
     unsure: HashMap<u64, Submitted>,
 }
@@ -58,6 +65,9 @@ pub struct Submitted {
     pub files: Vec<u64>,
     /// The device's clock when it was sent, in milliseconds.
     pub at: i64,
+    /// A close with only a note, not an option answer.
+    #[serde(default)]
+    pub close: bool,
 }
 
 impl Submitted {
@@ -68,6 +78,11 @@ impl Submitted {
         files.sort_unstable();
         mine.sort_unstable();
         p.sender == "owner" && p.at >= self.at && p.text.contains(&self.note) && files == mine
+    }
+
+    /// Whether `p` is the post a close with this note wrote: the owner's, saying just the note.
+    fn closed(&self, p: &Post) -> bool {
+        p.text.trim() == self.note.trim() && self.made(p)
     }
 
     fn carries(&self) -> bool {
@@ -121,6 +136,11 @@ impl Cards {
     pub fn restored(unsure: Vec<(u64, Submitted)>, notes: Vec<(u64, String)>) -> Self {
         Cards {
             unsure: unsure.into_iter().collect(),
+            noting: notes
+                .iter()
+                .filter(|(_, n)| !n.trim().is_empty())
+                .map(|(p, _)| *p)
+                .collect(),
             notes: notes
                 .into_iter()
                 .map(|(p, n)| (p, TextEdit::new(n)))
@@ -133,13 +153,15 @@ impl Cards {
     pub fn begin(&mut self, post: u64) {
         self.errors.remove(&post);
         self.unsure.remove(&post);
+        self.held.remove(&post);
     }
 
     /// A read landed: what the thread now says settles what the owner had open. A card that is
     /// no longer waiting for the owner (answered here or by another client, expired, or its
-    /// thread closed) loses its pick, its note and its error, and an answer that got no reply is known
-    /// not to have been taken when its card still waits. Gives what the answers the read shows
-    /// taken had sent besides their option: the reply box is done with it.
+    /// thread closed) loses its pick, its note and its error, but one whose close was refused,
+    /// or got no reply and is not in the thread, keeps its note and its error. An answer that
+    /// got no reply is known not to have been taken when its card still waits. Gives what those
+    /// the read shows taken had sent besides an option: the reply box is done with it.
     pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
         let waits = |post: u64| {
             thread.state == "open"
@@ -151,24 +173,37 @@ impl Cards {
         if self.pick.as_ref().is_some_and(|(post, _)| !waits(*post)) {
             self.pick = None;
         }
-        self.errors.retain(|post, _| waits(*post));
-        self.notes.retain(|post, _| waits(*post));
         let mut taken = Vec::new();
         for (post, sent) in std::mem::take(&mut self.unsure) {
-            if waits(post) {
-                self.errors.insert(post, WriteError::NoAnswer.line());
+            // A close is in the thread as the owner's post, wherever the question stands now.
+            if sent.close && !thread.posts.iter().any(|p| sent.closed(p)) {
+                self.held.insert(post);
+                self.errors.insert(post, "This may not have sent.".into());
                 continue;
             }
-            let answer = thread
-                .posts
-                .iter()
-                .find(|p| p.id == post)
-                .and_then(|p| p.answered)
-                .and_then(|a| thread.posts.iter().find(|p| p.id == a));
-            if sent.carries() && answer.is_some_and(|a| sent.made(a)) {
+            if waits(post) {
+                if !sent.close {
+                    self.errors.insert(post, WriteError::NoAnswer.line());
+                }
+                continue;
+            }
+            let made = sent.close
+                || thread
+                    .posts
+                    .iter()
+                    .find(|p| p.id == post)
+                    .and_then(|p| p.answered)
+                    .and_then(|a| thread.posts.iter().find(|p| p.id == a))
+                    .is_some_and(|a| sent.made(a));
+            if sent.carries() && made {
                 taken.push(sent);
             }
         }
+        let held = &self.held;
+        self.errors
+            .retain(|post, _| waits(*post) || held.contains(post));
+        self.notes
+            .retain(|post, _| waits(*post) || held.contains(post));
         taken
     }
 }
@@ -178,14 +213,42 @@ fn cards(st: &mut State, id: u64) -> Option<&mut Cards> {
     find(st, id).map(|t| &mut t.cards)
 }
 
-/// Add a note on question card `post` of thread `id`: opens the card's note, kept from then
-/// on, and puts the cursor in it (on iPhone the keyboard comes up with it).
+/// Add a note on question card `post` of thread `id`, or a form card's Close with a note: opens
+/// the card's note, kept from then on, and puts the cursor in it (on iPhone the keyboard comes up
+/// with it).
 fn open_note(st: &mut State, tx: &mut Tx, id: u64, post: u64) {
     if let Some(c) = cards(st, id) {
         c.notes.entry(post).or_default();
+        c.noting.insert(post);
     }
     super::thread::keep_notes(st, id);
     tx.focus(format!("note-{post}"), true);
+}
+
+/// A form card's Cancel: its buttons come back, and the note is kept.
+fn cancel_note(st: &mut State, id: u64, post: u64) {
+    if let Some(c) = cards(st, id) {
+        c.noting.remove(&post);
+    }
+}
+
+/// `yardd` took the close of question `post` of thread `id`: its note is done with.
+pub fn closed(st: &mut State, id: u64, post: u64) {
+    if let Some(c) = cards(st, id) {
+        c.notes.remove(&post);
+        c.noting.remove(&post);
+    }
+    super::thread::keep_notes(st, id);
+}
+
+/// `yardd` refused the close of question `post` of thread `id`: the card says why, keeps its
+/// note, and the thread is read again.
+pub fn close_refused(st: &mut State, id: u64, post: u64, line: String) {
+    if let Some(c) = cards(st, id) {
+        c.held.insert(post);
+        c.errors.insert(post, line);
+    }
+    refresh(st, id);
 }
 
 /// The open calendar of a form card's date picker, over the window: the card draws the field in

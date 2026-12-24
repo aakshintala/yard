@@ -125,7 +125,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
-| `subject_max_bytes` | `27800` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md (Where a new thread goes)) |
+| `subject_max_bytes` | `27000` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md (Where a new thread goes)) |
 | `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |
 | `factory_max_bytes` | `4000` | Budget for the factory's state, part 8 |
 | `parks` | `[]` | Park reasons this role takes and that start an activation for it, such as `["round_limit", "spend.stopped", "no_progress", "pass_failed"]`. A listed reason goes to this role ahead of the ticket's repo's role; a reason on no role's list goes to the repo's role (parks.md section 2, D-1064-1); two roles listing one reason fail config load |
@@ -290,6 +290,7 @@ Table `commitments`:
 | `role` | Owning role |
 | `trigger` | The trigger as written, after `in:` is turned into `at:` |
 | `ticket` | Ticket the trigger names, or NULL |
+| `about_ticket` | For a timed one, the ticket its run's brief gives facts of; NULL when none, and on an event one (section 3, Reminder sweeps) |
 | `fire_at` | Ms, for `at:` triggers; NULL otherwise |
 | `text` | What to do, at most 400 bytes |
 | `state` | `open`, `fired`, `done`, `dropped`, `met` |
@@ -309,7 +310,7 @@ Commands:
 
 | Command | Effect |
 |---|---|
-| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time]` | Adds an open commitment. Refused at `commitments_cap`. With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
+| `yard commitment add --role <r> --when <trigger> --then <text> [--repeat \| --even-if-closed] [--on-time] [--ticket <id>]` | Adds an open commitment. Refused at `commitments_cap`. `--ticket` names the ticket a timed reminder is about (section 3, Reminder sweeps). With `--even-if-closed` its ticket's close fires it rather than leaving it `met`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
 | `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
@@ -595,10 +596,21 @@ at least one is always listed. Batches already queued still run before it. The a
 listing past the budget, was rejected because the budget bounds the brief. After
 a compaction the list is put back whole (section 10), since no other part has it.
 
-Not built, t-1477: a timed reminder keeps no ticket yet, and the shared brief
-lists each with no ticket facts. That ticket builds item 2 of D-1468-1: `add`
-stores the ticket the adding run was about, `--ticket <id>` names another, and
-the brief gives that ticket's state, step and last event.
+A timed reminder (`at:`, `in:`, `every:`) keeps the ticket it is about, so
+neither run has to look it up (D-1468-1, D-1477-1). `add` stores the ticket the
+adding run was about, open or closed, and `--ticket <id>` names another. A run
+of one reminder's own passes its reminder's ticket on; a sweep's run is about no
+one ticket, so what it adds has none unless named. `--ticket` takes a closed
+ticket, refuses an id that does not exist, and on an event trigger refuses the
+add, storing nothing: accepting and ignoring it would let a role think the ticket
+is attached. An event reminder keeps no such ticket either way.
+
+The shared run's brief, and an `--on-time` run's, give under each such reminder
+the ticket's state (`open`, `parked` or `closed`), its step (for a closed
+ticket, where it stood when it closed) and its last event. A reminder with no ticket, as every row from before,
+is listed without these. The ticket only supplies facts: its closing neither
+fires nor closes the reminder, which is why they are stored apart from the
+trigger's ticket.
 
 Commitments open before this followed the new rules without being added again.
 
@@ -811,7 +823,7 @@ Commands:
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard read --decisions --ticket <id>` | Every live decision on the ticket, with every owner answer on it (a console answer, or one recorded in session, shown as "owner, in session, recorded by <role>" at the time the owner said it) marked `holds` or `replaced`, newest first, then every live decision on the tickets joined to it by a blocker edge, newest first, one line each: the list a brief's "decisions left out" line names, so the count that line gives can be read back whole |
 | `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
-| `yard read --decisions --owner [--all]` | The owner's rulings as one list (t-1205): every owner answer recorded in session (`owner_session`) and every console answer that holds, newest said first, one line each: its id (`D-...` or `P-<post>`), when the owner said it, its subject (`ticket <id>`, `topic <post>` or `-`), where it came from (on the console, or in session and the role that recorded it) and the owner's words whole, never cut. Pending, used, expired, ended, replaced and retracted ones drop out; `--all` adds them, each marked with its state, a replaced one with the later answer that holds over it and an ended one with the role that ended it and why. `--json` gives the same as records. Takes no `--for`, `--ticket`, `--repo`, `--topic` or `--by` |
+| `yard read --decisions --owner [--all]` | The owner's rulings as one list (t-1205): every owner answer recorded in session (`owner_session`) and every console answer that holds, newest said first, one line each: its id (`D-...` or `P-<post>`), when the owner said it, its subject (`ticket <id>`, `topic <post>` or `-`), where it came from (on the console, or in session and the role that recorded it) and the owner's words whole, never cut. Pending, used, expired, ended, replaced and retracted ones drop out; `--all` adds them, each marked with its state, a replaced one with the later answer that holds over it and an ended one with the role that ended it and why. `--json` gives the same as records. To any role but its recorder, a record for its recorder only is one line without its words, in this and every form of the read (identities.md section 4a, "For the recorder only"). Takes no `--for`, `--ticket`, `--repo`, `--topic` or `--by` |
 
 ## 4. The self-improvement run
 
@@ -940,12 +952,12 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 8,500, fixed | 2,125 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 9,300, fixed | 2,325 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`". A reminder batch's brief has only the met ones (section 2a, Reminder sweeps) |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
-| 6 | Subject, returning-subject block included | 27,800 (`subject_max_bytes`) | 6,950 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
+| 6 | Subject, returning-subject block included | 27,000 (`subject_max_bytes`) | 6,750 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a major decision its ratifier has not ratified (section 2b): it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
@@ -1192,10 +1204,11 @@ Only `yardd` builds such a message, and only from a post whose stored sender is 
 What the owner's words do:
 
 - A plain yes or no binds, typed or by a button, for what the quoted post asked, and for nothing else.
-- "Yes, but ..." approves it with the change named.
+- "Yes, but ..." approves it with the change named, except on a keep-list item, where the role changes the plan and asks again.
 - A no holds until the owner changes it.
 - Another role saying the owner agreed approves nothing. A record in the store made with `--owner-said` is not such a claim and keeps the weight identities.md gives it.
 - A keep-list item is still asked as a question with `keep_list` set. A yes under an ordinary post does not approve one.
+- A role acts on a keep-list item only after the owner's plain yes to a question that names the exact action and its target, and does not ask twice after that yes. When the owner raised it unasked, or in loose words, the role asks once and waits for the yes. It asks where the owner is talking: in that thread on the board, where nothing is recorded, or in the session when the owner is there (identities.md section 4a, "One exact question first"). `briefs/activation.md` says so to every activation.
 - A typed yes or no to an open question with `keep_list` set and no card is recorded as its answer, with `[console] signed_writes` off (identities.md section 4). Any other question the owner replies to in words stays open: the role reads the reply and acts on it, and no answer is recorded.
 - A reply in words to a keep-list question with a card, or to a recorded answer's confirm card, approves nothing. Nor does a typed yes or no to any other question with a card. Its message says so on a line before the quote: the question is still open, or the record not confirmed, and only a button on the card settles it.
 
@@ -1270,7 +1283,7 @@ Whatever is not in a session's context can be looked up, and the brief says wher
 | Session logs | What a session was told, what it wrote, and each command with the first lines of its result | The session log of harness.md section 3: `yard session list`, `show` and `search`, read by the readers that section sets. A journal line's `session_id` leads to the session, whose activations `yard query` lists |
 
 - `yard search <words> [--kind post|decision|journal|lesson|commitment] [--role <r>] [--ticket <id>] [--since <n>h|d]`: full-text search (SQLite FTS5) over the text of those records, newest first, 50 rows unless `--limit`.
-- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way.
+- `yard query "<select>"`: one read-only `SELECT` over the tables `yard query --schema` lists: `posts`, `topics`, `decisions`, `events`, `tickets`, `commitments`, `lessons`, `journal`, `activations`, `sessions`, `misses`, and `jobs`, whose `reason` says why a job failed (pipeline.md, Why a job failed) and whose `review_nonce` reads as NULL. It runs on a read-only connection whose authorizer refuses every other statement and table; `tokens` and the identity tables are never listed. At most 500 rows and 5 seconds. Only a role's or the owner's token may run it; a lane's is refused. An authorizer allows or refuses a table and cannot filter rows, so a role's query reads the journal only through the view `journal_own`, which `yardd` defines on that connection as the caller's rows; a read of `journal` that does not come through the view is refused. `yard search` filters journal lines the same way. A role's `decisions` is also a view, of the same name, which holds none of the words of a record for another recorder only (identities.md section 4a); `main.decisions` is refused.
 
 Reason: text stored word for word and searched by the session at the time of the question keeps what a summary written beforehand loses. The store already is such a log. What a role lacked was a free way to query it.
 

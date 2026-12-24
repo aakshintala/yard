@@ -1,0 +1,78 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+session "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Session 21" 368 50 808 21 bg=#e0e0e0 ink=#202020
+session-events "" 386 84 720 708 bg=#e0e0e0 ink=#202020
+session-totals "" 402 84 688 24 bg=#e0e0e0 ink=#202020
+- "2 h 37 min · 3 commands, 1 failed" 402 88 688 20 bg=#e0e0e0 ink=#202020
+session-facts "" 402 120 688 24 bg=#e0e0e0 ink=#202020
+session-ticket "t-49" 402 124 27 20 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
+- "review · codex/gpt-6-luna on fiber · started 10 Dec 15:30 · ended 10 Dec 18:06 · 3 events" 435 124 655 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:30" 402 156 66 12 bg=#e0e0e0 ink=#808080
+- "A line of the log." 402 172 688 22 bg=#e0e0e0 ink=#202020
+command-1 "" 402 206 688 32 bg=#e0e0e0 ink=#202020 label="Edited src/parser.rs"
+- "10 Dec 15:30" 402 216 66 12 bg=#e0e0e0 ink=#808080
+- "Edited src/parser.rs" 476 212 597 20 bg=#e0e0e0 ink=#202020
+- "▾" 1081 212 9 20 bg=#e0e0e0 ink=#808080
+- "src/parser.rs" 402 242 688 18 bg=#e0e0e0 ink=#202020
+- "− let n = 1;\n− let m = n;" 402 264 688 44 bg=#e0e0e0 ink=#a04040
+- "+ let n = 2;" 402 312 688 26 bg=#e0e0e0 ink=#008020
+- "The file src/parser.rs has been updated." 402 342 688 18 bg=#e0e0e0 ink=#606060
+command-2 "" 402 372 688 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
+- "10 Dec 15:30" 402 382 66 12 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 476 378 553 20 bg=#e0e0e0 ink=#202020
+- "Failed" 1037 378 36 20 bg=#e0e0e0 ink=#a04040
+- "▾" 1081 378 9 20 bg=#e0e0e0 ink=#808080
+- "cargo test parser" 402 408 688 18 bg=#e0e0e0 ink=#202020
+- "running 3 tests\ntest parser::empty ... FAILED" 402 430 688 36 bg=#e0e0e0 ink=#606060
+- "1,412 more bytes were not kept" 402 470 688 12 bg=#e0e0e0 ink=#606060
+command-3 "" 402 494 688 32 bg=#e0e0e0 ink=#202020 label="Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}"
+- "10 Dec 15:30" 402 504 66 12 bg=#e0e0e0 ink=#808080
+- "Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}" 476 500 597 20 bg=#e0e0e0 ink=#202020
+- "▸" 1081 500 9 20 bg=#e0e0e0 ink=#808080

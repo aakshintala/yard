@@ -36,6 +36,7 @@ mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
     KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+    Withheld, recorder_only_note,
 };
 mod decisions;
 mod deploys;
@@ -181,8 +182,10 @@ mod verdicts;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
+mod work_edit;
 mod workflow_edits;
 mod workflow_question;
+pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};
 mod works;
 
 use std::path::Path;

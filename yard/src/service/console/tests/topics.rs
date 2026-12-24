@@ -281,7 +281,7 @@ fn topic_reads_rebuild_the_fixtures() {
                 asked: Some("May I rotate the deploy key for the docs repo?"),
                 covers: Some("rotating the docs repo's deploy key, once"),
                 keep_list: Some(crate::store::KeepItem::Credentials),
-                for_roles: vec!["coordinator".into()],
+                for_roles: vec!["flywheel".into()],
                 ..Default::default()
             },
         )

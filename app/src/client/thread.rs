@@ -128,6 +128,23 @@ pub fn answer_card(
     signed::write_if_asked(fetch, passkey, origin, &path, body.as_bytes()).map(|_| ())
 }
 
+/// Closes question `id` to the owner with only `note`, choosing nothing (console-api.md, Writes):
+/// a session write, never a signed one.
+pub fn close(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    note: &str,
+    files: &[u64],
+) -> Result<(), WriteError> {
+    let mut body = serde_json::json!({ "text": note.trim() });
+    if !files.is_empty() {
+        body["files"] = files.into();
+    }
+    let url = format!("{origin}/api/questions/{id}/close");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Thread {
     pub id: u64,

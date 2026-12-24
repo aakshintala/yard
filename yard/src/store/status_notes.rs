@@ -214,10 +214,23 @@ impl Store {
     /// its slug. Returns the activation's id. For the caller's transaction.
     fn queue_status_note(&self, repo: &str, role: &str, by: &str) -> Result<i64, StoreError> {
         let slug = status_slug(repo);
-        if self.work(&slug).is_err() {
+        if self.find_work(&slug)?.is_none() {
+            // Another channel may have been given this name: number it.
+            let mut name = status_line(&format!("{repo} status"));
+            let mut n = 1;
+            loop {
+                match self.check_shown_name(&name, None) {
+                    Ok(()) => break,
+                    Err(StoreError::Taken(_)) => {
+                        n += 1;
+                        name = status_line(&format!("{n}: {repo} status"));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
             self.open_work(&NewWork {
                 slug,
-                name: status_line(&format!("{repo} status")),
+                name,
                 scope: status_line(&format!("Status notes from {role}, {repo}'s role")),
                 keeper: None,
                 by: role.to_string(),

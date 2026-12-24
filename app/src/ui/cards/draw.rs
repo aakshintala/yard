@@ -12,8 +12,8 @@ use rune_kit::{
 use serde_json::Value;
 
 use super::{
-    Answer, Form, answer_of, cards, date_field, edits, flip, moment_field, note_edits, number,
-    open_note, owed, press_button, set_value, value_of,
+    Answer, Form, answer_of, cancel_note, cards, date_field, edits, flip, moment_field, note_edits,
+    number, open_note, owed, press_button, set_value, value_of,
 };
 use crate::client::thread::{self as client, Field, FormCard, Post, Question, QuestionOption};
 use crate::ui::thread::Thread;
@@ -173,7 +173,8 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         .as_ref()
         .filter(|a| !a.note.is_empty())
         .map(|a| md(&a.note, format!("qnote-{}", p.id), k));
-    if answered && form.is_none() && !t.cards.unfolded.contains(&p.id) {
+    let folded = !t.cards.unfolded.contains(&p.id) && !t.cards.held.contains(&p.id);
+    if answered && form.is_none() && folded {
         // The owner's own answer is folded into the card, so its receipt tick stands here in
         // place of the plain check (app.md, How the app draws cards).
         let tick = match a.as_ref().map(|a| a.post) {
@@ -332,20 +333,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         // with the option (`answer_of`); once open, Add a note is gone (t-1166). With an option
         // picked, the card's own Send answer sends it; the box's Send never does
         // (console-api.md, The question card).
-        let field = t.cards.notes.get(&p.id).map(|edit| {
-            let post = p.id;
-            TextArea::new(edit)
-                .selection_color(crate::ui::theme::selection(k))
-                .label(format!("Note for {}", home::name(&p.sender)))
-                .placeholder("Note")
-                .auto_grow(1, 5)
-                .width(None)
-                .return_inserts_newline(true)
-                .on_edit(note_edits(id, post))
-                .on_change(move |st: &mut State, _: &mut Tx| crate::ui::thread::keep_notes(st, id))
-                .build(k)
-                .key(format!("note-{post}"))
-        });
+        let field = note_field(t, p, true, k);
         let mut foot = row().w_full().gap(8.0).center_y().flex_wrap();
         let mut bare = true;
         if field.is_none() {
@@ -370,6 +358,9 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     .build(k)
                     .key(format!("send-answer-{}", p.id)),
             );
+        } else if !t.cards.note(p.id).is_empty() {
+            bare = false;
+            foot = foot.child(el().grow(1.0)).child(close_button(t, p.id, k));
         }
         out = out.child(picks);
         if let Some(field) = field {
@@ -398,16 +389,98 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
     if let Some(card) = form.filter(|_| withdrawn.is_none()) {
         out = out.child(form_card(t, thread, p, card, k));
     }
+    // A close `yardd` refused on a question already settled: the note stays to be read, with no
+    // controls.
+    if t.cards.held.contains(&p.id) && (answered || thread.state != "open") {
+        out = out.children(note_field(t, p, false, k));
+    }
     if let Some(e) = error_line(t, p.id, k) {
         out = out.child(e);
     }
     out
 }
 
+/// The card's own note field, when it is open; read-only unless `live`.
+fn note_field(t: &Thread, p: &Post, live: bool, k: &Kit) -> Option<El> {
+    let (id, post) = (t.id, p.id);
+    let edit = t.cards.notes.get(&post)?;
+    let field = TextArea::new(edit)
+        .selection_color(crate::ui::theme::selection(k))
+        .label(format!("Note for {}", home::name(&p.sender)))
+        .placeholder("Note")
+        .auto_grow(1, 5)
+        .width(None)
+        .read_only(!live)
+        .return_inserts_newline(true)
+        .on_edit(note_edits(id, post))
+        .on_change(move |st: &mut State, _: &mut Tx| crate::ui::thread::keep_notes(st, id));
+    Some(field.build(k).key(format!("note-{post}")))
+}
+
+/// Whether a write of the card on `post` is out, or not yet known to have failed.
+fn out_for(t: &Thread, post: u64) -> bool {
+    t.sending || t.cards.sending || t.checking() || t.cards.unsure.contains_key(&post)
+}
+
+/// Close with note: sends the card's note alone and closes the question, choosing nothing.
+fn close_button(t: &Thread, post: u64, k: &Kit) -> El {
+    let id = t.id;
+    let off = out_for(t, post) || t.cards.note(post).is_empty();
+    crate::ui::wrapping("Close with note".into(), k, |button| {
+        button
+            .disabled(off)
+            .on_press(move |st: &mut State, tx: &mut Tx| {
+                crate::ui::thread::send_close(st, id, post, tx)
+            })
+    })
+    .key(format!("close-note-{post}"))
+}
+
+/// A form card's way out while its note is open: the field, Cancel and Close with note.
+fn closing(t: &Thread, p: &Post, k: &Kit) -> El {
+    let (id, post) = (t.id, p.id);
+    let off = out_for(t, post);
+    let cancel = crate::ui::wrapping("Cancel".into(), k, |button| {
+        button
+            .variant(ButtonVariant::Ghost)
+            .disabled(off)
+            .on_press(move |st: &mut State| cancel_note(st, id, post))
+    })
+    .key(format!("cancel-note-{post}"));
+    col()
+        .w_full()
+        .gap(8.0)
+        .children(note_field(t, p, true, k))
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .center_y()
+                .flex_wrap()
+                .child(cancel)
+                .child(el().grow(1.0))
+                .child(close_button(t, post, k)),
+        )
+}
+
+/// The quiet "Close with a note" of a form card.
+fn close_opener(t: &Thread, post: u64, k: &Kit) -> El {
+    let id = t.id;
+    crate::ui::wrapping("Close with a note".into(), k, |button| {
+        button
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |st: &mut State, tx: &mut Tx| open_note(st, tx, id, post))
+    })
+    .key(format!("close-with-{post}"))
+}
+
 /// A form card: its fields top to bottom and its buttons. Answered, or in a closed thread, it
 /// is read-only with the values sent and the button pressed named; one the app does not draw
-/// shows its text form.
+/// shows its text form. One that waits for the owner can be closed with a note instead.
 fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Kit) -> El {
+    let closable =
+        p.answered.is_none() && thread.state == "open" && p.to.as_deref() == Some("owner");
+    let noting = closable && t.cards.noting.contains(&p.id);
     let Some(card) = FormCard::of(card) else {
         let mut out = col().key(format!("form-{}", p.id)).w_full().gap(6.0);
         if let Some(words) = &p.card_text {
@@ -420,13 +493,18 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
                     .key(format!("card-text-{}", p.id)),
             );
         }
-        return out.child(
+        out = out.child(
             small(
                 "This card needs a newer Yard to draw it. Answer it in a reply.",
                 k,
             )
             .key(format!("card-newer-{}", p.id)),
         );
+        return match (noting, closable) {
+            (true, _) => out.child(closing(t, p, k)),
+            (false, true) => out.child(row().w_full().child(close_opener(t, p.id, k))),
+            (false, false) => out,
+        };
     };
     let sent = p
         .answered
@@ -468,7 +546,10 @@ fn form_card(t: &Thread, thread: &client::Thread, p: &Post, card: &Value, k: &Ki
         });
         buttons = buttons.child(button.key(format!("button-{post}-{}", b.id)));
     }
-    out = out.child(buttons);
+    if closable {
+        buttons = buttons.child(close_opener(t, post, k));
+    }
+    out = out.child(if noting { closing(t, p, k) } else { buttons });
     if let Some(b) = sent.and_then(|s| card.buttons.iter().find(|b| b.id == s.source)) {
         out =
             out.child(line(format!("You pressed {}.", b.label), k).key(format!("pressed-{post}")));

@@ -157,6 +157,9 @@ pub enum StoreError {
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
+    /// A channel's name or slug that another place already has.
+    #[error("{0}")]
+    Taken(String),
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },
@@ -183,6 +186,9 @@ pub enum StoreError {
     /// `--on-time` on a trigger that is not `at:` or `in:` (D-1476-1).
     #[error("{0}")]
     OnTime(String),
+    /// `--ticket` on a trigger that is not timed (D-1477-1).
+    #[error("{0}")]
+    ReminderTicket(String),
     /// `done` on a commitment with a time trigger that has not fired
     /// (roles.md section 2a).
     #[error("{0}")]
