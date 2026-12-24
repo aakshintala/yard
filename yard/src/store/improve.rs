@@ -737,7 +737,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let words: Vec<Vec<String>> = decisions
             .iter()
-            .map(|(_, _, text)| normal_words(text))
+            .map(|(_, _, text)| normal_words(&compared_text(text)))
             .collect();
         // Newest first by the later of the two: the first index is newer.
         for later in 0..decisions.len() {
@@ -870,6 +870,29 @@ fn activation_names(ids: &str) -> String {
 fn percentile(values: &[i64], p: usize) -> i64 {
     let rank = (values.len() * p).div_ceil(100).max(1);
     values[rank - 1]
+}
+
+/// `text` without the standard note headline (`A note for the next job on
+/// t-<n>`) when it leads, and without its `Read at` line: a note's shape,
+/// not its own words, so two notes share nothing for carrying them.
+fn compared_text(text: &str) -> String {
+    let text = text.trim();
+    let read_at = super::major::read_at_line(text).map(|(index, _)| index);
+    text.lines()
+        .enumerate()
+        .filter(|(index, line)| Some(*index) != read_at && !(*index == 0 && is_headline(line)))
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether `line` is a note's headline: `A note for the next job on t-<n>`.
+fn is_headline(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("A note for the next job on t-")
+        .is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
 
 /// `text` lowercased, with punctuation dropped, as words.
@@ -1120,6 +1143,25 @@ mod tests {
                 t2.0
             )]
         );
+    }
+
+    #[test]
+    fn notes_sharing_only_the_headline_and_read_at_line_do_not_recur() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        activation(&store, "post:1", (now - 9000, now - 8000), "settled");
+        for (title, at, text) in [
+            ("one", now - 7000, "Keep the old flag."),
+            ("two", now - 6000, "Split the parser first."),
+        ] {
+            let ticket = ticket(&store, title, &[]).id;
+            let body = format!("A note for the next job on {ticket}\nRead at: none.\n{text}");
+            let id = decision(&store, at, &body);
+            set(&store, id, "ticket", ticket.0.into());
+        }
+        let period = store.improve_period(ROLE).unwrap();
+        let reach = store.improve_reach(ROLE, &period).unwrap();
+        assert_eq!(reach, Vec::<String>::new());
     }
 
     #[test]
