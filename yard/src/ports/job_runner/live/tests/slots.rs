@@ -390,6 +390,29 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
     assert!(!lane.join("left.txt").exists());
 }
 
+/// Off Linux the supervisor appends a note to a check's log for an unrelated
+/// orphan of the user it could not read. The note is not the check's output:
+/// a check whose log carries it is still read as the lines it printed.
+#[test]
+fn a_slot_check_whose_log_carries_the_unread_orphans_note_is_read_as_its_lines() {
+    let setup = Setup::new("slot-unread-note");
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo done\n\
+         echo\n\
+         echo 'yard: could not tell whether processes [35823] belong to the check: they began while it ran and their environment is hidden'\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let lines: Vec<&str> = log.lines().collect();
+    assert_eq!(lines, ["done"], "{log:?}");
+}
+
 /// Two checks that run at once, in slots 1 and 2, run in two different
 /// checkouts, and a check that later reuses slot 1 runs in slot 1's, not slot
 /// 2's. The directories are those the checks' commands saw, read from what
