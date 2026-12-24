@@ -1659,6 +1659,17 @@ fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
     assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
 }
 
+/// A role or admin writes a standing report; the command holds it to the
+/// repo's report owner. Its row holds under every `enforce` value.
+#[test]
+fn only_a_role_or_admin_writes_a_standing_report() {
+    let args = &[
+        "report", "write", "--repo", "a/b", "--file", "-", "--from", "flywheel",
+    ][..];
+    row(args, &holding(), "-yyyy----");
+    assert!(always_applied(&command(args)));
+}
+
 /// A `--slot` helper job's token (t-1224) runs `yard slot run` and reads,
 /// and makes no write: no ticket, post or claim.
 #[test]

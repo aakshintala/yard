@@ -787,12 +787,24 @@ impl Console {
                 }
                 None => Answer::error(400, true),
             },
-            // No report can exist before its write does (console-api.md,
-            // "Reports"), so one repo's report is not found.
-            "/api/reports/standing" => match query_of(target).is_empty() {
-                true => self.read("/api/reports/standing", |_| Ok(Some(json!([])))),
-                false => Answer::error(404, true),
-            },
+            "/api/reports/standing" => {
+                let config = self.config.get();
+                let query = query_of(target);
+                if query.is_empty() {
+                    return self.read("/api/reports/standing", |store| {
+                        reports::standing::list(store, &config).map(Some)
+                    });
+                }
+                let repo = query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("repo=").and_then(files::percent_decode));
+                match repo {
+                    Some(repo) => self.read("/api/reports/standing", |store| {
+                        reports::standing::one(store, &config, &repo)
+                    }),
+                    None => Answer::error(404, true),
+                }
+            }
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
             }
@@ -2023,7 +2035,7 @@ mod phases;
 mod post_edits;
 mod push;
 mod refs;
-mod reports;
+pub(crate) mod reports;
 mod roles;
 mod rounds;
 mod sessions;

@@ -520,6 +520,31 @@ fn a_shelf_write_names_its_actor_with_by_and_a_read_names_none() {
     assert_eq!(claimed_name(&claim(&["ls", "kiln"])), None);
 }
 
+#[test]
+fn a_report_write_is_held_to_its_from_and_admin_may_name_a_role() {
+    let args = [
+        "yard", "--config", "c", "report", "write", "--repo", "a/b", "--file", "-", "--from",
+        "flywheel",
+    ];
+    let command = crate::cli::Cli::try_parse_from(args).unwrap().command;
+    assert_eq!(claimed_name(&command), Some("flywheel"));
+    let dir = crate::testing::TempDir::new("server", "report-admit");
+    let mut server = quiet_server();
+    server.config = Config::parse(&crate::config::testing::text("yard.db"), &dir)
+        .unwrap()
+        .into();
+    let caller = |actor| actor::Caller {
+        actor,
+        token: actor::Presented::None,
+    };
+    let role = |name: &str| caller(actor::Actor::Identity(format!("role:{name}")));
+    let admit = |who: actor::Caller| server.admit(&command, "", &who);
+    assert!(admit(role("flywheel")).is_ok());
+    assert!(admit(caller(actor::Actor::Admin)).is_ok());
+    assert!(admit(role("surveyor")).is_err());
+    assert!(admit(caller(actor::Actor::Identity("lane:t-1".into()))).is_err());
+}
+
 /// A server on the test config that runs no pass and has no store to read.
 fn quiet_server() -> Server {
     use crate::conductor::ConductorError;

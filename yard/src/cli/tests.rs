@@ -35,6 +35,7 @@ mod plan;
 mod plan_review;
 mod recipients;
 mod red_main_verify;
+mod report;
 mod ruling_reason;
 mod shelf;
 mod spec_gap_ruling;

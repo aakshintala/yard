@@ -1,11 +1,12 @@
 //! Reports against what `yardd` answers today: the week of
-//! `reports/served-week.json`, which `yardd`'s own test holds its reply to,
-//! and no standing report.
+//! `reports/served-week.json` and the standing reports of
+//! `reports/served-standing*.json`, which `yardd`'s own tests hold its
+//! replies to.
 
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::client::reports::{LeadTime, Week};
+use crate::client::reports::{LeadTime, Listed, Standing, Week};
 
 const SERVED: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -41,4 +42,28 @@ fn an_empty_list_of_standing_reports_says_there_are_none_yet() {
     assert!(shows(&rt, "No reports yet"), "{:?}", texts(&rt));
     assert!(has(&rt, "reports-week"), "the week still opens");
     compare(&mut rt, "reports-empty-phone");
+}
+
+#[test]
+fn the_standing_reports_yardd_answers_are_the_apps() {
+    // Each path is written from `fixtures/` on, as `fixture_audit` looks for it.
+    macro_rules! served {
+        ($path:literal) => {
+            include_str!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../yard/console/",
+                $path
+            ))
+        };
+    }
+    let list: Vec<Listed> =
+        serde_json::from_str(served!("fixtures/reports/served-standing.json")).unwrap();
+    assert_eq!(list.len(), 2);
+    let full: Standing =
+        serde_json::from_str(served!("fixtures/reports/served-standing-full.json")).unwrap();
+    assert!(full.path[1].here && full.findings[0].figure.is_some());
+    // Written with only what is required.
+    let least: Standing =
+        serde_json::from_str(served!("fixtures/reports/served-standing-least.json")).unwrap();
+    assert!(least.findings[0].doing.is_none() && least.path.is_empty());
 }

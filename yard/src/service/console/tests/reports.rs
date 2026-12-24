@@ -168,3 +168,110 @@ fn another_range_or_none_is_refused_and_no_repo_has_a_report() {
     let one = "/api/reports/standing?repo=example%2Fyard";
     assert_eq!(status(&owner_get(&world, one)), "404");
 }
+
+/// Widgets and gadgets have a report owner and reports; cogs has an owner and
+/// no report.
+const STANDING_REPOS: &str = r#"
+[repos."example/widgets".report]
+owner = "flywheel"
+title = "Widgets"
+
+[repos."example/gadgets"]
+base_branch = "main"
+role = "flywheel"
+check = "true"
+[repos."example/gadgets".report]
+owner = "surveyor"
+title = "Gadgets"
+
+[repos."example/cogs"]
+base_branch = "main"
+role = "flywheel"
+check = "true"
+[repos."example/cogs".report]
+owner = "flywheel"
+title = "Cogs"
+"#;
+
+fn written(world: &World, repo: &str, by: &str, file: Value) {
+    let body = crate::service::console::reports::standing::checked(&file.to_string()).unwrap();
+    world.store.write_report(repo, by, &body).unwrap();
+}
+
+#[test]
+fn a_standing_report_is_listed_newest_and_read_whole() {
+    let world = world_config("reports-standing", STANDING_REPOS);
+    let noon = 20_811 * DAY + 12 * HOUR;
+    let full = json!({
+        "verdict": {"state": "watch", "line": "Checks are slow."},
+        "path": [
+            {"name": "Measure", "note": "done"},
+            {"name": "Speed up", "here": true},
+        ],
+        "findings": [{
+            "state": "bad",
+            "claim": "The check takes too long.",
+            "doing": "Splitting it, t-1.",
+            "figure": {"value": 26.5, "unit": "minutes", "series": [30, 28, 26.5]},
+            "body": "It would change at **10** minutes.",
+        }],
+        "detail": [{"name": "Checks", "summary": "Every run", "body": "| run | minutes |"}],
+    });
+    // Only what is required.
+    let least = json!({
+        "verdict": {"state": "good", "line": "On track."},
+        "findings": [{"state": "good", "claim": "Nothing parks."}],
+    });
+    let older = json!({"verdict": {"state": "bad", "line": "Older."}, "findings": []});
+    at(&world, noon - HOUR);
+    written(&world, "example/widgets", "flywheel", older);
+    // Written by a role the setting no longer names: it stays listed under it.
+    written(&world, "example/gadgets", "flywheel", least);
+    at(&world, noon);
+    written(&world, "example/widgets", "flywheel", full.clone());
+
+    let list = json_of(&world, "/api/reports/standing");
+    assert_eq!(
+        list,
+        json!([
+            {"repo": "example/gadgets", "title": "Gadgets", "by": "flywheel",
+             "at": noon - HOUR, "state": "good", "line": "On track."},
+            {"repo": "example/widgets", "title": "Widgets", "by": "flywheel",
+             "at": noon, "state": "watch", "line": "Checks are slow."},
+        ])
+    );
+    let widgets = json_of(&world, "/api/reports/standing?repo=example%2Fwidgets");
+    assert_eq!(widgets["verdict"], full["verdict"]);
+    assert_eq!(widgets["findings"], full["findings"]);
+    assert_eq!(widgets["detail"], full["detail"]);
+    assert_eq!(
+        widgets["path"],
+        json!([
+            {"name": "Measure", "note": "done", "here": false},
+            {"name": "Speed up", "note": null, "here": true},
+        ])
+    );
+    let gadgets = json_of(&world, "/api/reports/standing?repo=example%2Fgadgets");
+    assert_eq!(
+        gadgets,
+        json!({
+            "repo": "example/gadgets", "title": "Gadgets", "by": "flywheel",
+            "at": noon - HOUR,
+            "verdict": {"state": "good", "line": "On track."},
+            "path": [],
+            "findings": [{"state": "good", "claim": "Nothing parks.", "doing": null,
+                          "figure": null, "body": ""}],
+            "detail": [],
+        })
+    );
+    // The app's test parses these files as its `Listed` and `Standing`.
+    rebuilt("reports/served-standing.json", &list);
+    rebuilt("reports/served-standing-full.json", &widgets);
+    rebuilt("reports/served-standing-least.json", &gadgets);
+
+    // A report owner and no report, no such repo, no repo named.
+    for query in ["repo=example%2Fcogs", "repo=example%2Fnone", "repo=", "x=1"] {
+        let path = format!("/api/reports/standing?{query}");
+        assert_eq!(status(&owner_get(&world, &path)), "404", "{path}");
+    }
+}

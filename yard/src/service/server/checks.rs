@@ -70,6 +70,12 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             command: crate::cli::PipelineCommand::Check { text: None, .. },
         } => Some("file"),
         Command::Pipeline { .. } => None,
+        Command::Report {
+            command: crate::cli::ReportCommand::Write { file, .. },
+        } => file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "file"),
         Command::Role {
             command: crate::cli::RoleCommand::Picture { file, .. },
         } => file
@@ -425,6 +431,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
         Command::Shelf { command } => command.claimed(),
+        Command::Report { command } => Some(command.claimed()),
         Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Withdraw { by, .. },
         }) => by.as_deref(),

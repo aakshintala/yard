@@ -1,7 +1,8 @@
 //! `GET /api/reports?range=` (console-api.md, "Reports"): which ranges it
 //! takes, and its reply.
 //!
-//! Holds: the range in the query, and the reply's shape.
+//! Holds: the range in the query, and the reply's shape. `standing` is the
+//! other reports on the page, `GET /api/reports/standing`.
 //!
 //! Edit it for: a range, or a field of the reply. What a figure counts is
 //! `store/report_figures.rs`.
@@ -9,6 +10,8 @@
 use serde_json::{Value, json};
 
 use crate::store::{Store, StoreError};
+
+pub mod standing;
 
 /// The days of `range=week|30d|90d` in `query`; `None` for another range or
 /// none.

@@ -1252,6 +1252,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         import: Import::default(),
         export: Export::default(),
         release_hold: None,
+        report: None,
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
@@ -1480,4 +1481,23 @@ fn role_files_skips_dotfiles() {
     std::fs::write(dir.path().join("._chief.toml"), [0u8, 5, 0x16, 7]).unwrap();
     let files = role_files(dir.path()).unwrap();
     assert_eq!(files.keys().collect::<Vec<_>>(), ["chief"]);
+}
+
+#[test]
+fn a_report_owner_that_is_no_configured_role_fails_the_load() {
+    let with = |owner: &str| {
+        let report =
+            format!("[repos.\"example/widgets\".report]\nowner = {owner:?}\ntitle = \"Widgets\"");
+        format!("{}\n{report}", testing::text("yard.db"))
+    };
+    let config = Config::parse(&with("flywheel"), Path::new("")).unwrap();
+    let report = config.repos["example/widgets"].report.as_ref().unwrap();
+    assert_eq!(report.owner, "flywheel");
+    let error = Config::parse(&with("nobody"), Path::new("")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("owner = \"nobody\" names no configured role"),
+        "{error}"
+    );
 }
