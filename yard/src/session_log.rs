@@ -482,6 +482,29 @@ mod tests {
         }
     }
 
+    /// A token in GitHub's current shape, `ghs_<digits>_` and three parts
+    /// joined by dots, is removed whole wherever it appears.
+    #[test]
+    fn a_github_token_of_the_new_shape_is_removed_whole() {
+        let token = format!(
+            "ghs_1234567_{}.{}.{}",
+            "A1b2C3".repeat(6),
+            "d4E5f6".repeat(43).get(..254).unwrap(),
+            "g7H-i8_".repeat(7).get(..43).unwrap(),
+        );
+        let redactor = Redactor::new(&LogRules::default(), Vec::new(), None).unwrap();
+        for (before, after) in [
+            ("", ""),
+            (r#"{"token":""#, r#""}"#),
+            ("https://x-access-token:", "@example.com/o/r.git"),
+            ("The token is ", "."),
+        ] {
+            let (out, removed) = redactor.remove(&format!("{before}{token}{after}"));
+            assert_eq!(out, format!("{before}[removed:github]{after}"));
+            assert_eq!(removed, 1);
+        }
+    }
+
     /// The home directory is made `~` and counted as nothing: five home
     /// paths and one token count one.
     #[test]
