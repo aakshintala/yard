@@ -73,6 +73,11 @@ pub fn landed(hash: &str) -> bool {
     PICTURES.with(|p| p.borrow().contains_key(hash))
 }
 
+/// The picture at `hash` as it is drawn small, once it has loaded.
+pub(super) fn picture(hash: &str) -> Option<Pixels> {
+    PICTURES.with(|p| p.borrow().get(hash).cloned())
+}
+
 /// Loads each picture `nav` names that is not drawn or being loaded, off the UI thread: from
 /// where it is kept, else from the console at `origin`. One that fails is asked for again after
 /// the next read of the nav, as the page does.
@@ -128,7 +133,7 @@ pub fn view(
     running: bool,
     k: &Kit,
 ) -> El {
-    let pixels = picture.and_then(|h| PICTURES.with(|p| p.borrow().get(h).cloned()));
+    let pixels = picture.and_then(self::picture);
     let drawn = match (pixels, mark.and_then(|m| lookup(m, k.dark))) {
         (Some(pixels), _) => el()
             .w(size)
@@ -166,18 +171,22 @@ pub fn view(
     };
     let mut out = drawn.a11y_hidden();
     if running {
-        let dot = size * 0.4;
-        out = out.child(
-            el().key(format!("running-{role}"))
-                .pin(None, None, Some(-2.0), Some(-2.0))
-                .w(dot)
-                .h(dot)
-                .radius(dot / 2.0)
-                .fill(k.c.success.icon)
-                .border(1.5, k.c.bg_base),
-        );
+        out = out.child(running_dot(role, size, k));
     }
     out
+}
+
+/// The dot of a session running, for the lower right of `role`'s mark or picture of `size`
+/// points, keyed `running-<role>`.
+pub fn running_dot(role: &str, size: f32, k: &Kit) -> El {
+    let dot = size * 0.4;
+    el().key(format!("running-{role}"))
+        .pin(None, None, Some(-2.0), Some(-2.0))
+        .w(dot)
+        .h(dot)
+        .radius(dot / 2.0)
+        .fill(k.c.success.icon)
+        .border(1.5, k.c.bg_base)
 }
 
 /// The dot of `role`'s state for the lower right of its mark or picture, keyed

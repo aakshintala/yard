@@ -279,11 +279,12 @@ impl Grant {
 /// commands (harness.md H9), to 6,600 for `--seen` (t-364), to 6,700 for the
 /// reaction line (t-448), to 7,700 for cards and the path in `{{cards}}`,
 /// to 7,800 for `yard topic pass` (t-1142), to 8,300 for the store
-/// tables (t-1164), and to 8,500 for the owner's agreement-only-post clause
-/// and the RATIFIED example (t-1453, D-1453-2), with the subject's default
-/// lowered to 27,800 so the default budgets stay 4 bytes under
-/// `brief_max_bytes`.
-pub const PREAMBLE_MAX_BYTES: usize = 8500;
+/// tables (t-1164), to 8,500 for the owner's agreement-only-post clause
+/// and the RATIFIED example (t-1453, D-1453-2), and to 9,300 for the
+/// question a keep-list action needs first (t-1452). The subject's default
+/// fell by the last two rises, to 27,000, so the default budgets stay 4 bytes
+/// under `brief_max_bytes`.
+pub const PREAMBLE_MAX_BYTES: usize = 9300;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -446,7 +447,7 @@ fn default_charter_max_bytes() -> usize {
 }
 
 fn default_subject_max_bytes() -> usize {
-    27800
+    27000
 }
 
 fn default_decisions_max_bytes() -> usize {

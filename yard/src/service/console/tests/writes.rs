@@ -679,6 +679,7 @@ fn a_confirmation_is_a_one_use_write_that_makes_a_pending_record_approve() {
                 asked: Some("May I push the workflow change?"),
                 covers: Some("the one push"),
                 keep_list: Some(KeepItem::Permissions),
+                for_roles: vec!["coordinator".into()],
                 ..Terms::default()
             },
         )
@@ -825,6 +826,7 @@ fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
                 asked: Some("May I rotate the key?"),
                 covers: Some("rotating the deploy key"),
                 keep_list: Some(KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..Terms::default()
             },
         )
@@ -932,6 +934,7 @@ fn a_record_that_counts_at_once_is_unread_only_once_a_reply_tags_the_owner() {
         };
         world.store.new_post_tagged(&post, tags).unwrap();
     };
+    world.store.subscribe_topic(root, "flywheel").unwrap();
     reply(&[]);
     assert_eq!(unread_ids(&world, &phone), none, "after an untagged reply");
     reply(&["owner".to_string()]);

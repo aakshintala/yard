@@ -321,7 +321,7 @@ fn every_post_is_refused_to_a_lane_under_every_enforce() {
     row(&note, &facts, "yyyyy----");
     assert!(always_applied(&command(&note)));
     let other = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "x",
     ];
     row(&other, &facts, "yyyyy----");
     // A post to a role is a lane's refusal alone, which `Server::refuse`
@@ -665,6 +665,19 @@ fn every_row_of_the_table_for_every_column() {
     row(&open, &facts, "yyyyy----");
     let kept = [&open[..], &["--keeper", "flywheel"]].concat();
     row(&kept, &facts, "yyyyy----");
+    let edit = ["work", "edit", "n", "--name", "M"];
+    row(&edit, &facts, "yyyyy----");
+    assert!(always_applied(&command(&edit)));
+    // A job or a worker is told who may.
+    for name in ["lane:t-1", "reviewer:t-1", "helper:t-1", "worker:review"] {
+        let actor = Actor::Identity(name.to_string());
+        let refusal = authorize(&actor, &command(&edit), &facts, config()).unwrap_err();
+        assert!(
+            refusal.0.contains("a role that opened or keeps it"),
+            "{name}: {}",
+            refusal.0
+        );
+    }
     row(&["topic", "place", "1", "--work", "n"], &facts, "yyyyy----");
     row(&["topic", "place", "1", "--general"], &facts, "yyyyy----");
     row(

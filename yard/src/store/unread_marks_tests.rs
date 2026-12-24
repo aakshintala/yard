@@ -10,7 +10,7 @@ use super::{MIGRATIONS, NewPost, PostKind, Store};
 use crate::ports::clock::fake::FakeClock;
 use crate::types::Timestamp;
 
-const MIGRATION: &str = "202612232100_unread_marks";
+const MIGRATION: &str = "202612232301_unread_marks";
 
 fn post(store: &Store) -> i64 {
     let new = NewPost {

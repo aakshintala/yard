@@ -318,6 +318,15 @@ pub enum DecisionCommand {
     /// owner's (kind `owner_session`), on a ticket or a board topic. Of two
     /// owner answers on one subject, the one the owner said later holds.
     /// The owner can retract it under Settings on the console.
+    ///
+    /// For break-glass use: the owner works in this session and not on the
+    /// board. On the board, ask a `keep_list` question in the thread they
+    /// are in: yardd holds the question and the reply, so nothing is
+    /// recorded or confirmed. A role acts on a keep-list item only after
+    /// the owner's plain yes to one question that names the exact action
+    /// and its target. After that yes, go ahead and do not ask twice. When
+    /// the owner brought it up unasked or in loose words, ask once and wait
+    /// for the yes. After a "yes, but", change the plan and ask again.
     Record {
         /// The owner's words, quoted, with nothing added.
         #[arg(long)]
@@ -326,7 +335,8 @@ pub enum DecisionCommand {
         /// milliseconds. Default: now.
         #[arg(long)]
         said_at: Option<String>,
-        /// What the owner was asked, in a line.
+        /// What the owner was asked, in a line. With `--keep-list`, the exact
+        /// question they said yes to, naming the action and its target.
         #[arg(long)]
         asked: String,
         /// What the answer covers: the actions it plainly allows.
@@ -343,12 +353,16 @@ pub enum DecisionCommand {
         ends_when: Option<String>,
         /// The keep-list item it approves: credentials, spend, deletion,
         /// permissions, merge_override, user_visible, persistent or
-        /// owner_rules. The record is pending, and approves nothing, until
-        /// the owner confirms it on the console.
+        /// owner_rules. With no `--for`, or only this role's own name, the
+        /// record holds at once, for this role only: another role, a job or
+        /// a ticket's park needs a confirmed record. When `--for` names
+        /// another role it is pending, and approves nothing, until the owner
+        /// confirms it on the console.
         #[arg(long)]
         keep_list: Option<String>,
         /// A role that acts on it: alerted when it is written, or when the
-        /// owner confirms a pending record. Repeat for each role.
+        /// owner confirms a pending record. Repeat for each role. To add a
+        /// role later, make a new record.
         #[arg(long = "for")]
         for_roles: Vec<String>,
         /// Open a topic with this title for it, as its subject.
@@ -367,7 +381,8 @@ pub enum DecisionCommand {
     },
     /// Say that this role ran a `once` record: what it did. The record is
     /// used when every role it is for has run it, or at its first use when
-    /// it names none.
+    /// it names none. A keep-list record made for its recorder only is
+    /// refused to every other role: it needs a confirmed record.
     Use {
         /// The record, `D-<ticket>-<n>` or `D-P<topic>-<n>`.
         id: String,
@@ -899,6 +914,12 @@ pub enum CommitmentCommand {
         #[arg(long)]
         #[serde(default)]
         on_time: bool,
+        /// The ticket a timed reminder is about, whose state, step and last
+        /// event its run is given: at:, in: or every: only. Without it, the
+        /// adding run's ticket. Its close neither fires nor closes it.
+        #[arg(long, value_parser = parse_ticket)]
+        #[serde(default)]
+        ticket: Option<TicketId>,
     },
     /// Print commitments, oldest first. Default: open and fired.
     List {
@@ -986,6 +1007,29 @@ pub enum WorkCommand {
         /// The role opening it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
+        by: Option<String>,
+    },
+    /// Change a channel's name, purpose or keeper; its slug never changes.
+    /// The owner changes any channel. A role changes the name and purpose
+    /// of one it opened or keeps (console-api.md, Channels).
+    Edit {
+        /// The channel's slug.
+        slug: String,
+        /// Its new name, in one line of at most 140 bytes.
+        #[arg(long)]
+        name: Option<String>,
+        /// What belongs in it, in one line of at most 140 bytes.
+        #[arg(long)]
+        scope: Option<String>,
+        /// Its new keeper, a configured role. By the owner.
+        #[arg(long, conflicts_with = "no_keeper")]
+        keeper: Option<String>,
+        /// Remove its keeper. By the owner.
+        #[arg(long)]
+        no_keeper: bool,
+        /// The caller, which yardd reads from its token: no option.
+        #[arg(skip)]
+        #[serde(default)]
         by: Option<String>,
     },
     /// List every channel without a keeper, then every one with: slug,

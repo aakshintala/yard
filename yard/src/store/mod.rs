@@ -36,6 +36,7 @@ mod decision_life;
 pub use decision_life::{
     AnswerSubject, BEFORE_LIVES, DECISION_CONFIRMED, DECISION_ENDED, DECISION_USED, FOR_HEADLINE,
     KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
+    Withheld, recorder_only_note,
 };
 mod decisions;
 mod deploys;
@@ -48,6 +49,7 @@ pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, s
 mod events;
 mod experiment;
 mod fact_triggers;
+mod factory;
 mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};
@@ -59,6 +61,7 @@ mod flakes;
 mod github_calls;
 mod guard;
 mod handoffs;
+mod headline_writes;
 mod helpers;
 mod host_serving;
 pub use host_serving::{SERVES_NONE_AFTER_MS, serves_none_condition, serves_none_host};
@@ -155,7 +158,8 @@ mod lane_sessions;
 pub use lane_sessions::{LanePlace, LaneSession, lane_key};
 mod sessions;
 mod settings;
-pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
+pub use headline_writes::{Write, WriteKind};
+pub use sessions::{Compaction, Correction, RoleSession};
 pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
 mod split;
@@ -183,8 +187,10 @@ mod verdicts;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
+mod work_edit;
 mod workflow_edits;
 mod workflow_question;
+pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};
 mod works;
 
 use std::path::Path;
@@ -218,7 +224,7 @@ pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
-    Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
+    CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
     days_from_civil, format_at, format_stamp, parse_at, parse_day, parse_stamp, stamp_before,
 };
 pub use conditions::{
@@ -405,6 +411,9 @@ pub struct Store {
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
     /// for a store that claims for no host.
     only_marked: std::collections::BTreeSet<String>,
+    /// The configured hosts that run inside `yardd`: they are connected
+    /// with no worker of their own (worker.md).
+    local_hosts: std::collections::BTreeSet<String>,
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
@@ -548,6 +557,14 @@ impl Store {
                     .filter(|host| config.remote(host))
                     .cloned()
                     .collect(),
+            )
+            .with_local_hosts(
+                config
+                    .hosts
+                    .keys()
+                    .filter(|host| !config.remote(host))
+                    .cloned()
+                    .collect(),
             );
         store.route_backfilled()?;
         store.alert_old_records()?;
@@ -626,6 +643,7 @@ impl Store {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            local_hosts: Default::default(),
             branch_heads: None,
             tools_repo: None,
             last_settings: Default::default(),

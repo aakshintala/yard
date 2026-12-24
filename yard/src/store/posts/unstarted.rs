@@ -6,16 +6,18 @@
 //! (section 10).
 //!
 //! Edit it for: who `--fyi` may name, what counts as a post that reached a role without starting
-//! it, and which of those a brief still has to list.
+//! it, which of those a brief still has to list, and when a role's reply that names nobody
+//! reaches no one.
 
 use rusqlite::params;
 
 use super::{NewPost, Post, Store, StoreError};
+use crate::store::commitments::YARDD;
 use crate::store::{LANE, OWNER};
 
 impl Store {
     /// The names of `--fyi`, each once: configured roles only, none that
-    /// `--to` names too, and none on a note to `lane`.
+    /// `--ask` or `--to` names too, and none on a note to `lane`.
     pub(super) fn check_fyi(
         &self,
         new: &NewPost,
@@ -32,8 +34,8 @@ impl Store {
                 ))
             } else if tags.contains(name) || new.addressee.as_ref() == Some(name) {
                 Some(format!(
-                    "{name} is named by both --to and --fyi: --to starts it and --fyi does not, \
-                     so give one"
+                    "{name} is named by both --ask (or --to) and --fyi: --ask starts it and \
+                     --fyi does not, so give one"
                 ))
             } else if new.addressee.as_deref() == Some(LANE) {
                 Some("a post to lane takes no --fyi".to_string())
@@ -48,6 +50,38 @@ impl Store {
             }
         }
         Ok(names)
+    }
+
+    /// Refuse a role's reply that names nobody in the thread of `root` when
+    /// no one would read it: no other role is in the thread and the owner
+    /// has not posted there. A thread `yardd` opened takes it: the reply is
+    /// the record of what the role did, and marks an alert delivered
+    /// (D-1466-1).
+    pub(super) fn check_reaches_someone(
+        &self,
+        sender: &str,
+        root: &Post,
+    ) -> Result<(), StoreError> {
+        if !self.is_role(sender) || root.sender == YARDD || root.sender == OWNER {
+            return Ok(());
+        }
+        let other_role = self
+            .subscribers(root.id)?
+            .iter()
+            .any(|name| name != sender && self.is_role(name));
+        if other_role
+            || self
+                .topic_replies(root.id)?
+                .iter()
+                .any(|post| post.sender == OWNER)
+        {
+            return Ok(());
+        }
+        Err(StoreError::Board(format!(
+            "this reply would reach nobody: no other role is in thread P-{} and the owner has \
+             not posted there; name who it is for with --ask <role>, --fyi <role> or --to owner",
+            root.id
+        )))
     }
 
     /// `post` did not start `role`: its `--fyi` names it, or the post does not

@@ -72,11 +72,15 @@ fn always_left_out(n: usize, role: &str) -> String {
     format!("{n} always lessons left out; `yard lesson list --role {role}`\n")
 }
 
+/// The characters of its text an open commitment off the subject is listed
+/// with.
+const OTHER_COMMITMENT_CHARS: usize = 80;
+
 /// Whether a commitment is on the subject's ticket or topic.
 fn on_subject(commitment: &Commitment, about: &About) -> bool {
     let ticket = about.ticket.is_some() && commitment.ticket == about.ticket;
     let topic = about
-        .topic
+        .thread
         .is_some_and(|id| commitment.trigger.starts_with(&format!("topic:{id}:")));
     ticket || topic
 }
@@ -122,18 +126,34 @@ pub(super) fn commitments(
             commitment.id,
         )
     });
+    let mut shortened = false;
     let mut entries: Vec<String> = list
         .iter()
         .map(|commitment| {
-            let state = match commitment.state {
-                CommitmentState::Fired => "fired",
-                _ => "open",
+            let fired = commitment.state == CommitmentState::Fired;
+            if fired || on_subject(commitment, about) {
+                return format!(
+                    "- {} ({}) when {}: {}\n",
+                    commitment.name(),
+                    if fired { "fired" } else { "open" },
+                    commitment.trigger,
+                    plain(&commitment.text)
+                );
+            }
+            let text = plain(&commitment.text)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let first: String = text.chars().take(OTHER_COMMITMENT_CHARS).collect();
+            shortened |= first != text;
+            let ticket = match commitment.ticket {
+                Some(ticket) => format!(", {ticket}"),
+                None => String::new(),
             };
             format!(
-                "- {} ({state}) when {}: {}\n",
+                "- {} (open) when {}{ticket}: {first}\n",
                 commitment.name(),
                 commitment.trigger,
-                plain(&commitment.text)
             )
         })
         .collect();
@@ -146,14 +166,26 @@ pub(super) fn commitments(
     let met: Vec<String> = store.unlisted_met(name)?.iter().map(met_line).collect();
     entries.splice(fired..fired, met);
     let left_out = |n| format!("{n} commitments left out; `yard commitment list --role {name}`\n");
-    Ok(fit(
+    // The line that says where the whole texts are, which the left-out line
+    // says too.
+    let full = match shortened {
+        true => format!("Full text: `yard commitment list --role {name}`\n"),
+        false => String::new(),
+    };
+    let budget = role.commitments_max_bytes;
+    let (mut part, kept) = fit(
         "Commitments",
         &entries,
-        role.commitments_max_bytes,
+        budget.saturating_sub(full.len()),
         "None.\n",
         left_out,
-    )
-    .0)
+    );
+    part.budget = budget;
+    if kept == entries.len() && !full.is_empty() {
+        // Before the blank line that ends the part.
+        part.text.insert_str(part.text.len() - 1, &full);
+    }
+    Ok(part)
 }
 
 /// The matched lessons of `subject` as part 5 cuts them: the same set, order

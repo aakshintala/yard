@@ -249,7 +249,7 @@ fn reads_and_posts_work_and_a_new_ticket_gets_its_issue_later() {
     world.send(&["token", "list"]).unwrap();
     world.send(&["ticket", "list"]).unwrap();
     let post = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hello",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hello",
     ];
     world.send(&post).unwrap();
     let new = [

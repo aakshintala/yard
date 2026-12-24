@@ -127,6 +127,7 @@ fn a_mark_makes_a_read_thread_unread_in_every_read_and_an_opening_clears_it() {
     assert_eq!(thread(&world, root)["marked"], json!(true));
     // A new post on it leaves it unread once; reading that post on screen
     // moves the seen post and keeps the mark.
+    world.store.subscribe_topic(root, "surveyor").unwrap();
     reply(&world, root, "More");
     assert_eq!(channel_unread(&world, EVAL), 1);
     assert_eq!(inbox_unread(&world), [root]);

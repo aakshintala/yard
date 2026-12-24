@@ -323,6 +323,7 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
             },
             &crate::store::Terms {
                 keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
                 title: Some("Spending"),
                 ..crate::store::Terms::default()
             },
@@ -425,6 +426,7 @@ fn a_record_that_counts_at_once_sends_only_a_later_tag() {
         .end_decision(&ended.name(), OWNER, "done")
         .unwrap();
     let root = ended.topic.unwrap();
+    bench.store.subscribe_topic(root, "flywheel").unwrap();
     bench.post("surveyor", "all", PostKind::Post, Some(root), "Noted.");
     assert!(bench.tick().is_empty());
 
@@ -469,6 +471,7 @@ fn the_not_sent_cases_send_nothing() {
     let left = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
     bench.tick();
     bench.store.unsubscribe_topic(left, OWNER).unwrap();
+    bench.store.subscribe_topic(left, "flywheel").unwrap();
     bench.pass(ONE_PER_THREAD);
     // Not even with every reply switched on.
     bench.switches(|s| s.replies = true);
@@ -589,6 +592,7 @@ fn a_notification_calls_a_role_by_its_display_name() {
             },
             &crate::store::Terms {
                 keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )
@@ -962,6 +966,7 @@ fn only_a_post_that_makes_the_owner_owe_enters_needs_you() {
     let mut bench = bench("enters");
     bench.device(1);
     let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    bench.store.subscribe_topic(root, "flywheel").unwrap();
     assert_eq!(bench.tick().len(), 1);
     bench.pass(Duration::from_secs(120));
     bench.post("surveyor", OWNER, PostKind::Post, Some(root), "Any news?");
@@ -1272,6 +1277,7 @@ fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Dec
                 asked: Some("May I rotate the key?"),
                 covers: Some("rotating the deploy key"),
                 keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )
@@ -1321,6 +1327,7 @@ fn a_long_question_asked_is_cut_to_fit_the_push() {
             &crate::store::Terms {
                 asked: Some(&asked),
                 keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )

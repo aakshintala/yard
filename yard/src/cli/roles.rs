@@ -123,6 +123,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Work {
             command:
                 WorkCommand::Open { by, .. }
+                | WorkCommand::Edit { by, .. }
                 | WorkCommand::Hide { by, .. }
                 | WorkCommand::Show { by, .. },
         }

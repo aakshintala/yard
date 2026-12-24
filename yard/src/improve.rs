@@ -289,6 +289,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
         }
         Command::Post(PostArgs {
             to,
+            ask,
             kind,
             reply_to: None,
             reach: None,
@@ -296,8 +297,10 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             text,
             ..
         }) => {
-            // A second `--to` is a tag (cli/board.rs, `recipients`).
-            let (to, more) = match to.split_first() {
+            // `--ask` names a recipient as `--to` does, and a second name is
+            // a tag (cli/board.rs, `recipients`).
+            let names: Vec<String> = to.iter().chain(ask).cloned().collect();
+            let (to, more) = match names.split_first() {
                 Some((first, more)) => (first.as_str(), more),
                 None => ("", &[][..]),
             };
@@ -402,7 +405,7 @@ mod tests {
         // The report to itself is allowed.
         assert_eq!(
             refused(&[
-                "post", "--from", ROLE, "--to", ROLE, "--kind", "post", "--text", "x"
+                "post", "--from", ROLE, "--ask", ROLE, "--kind", "post", "--text", "x"
             ]),
             None
         );
@@ -430,8 +433,10 @@ mod tests {
         let diff = "--text=--- a/roles.d/switchyard.md\n+++ b/roles.d/switchyard.md\n\
                     @@ -1,1 +1,2 @@\n # Switchyard\n+Run the gate once.\n";
         let post = |to: &str, kind: &str, text: &str| {
+            // A role's plain post names a role with `--ask`.
+            let flag = if kind == "post" { "--ask" } else { "--to" };
             let args = [
-                "yard", "--config", "c", "post", "--from", ROLE, "--to", to, "--kind", kind, text,
+                "yard", "--config", "c", "post", "--from", ROLE, flag, to, "--kind", kind, text,
             ];
             let cli = crate::cli::Cli::try_parse_from(args).unwrap();
             refusal(&store, ROLE, &cli.command, "")

@@ -310,6 +310,14 @@ pub(crate) fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -
     format!("bg={} ink={}", hex(bg), hex(ink))
 }
 
+/// The height two rectangles share, or none when they do not meet.
+fn overlap(a: [f32; 4], b: [f32; 4]) -> Option<f32> {
+    let [ax, ay, aw, ah] = a;
+    let [bx, by, bw, bh] = b;
+    let h = (ay + ah).min(by + bh) - ay.max(by);
+    (ax < bx + bw && bx < ax + aw && h > 0.0).then_some(h)
+}
+
 /// The part of `rect` at or below `top`, or none when it is all above: a text scrolled up under
 /// the header is checked on what shows of it, and is passed over only when nothing does.
 pub(crate) fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
@@ -573,12 +581,19 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-facts",
         "ticket-builder",
         "session",
+        "session-totals",
         "session-facts",
         "session-ticket",
         "session-events",
         "session-notice",
         "session-pruned",
         "session-sign-in",
+        "command-1",
+        "command-2",
+        "command-3",
+        "group-1",
+        "group-8",
+        "command-6",
         "search-sign-in",
         "reports",
         "reports-list",
@@ -706,7 +721,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             matches!(e.key.as_deref(), Some("tickets-list" | "ticket-main")) && screen[2] != PHONE.0
         })
         .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
-    for (i, e) in all.into_iter().enumerate().filter(|(i, _)| keep[*i]) {
+    for (i, e) in all.iter().enumerate().filter(|(i, _)| keep[*i]) {
         let key = e
             .key
             .as_deref()
@@ -734,6 +749,21 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
                 let [x, y, w, h] = e.rect;
                 let foot = y0 + h0;
                 i < at && x < x0 + w0 && x + w > x0 && y < foot + SHADOW && y + h > foot
+            });
+        // A text the picker covers only part of is sampled from the picker's pixels. Where all
+        // the picker's texts in it are under a quarter of their height, those pixels are glyph tips,
+        // which differ with the host's rasteriser (t-1566).
+        let picker_tips = text.is_some()
+            && shades.iter().any(|&(at, picker)| {
+                let held: Vec<bool> = all[at + 1..]
+                    .iter()
+                    .filter(|t| t.text.as_deref().is_some_and(|s| !s.is_empty()))
+                    .filter_map(|t| overlap(e.rect, t.rect).map(|h| h < t.rect[3] * 0.25))
+                    .collect();
+                i < at
+                    && overlap(e.rect, picker).is_some()
+                    && !held.is_empty()
+                    && held.iter().all(|&tip| tip)
             });
         // A text that begins above the screen, or above System's list after it, has scrolled up
         // under the header: the pixels there are the header's glyph tips, which differ with the
@@ -777,14 +807,16 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
-            } else if sliver || under_shadow {
+            } else if sliver || under_shadow || picker_tips {
                 // The text's own colour stands for the ink that is not sampled.
                 format!(
                     "{} ink={}",
                     if sliver {
                         "cut by the foot"
-                    } else {
+                    } else if under_shadow {
                         "under the shadow"
+                    } else {
+                        "under the picker"
                     },
                     e.text_color.map_or("none".to_owned(), |c| c.hex())
                 )

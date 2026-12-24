@@ -897,7 +897,18 @@ pub fn send(st: &mut State, id: u64) {
     if edit::active(st, id) {
         return edit::save(st, id, false);
     }
-    send_as(st, id, false, false);
+    send_as(st, id, Sending::Reply, false);
+}
+
+/// What [`send_as`] sends.
+#[derive(Clone, Copy)]
+enum Sending {
+    /// The reply box's draft.
+    Reply,
+    /// The option picked on a question, with its card's note.
+    Answer,
+    /// The close of question `post` with its card's note alone.
+    Close(u64),
 }
 
 /// The question card's Send answer: the option picked on it, the card's own note, and the
@@ -906,23 +917,33 @@ pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
     if edit::blocked(st, id, tx) {
         return;
     }
-    send_as(st, id, true, false);
+    send_as(st, id, Sending::Answer, false);
 }
 
-/// Sends the draft, as the answer to the option picked when `answer`; `again` when it is the
-/// one sent by itself after sign-in, which is not sent a third time.
-fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
+/// A card's Close with note: the card's own note and the files attached in the box, choosing
+/// nothing; the box's draft stays, as for [`send_answer`].
+pub fn send_close(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
+    if edit::blocked(st, id, tx) {
+        return;
+    }
+    send_as(st, id, Sending::Close(post), false);
+}
+
+/// Sends the draft, or a card's write as `send` says; `again` when it is the one sent by itself
+/// after sign-in, which is not sent a third time.
+fn send_as(st: &mut State, id: u64, send: Sending, again: bool) {
+    let reply = matches!(send, Sending::Reply);
     let now = (st.device.now)();
     let wake = attach::waker(st.handle.clone());
     let dir = st.attached.clone();
     let Some(t) = find(st, id) else {
         return;
     };
-    // An answer takes the box's files, which wait while the box holds an edit.
-    if answer && t.editing.is_some() {
+    // A card's write takes the box's files, which wait while the box holds an edit.
+    if !reply && t.editing.is_some() {
         return;
     }
-    if !answer && t.editing.is_none() {
+    if reply && t.editing.is_none() {
         mention::finish(t);
         t.before = t.draft.text.clone();
         // A name the send settled is kept with the draft, so a retry after a restart tags it.
@@ -936,23 +957,32 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     let sendable = sendable(nav.as_ref(), edit::reply_draft(t));
     let tags = mention::tags(t);
     let words = sendable.trim().to_owned();
-    let pick = if answer { t.cards.pick.clone() } else { None };
-    if answer && pick.is_none() {
-        return;
-    }
-    // An answer's note is its card's own field, not the reply box's draft (t-1166): the draft
-    // stays in the box. Files attached in the box still go with it.
-    let (draft, words) = match &pick {
+    // The card written to, with the option picked on it; none for a close.
+    let card: Option<(u64, Option<String>)> = match send {
+        Sending::Reply => None,
+        Sending::Answer => match &t.cards.pick {
+            Some((post, key)) => Some((*post, Some(key.clone()))),
+            None => return,
+        },
+        Sending::Close(post) => Some((post, None)),
+    };
+    // A card's note is its own field, not the reply box's draft (t-1166): the draft stays in
+    // the box. Files attached in the box still go with it.
+    let (draft, words) = match &card {
         Some((post, _)) => (String::new(), t.cards.note(*post)),
         None => (draft, words),
     };
-    if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
+    let empty = match &card {
+        None => words.is_empty() && t.files.is_empty(),
+        Some((_, option)) => option.is_none() && words.is_empty(),
+    };
+    if empty || t.sending || t.checking() {
         return;
     }
     t.sending = true;
     t.error = None;
     t.unsure = None;
-    if let Some((post, _)) = &pick {
+    if let Some((post, _)) = &card {
         t.cards.begin(*post);
         keep_unsure_answers(st, id);
     }
@@ -969,8 +999,8 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     let key = unsure_key(&origin, id);
     let thread = (origin.clone(), id);
     // A plain reply is kept, by thread, before the request goes out: a screen opened while it is
-    // out, or after a restart, holds Send and reads back. An answer to an option is the cards'.
-    let number = if pick.is_none() {
+    // out, or after a restart, holds Send and reads back. A card's write is the cards'.
+    let number = if card.is_none() {
         st.sends += 1;
         let unsure = Unsure {
             draft: draft.clone(),
@@ -993,14 +1023,17 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
         0
     };
     let sent = words.clone();
-    let picked = pick.clone();
+    let carded = card.clone();
     let passkey = std::sync::Arc::clone(&st.passkey);
     let (going, mine) = (thread.clone(), thread);
     let work = move |fetch: &dyn crate::client::Fetch| {
         let up = attach::upload(fetch, &origin, dir.as_deref(), &files, now, &wake);
-        let wrote = match (&up.failed, &pick) {
+        let wrote = match (&up.failed, &card) {
             (Some(_), _) => None,
-            (None, Some((post, key))) => Some(client::answer(
+            (None, Some((post, None))) => {
+                Some(client::close(fetch, &origin, *post, &sent, &up.all()))
+            }
+            (None, Some((post, Some(key)))) => Some(client::answer(
                 fetch,
                 &*passkey,
                 &origin,
@@ -1057,19 +1090,25 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
             None => settle(st),
             Some(Ok(())) => {
                 settle(st);
-                if picked.is_some()
-                    && let Some(c) = find(st, id).map(|t| &mut t.cards)
-                {
-                    c.pick = None;
+                match &carded {
+                    Some((post, None)) => cards::closed(st, id, *post),
+                    Some(_) => {
+                        if let Some(t) = find(st, id) {
+                            t.cards.pick = None;
+                        }
+                    }
+                    None => {}
                 }
                 taken(st, id, &draft, &ids, tx)
             }
-            // An answer nothing answered: the console may have it. The read that follows says.
+            // A card's write nothing answered: the console may have it. The read that follows says.
             // Its files keep their ids: if it was taken they are its files, and if not they
             // are still unused.
-            Some(Err(WriteError::NoAnswer)) if picked.is_some() => {
-                if let Some(post) = picked.as_ref().map(|(post, _)| *post) {
+            Some(Err(WriteError::NoAnswer)) if carded.is_some() => {
+                if let Some((post, option)) = &carded {
+                    let post = *post;
                     let sent = cards::Submitted {
+                        close: option.is_none(),
                         draft,
                         note: words,
                         files: ids,
@@ -1101,7 +1140,7 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
                 settle(st);
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed {
-                        send_as(st, id, answer, true);
+                        send_as(st, id, send, true);
                     } else if let Some(t) = find_uid(st, id, uid) {
                         t.error = Some(WriteError::SignIn.line());
                     }
@@ -1113,10 +1152,14 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
                 if open {
                     attach::forget_ids(st, to);
                 }
-                if let Some((post, _)) = &picked {
-                    cards::refused(st, id, *post, e.line());
-                } else if let Some(t) = find(st, id) {
-                    t.error = Some(e.line());
+                match &carded {
+                    Some((post, None)) => cards::close_refused(st, id, *post, e.line()),
+                    Some((post, Some(_))) => cards::refused(st, id, *post, e.line()),
+                    None => {
+                        if let Some(t) = find(st, id) {
+                            t.error = Some(e.line());
+                        }
+                    }
                 }
             }
         }
@@ -1445,14 +1488,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
         true => out.child(side),
         false => {
             let nav = t.nav.as_ref();
-            out.child(side.child(mark::view(
-                nav.and_then(|n| n.mark(&p.sender)),
-                nav.and_then(|n| n.picture(&p.sender)),
-                &p.sender,
-                28.0,
-                false,
-                k,
-            )))
+            let picture = nav.and_then(|n| n.picture(&p.sender));
+            let drawn = mark::view(nav.and_then(|n| n.mark(&p.sender)), picture, &p.sender, 28.0, false, k);
+            out.child(side.child(image::face::button(drawn, &p.sender, picture, 28.0)))
         }
     };
     let mut main = col().grow(1.0).min_w(0.0).gap(2.0);

@@ -1080,6 +1080,7 @@ fn an_option_answer_whose_reply_was_lost_is_still_known_after_leaving_the_thread
             note: "Only for approvals".into(),
             files: Vec::new(),
             at: 0,
+            close: false,
         };
         unsure(st, 10, 18, sent);
     });
@@ -1231,3 +1232,5 @@ fn a_date_that_is_not_on_the_calendar_or_outside_its_bounds_is_not_sent() {
         }
     }
 }
+
+mod close;

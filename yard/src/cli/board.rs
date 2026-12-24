@@ -15,6 +15,7 @@ pub(super) fn post_command(
     let Command::Post(PostArgs {
         from,
         to,
+        ask,
         fyi,
         kind,
         ticket,
@@ -84,6 +85,19 @@ pub(super) fn post_command(
         store.discard_uploads(&file_ids[..], from)?;
         return Err(error);
     }
+    // A role says whether a role it names must act or only know (t-1466).
+    let roles = config.park_routing().roles;
+    if *kind == PostKind::Post
+        && roles.contains(from)
+        && let Some(name) = to.iter().chain(tags).find(|name| roles.contains(name))
+    {
+        store.discard_uploads(&file_ids[..], from)?;
+        return Err(CliError::Usage(format!(
+            "--to {name} is refused on a role's plain post: write --ask {name} when it must \
+             act or answer, or --fyi {name} when it only needs to know"
+        )));
+    }
+    let named: Vec<String> = to.iter().chain(ask).cloned().collect();
     let asked = (reach.is_some()
         || *major
         || repo.is_some()
@@ -99,14 +113,7 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(
-        *kind,
-        *reply_to,
-        to,
-        tags,
-        &config.park_routing().roles,
-        from,
-    )?;
+    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, &named, tags, &roles, from)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -375,7 +382,10 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                     .chain(rulings.iter().map(crate::store::OwnerRuling::line))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let mut value = serde_json::to_value(&rulings)?;
+                let mut value: Value = rulings
+                    .iter()
+                    .map(crate::store::OwnerRuling::json)
+                    .collect();
                 if let Value::Array(items) = &mut value {
                     items.splice(..0, new.into_iter().map(Value::String));
                 }
@@ -468,13 +478,19 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                 format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
             }));
             let text = lines
-                .chain(session.iter().map(session_answer_line))
+                .chain(session.iter().map(|answer| match store.withheld(answer) {
+                    Some(withheld) => withheld.line(),
+                    None => session_answer_line(answer),
+                }))
                 .collect::<Vec<_>>()
                 .join("\n");
             let mut value = serde_json::to_value(&answers)?;
             if let Value::Array(items) = &mut value {
                 items.splice(..0, new.into_iter().map(Value::String));
-                items.extend(session.iter().map(|answer| json!(answer)));
+                items.extend(session.iter().map(|answer| match store.withheld(answer) {
+                    Some(withheld) => json!(withheld),
+                    None => json!(answer),
+                }));
             }
             Output::new(value, text)
         }),
@@ -633,7 +649,21 @@ pub(super) fn answer_command(
             events,
         )?,
     };
-    let text = format!("{} recorded; {ticket} may run again", decision.name());
+    let text = match store.not_for_a_ticket(&decision)? {
+        Some(note) => format!(
+            "{} recorded; {ticket} stays parked: {note}",
+            decision.name()
+        ),
+        None if owner_said.is_some()
+            && store.answer_state(&decision)? == crate::store::LifeState::Pending =>
+        {
+            format!(
+                "{} recorded; {ticket} stays parked until the owner confirms it on the console",
+                decision.name()
+            )
+        }
+        None => format!("{} recorded; {ticket} may run again", decision.name()),
+    };
     Output::new(decision, text)
 }
 
@@ -917,7 +947,7 @@ pub(super) fn post_line(post: &Post) -> String {
         post.id,
         post.at.0,
         post.sender,
-        post.addressee,
+        post.addressee_shown(),
         post.kind.word(),
         escape(&post_text(post))
     )

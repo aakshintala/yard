@@ -4,7 +4,12 @@ use super::*;
 
 impl Conductor<'_> {
     // The position runs wait-CI only after the PR read shows it passing.
-    pub(super) fn wait_ci_step(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
+    pub(super) fn wait_ci_step(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), Halt> {
         // A merge of main that a pass made and died before recording
         // is not in the commit CI ran on: it is recorded first, and
         // the check, push and CI wait run on it.
@@ -40,6 +45,11 @@ impl Conductor<'_> {
             // still failing under a verdict, none is a flake.
             let all_still_failed = !facts.rerun_tests.is_empty() && tests.is_empty();
             if !all_still_failed && self.settings().flake() == FlakePolicy::Fail {
+                let failed = match facts.rerun_checks.is_empty() {
+                    true => tests.clone(),
+                    false => facts.rerun_checks.clone(),
+                };
+                self.ci_end(ticket, facts, pr, failed, Vec::new())?;
                 return self.rerun_pass_parks(ticket, facts, commit, &tests);
             }
             if !tests.is_empty() {
@@ -47,10 +57,12 @@ impl Conductor<'_> {
                     commit: commit.clone(),
                 };
                 self.flakes_seen(ticket, &commit, &tests, Seen::Ci, Some(passed))?;
+                self.ci_end(ticket, facts, pr, Vec::new(), Vec::new())?;
                 return Ok(());
             }
         }
         self.append(ticket.id, &Event::CiPassed { commit })?;
+        self.ci_end(ticket, facts, pr, Vec::new(), Vec::new())?;
         Ok(())
     }
 }

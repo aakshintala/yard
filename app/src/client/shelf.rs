@@ -1,5 +1,6 @@
-//! A channel's shelf (console-api.md, The channel's shelf, Contract): `GET
-//! /api/works/{slug}/shelf` and `GET /api/general/shelf`; and its writes, each a session write:
+//! A channel's or a role's Direct shelf (console-api.md, The channel's shelf, Contract): `GET
+//! /api/works/{slug}/shelf`, `GET /api/general/shelf` and `GET /api/direct/{role}/shelf`; and its
+//! writes, each a session write:
 //! [`put`] (`POST` to the same path), [`pin`] (`POST /api/shelf/{id}/pin`) and [`remove`]
 //! (`DELETE /api/shelf/{id}`). The item is also `shelf[]` on a thread, and [`Shelved`] is
 //! `shelves[]` on a ticket.
@@ -88,11 +89,23 @@ pub struct Shelf {
     pub items: Vec<Item>,
 }
 
-/// A shelf a ticket is on: its channel's slug, none for General, and its name.
+/// Whose shelf it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Of {
+    Channel(Channel),
+    /// The Direct shelf of the role with this id.
+    Direct(String),
+}
+
+/// A shelf a ticket is on: its channel's slug or its Direct shelf's role, neither for General,
+/// and its name.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Shelved {
     #[serde(default)]
     pub work: Option<String>,
+    /// Absent on older servers.
+    #[serde(default)]
+    pub direct: Option<String>,
     pub title: String,
 }
 
@@ -103,26 +116,22 @@ pub enum Put {
     Link { url: String, title: String },
 }
 
-/// The shelf's address on `origin` for `channel`.
-fn path(origin: &str, channel: &Channel) -> String {
-    match channel {
-        Channel::General => format!("{origin}/api/general/shelf"),
-        Channel::Work(slug) => format!("{origin}/api/works/{}/shelf", escape(slug)),
+/// The address on `origin` of the shelf of `of`.
+fn path(origin: &str, of: &Of) -> String {
+    match of {
+        Of::Channel(Channel::General) => format!("{origin}/api/general/shelf"),
+        Of::Channel(Channel::Work(slug)) => format!("{origin}/api/works/{}/shelf", escape(slug)),
+        Of::Direct(role) => format!("{origin}/api/direct/{}/shelf", escape(role)),
     }
 }
 
-/// `GET` the channel's shelf.
-pub fn get(fetch: &dyn Fetch, origin: &str, channel: &Channel) -> Result<Shelf, ReadError> {
-    super::read(fetch, &path(origin, channel))
+/// `GET` the shelf.
+pub fn get(fetch: &dyn Fetch, origin: &str, of: &Of) -> Result<Shelf, ReadError> {
+    super::read(fetch, &path(origin, of))
 }
 
-/// `POST` `what` onto the channel's shelf.
-pub fn put(
-    fetch: &dyn Fetch,
-    origin: &str,
-    channel: &Channel,
-    what: &Put,
-) -> Result<Written, WriteError> {
+/// `POST` `what` onto the shelf.
+pub fn put(fetch: &dyn Fetch, origin: &str, of: &Of, what: &Put) -> Result<Written, WriteError> {
     let body = match what {
         Put::Ticket(id) => json!({ "ticket": id }),
         Put::Link { url, title } => json!({ "url": url, "title": title }),
@@ -130,7 +139,7 @@ pub fn put(
     picture::write(
         fetch,
         Method::Json,
-        &path(origin, channel),
+        &path(origin, of),
         body.to_string().as_bytes(),
     )
 }

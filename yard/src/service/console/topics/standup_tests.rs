@@ -82,7 +82,11 @@ fn found(store: &Store, word: &str) -> usize {
 fn a_hidden_newest_post_counts_nowhere_and_a_visible_one_does() {
     let (store, clock) = crate::store::testing::store();
     let root = say(&store, "flywheel", "owner", PostKind::Alert, None);
+    // A second role is there to read the reply, then leaves: the thread is
+    // the owner's direct one with flywheel again.
+    store.subscribe_topic(root, "surveyor").unwrap();
     let told = say(&store, "flywheel", "owner", PostKind::Post, Some(root));
+    store.unsubscribe_topic(root, "surveyor").unwrap();
     store.mark_read(root, told).unwrap();
     let before = clock.now().0;
     clock.advance(std::time::Duration::from_secs(60));

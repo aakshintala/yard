@@ -71,7 +71,7 @@ fn a_status_activation_reads_and_posts_only_its_note() {
     for refused in [
         "post --from flywheel --to owner --kind post --work yard-status --text x",
         "post --from flywheel --to owner --kind question --work widgets-status --text x",
-        "post --from flywheel --to switchyard --kind post --work widgets-status --text x",
+        "post --from flywheel --ask switchyard --kind post --work widgets-status --text x",
         "post --from flywheel --to owner --kind post --text x",
         "status --note example/widgets",
         "ticket new --repo example/widgets --title x --summary x",

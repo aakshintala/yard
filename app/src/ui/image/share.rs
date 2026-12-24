@@ -67,6 +67,14 @@ pub(super) fn press(st: &mut State, origin: &str, id: u64, name: &str, tx: &mut 
     share(st, &dir(), name, &bytes, tx);
 }
 
+/// [`press`] for a role's picture, `title` its display name.
+pub(super) fn press_face(st: &mut State, origin: &str, face: &super::face::Face, title: &str, tx: &mut Tx) {
+    let Some(bytes) = super::face::bytes(origin, face) else {
+        return;
+    };
+    share(st, &dir(), &super::face::file_name(title, &bytes), &bytes, tx);
+}
+
 /// Writes `bytes` as `name` in a folder of its own under `dir` and opens the sheet on it. A write
 /// that fails shows the notice and opens no sheet.
 fn share(st: &mut State, dir: &Path, name: &str, bytes: &[u8], tx: &mut Tx) {

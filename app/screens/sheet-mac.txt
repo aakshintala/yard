@@ -49,6 +49,7 @@ channel "" 301 36 318 676 bg=#e0e0e0 ink=#202020
 channel-about "" 317 40 146 44 bg=#e0e0e0 ink=#202020 label="About Flywheel, 0 threads"
 - "Flywheel" 325 52 73 21 bg=#e0e0e0 ink=#202020
 channel-counts "0 threads" 406 56 49 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 559 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 318 426 bg=#e0e0e0 ink=#606060
 - "No threads yet" 301 487 318 20 bg=#e0e0e0 ink=#606060
 compose "" 313 519 294 182 bg=#e0e0e0 ink=#202020

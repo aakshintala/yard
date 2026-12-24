@@ -129,10 +129,11 @@ fn a_post_to_all_no_one_else_follows_or_on_another_ticket_does_not_end_waiting()
     let t1 = ticket(&h.store, "one", &[]).id;
     let t2 = ticket(&h.store, "two", &[]).id;
     h.jobs.hold(true);
+    // `yardd`'s thread: a lone role may reply to it (t-1466).
+    let root = h.post_on("yardd", "all", t1);
     h.park(t1);
     let [id] = h.tick().try_into().unwrap();
     h.writing(Some(id));
-    let root = h.post_on(ROLE, ROLE, t1);
     h.to_all_in(t1, &[], Some(root));
     h.to_all(t2, &["surveyor"]);
     h.writing(None);

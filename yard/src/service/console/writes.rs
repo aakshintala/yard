@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::store::OWNER;
 use crate::store::{
     ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
-    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, check_title,
+    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -29,6 +29,9 @@ pub enum Target {
     Works,
     /// `POST /api/works/{slug}/hidden`: hide or show a channel.
     Hidden(String),
+    /// `POST /api/works/{slug}`: edit a channel. A session write, and an
+    /// action one when the body names `keeper`.
+    Work(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
     /// `POST /api/topics/{id}/subscribe`.
@@ -124,6 +127,7 @@ impl Target {
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             ["needs-you", "dismiss"] => return Some(Target::Dismiss),
             ["general", "shelf"] => return Some(Target::Shelve(None)),
+            ["works", slug] => return Some(Target::Work(slug.to_string())),
             ["shelf", id] => return Some(Target::ShelfItem(id.to_string())),
             _ => {}
         }
@@ -292,7 +296,7 @@ impl From<StoreError> for Refusal {
                 };
                 return Refusal::coded(status, code, reason);
             }
-            StoreError::Settled(_) => 409,
+            StoreError::Settled(_) | StoreError::Taken(_) => 409,
             StoreError::NotAParty { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
             // A board rule refused it: a tag of a name that is no role, say.
@@ -440,6 +444,51 @@ pub(super) struct Works {
     _stream: Option<bool>,
     #[serde(default)]
     keeper: Option<String>,
+}
+
+/// `POST /api/works/{slug}`: what to change. An absent field stays as it
+/// is; `keeper: null` removes the keeper.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    keeper: Option<Option<String>>,
+}
+
+/// A field that is there, `null` or not.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// `POST /api/works/{slug}`, by `owner` (console-api.md, "Channels"). 404 for
+/// a slug no channel has, 400 `general` for General, 409 for a name another
+/// place shows.
+fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Edit {
+        name,
+        scope,
+        keeper,
+    } = parse(body)?;
+    if slug == "general" {
+        return Err(Refusal::coded(400, "general", "General cannot be edited"));
+    }
+    if store.find_work(slug)?.is_none() {
+        return Err(Refusal::new(404, format!("no channel has slug {slug}")));
+    }
+    let edit = WorkEdit {
+        name,
+        scope,
+        keeper,
+    };
+    let edited = store.edit_work(slug, &edit, OWNER)?;
+    let (text, slug) = (edited.text(), edited.work.slug);
+    Ok((json!({ "ok": true, "text": text, "slug": slug }), None))
 }
 
 #[derive(Deserialize)]
@@ -782,6 +831,7 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
+        Target::Work(slug) => edit_write(store, slug, body),
         Target::Shelve(work) => super::shelf::put(store, work.as_deref().into(), body),
         Target::ShelveDirect(role) => {
             super::shelf::configured(roles, role)?;
@@ -1191,12 +1241,6 @@ fn works_write(
         ));
     }
     let slug = slug_of(&name);
-    if store.work(&slug).is_ok() {
-        return Err(Refusal::new(
-            409,
-            format!("slug {slug} is taken: a channel has it"),
-        ));
-    }
     let work = store.open_work(&NewWork {
         slug,
         name,

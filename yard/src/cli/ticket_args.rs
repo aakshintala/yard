@@ -143,8 +143,9 @@ pub struct PostArgs {
     /// thread's root each name is an addressee and is subscribed; with
     /// more than one, each is a configured role or `owner`. In a thread
     /// each name not yet subscribed is brought in and gets this post and
-    /// the rest; a role's post also starts each role it names, subscribed
-    /// or not, so name only a role that must act or answer. An answer goes
+    /// the rest. A configured role names a role on a plain post with
+    /// `--ask` or `--fyi`, never here; `owner`, `all` and `lane` stay
+    /// here. An answer goes
     /// to its question's writer, so needs none, and when given it must
     /// be that. Only a role or the owner names a recipient of a reply
     /// or several of a root; nothing in the body does. `lane` with
@@ -155,10 +156,18 @@ pub struct PostArgs {
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub to: Vec<String>,
+    /// A role that must act or answer: it is sent the post and started.
+    /// Repeat for each. The same recipient `--to` writes; on a plain post
+    /// from a configured role it is how a role is named, and `--to <role>`
+    /// is refused there.
+    #[arg(long)]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub ask: Vec<String>,
     /// A configured role to inform without starting it: it is subscribed to
     /// the thread and sent the post, and its next run's brief lists it.
-    /// Repeat for each. Not a name `--to` gives, and not `owner`. On a topic
-    /// root or a reply; a root still needs `--to`.
+    /// Repeat for each. Not a name `--ask` or `--to` gives, and not `owner`.
+    /// On a topic root or a reply; a role's root may name roles with
+    /// `--fyi` alone.
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub fyi: Vec<String>,
@@ -417,6 +426,9 @@ pub struct ReadArgs {
     /// answer its questions, not retracted, oldest said first: name,
     /// said at, `owner`, the recording role, `owner_session`, ticket,
     /// topic and words, then `in_session` and `holds` or `replaced`.
+    /// Every form gives a keep-list record for its recorder only whole to
+    /// that role alone, and to another as one line with no words: it
+    /// needs a confirmed record.
     /// From an activation, every form first prints each `repo` decision
     /// recorded in any repo since it last read decisions, marked `new:`,
     /// and moves that point to now, so a decision the guard refused can
@@ -504,7 +516,9 @@ pub struct AnswerArgs {
     /// The owner's answer, given in this role's session: their words,
     /// quoted, with nothing added. Recorded as the owner's answer
     /// (kind `owner_session`), with the caller as `recorded_by`. A role
-    /// only.
+    /// only. An answer to a `keep_list` question is pending until the
+    /// owner confirms it; when the caller asked it, the answer is for the
+    /// caller only and the ticket stays parked.
     #[arg(long)]
     pub owner_said: Option<String>,
     /// When the owner said it: RFC 3339 with an offset, or Unix
@@ -765,7 +779,7 @@ pub struct SettleArgs {
     pub ruling: Option<String>,
 }
 
-/// `--to` as sent to yardd: a list, or from an older client one name or
+/// `--to`, `--ask` or `--fyi` as sent to yardd: a list, or from an older client one name or
 /// none.
 fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]

@@ -321,7 +321,7 @@ const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, interna
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
-const HELD: &str = "EXISTS (SELECT 1 FROM holds
+pub(super) const HELD: &str = "EXISTS (SELECT 1 FROM holds
      WHERE holds.ticket_id = tickets.id AND (holds.until IS NULL OR holds.until > :now))";
 
 fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {

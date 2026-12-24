@@ -14,7 +14,10 @@
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
+mod ci_ended;
 mod reminders;
+
+pub use ci_ended::CiEnd;
 
 use super::activations::WakeOn;
 use super::posts::check_sender;
@@ -36,7 +39,7 @@ pub const YARDD: &str = "yardd";
 pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
-     ticket:<id>:job_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
+     ticket:<id>:job_ended, ticket:<id>:ci_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -88,6 +91,8 @@ pub enum Trigger {
     JobEnded(i64),
     /// The end of the next job on the ticket.
     TicketJobEnded(TicketId),
+    /// CI has ended on the ticket's head (`ci_ended.rs`).
+    CiEnded(TicketId),
     /// The dispatcher's tick that finds a lane or build slot free on the
     /// connected host with this name.
     HostFree(String),
@@ -129,6 +134,7 @@ impl Trigger {
                 Trigger::TopicClosed(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
             }
             (Some("ticket"), (Some("job_ended"), None, _)) => Trigger::TicketJobEnded(ticket(id)?),
+            (Some("ticket"), (Some("ci_ended"), None, _)) => Trigger::CiEnded(ticket(id)?),
             (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
             (Some("job"), (Some("ended"), None, _)) => {
                 Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
@@ -149,7 +155,8 @@ impl Trigger {
             | Trigger::Merged(ticket)
             | Trigger::Parked(ticket, _)
             | Trigger::Live(ticket)
-            | Trigger::TicketJobEnded(ticket) => Some(*ticket),
+            | Trigger::TicketJobEnded(ticket)
+            | Trigger::CiEnded(ticket) => Some(*ticket),
             Trigger::Post(_, ticket) => *ticket,
             Trigger::TopicClosed(_)
             | Trigger::At(_)
@@ -492,6 +499,9 @@ pub struct Commitment {
     pub subject: Option<String>,
     /// Added with `--even-if-closed`: its ticket's close fires it.
     pub even_if_closed: bool,
+    /// The ticket a timed reminder is about, whose facts its run is given.
+    /// Its close settles nothing.
+    pub about_ticket: Option<TicketId>,
 }
 
 impl Commitment {
@@ -503,7 +513,7 @@ impl Commitment {
 
 pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires, \
-     subject_kind, subject_id, even_if_closed";
+     subject_kind, subject_id, even_if_closed, about_ticket";
 
 pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
@@ -535,6 +545,7 @@ pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
             (kind, _) => kind,
         },
         even_if_closed: row.get(19)?,
+        about_ticket: row.get::<_, Option<i64>>(20)?.map(TicketId),
     })
 }
 
@@ -641,7 +652,7 @@ impl Store {
             Err(error) => return Err(error),
         };
         check_text(text)?;
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
@@ -684,11 +695,11 @@ impl Store {
             _ => None,
         };
         self.check_cap(role, cap)?;
-        let id: i64 = tx.query_row(
+        let id: i64 = self.conn.query_row(
             "INSERT INTO commitments
              (role, trigger, ticket, fire_at, text, state, created_at, created_by, activation,
-              even_if_closed, on_time)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9, ?10) RETURNING id",
+              even_if_closed, on_time, about_ticket)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?1, ?8, ?9, ?10, ?11) RETURNING id",
             params![
                 role,
                 written,
@@ -699,12 +710,18 @@ impl Store {
                 now.0,
                 self.activation_of(role),
                 even_if_closed,
-                on_time
+                on_time,
+                // Only a timed reminder is told facts.
+                fire_at
+                    .and(self.adding_run_ticket(role)?)
+                    .map(|ticket| ticket.0)
             ],
             |row| row.get(0),
         )?;
         let commitment = self.commitment(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(commitment)
     }
 
@@ -734,7 +751,7 @@ impl Store {
             Repeating::Wake(_) => None,
         };
         check_text(text)?;
-        let tx = self.transaction()?;
+        let tx = self.join()?;
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
@@ -753,10 +770,11 @@ impl Store {
             )));
         }
         self.check_cap(role, cap)?;
-        let id: i64 = tx.query_row(
+        let id: i64 = self.conn.query_row(
             "INSERT INTO commitments
-             (role, trigger, fire_at, text, state, created_at, created_by, repeat, activation)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1, ?7) RETURNING id",
+             (role, trigger, fire_at, text, state, created_at, created_by, repeat, activation,
+              about_ticket)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?1, 1, ?7, ?8) RETURNING id",
             params![
                 role,
                 trigger,
@@ -764,12 +782,17 @@ impl Store {
                 text,
                 text_of(CommitmentState::Open)?,
                 self.now().0,
-                self.activation_of(role)
+                self.activation_of(role),
+                fire_at
+                    .and(self.adding_run_ticket(role)?)
+                    .map(|ticket| ticket.0)
             ],
             |row| row.get(0),
         )?;
         let commitment = self.commitment(id)?;
-        tx.commit()?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
         Ok(commitment)
     }
 

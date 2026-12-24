@@ -29,8 +29,8 @@ pub use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
+use headlines::{Since, first_and_newest, headlines};
 pub use headlines::{delivered_post_revisions, shown_posts, write_line};
-use headlines::{first_and_newest, headlines};
 pub use lessons::matched_lessons;
 pub(crate) use lessons::met_line;
 use lessons::{always, commitments, live_commitments, matched};
@@ -439,6 +439,8 @@ struct About {
     ticket: Option<TicketId>,
     /// The topic root, for a topic subject.
     topic: Option<i64>,
+    /// The root of the thread the subject's posts are in, if it has one.
+    thread: Option<i64>,
     repo: Option<String>,
 }
 
@@ -555,10 +557,12 @@ pub fn build_carrying(
     let (applied, left_out) = (ids(&cut.kept), ids(&cut.left_out));
     parts.push(hold(lessons));
     parts.push(subject_part);
-    parts.push(hold(decisions(store, role, &about, None, &owners)?));
+    parts.push(hold(decisions(store, name, role, &about, None, &owners)?));
     // The session the subject has, if any yet: its own writes are no
     // headlines, and its journal lines are listed again below.
     let session = store.find_session(name, subject, about.ticket, turn)?;
+    // What the parts above give, which the headlines do not repeat.
+    let mut given: String = parts.iter().map(|part| part.text.as_str()).collect();
     // A reminder batch lists its members in its subject and names no other
     // live reminder, one the role lately added included.
     let skip = match subject.wake {
@@ -574,6 +578,8 @@ pub fn build_carrying(
     rendered.extend(owners.texts().iter().flat_map(|text| shown_posts(text)));
     let unstarted = unstarted::part(store, name, role, subject, &rendered, read_at)?;
     let room = role.headlines_max_bytes - unstarted.as_ref().map_or(0, |part| part.text.len());
+    given.extend(unstarted.iter().map(|part| part.text.as_str()));
+    given.push_str(&owners.texts().join("\n"));
     parts.extend(unstarted);
     parts.push(hold(headlines(
         store,
@@ -583,6 +589,7 @@ pub fn build_carrying(
         session.as_ref().map(|session| session.id),
         None,
         &skip,
+        &given,
     )?));
     let key = match &session {
         Some(session) => Some(session.key.clone()),
@@ -870,6 +877,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
     Ok(About {
         ticket,
         topic,
+        thread: prompts::thread_of(store, subject)?,
         repo,
     })
 }
@@ -962,7 +970,7 @@ pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
         post.id,
         post.kind.word(),
         post.sender,
-        post.addressee,
+        post.addressee_shown(),
         when(post.at),
     )
 }
@@ -987,7 +995,7 @@ pub(crate) fn post_headline_head(post: &Post, revision: i64, age: &str) -> Strin
         post.id,
         post.kind.word(),
         post.sender,
-        post.addressee
+        post.addressee_shown()
     )
 }
 
@@ -1235,7 +1243,9 @@ fn subject_part(
                 ),
                 budget / 4,
             );
-            lead.push_str("\n\n");
+            lead.push('\n');
+            lead += &cut(&reminders::ticket_facts(store, &commitment)?, budget / 4);
+            lead.push('\n');
             if let Some(post) = commitment.fired_post {
                 // The due post opens with its headline and a blank line,
                 // then the commitment's text, shown above: what follows it
@@ -1429,10 +1439,14 @@ fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part
         .into_iter()
         .map(|line| format!("- {line}\n"))
         .collect();
+    // With a ticket the last line counts what the part leaves out: it keeps
+    // its room whatever the budget cuts.
+    let counts = about.ticket.and_then(|_| lines.pop()).unwrap_or_default();
     for activation in store
         .earlier_activations(name, None, None)?
         .iter()
         .take(ACTIVATIONS_CAP)
+        .filter(|activation| about.ticket.is_none() || activation.ticket == about.ticket)
     {
         lines.push(format!(
             "- activation A-{} on {}: {}\n",
@@ -1440,14 +1454,21 @@ fn factory(store: &Store, name: &str, role: &Role, about: &About) -> Result<Part
         ));
     }
     let left_out = |n| format!("{n} lines left out; `yard status`\n");
-    Ok(fit(
+    let empty = match counts.is_empty() {
+        true => "Nothing running or parked.\n",
+        false => "",
+    };
+    let (mut part, _) = fit(
         "The factory now",
         &lines,
-        role.factory_max_bytes,
-        "Nothing running or parked.\n",
+        role.factory_max_bytes.saturating_sub(counts.len()),
+        empty,
         left_out,
-    )
-    .0)
+    );
+    // Before the blank line that ends the part.
+    part.text.insert_str(part.text.len() - 1, &counts);
+    part.budget = role.factory_max_bytes;
+    Ok(part)
 }
 
 /// The note a `post` subject names, when it is one the owner started for

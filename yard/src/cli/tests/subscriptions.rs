@@ -23,7 +23,7 @@ fn subscribe_and_unsubscribe_decide_who_a_later_post_reaches() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     );
     let reply = |text: &str| {
@@ -75,7 +75,7 @@ fn open_topics_lists_the_subscribed_threads_with_the_unread_first() {
         post(
             &world,
             &[
-                "--from", "surveyor", "--to", to, "--kind", "post", "--text", text,
+                "--from", "surveyor", "--ask", to, "--kind", "post", "--text", text,
             ],
         )
     };

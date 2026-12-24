@@ -8,7 +8,7 @@ fn yard_topic_rename_titles_a_thread_its_role_is_subscribed_to() {
             "post",
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
             "--kind",
             "post",
@@ -49,7 +49,7 @@ fn a_tag_subscribes_and_reads_print_subscribers_comma_separated_and_unread() {
     let world = World::new("tags");
     let post = |args: &[&str]| world.yard(&[&["post"], args].concat()).map(|out| out.text);
     let root = post(&[
-        "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+        "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
     ])
     .unwrap();
     post(&[
@@ -59,7 +59,7 @@ fn a_tag_subscribes_and_reads_print_subscribers_comma_separated_and_unread() {
         "post",
         "--reply-to",
         &root,
-        "--to",
+        "--ask",
         "switchyard",
         "--text",
         "@owner look",
@@ -193,6 +193,38 @@ fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
     assert_eq!(all.value.as_array().unwrap().len(), 3);
     let live = world.yard(&["commitment", "list"]).unwrap();
     assert_eq!(live.value.as_array().unwrap().len(), 1);
+
+    // --ticket is for a timed reminder, and refuses storing nothing.
+    let about = |when: &str, ticket: &str| {
+        world.yard(&[
+            "commitment",
+            "add",
+            "--role",
+            "surveyor",
+            "--when",
+            when,
+            "--then",
+            "look",
+            "--ticket",
+            ticket,
+        ])
+    };
+    let open = |world: &World| {
+        let open = [crate::store::CommitmentState::Open];
+        world.store.commitments(None, &open).unwrap()
+    };
+    let held = open(&world).len();
+    let event = about("ticket:1:merged", "t-1").unwrap_err();
+    assert!(
+        event
+            .to_string()
+            .contains("--ticket is for a timed reminder")
+    );
+    assert!(about("in:5m", "t-99").is_err());
+    assert_eq!(open(&world).len(), held);
+    about("in:5m", "t-1").unwrap();
+    let added = open(&world).pop().unwrap();
+    assert_eq!(added.about_ticket, Some(TicketId(1)));
 }
 
 #[test]
@@ -698,7 +730,7 @@ fn an_activations_reply_to_an_unshown_root_is_refused() {
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), 0, "h", "j")
         .unwrap();
     let root = world
         .yard(&[
@@ -764,7 +796,7 @@ fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), 0, "h", "j")
         .unwrap();
     // The owner writes after the prompt was built.
     let later = world
@@ -1175,7 +1207,7 @@ fn a_roles_post_to_a_role_with_no_budget_is_refused_and_the_owners_succeeds() {
     let roles = world
         .yard(
             &[
-                &["post", "--from", "surveyor", "--to", "flywheel"][..],
+                &["post", "--from", "surveyor", "--ask", "flywheel"][..],
                 &note,
             ]
             .concat(),
@@ -1190,7 +1222,7 @@ fn a_roles_post_to_a_role_with_no_budget_is_refused_and_the_owners_succeeds() {
     // `--quiet` and `--cc` are gone: refused as unknown flags.
     for gone in [&["--quiet"][..], &["--cc", "switchyard"]] {
         let args = [
-            &["yard", "post", "--from", "surveyor", "--to", "flywheel"][..],
+            &["yard", "post", "--from", "surveyor", "--ask", "flywheel"][..],
             gone,
             &note,
         ]
@@ -1205,7 +1237,7 @@ fn react_stores_and_removes_a_reaction_and_refuses_an_unconfigured_name_and_a_no
     let world = World::new("react");
     world
         .yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "x",
         ])
         .unwrap();
     let reacted = world
@@ -1254,7 +1286,7 @@ fn post_quote_stores_an_earlier_post_of_the_thread_and_refuses_one_elsewhere() {
         let args: Vec<&str> = base.into_iter().chain(args.split(' ')).collect();
         Ok(world.yard(&args)?.text.parse().unwrap())
     };
-    let note = "--to flywheel --kind post";
+    let note = "--ask flywheel --kind post";
     let (here, there) = (post(note).unwrap(), post(note).unwrap());
     let reply = |root: i64| format!("--kind post --reply-to {root}");
     let first = post(&reply(here)).unwrap();
@@ -1437,13 +1469,14 @@ fn a_wait_returns_a_reply_and_a_resolve_addressed_to_the_waiter() {
         .new_post(&board_post("surveyor", "owner", "look"))
         .unwrap();
     assert!(wait(root.id).is_empty());
+    let looked = NewPost {
+        addressee: None,
+        kind: PostKind::Post,
+        reply_to: Some(root.id),
+        ..board_post("surveyor", "all", "looked")
+    };
     let reply = store
-        .new_post(&NewPost {
-            addressee: None,
-            kind: PostKind::Post,
-            reply_to: Some(root.id),
-            ..board_post("surveyor", "all", "looked")
-        })
+        .new_post_tagged(&looked, &["owner".to_string()])
         .unwrap();
     assert_eq!(wait(root.id), vec![reply.clone()]);
     let resolved = store.resolve_topic(root.id, "yardd", None).unwrap();
@@ -1804,7 +1837,7 @@ fn a_roles_post_and_edit_with_a_bare_number_naming_no_post_are_refused() {
     let world = World::new("bare-number");
     let post = |text: &str| {
         world.yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", text,
         ])
     };
     let root = post("hi").unwrap().text;
@@ -1832,14 +1865,14 @@ fn a_refused_bare_number_names_each_number_it_refuses_and_writes_nothing() {
     let world = World::new("bare-number-refused");
     let root = world
         .yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ])
         .unwrap()
         .text;
     // A PR's number is no bare number; the one after no kind is.
     let text = "PR #11780 and then #11781";
     let Err(CliError::Usage(message)) = world.yard(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", text,
     ]) else {
         panic!("a post naming no post was not refused");
     };
@@ -1873,7 +1906,7 @@ fn a_roles_bare_number_that_is_not_a_post_link_is_not_refused() {
     let world = World::new("bare-number-kept");
     let root = world
         .yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ])
         .unwrap()
         .text;
@@ -1895,7 +1928,7 @@ fn a_roles_bare_number_that_is_not_a_post_link_is_not_refused() {
     ];
     for text in texts {
         let posted = world.yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", text,
         ]);
         assert!(posted.is_ok(), "{text:?} was refused: {posted:?}");
         let edited = world.yard(&[
@@ -1988,7 +2021,7 @@ fn a_roles_bare_number_is_refused_or_kept_by_the_apps_link_rules() {
     let world = World::new("bare-number-rules");
     let post = |text: &str| {
         world.yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+            "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", text,
         ])
     };
     let refused = [

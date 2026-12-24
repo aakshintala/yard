@@ -102,6 +102,7 @@ fn a_channel_read_counts_every_unread_thread_and_mark_all_read_clears_them() {
     );
 
     // A post arriving, and a thread being read, change the next read's count.
+    world.store.subscribe_topic(roots[1], "surveyor").unwrap();
     reply(&world, roots[1], "More");
     assert_eq!(json_of(&world, path)["unread"]["count"], 13);
     world.store.mark_read(roots[0], roots[0]).unwrap();
@@ -503,6 +504,7 @@ fn mark_all_read_in_the_inbox_marks_everything_unread_and_nothing_else() {
         .unwrap();
     let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
     let top = message(&world, standing, "A message");
+    world.store.subscribe_topic(top, "surveyor").unwrap();
     message(&world, top, "In its thread");
     // What Unread does not list: a question, which is Needs you's, and a thread between roles.
     let asked = world
@@ -524,6 +526,7 @@ fn mark_all_read_in_the_inbox_marks_everything_unread_and_nothing_else() {
     let needs = json_of(&world, "/api/needs-you")["topics"].clone();
     // The newest post the Inbox read held, then one that arrives after it.
     let through = world.store.last_post_id().unwrap();
+    world.store.subscribe_topic(channel, "surveyor").unwrap();
     reply(&world, channel, "Since the read");
 
     let (code, value) = mark_inbox(&world, &phone.session, through);

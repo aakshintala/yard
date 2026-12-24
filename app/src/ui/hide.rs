@@ -1,8 +1,8 @@
 //! A channel's header (console-api.md, Channels, Hide and Finding it, and The channel's shelf):
-//! the Shelf glyph at every width, before ⋯; "Hide" under More on a piece of work or stream that
-//! shows in the sidebar, and no More where there is nothing for it; "Show in sidebar" on one that
-//! is hidden. A role's page has none of them. Both send `POST /api/works/{slug}/hidden`, a
-//! session write.
+//! the Shelf glyph at every width, before ⋯, on a channel and on a role's page; "Hide" under More
+//! on a piece of work or stream that shows in the sidebar, and no More where there is nothing for
+//! it; "Show in sidebar" on one that is hidden. A role's page has neither Hide nor Show. Both
+//! send `POST /api/works/{slug}/hidden`, a session write.
 
 use rune::{El, Tx};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem};
@@ -36,14 +36,11 @@ fn work(c: &Channel) -> Option<(&str, bool)> {
 /// "Show in sidebar" on a work that is hidden; and the line a refused write leaves.
 pub(super) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
     let mut bar = super::channel::head(c, back, k, device);
-    let Place::Channel(channel, name) = &c.place else {
-        return bar;
-    };
-    let (channel, name) = (channel.clone(), name.clone());
+    let (of, name) = (shelf::of(&c.place), c.place.title());
     bar = bar.child(
         icons::glyph(&icons::SHELF, "Shelf")
             .pressed(c.shelf_open)
-            .on_press(move |st: &mut State| shelf::toggle(st, channel.clone(), name.clone()))
+            .on_press(move |st: &mut State| shelf::toggle(st, of.clone(), name.clone()))
             .build(k)
             .key("channel-shelf"),
     );

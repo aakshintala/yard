@@ -17,6 +17,7 @@ use crate::types::Timestamp;
 use parks::red_main_fix;
 
 mod adopted_output;
+mod asks;
 mod basics;
 mod board;
 mod cards;
@@ -39,6 +40,7 @@ mod spec_gap_ruling;
 mod split_answer;
 mod subscriptions;
 mod tickets;
+mod work_edit;
 
 /// A quote of a line that still shows each of `open`, as a Verifier
 /// that keeps them open gives (D-203-1).
@@ -968,7 +970,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), 0, "h", "j")
         .unwrap();
     let root = world
         .yard(&[

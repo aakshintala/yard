@@ -15,7 +15,8 @@ mod unnamed;
 /// (roles.md section 4).
 #[test]
 fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let config = Config::parse(
         &with(
@@ -83,7 +84,8 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
 /// loads; a refresh of 0 seconds fails config load.
 #[test]
 fn the_quota_feed_keys_load() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let base = testing::text("yard.db");
     let config = Config::parse(&base, dir).unwrap();
     assert_eq!(config.quota.feed, None);
@@ -114,7 +116,8 @@ fn the_quota_feed_keys_load() {
 /// name, naming the ticket that took them out (t-1183).
 #[test]
 fn removed_owner_permission_keys_are_refused_naming_t_1183() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
     let config = Config::parse(&with(""), dir).unwrap();
     assert_eq!(config.owner, OwnerSettings::default());
@@ -135,7 +138,8 @@ fn removed_owner_permission_keys_are_refused_naming_t_1183() {
 /// it; patterns that compile load, with the backoff's default.
 #[test]
 fn a_limit_pattern_that_does_not_compile_fails_config_load() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let good = format!(
         "{}\n[quota]\nlimit_patterns = [\"limit (?P<reset>\\\\d+)\"]\n\
              [quota.providers.p1]\nlimit_patterns = [\"rate limited\"]\n",
@@ -162,7 +166,8 @@ fn a_limit_pattern_that_does_not_compile_fails_config_load() {
 /// and a pipeline a load rule refuses, fail the load.
 #[test]
 fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let base = testing::text("yard.db");
     let config = Config::parse(&base, dir).unwrap();
     assert!(config.pipelines.pipelines.is_empty());
@@ -268,7 +273,8 @@ type = "merge"
 /// and refuses a `remove` pattern that does not compile.
 #[test]
 fn session_log_keys_load_and_a_bad_pattern_fails() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
     assert_eq!(config.session_log, SessionLog::default());
     assert_eq!(config.session_log.keep_days, 90);
@@ -1350,7 +1356,8 @@ fn job_build_dir_takes_slot_copy_and_refuses_other_values() {
 /// not the default `flywheel`, which names no configured role.
 #[test]
 fn one_role_and_no_standup_chair_makes_that_role_the_chair() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
     assert_eq!(config.standup.chair, "surveyor");
@@ -1361,7 +1368,8 @@ fn one_role_and_no_standup_chair_makes_that_role_the_chair() {
 /// named chair that is no role fails as role add's load does.
 #[test]
 fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let config = Config::parse(&with(""), dir).unwrap();
     assert_eq!(config.standup.chair, "");
@@ -1391,7 +1399,8 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
 /// activation, and it is a role that never activates.
 #[test]
 fn the_chief_is_one_role_and_one_that_never_activates() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let one = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nactivations = false\nchief = true\n";
     assert!(Config::parse(&with(one), dir).unwrap().roles.unwrap()["a"].chief);
