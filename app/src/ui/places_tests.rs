@@ -462,3 +462,132 @@ fn a_thread_left_at_its_foot_comes_back_at_the_newest_reply() {
         "the newest reply is in view: scrolled to {at:?} of {max:?}"
     );
 }
+
+/// Draws frames that do not move the clock until `done`: no timed read comes due, so only a
+/// read made at once can satisfy it (t-1741).
+fn at_once(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&mut Runtime<State>) -> bool) {
+    for _ in 0..3_000 {
+        rt.frame(0.0);
+        if done(rt) {
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("never read at once: {what}");
+}
+
+fn at_foot(rt: &Runtime<State>) -> bool {
+    let at = rt.scroll_offset_f64("thread-posts");
+    let max = rt.scroll_max_f64("thread-posts");
+    at.zip(max)
+        .is_some_and(|(o, m)| m.1 > 100.0 && (m.1 - o.1).abs() < 1.0)
+}
+
+/// General with its first thread, of 60 posts, open at its foot.
+fn long_open() -> (std::sync::Arc<Fake>, Runtime<State>, u64) {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    let first = first_row(&mut rt);
+    fake.serve(&format!("/api/topics/{first}"), long(first, 60));
+    let id = open_first(&mut rt);
+    wait(&mut rt, "it opens at the foot", at_foot);
+    (fake, rt, id)
+}
+
+fn reply_at_foot(rt: &mut Runtime<State>) {
+    at_once(rt, "the reply at the foot", |rt| {
+        has(rt, "post-61") && at_foot(rt)
+    });
+}
+
+#[test]
+fn choosing_the_channel_again_reads_its_thread_at_once() {
+    let (fake, mut rt, id) = long_open();
+    go(&mut rt, "channel-eval");
+    fake.serve(&format!("/api/topics/{id}"), long(id, 61));
+    tap(&mut rt, "channel-general");
+    reply_at_foot(&mut rt);
+    assert_eq!(open(&mut rt), Some(id));
+}
+
+#[test]
+fn back_to_a_channel_reads_its_thread_at_once() {
+    let (fake, mut rt, id) = long_open();
+    go(&mut rt, "channel-eval");
+    fake.serve(&format!("/api/topics/{id}"), long(id, 61));
+    rt.update(|st, _| super::back(st));
+    reply_at_foot(&mut rt);
+    assert_eq!(open(&mut rt), Some(id));
+}
+
+#[test]
+fn a_thread_carried_beside_another_place_reads_at_once() {
+    let (fake, mut rt, id) = long_open();
+    fake.serve(&format!("/api/topics/{id}"), long(id, 61));
+    rt.update(|st, _| {
+        super::places::go(st, Place::Role("coordinator".into()));
+    });
+    reply_at_foot(&mut rt);
+    assert_eq!(open(&mut rt), Some(id));
+    assert_eq!(place(&mut rt).as_deref(), Some("role-coordinator"));
+}
+
+/// The thread between is left at its foot, so the one gone back to is first drawn there.
+#[test]
+fn a_thread_left_scrolled_up_stays_and_says_there_are_newer_posts() {
+    let (fake, mut rt, id) = long_open();
+    let [x, y, w, h] = rect(&rt, "thread-posts");
+    rt.wheel(x + w / 2.0, y + h / 2.0, 400.0);
+    wait_state(
+        &mut rt,
+        "the thread is scrolled up",
+        |st| matches!(st.top(), Screen::Thread(t) if thread::keep::is_away(t)),
+    );
+    let mut last = f64::NAN;
+    wait(&mut rt, "the scroll stops", |rt| {
+        let now = rt
+            .scroll_offset_f64("thread-posts")
+            .map_or(f64::NAN, |o| o.1);
+        let still = now == last;
+        last = now;
+        still
+    });
+    let at = last;
+
+    go(&mut rt, "channel-eval");
+    let other = first_row(&mut rt);
+    fake.serve(&format!("/api/topics/{other}"), long(other, 30));
+    open_first(&mut rt);
+    wait(&mut rt, "the other thread opens at the foot", at_foot);
+
+    fake.serve(&format!("/api/topics/{id}"), long(id, 61));
+    tap(&mut rt, "channel-general");
+    at_once(&mut rt, "newer posts are said", |rt| {
+        has(rt, "new-messages")
+            && rt
+                .scroll_offset_f64("thread-posts")
+                .is_some_and(|o| (o.1 - at).abs() < 1.0)
+    });
+    assert_eq!(open(&mut rt), Some(id));
+}
+
+#[test]
+fn a_read_still_out_when_the_place_was_left_does_not_delay_the_next() {
+    let (fake, mut rt, id) = long_open();
+    let path = format!("/api/topics/{id}");
+    let asked = || fake.asked().iter().filter(|u| u.ends_with(&path)).count();
+    let before = asked();
+    fake.hold_next_read(&path, long(id, 60));
+    wait_state(&mut rt, "the timed read is out", |_| asked() > before);
+    go(&mut rt, "channel-eval");
+    fake.serve(&path, long(id, 61));
+    tap(&mut rt, "channel-general");
+    reply_at_foot(&mut rt);
+    fake.release_next_read();
+    for _ in 0..30 {
+        rt.frame(0.0);
+        std::thread::yield_now();
+    }
+    assert!(has(&rt, "post-61"), "the older answer changes nothing");
+}

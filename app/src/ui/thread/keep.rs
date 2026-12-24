@@ -17,7 +17,7 @@ pub(in crate::ui) fn home(t: &Thread) -> Option<Place> {
 }
 
 /// Where the posts were scrolled up to when the owner had left the foot, read before the thread
-/// is drawn again; at the foot it opens at the foot, as it sticks there. Forgets the place it
+/// is drawn again; `None` at the foot. Forgets the place it
 /// was laid out at, so [`restore`] waits for the next layout.
 pub(in crate::ui) fn rewind(t: &Thread) -> Option<f32> {
     let y = offset(t);
@@ -30,13 +30,18 @@ pub(in crate::ui) fn offset(t: &Thread) -> Option<f32> {
     t.away.then_some(t.scroll.get().0.offset[1])
 }
 
-/// Scrolls the posts to `y` once they are laid out with the read; returns whether it did.
-pub(in crate::ui) fn restore(t: &Thread, y: f32, tx: &mut Tx) -> bool {
+/// Scrolls the posts to `y`, or to the foot with none, once they are laid out with the read;
+/// returns whether it did. The foot is asked for: every thread's posts share one scroll state,
+/// so they are not there by themselves.
+pub(in crate::ui) fn restore(t: &Thread, y: Option<f32>, tx: &mut Tx) -> bool {
     let laid = t.scroll.get().1;
     if laid == 0 || laid != drawn(t) {
         return false;
     }
-    tx.scroll_to_instant("thread-posts", 0.0, y);
+    match y {
+        Some(y) => tx.scroll_to_instant("thread-posts", 0.0, y),
+        None => tx.scroll_to_bottom("thread-posts"),
+    }
     true
 }
 
