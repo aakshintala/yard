@@ -109,3 +109,41 @@ fn a_check_that_ends_leaves_the_temp_dir_of_another_running_check() {
         assert!(!two_dir.exists(), "stopped: {stopped}");
     }
 }
+
+/// Two activations never share a `TMPDIR`, so a file of one short name in
+/// each is its own (t-1691).
+#[test]
+fn two_activations_get_their_own_tmpdir() {
+    let setup = Setup::new("activation-tmpdir");
+    let runner = setup.runner();
+    setup.record("DONE", "Looked.");
+    fs::write(
+        setup.bin("claude.pre"),
+        "printf '%s' \"${TMPDIR-unset}\" > \"$dir/run-$n.tmpdir\"\n",
+    )
+    .unwrap();
+    for (id, run) in [(9, 1), (10, 2)] {
+        let spec = JobSpec {
+            kind: JobKind::Activation,
+            brief: "The brief.\n".to_string(),
+            activation: Some(crate::ports::job_runner::ActivationJob {
+                outputs: None,
+                id,
+                model: "example/role:high".to_string(),
+                timeout_ms: 60_000,
+                token: format!("role-token-for-{run}"),
+                compact_window_tokens: 120_000,
+                prompt_cache: None,
+                auto_mode_settings: None,
+                owner_messages: Vec::new(),
+            }),
+            ..setup.spec(JobKind::Activation)
+        };
+        let job = runner
+            .start(&format!("t-0-activation-1000-{id}"), &spec)
+            .unwrap();
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    }
+    let tmpdir = |run: u32| fs::read_to_string(setup.bin(&format!("run-{run}.tmpdir"))).unwrap();
+    assert_ne!(tmpdir(1), tmpdir(2), "both activations share one TMPDIR");
+}
