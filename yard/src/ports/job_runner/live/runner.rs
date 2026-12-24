@@ -783,6 +783,9 @@ impl LiveJobRunner {
                 if !left.is_empty() {
                     eprintln!("yard: {key}: still running in the check's cgroup: {left:?}");
                 }
+                if let Some(kept) = cgroup.kept_note() {
+                    let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {kept}\n"));
+                }
             }
             match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
                 Ok(left) => {

@@ -20,8 +20,9 @@
 //! going away) the supervisor kills the command's group, the rest of its
 //! session, and what the check started that left both:
 //! - Where its unit delegates a cgroup (`Delegate=yes`), the check starts in a
-//!   cgroup of its own and the end kills everything the cgroup lists
-//!   (D-755-1). It is empty-handed without the delegation, so:
+//!   cgroup of its own and the end kills everything it and the cgroups
+//!   made inside it list, and removes them (D-755-1). It is empty-handed
+//!   without the delegation, so:
 //! - On Linux the supervisor adopts orphans (`PR_SET_CHILD_SUBREAPER`), so
 //!   everything the check leaves behind stays a descendant of the supervisor,
 //!   and it kills every descendant, whatever it did to its group, session or
@@ -636,8 +637,8 @@ fn spawn_wait(
 /// process (Linux: [`adopt_orphans`] put them there, whatever they did to
 /// their group, session or environment), and every process of this user
 /// marked with the check's [`CHECK_ID`] (the other hosts). What outlives that
-/// is named in the log, as are orphans of this user that began meanwhile and
-/// whose environment the host hides.
+/// is named in the log, as are cgroups that could not be removed, and orphans
+/// of this user that began meanwhile and whose environment the host hides.
 fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) {
     kill_group(pgid, None);
     let in_cgroup = cgroup
@@ -655,7 +656,8 @@ fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) 
             "could not look for processes the check started: {error}"
         )),
     };
-    if let Some(note) = note {
+    let kept = cgroup.and_then(CheckCgroup::kept_note);
+    for note in note.into_iter().chain(kept) {
         let _ = append(&args.dir.join(log_name(args)), &format!("\nyard: {note}\n"));
     }
 }

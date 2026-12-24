@@ -1,11 +1,13 @@
 //! A check's own cgroup (Linux, D-755-1): the command is started inside it, so
 //! everything it starts, however it detaches or clears its environment, is
-//! listed in it, and its end kills the list. It needs the runner's unit to
+//! listed in it or in a cgroup made inside it, and its end kills all of those
+//! and removes the cgroups. It needs the runner's unit to
 //! delegate its cgroup (`Delegate=yes`); without that, or off Linux, there is
 //! none and the other kills (group, session, descendants, mark) are all the
 //! check gets.
 
 use std::ffi::{CString, OsStr};
+use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -89,42 +91,80 @@ impl CheckCgroup {
         }
     }
 
-    /// The pids the cgroup lists.
-    fn members(&self) -> Vec<i32> {
-        fs::read_to_string(self.path.join("cgroup.procs"))
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| line.trim().parse().ok())
-            .collect()
+    /// The cgroup and every one below it, each after those inside it: the
+    /// order they can be removed in.
+    fn tree(&self) -> Vec<PathBuf> {
+        fn walk(path: &Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    walk(&entry.path(), found);
+                }
+            }
+            found.push(path.to_path_buf());
+        }
+        let mut found = Vec::new();
+        walk(&self.path, &mut found);
+        found
     }
 
-    /// Kill everything in the cgroup, again until it lists none or `wait` has
-    /// passed, reap what this process adopted, remove the cgroup when it is
-    /// empty, and return the pids still in it.
+    /// The pids the cgroup and every one below it list.
+    fn members(&self) -> Vec<i32> {
+        let mut pids = Vec::new();
+        for path in self.tree() {
+            let text = fs::read_to_string(path.join("cgroup.procs")).unwrap_or_default();
+            pids.extend(text.lines().filter_map(|l| l.trim().parse::<i32>().ok()));
+        }
+        pids
+    }
+
+    /// Remove the cgroups below this one, deepest first, then this one, and
+    /// say whether it is gone.
+    fn remove(&self) -> bool {
+        for path in self.tree() {
+            let _ = fs::remove_dir(path);
+        }
+        !self.path.exists()
+    }
+
+    /// Kill everything in the cgroup and those below it, again until they
+    /// list none or `wait` has passed, and reap what this process adopted.
+    /// When none is left, remove them all, tried again until `wait` has
+    /// passed. Returns the pids still listed; [`Self::kept_note`] then names
+    /// the cgroups that stayed.
     pub(in crate::ports::job_runner) fn kill(&self, wait: Duration) -> Vec<i32> {
         let deadline = Instant::now() + wait;
         loop {
-            // Every member at once, where the kernel has the file.
-            let _ = fs::write(self.path.join("cgroup.kill"), "1");
-            let members = self.members();
-            for pid in &members {
+            // Every member at once, those of the cgroups below included,
+            // where the kernel has the file. It is never created.
+            if let Ok(mut file) = fs::OpenOptions::new()
+                .write(true)
+                .open(self.path.join("cgroup.kill"))
+            {
+                let _ = file.write_all(b"1");
+            }
+            for pid in self.members() {
                 // SAFETY: kill and waitpid take plain integers; the status
                 // pointer is null. Only a child of this process is reaped.
                 unsafe {
-                    libc::kill(*pid, libc::SIGKILL);
-                    libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG);
+                    libc::kill(pid, libc::SIGKILL);
+                    libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG);
                 }
             }
             let left = self.members();
-            if left.is_empty() {
-                let _ = fs::remove_dir(&self.path);
-                return left;
-            }
-            if Instant::now() >= deadline {
+            if (left.is_empty() && self.remove()) || Instant::now() >= deadline {
                 return left;
             }
             thread::sleep(POLL / 4);
         }
+    }
+
+    /// The line the check's log carries for the cgroups that are still there
+    /// after [`Self::kill`], if any.
+    pub(in crate::ports::job_runner) fn kept_note(&self) -> Option<String> {
+        if !self.path.exists() {
+            return None;
+        }
+        Some(format!("could not remove the cgroups {:?}", self.tree()))
     }
 }
 
@@ -181,5 +221,35 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(left, Vec::<i32>::new());
         assert!(!stayed, "the check's cgroup and those inside it stayed");
+    }
+
+    /// A process only a cgroup two levels down lists is killed, and returned
+    /// while it stays listed; the cgroups that stay with it are named.
+    #[test]
+    fn a_kill_ends_and_returns_what_only_a_nested_cgroup_lists() {
+        let root = crate::testing::temp_path("yard-cg-nested-pid");
+        fs::create_dir_all(&root).unwrap();
+        let cg = CheckCgroup::make_under(&root, OsStr::new("/jobs/a")).unwrap();
+        let innermost = cg.path.join("inner").join("innermost");
+        fs::create_dir_all(&innermost).unwrap();
+        let mut child = crate::testing::command("sleep")
+            .arg("300")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let pid = child.id() as i32;
+        // A plain file keeps its list, as a process that will not end does.
+        fs::write(innermost.join("cgroup.procs"), pid.to_string()).unwrap();
+        let left = cg.kill(Duration::from_millis(300));
+        // SAFETY: kill takes plain integers; signal 0 only asks.
+        let killed = unsafe { libc::kill(pid, 0) } != 0;
+        let _ = child.kill();
+        let _ = child.wait();
+        let note = cg.kept_note().unwrap_or_default();
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(left, vec![pid]);
+        assert!(killed, "not killed");
+        assert!(note.contains(innermost.to_str().unwrap()), "{note}");
+        assert_eq!(cg.kept_note(), None);
     }
 }
