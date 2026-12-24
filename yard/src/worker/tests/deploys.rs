@@ -14,6 +14,7 @@ use crate::store::{Caps, Deploy, DeployEnding, DeployStep, REVIEW_WORKER};
 use crate::update_helper::testing::{Host, RUNNER_FAILED, Services};
 
 mod review_worker;
+mod token;
 
 /// What `yard caps` set on every host before the deploy.
 const CAPS: Caps = Caps {

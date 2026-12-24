@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,6 +13,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::{Helper, NOT_THE_PREVIOUS};
+use crate::testing::{TempDir, command};
 
 /// Why a fake helper puts the old build back after an install.
 pub(crate) const RUNNER_FAILED: &str = "the runner did not stay up";
@@ -46,6 +48,10 @@ pub(crate) struct Host {
     pub services: Services,
     /// Every request taken, in order.
     pub taken: Vec<Value>,
+    /// Whether a `fetch` is done by the real `deploy/yard-update.py`.
+    pub real_fetch: bool,
+    /// The `Authorization` headers the real helper sent GitHub.
+    pub sent: Vec<String>,
 }
 
 impl Host {
@@ -55,6 +61,36 @@ impl Host {
             previous: previous.map(str::to_string),
             ..Host::default()
         }
+    }
+
+    /// Have the real helper do the `fetch` that `request` is, the file as it
+    /// was written: its outcome and reason.
+    fn fetch_for_real(&mut self, request: &[u8]) -> (&'static str, String) {
+        let root = TempDir::new("update-helper", "fetch");
+        let dir = root.join("request");
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        fs::write(dir.join("request.json"), request).unwrap();
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/fetch_fixture.py");
+        let run = command("python3")
+            .args(["-I", "-B"])
+            .arg(script)
+            .arg(&*root)
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let said: Value = serde_json::from_slice(&run.stdout).unwrap();
+        self.sent = serde_json::from_value(said["sent"].clone()).unwrap();
+        if said["result"]["outcome"] != "fetched" {
+            let reason = said["result"]["reason"].as_str().unwrap();
+            return ("refused", reason.to_string());
+        }
+        let commit = said["result"]["commit"].as_str().unwrap();
+        self.fetched.insert(commit.to_string());
+        ("fetched", String::new())
     }
 
     /// Do `request`: its outcome and reason.
@@ -202,7 +238,10 @@ fn take(helper: &Helper, host: &Mutex<Host>, stopped: &AtomicBool, restarted: &d
         let mut host = host.lock().unwrap();
         host.taken.push(request.clone());
         let before = host.installed.clone();
-        let (outcome, reason) = host.done(&request);
+        let (outcome, reason) = match host.real_fetch && request["action"] == "fetch" {
+            true => host.fetch_for_real(&text),
+            false => host.done(&request),
+        };
         save(helper, &host);
         (outcome, reason, before, host.installed.clone())
     };

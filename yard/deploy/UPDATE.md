@@ -11,6 +11,13 @@ host and `yard worker` on a lane host, once `yard deploy start` has begun a
 deploy. What each does with a refused request is in
 `docs/design/worker.md`, section 9a.
 
+## A helper that refuses GitHub's tokens
+
+GitHub's tokens now hold `.` and `-`. A helper installed before it took them
+refuses every `fetch` with `invalid token`, and since it never replaces itself,
+no deploy can bring the new one. Install it again by hand on each host, from a
+newer checkout (below), before `yard deploy start` can work.
+
 ## Root's one-time setup
 
 The helper needs Python 3.9 or newer at `/usr/bin/python3`, with its standard

@@ -157,6 +157,14 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(result["outcome"], "fetched")
         self.assertNotIn(TODAYS_TOKEN, json.dumps(result))
 
+    def test_a_token_with_other_characters_is_refused(self):
+        for token in ("", " ", "ghs_a b", "ghs_a\n", "ghs_a\r\nX: y", "ghs_a\tb",
+                      "ghs_a\0", "ghs_a\x7f", "ghs_a+b", "ghs_a/b", "ghs_é", 1, None):
+            with self.subTest(token=token):
+                self.value["token"] = token
+                self.refused()
+        self.assertEqual(self.github.calls, [])
+
     def test_non_main_commit(self):
         self.github.commits = [{"sha": OLD}]
         self.refused()
