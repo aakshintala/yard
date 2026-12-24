@@ -7,12 +7,13 @@
 //!
 //! - `panic`: a panic's message, place, thread and backtrace, from the hook, on any thread.
 //! - `exit`: `exit()` was called, or `main` returned, without a quit: the backtrace of that call.
-//! - `running`: kept only while the app is in front. It names the build, launch time, platform,
-//!   device model and OS version, and the last reading of the app's memory footprint and of the
-//!   screen in front, rewritten at most every `EVERY_MS` while in front (t-1197). If it is still
-//!   there at the next launch, with no `panic` and no `exit`, the process was ended from outside
-//!   while in front: a kill, a watchdog, a memory limit or a signal; the footprint tells a memory
-//!   kill from the others.
+//! - `running`: kept only while the app is in front: on screen, and on the iPhone also active, so
+//!   an app swiped away from the app switcher leaves none (t-1704). It names the build, launch
+//!   time, platform, device model and OS version, and the last reading of the app's memory
+//!   footprint and of the screen in front, rewritten at most every `EVERY_MS` while in front
+//!   (t-1197). If it is still there at the next launch, with no `panic` and no `exit`, the process
+//!   was ended from outside while in front: a kill, a watchdog, a memory limit or a signal; the
+//!   footprint tells a memory kill from the others.
 //! - `collected-<id>.<mark>...`: a report whose `panic`, `exit` and `running` are still being
 //!   removed, so a launch ended part way through does not report the same end twice. The marks
 //!   are hashes of those files, so a later launch's are not taken for them.
@@ -102,8 +103,12 @@ fn panic_hook(dir: PathBuf, previous: Hook) -> Hook {
 
 /// What `running` holds that the launch fixes.
 static MARK: OnceLock<Mark> = OnceLock::new();
-/// The app is in front, so `running` is kept.
+/// The app is in front, so `running` is kept: `settle` gives it from `SHOWN` and `ACTIVE`.
 static FRONT: AtomicBool = AtomicBool::new(false);
+/// The app is on screen, as `front` last said.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+/// The app is active, as `focus` last said. It starts active, as an app is at launch.
+static ACTIVE: AtomicBool = AtomicBool::new(true);
 /// When `running` was last written, in milliseconds since 1970.
 static WRITTEN: AtomicU64 = AtomicU64::new(0);
 /// The screen in front, as `tick` last gave it.
@@ -112,6 +117,15 @@ static SCREEN: Mutex<String> = Mutex::new(String::new());
 /// written to another's report: the hook is process-wide and the tests run in parallel.
 #[cfg(test)]
 pub(crate) static PANIC_TESTS: Mutex<()> = Mutex::new(());
+/// Held by each test that drives the focus hook, which sets `ACTIVE` for the whole process.
+#[cfg(test)]
+pub(crate) static FOCUS_TESTS: Mutex<()> = Mutex::new(());
+
+/// Whether the app is on screen and active, as Rune last said through the hooks.
+#[cfg(test)]
+pub(crate) fn presence() -> (bool, bool) {
+    (SHOWN.load(Ordering::SeqCst), ACTIVE.load(Ordering::SeqCst))
+}
 
 struct Mark {
     build: String,
@@ -251,12 +265,32 @@ pub fn returned() {
     }
 }
 
-/// The app came to the front or went behind. An iPhone app is ended in the background as a
+/// The window went off screen or came back. An iPhone app is ended in the background as a
 /// matter of course, so only an end while in front is reported: `running` is kept only then.
 pub fn front(shown: bool) {
-    FRONT.store(shown, Ordering::SeqCst);
+    SHOWN.store(shown, Ordering::SeqCst);
+    settle();
+}
+
+/// The app became active or inactive. On the iPhone the app switcher, Control Center and a system
+/// alert make it inactive without backgrounding it, and iOS can end it there, so `running` is
+/// removed as it goes inactive and written again as it becomes active (t-1704).
+pub fn focus(active: bool) {
+    ACTIVE.store(active, Ordering::SeqCst);
+    settle();
+}
+
+/// Sets `running` from what Rune last said about the app: written while the app is in front,
+/// removed when it is not.
+fn settle() {
+    let now = in_front(
+        cfg!(target_os = "ios"),
+        SHOWN.load(Ordering::SeqCst),
+        ACTIVE.load(Ordering::SeqCst),
+    );
+    FRONT.store(now, Ordering::SeqCst);
     if let Some(dir) = DIR.get() {
-        if shown {
+        if now {
             rewrite(dir);
         } else {
             set_front(dir, "", false);
@@ -265,11 +299,10 @@ pub fn front(shown: bool) {
 }
 
 /// Whether the app is in front, from what Rune last said: on screen (`shown`) and, on the
-/// iPhone, active (`active`). The rule the focus and visibility hooks feed (t-1704).
-#[cfg(test)]
+/// iPhone, active (`active`). On the Mac an app behind another window stays in front, as
+/// before, since it is still on screen.
 fn in_front(ios: bool, shown: bool, active: bool) -> bool {
-    let _ = (ios, active);
-    shown
+    shown && (active || !ios)
 }
 
 /// Called at each frame with the screen in front: rewrites `running` with a new reading when the
@@ -672,6 +705,36 @@ mod tests {
     #[test]
     fn on_the_mac_an_app_behind_another_window_is_in_front() {
         assert!(in_front(false, true, false));
+    }
+
+    #[test]
+    fn on_the_iphone_running_follows_shown_and_active_through_a_switcher_trip() {
+        // The app as iOS leaves it: launched, then the app switcher from Yard (inactive, still
+        // shown), then a frame drawn while inactive, then back (visible before active, t-1704).
+        let ios = true;
+        let launch = (true, true);
+        let switcher = (true, false);
+        let frame_while_inactive = (true, false);
+        let back_visible = (true, false);
+        let back_active = (true, true);
+        let steps = [
+            launch,
+            switcher,
+            frame_while_inactive,
+            back_visible,
+            back_active,
+        ];
+        let kept: Vec<bool> = steps
+            .iter()
+            .map(|&(shown, active)| in_front(ios, shown, active))
+            .collect();
+        assert_eq!(kept, [true, false, false, false, true]);
+    }
+
+    #[test]
+    fn on_the_iphone_an_app_inactive_is_not_in_front_whether_shown_or_not() {
+        assert!(!in_front(true, false, false));
+        assert!(!in_front(true, true, false));
     }
 
     #[test]

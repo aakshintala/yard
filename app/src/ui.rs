@@ -603,8 +603,10 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
     channel::direct::check(st);
 }
 
-/// The app went behind another, or came to the front.
+/// The app went behind another, or came to the front. On the iPhone it is also inactive when the
+/// app switcher or Control Center is open, which `ended` is told too (t-1704).
 fn front(st: &mut State, focused: bool, _: &mut Tx) {
+    crate::ended::focus(focused);
     st.behind = !focused;
     if focused {
         signin::forward(st);
