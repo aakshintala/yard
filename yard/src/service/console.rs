@@ -781,6 +781,18 @@ impl Console {
                     None => Answer::error(400, true),
                 }
             }
+            "/api/reports" => match reports::range_days(query_of(target)) {
+                Some(days) => {
+                    self.read("/api/reports", |store| reports::week(store, days).map(Some))
+                }
+                None => Answer::error(400, true),
+            },
+            // No report can exist before its write does (console-api.md,
+            // "Reports"), so one repo's report is not found.
+            "/api/reports/standing" => match query_of(target).is_empty() {
+                true => self.read("/api/reports/standing", |_| Ok(Some(json!([])))),
+                false => Answer::error(404, true),
+            },
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
             }
@@ -1601,7 +1613,7 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 
 /// The fixed paths [`Console::route`] reads at, beside its pattern routes;
 /// every read under `/api/` wants a reader first (t-1187).
-const READS: [&str; 12] = [
+const READS: [&str; 14] = [
     "/api/system",
     "/api/settings",
     "/api/status",
@@ -1609,6 +1621,8 @@ const READS: [&str; 12] = [
     "/api/tickets",
     "/api/roles",
     "/api/rounds",
+    "/api/reports",
+    "/api/reports/standing",
     "/api/needs-you",
     "/api/inbox",
     "/api/topics",
@@ -2009,6 +2023,7 @@ mod phases;
 mod post_edits;
 mod push;
 mod refs;
+mod reports;
 mod roles;
 mod rounds;
 mod sessions;

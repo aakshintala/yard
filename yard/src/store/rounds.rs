@@ -87,6 +87,14 @@ pub struct RoundModel {
     pub fallback: bool,
 }
 
+/// One park of a ticket; `start` and `end` are in milliseconds.
+pub(super) struct Park {
+    pub reason: String,
+    pub start: i64,
+    /// `None` while it is open.
+    pub end: Option<i64>,
+}
+
 /// The value at percentile `p` (of 100) of `sorted`, by nearest rank.
 pub(super) fn nearest_rank(sorted: &[i64], p: usize) -> i64 {
     let rank = (sorted.len() * p).div_ceil(100).max(1);
@@ -102,12 +110,6 @@ impl Store {
     /// `parked` record while the ticket is already parked is the same park.
     /// A `spend.stopped` is no park here: `unassisted` counts it.
     pub fn park_report(&self, since: Timestamp) -> Result<Vec<ParkStat>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = 'parked' AND at >= ?1")?;
-        let tickets: Vec<i64> = statement
-            .query_map(params![since.0], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
         let now = self.now().0;
         // Per reason: each park's length in ms, and how many were repeats.
         let mut by_reason: Vec<(String, Vec<i64>, u32)> = Vec::new();
@@ -125,24 +127,15 @@ impl Store {
             by_reason[index].1.push(end - start);
             by_reason[index].2 += u32::from(repeat);
         };
-        for ticket in tickets {
+        for parks in self.parks_since(since)? {
             let mut ended: Vec<String> = Vec::new();
-            let mut open: Option<(String, i64)> = None;
-            for event in self.events(TicketId(ticket))? {
-                if event.name == "parked" {
-                    let reason = event.payload["reason"].as_str().unwrap_or_default();
-                    open.get_or_insert((reason.to_string(), event.at.0));
-                } else if matches!(
-                    event.name.as_str(),
-                    crate::dispatcher::UNPARKED | "close.requested" | "after_merge.done"
-                ) && let Some((reason, start)) = open.take()
-                {
-                    count(&reason, start, event.at.0, ended.contains(&reason));
-                    ended.push(reason);
+            for park in parks {
+                let end = park.end.unwrap_or(now);
+                let repeat = ended.contains(&park.reason);
+                count(&park.reason, park.start, end, repeat);
+                if park.end.is_some() {
+                    ended.push(park.reason);
                 }
-            }
-            if let Some((reason, start)) = open {
-                count(&reason, start, now, ended.contains(&reason));
             }
         }
         let mut parks: Vec<ParkStat> = by_reason
@@ -162,6 +155,45 @@ impl Store {
             .collect();
         parks.sort_by(|a, b| b.count.cmp(&a.count).then(a.reason.cmp(&b.reason)));
         Ok(parks)
+    }
+
+    /// The parks, oldest first, of each ticket that has a `parked` record at
+    /// or after `since`; its parks from before `since` are among them. A park
+    /// runs from the `parked` record that stops the ticket to its
+    /// `unparked`, `close.requested` or `after_merge.done`; a `parked` record
+    /// while the ticket is already parked is the same park.
+    pub(super) fn parks_since(&self, since: Timestamp) -> Result<Vec<Vec<Park>>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = 'parked' AND at >= ?1")?;
+        let tickets: Vec<i64> = statement
+            .query_map(params![since.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut all = Vec::with_capacity(tickets.len());
+        for ticket in tickets {
+            let mut parks: Vec<Park> = Vec::new();
+            for event in self.events(TicketId(ticket))? {
+                let open = parks.last_mut().filter(|park| park.end.is_none());
+                if event.name == "parked" {
+                    if open.is_none() {
+                        let reason = event.payload["reason"].as_str().unwrap_or_default();
+                        parks.push(Park {
+                            reason: reason.to_string(),
+                            start: event.at.0,
+                            end: None,
+                        });
+                    }
+                } else if matches!(
+                    event.name.as_str(),
+                    crate::dispatcher::UNPARKED | "close.requested" | "after_merge.done"
+                ) && let Some(park) = open
+                {
+                    park.end = Some(event.at.0);
+                }
+            }
+            all.push(parks);
+        }
+        Ok(all)
     }
 
     /// `unassisted` of `GET /api/rounds` (parks.md section 5, D-158-1): of
