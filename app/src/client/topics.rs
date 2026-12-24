@@ -130,9 +130,9 @@ pub struct Row {
     /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
     #[serde(default)]
     pub root_files: Vec<super::files::File>,
-    /// Up to three roles that replied, the latest first.
+    /// Who is subscribed to the thread, the owner included: the marks of its reply line.
     #[serde(default)]
-    pub repliers: Vec<String>,
+    pub subscribers: Vec<String>,
     #[serde(default)]
     pub unread: bool,
     /// Where the thread is placed, as the thread read's `place` (console-api.md, `topics[].place`);

@@ -39,8 +39,9 @@ pub(in crate::ui) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -
     )
 }
 
-/// The line under an entry: the reply count, the marks of up to three roles that replied, the
-/// latest first, and the time of the last reply; bold with a dot when it holds new replies.
+/// The line under an entry: the reply count, the marks of the first three subscribers in order
+/// of the name the app shows, "+<n>" for the rest, and the time of the last reply; bold with a
+/// dot when it holds new replies.
 fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     if r.replies == 0 {
         return None;
@@ -66,8 +67,17 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
             .font(if new { k.ty.small_medium } else { k.ty.small })
             .color(if new { k.c.text_base } else { k.c.text_muted }),
     );
-    for who in &r.repliers {
+    let mut marked: Vec<&String> = r.subscribers.iter().collect();
+    marked.sort_by_cached_key(|who| home::name(who).to_lowercase());
+    for who in marked.iter().take(3) {
         line = line.child(mark_of(nav, who, 16.0, k));
+    }
+    if marked.len() > 3 {
+        line = line.child(
+            text(format!("+{}", marked.len() - 3))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
     }
     Some(
         line.child(
@@ -293,7 +303,7 @@ mod tests {
     use super::super::tests::{EVAL, channel, opened};
     use crate::fixtures::Fake;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, texts, until};
+    use crate::ui_tests::{PHONE, element, texts, until};
 
     /// The eval channel holding thread 500, its root cut to "The start", whose thread's root
     /// reads "The start and the rest".
@@ -318,6 +328,47 @@ mod tests {
         thread["posts"][0]["text"] = whole.into();
         fake.serve("/api/topics/500", thread.to_string());
         opened(&fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn a_reply_line_draws_the_owners_mark_when_only_the_owner_replied() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "flywheel".into();
+        row["replies"] = 1.into();
+        row["repliers"] = json!([]);
+        row["subscribers"] = json!(["flywheel", "owner"]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        assert!(crate::ui_tests::has(&rt, "replies-500"), "no reply line");
+        // The owner did not start the thread, so only the reply line can draw this mark.
+        assert!(crate::ui_tests::has(&rt, "mark-owner"), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn a_reply_line_draws_the_first_three_subscribers_by_name_then_the_rest() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "coordinator".into();
+        row["replies"] = 1.into();
+        row["repliers"] = json!(["zed"]);
+        row["subscribers"] = json!(["zed", "owner", "flywheel", "design", "review"]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        // Design, Flywheel, Review, You, Zed: the first three by name, then the other two.
+        let x = |role: &str| element(&rt, &format!("mark-{role}")).map(|e| e.rect[0]);
+        let (design, flywheel, review) = (x("design"), x("flywheel"), x("review"));
+        assert!(design.is_some() && design < flywheel && flywheel < review, "{:?}", texts(&rt));
+        assert_eq!((x("owner"), x("zed")), (None, None));
+        assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
     }
 
     #[test]

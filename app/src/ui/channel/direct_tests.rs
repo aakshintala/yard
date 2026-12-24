@@ -866,6 +866,40 @@ fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
     assert_eq!(channel(&mut rt, |c| c.unread()), 1);
 }
 
+/// D-1595-1: `threads[]` names no subscribers, so a message's reply line draws the owner and the
+/// thread's repliers, and the owner alone when only the owner replied.
+#[test]
+fn a_direct_reply_line_draws_the_owners_mark_and_the_repliers_in_name_order() {
+    for repliers in [json!([]), json!(["coordinator"])] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+        use crate::client::Fetch as _;
+        let mut page: Value = serde_json::from_str(
+            &fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body,
+        )
+        .unwrap();
+        page["threads"][0]["repliers"] = repliers.clone();
+        fake.serve("/api/direct/coordinator", page.to_string());
+        let rt = opened(&fake, PHONE);
+        let line = rect(&rt, "replies-91");
+        // The reply line's marks, left to right.
+        let mut marks: Vec<(f32, String)> = crate::ui_tests::on_screen(&rt)
+            .into_iter()
+            .filter(|e| e.rect[1] >= line[1] && e.rect[1] < line[1] + line[3])
+            .filter_map(|e| e.key.filter(|k| k.starts_with("mark-")).map(|k| (e.rect[0], k)))
+            .collect();
+        marks.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let marks: Vec<String> = marks.into_iter().map(|(_, k)| k).collect();
+        // "Coordinator" comes before "You".
+        let want: &[&str] = match repliers.as_array().unwrap().is_empty() {
+            true => &["mark-owner"],
+            false => &["mark-coordinator", "mark-owner"],
+        };
+        assert_eq!(marks, want);
+    }
+}
+
 /// Move in a Direct thread's bar places it, as `yard topic place` does.
 #[test]
 fn move_in_a_direct_threads_bar_places_it_in_general() {

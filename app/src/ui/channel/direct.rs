@@ -220,7 +220,11 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         root_more: false,
         root_edited: p.edited,
         root_files: p.files.clone(),
-        repliers: t.repliers.clone(),
+        // `threads[]` names no subscribers: the reply line draws the owner and who replied
+        // (console-api.md, The reply line).
+        subscribers: std::iter::once("owner".to_owned())
+            .chain(t.repliers.iter().cloned())
+            .collect(),
         unread: t.unread > 0,
         // A message's own row is built here, not read from the thread list, so it has no place.
         place: None,
