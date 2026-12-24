@@ -77,7 +77,9 @@ const SHAPES: &[(&str, &str, bool)] = &[
     ),
     (
         "github",
-        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})",
+        // The second is the current shape: digits, then three parts
+        // joined by dots.
+        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|gh[pousr]_[0-9]+_[A-Za-z0-9_\-]+(?:\.[A-Za-z0-9_\-]+){2}|github_pat_[A-Za-z0-9_]{22,})",
         false,
     ),
     (
