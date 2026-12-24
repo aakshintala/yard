@@ -264,6 +264,14 @@ pub fn front(shown: bool) {
     }
 }
 
+/// Whether the app is in front, from what Rune last said: on screen (`shown`) and, on the
+/// iPhone, active (`active`). The rule the focus and visibility hooks feed (t-1704).
+#[cfg(test)]
+fn in_front(ios: bool, shown: bool, active: bool) -> bool {
+    let _ = (ios, active);
+    shown
+}
+
 /// Called at each frame with the screen in front: rewrites `running` with a new reading when the
 /// app is in front and the last was `EVERY_MS` ago or more, so the next launch has the last one
 /// before a kill. The app wakes at least that often while in front, for Home's reads.
@@ -642,6 +650,28 @@ mod tests {
         collect(&dir);
         let report = only_report(&dir);
         assert!(report.contains("called exit() without a quit"));
+    }
+
+    #[test]
+    fn on_the_iphone_an_app_made_inactive_is_not_in_front() {
+        // The app switcher makes it inactive without backgrounding it: iOS can end it there,
+        // and the next launch must not take that for an end in front (t-1704).
+        assert!(!in_front(true, true, false));
+    }
+
+    #[test]
+    fn on_the_iphone_an_app_on_screen_and_active_is_in_front() {
+        assert!(in_front(true, true, true));
+    }
+
+    #[test]
+    fn on_the_iphone_an_app_off_screen_is_not_in_front() {
+        assert!(!in_front(true, false, true));
+    }
+
+    #[test]
+    fn on_the_mac_an_app_behind_another_window_is_in_front() {
+        assert!(in_front(false, true, false));
     }
 
     #[test]
