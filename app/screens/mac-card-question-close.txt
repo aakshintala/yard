@@ -1,6 +1,7 @@
 home "" 0 28 300 2372 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -9,14 +10,20 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -51,7 +58,8 @@ channel-list "" 301 89 318 2106 bg=#e0e0e0 ink=#202020
 - "12:58" 466 1967 28 12 bg=#e0e0e0 ink=#808080
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 1987 248 67 bg=#e0e0e0 ink=#202020
 - "2 replies" 355 2060 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 13:00" 427 2060 82 12 bg=#e0e0e0 ink=#808080
+- "Y" 454 2060 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 13:00" 471 2060 82 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 2128 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 317 2090 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 2098 8 12 bg=#e0e0e0 ink=#202020
@@ -59,10 +67,12 @@ mark-owner "" 317 2090 28 28 bg=#e0e0e0 ink=#202020
 - "12:30" 387 2094 28 12 bg=#e0e0e0 ink=#808080
 - "Nothing has merged since noon. What's stuck?" 355 2114 248 45 bg=#e0e0e0 ink=#202020
 - "1 reply" 367 2165 34 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:48" 429 2165 83 12 bg=#e0e0e0 ink=#808080
-new-replies "" 335 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
-- "1 unread thread" 364 103 96 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 492 103 81 20 bg=#e0e0e0 ink=#202020
+mark-owner "" 451 2163 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 455 2165 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:48" 473 2165 83 12 bg=#e0e0e0 ink=#808080
+new-replies "" 336 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 348 103 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 491 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 313 2199 294 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 2289 290 34 bg=#e0e0e0 ink=#808080
 compose-send "" 549 2322 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
@@ -147,7 +157,8 @@ tick-13 "" 899 888 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 question-18 "" 682 1631 394 573 bg=#e0e0e0 ink=#202020
 - "Asks you" 694 1643 370 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 694 1663 370 20 bg=#e0e0e0 ink=#202020
-- "An agent that drives a signed-in browser can click approve." 708 1691 356 45 bg=#e0e0e0 ink=#202020
+- "•" 694 1691 10 45 bg=#e0e0e0 ink=#606060
+- "An agent that drives a signed-in browser can click approve." 710 1691 354 45 bg=#e0e0e0 ink=#202020
 - "A" 700 1758 8 12 bg=#202020 ink=#e0e0e0
 - "Keep it off, and use the console in a browser no agent drives" 722 1744 342 40 bg=#e0e0e0 ink=#202020
 - "Design recommends this." 722 1788 342 20 bg=#e0e0e0 ink=#202020
@@ -163,9 +174,13 @@ question-18 "" 682 1631 394 573 bg=#e0e0e0 ink=#202020
 note-18 "" 694 2127 370 34 bg=#e0e0e0 ink=#202020
 - "Not needed" 702 2135 354 18 bg=#e0e0e0 ink=#202020 label="Note for Design"
 - "Close with note" 956 2170 96 20 bg=#e0e0e0 ink=#202020
-- "+1" 867 1589 14 20 bg=#e0e0e0 ink=#202020
-- "👍" 907 1589 9 20 bg=#e0e0e0 ink=#202020
-- "👀" 941 1589 9 20 bg=#e0e0e0 ink=#202020
+- "+1" 811 1589 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 851 1589 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 886 1589 9 20 bg=#e0e0e0 ink=#202020
+- "☺+" 920 1589 17 20 bg=#e0e0e0 ink=#202020
+- "↩" 964 1589 15 20 bg=#e0e0e0 ink=#202020
+- "↪" 1005 1589 15 20 bg=#e0e0e0 ink=#202020
+- "⋮" 1045 1589 9 20 bg=#e0e0e0 ink=#202020
 reply "" 646 2275 428 51 bg=#e0e0e0 ink=#808080
 send "" 1018 2326 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 718 62 192 23 bg=#e0e0e0 ink=#202020 label="https://example.invalid/x.png"

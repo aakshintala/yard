@@ -23,7 +23,9 @@ mark-owner "" 16 504 28 28 bg=#e0e0e0 ink=#202020
 - "12:24" 86 508 28 12 bg=#e0e0e0 ink=#808080
 - "Why is the prompt shown twice?" 54 528 320 22 bg=#e0e0e0 ink=#202020
 - "2 replies" 66 556 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:50" 139 556 83 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 139 554 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 143 556 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:50" 161 556 83 12 bg=#e0e0e0 ink=#808080
 - "Reply" 23 603 29 12 bg=#e0e0e0 ink=#c02060
 - "Coordinator" 54 586 74 20 bg=#e0e0e0 ink=#202020
 - "12:26" 136 590 28 12 bg=#e0e0e0 ink=#808080

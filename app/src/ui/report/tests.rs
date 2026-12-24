@@ -12,6 +12,8 @@ use crate::ui_tests::{
     KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
+mod served;
+
 /// Reports' list at `size`, read.
 pub(crate) fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);

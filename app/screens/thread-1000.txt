@@ -1,6 +1,7 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -9,14 +10,20 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -43,7 +50,8 @@ channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#606060
 channel-shelf "" 931 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 690 550 bg=#e0e0e0 ink=#202020
 mark-owner "" 317 556 28 28 bg=#e0e0e0 ink=#e0e0e0
-new-replies "" 521 101 137 24 bg=#e0e0e0 ink=#202020 label="1 unread thread"
+mark-owner "" 451 607 16 16 bg=#e0e0e0 ink=#e0e0e0
+new-replies "" 522 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 compose "" 313 643 666 138 bg=#e0e0e0 ink=#202020
 compose-text "" 315 689 662 34 bg=#e0e0e0 ink=#808080
 compose-send "" 921 722 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
@@ -128,7 +136,8 @@ tick-13 "" 571 -519 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 question-18 "" 354 180 622 424 bg=#e0e0e0 ink=#202020
 - "Asks you" 366 192 598 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 366 212 598 20 bg=#e0e0e0 ink=#202020
-- "An agent that drives a signed-in browser can click approve." 380 240 584 22 bg=#e0e0e0 ink=#202020
+- "•" 366 240 10 22 bg=#e0e0e0 ink=#606060
+- "An agent that drives a signed-in browser can click approve." 382 240 582 22 bg=#e0e0e0 ink=#202020
 - "A" 372 274 8 12 bg=#202020 ink=#e0e0e0
 - "Keep it off, and use the console in a browser no agent drives" 394 270 570 20 bg=#e0e0e0 ink=#202020
 - "Design recommends this." 394 294 570 20 bg=#e0e0e0 ink=#202020

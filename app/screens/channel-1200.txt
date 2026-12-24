@@ -52,7 +52,8 @@ mark-owner "" 332 387 28 28 bg=#e0e0e0 ink=#202020
 - "11:10" 476 391 24 12 bg=#e0e0e0 ink=#808080
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 370 411 790 22 bg=#e0e0e0 ink=#202020
 - "8 replies" 382 439 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:06" 499 439 83 12 bg=#e0e0e0 ink=#808080
+- "+3" 499 439 14 12 bg=#e0e0e0 ink=#808080
+- "Last reply 12:06" 519 439 83 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 496 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 332 469 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 477 8 12 bg=#e0e0e0 ink=#202020
@@ -69,7 +70,9 @@ mark-owner "" 332 579 28 28 bg=#e0e0e0 ink=#202020
 - "18:20" 402 583 28 12 bg=#e0e0e0 ink=#808080
 - "The sign-in page reads like a legal notice." 370 603 790 22 bg=#e0e0e0 ink=#202020
 - "2 replies" 370 632 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 18:40" 442 632 82 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 442 630 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 447 632 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 18:40" 464 632 82 12 bg=#e0e0e0 ink=#808080
 - "2 Dec" 731 666 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 800 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 332 690 28 28 bg=#e0e0e0 ink=#202020

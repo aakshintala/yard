@@ -1,6 +1,7 @@
 home "" 0 28 300 772 bg=#c0c0c0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#c0c0c0 ink=#202020
 home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
+- "✓" 57 45 10 12 bg=#006020 ink=#c0c0c0
 side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
 - "Search" 28 75 216 20 bg=#a0a0a0 ink=#404040
 - "⌘K" 254 79 18 12 bg=#a0a0a0 ink=#606060
@@ -9,14 +10,20 @@ needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
 - "4" 277 121 7 12 bg=#c0c0c0 ink=#604000
 - "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
+- "#" 16 185 22 20 bg=#c0c0c0 ink=#606060
 - "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
 - "1" 279 189 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 221 22 20 bg=#c0c0c0 ink=#606060
 - "Identities" 48 221 221 20 bg=#c0c0c0 ink=#202020
 - "1" 279 225 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 257 22 20 bg=#c0c0c0 ink=#606060
 - "Eval" 48 257 221 20 bg=#c0c0c0 ink=#202020
 - "1" 279 261 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 293 22 20 bg=#c0c0c0 ink=#606060
 - "Fiber cutover" 48 293 236 20 bg=#c0c0c0 ink=#202020
+- "◇" 16 329 22 20 bg=#c0c0c0 ink=#606060
 - "Release notes" 48 329 236 20 bg=#c0c0c0 ink=#202020
+- "≈" 16 365 22 20 bg=#c0c0c0 ink=#606060
 - "Flaky tests" 48 365 236 20 bg=#c0c0c0 ink=#202020
 - "Direct" 0 393 300 32 bg=#c0c0c0 ink=#606060
 working-coordinator "" 30 447 11 11 bg=#c0c0c0 ink=#006020
@@ -49,7 +56,6 @@ channel-list "" 301 89 322 506 bg=#c0c0c0 ink=#202020
 - "needs you" 397 367 55 12 bg=#c0a0a0 ink=#604000
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 387 252 67 bg=#e0e0e0 ink=#202020
 - "2 replies" 355 460 44 12 bg=#c0c0c0 ink=#404040
-- "Last reply 13:00" 427 460 82 12 bg=#e0e0e0 ink=#202020
 - "Reply" 324 528 29 12 bg=#c0c0c0 ink=#c0c0c0
 mark-owner "" 317 490 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 327 498 8 12 bg=#a0a0a0 ink=#202020
@@ -57,10 +63,12 @@ mark-owner "" 317 490 28 28 bg=#a0a0a0 ink=#202020
 - "12:30" 387 494 28 12 bg=#c0c0c0 ink=#606060
 - "Nothing has merged since noon. What's stuck?" 355 514 252 45 bg=#c0c0c0 ink=#202020
 - "1 reply" 367 565 34 12 bg=#c0c0c0 ink=#202020
-- "Last reply 12:48" 429 565 83 12 bg=#c0c0c0 ink=#606060
-new-replies "" 337 101 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
-- "1 unread thread" 366 103 96 20 bg=#c0c0c0 ink=#202020
-- "Mark all read" 494 103 81 20 bg=#c0c0c0 ink=#202020
+mark-owner "" 451 563 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 455 565 8 12 bg=#a0a0a0 ink=#202020
+- "Last reply 12:48" 473 565 83 12 bg=#c0c0c0 ink=#606060
+new-replies "" 338 101 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 350 103 111 20 bg=#c0c0c0 ink=#202020
+- "Mark all read" 493 103 81 20 bg=#c0c0c0 ink=#202020
 compose "" 313 599 298 182 bg=#c0c0c0 ink=#202020
 compose-text "" 315 689 294 34 bg=#c0c0c0 ink=#606060
 compose-send "" 553 722 44 44 bg=#808080 ink=#c0c0c0 label="Send"
