@@ -452,21 +452,25 @@ pub fn folded(thread: &client::Thread, shown: &[Post]) -> HashSet<u64> {
         .collect()
 }
 
-/// The question the owner owes: the latest unanswered one to the owner in an open thread.
+/// Whether `p` is a question that waits on the owner: `thread` is open and owes the owner, and
+/// the question is to the owner and unanswered. One closed with a note, dismissed or withdrawn
+/// has no answer, but its thread is no longer open.
+pub fn waits_on_owner(thread: &client::Thread, p: &Post) -> bool {
+    thread.state == "open"
+        && thread.owes.iter().any(|o| o == "owner")
+        && p.question.is_some()
+        && p.answered.is_none()
+        && p.to.as_deref() == Some("owner")
+        && p.sender != "owner"
+}
+
+/// The question the owner owes: the latest that [`waits_on_owner`].
 pub fn owed(thread: &client::Thread) -> Option<u64> {
-    if thread.state != "open" || !thread.owes.iter().any(|o| o == "owner") {
-        return None;
-    }
     thread
         .posts
         .iter()
         .rev()
-        .find(|p| {
-            p.question.is_some()
-                && p.answered.is_none()
-                && p.to.as_deref() == Some("owner")
-                && p.sender != "owner"
-        })
+        .find(|p| waits_on_owner(thread, p))
         .map(|p| p.id)
 }
 

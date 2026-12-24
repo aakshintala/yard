@@ -46,7 +46,7 @@ Operating settings, the whole list:
 
 | Key | Default | Bound on a set value |
 |---|---|---|
-| `models.<step>`, and each tier of it | The file's | A list of model names from the pool (below); the review, behaviour and verify lists keep an entry of a family outside the author lists (models.md) |
+| `models.<step>`, and each tier of it | The file's | A list of model names from the pool (below); under `review_family = "different"`, the review, behaviour and verify lists keep an entry of a family outside the author lists (models.md) |
 | `roles.<name>.model` | The file's | As above |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |

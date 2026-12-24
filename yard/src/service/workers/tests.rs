@@ -1656,6 +1656,7 @@ fn a_receipt_comes_only_from_the_review_workers_matching_answer() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,

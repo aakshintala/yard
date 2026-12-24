@@ -1230,6 +1230,12 @@ pub enum Event {
         /// entry (models.md, section 3); absent for a pick over the list.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen_by: Option<String>,
+        /// Under `[models] review_family = "prefer_different"`, a review,
+        /// behaviour, verify or plan verify job, a second review included,
+        /// picked on a family that wrote what it reads (the planner's, for a
+        /// plan verify). Left out when false.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        author_family: bool,
     },
     /// `yard job stop --why` (or `job cancel`) stopped the job `job`, which had
     /// not ended. `head` and `uncommitted` are the worktree's head and the

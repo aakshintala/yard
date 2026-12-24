@@ -582,6 +582,10 @@ fn landed(
         }
         other => other,
     };
+    #[cfg(test)]
+    {
+        st.thread_answers += 1;
+    }
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
@@ -767,6 +771,18 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
+/// The thread on top was kept for a place gone back to, or carried to one: it reads at once,
+/// with a read out or not, and its schedule starts from now (console-api.md, Refresh).
+pub(super) fn reread(st: &mut State) {
+    let Screen::Thread(t) = st.top_mut() else {
+        return;
+    };
+    t.covered = false;
+    let id = t.id;
+    refresh(st, id);
+    st.thread_due = None;
+}
+
 /// Runs each frame: marks each thread under another screen as covered, and reads a covered
 /// thread at once when it is on top again, since it read nothing while covered. Returns whether
 /// a read started.
@@ -853,6 +869,12 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
 }
 
 fn away(st: &mut State, id: u64, far: bool) {
+    let Some(uid) = find(st, id).map(|t| t.uid) else {
+        return;
+    };
+    if super::places::restoring(st, uid) {
+        return;
+    }
     let Some(t) = find(st, id) else {
         return;
     };
@@ -1429,9 +1451,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     };
     let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
     if let Some(mark) = ticked {
-        markdown = tick::hook(markdown, t, p, k, mark);
+        let keep = !super::tables::fitted(&shown);
+        markdown = tick::hook(markdown, t, p, k, mark, keep);
     }
-    let markdown = crate::ui::theme::select_tree(markdown.build(k), k);
+    let build = if ticked.is_some() {
+        super::tables::build_hooked
+    } else {
+        super::tables::build
+    };
+    let markdown = crate::ui::theme::select_tree(build(markdown, &shown, k), k);
     let mut out = col()
         .w_full()
         .min_w(0.0)

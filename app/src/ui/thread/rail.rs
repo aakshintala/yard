@@ -161,7 +161,7 @@ impl Rail {
         for p in posts {
             let Some(q) = &p.question else { continue };
             match cards::answer_of(p, q, posts) {
-                None if p.to.as_deref() == Some("owner") => waiting.push(Line {
+                None if cards::waits_on_owner(thread, p) => waiting.push(Line {
                     mark: Mark::Waiting,
                     title: first_line(&p.text),
                     chosen: None,
@@ -534,9 +534,14 @@ mod tests {
 
     /// `served`, with `filler` long posts ahead of the rest.
     fn served_with(fake: &Fake, filler: u64) {
+        fake.serve("/api/topics/500", thread_500(filler).to_string());
+    }
+
+    fn thread_500(filler: u64) -> serde_json::Value {
         let mut thread: serde_json::Value =
             serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
         thread["id"] = 500.into();
+        thread["owes"] = serde_json::json!(["owner"]);
         let posts = thread["posts"].as_array_mut().unwrap();
         let mut ask = posts.iter().find(|p| p["id"] == 34).unwrap().clone();
         ask["id"] = 39.into();
@@ -571,7 +576,7 @@ mod tests {
             {"id": 4, "kind": "file", "ref": "2", "title": "queue.log", "by": "coder",
                 "at": 1796210460000_i64, "topic": 500},
         ]);
-        fake.serve("/api/topics/500", thread.to_string());
+        thread
     }
 
     /// The rows' labels, in order.
@@ -877,6 +882,130 @@ mod tests {
         crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "one press opens it");
+    }
+
+    #[test]
+    fn a_question_closed_with_a_note_does_not_wait_on_the_owner() {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["state"] = "closed".into();
+        thread["owes"] = serde_json::json!([]);
+        thread["resolution"] = "Closed by the owner with a note".into();
+        thread["refs"] = serde_json::json!([]);
+        let posts = thread["posts"].as_array_mut().unwrap();
+        let ask = posts.iter_mut().find(|p| p["id"] == 34).unwrap();
+        ask["to"] = "owner".into();
+        ask["answered"] = serde_json::Value::Null;
+        let thread: client::Thread = serde_json::from_value(thread).unwrap();
+        assert_eq!(Rail::of(&thread, false).waiting, 0);
+    }
+
+    /// Thread 500 with nothing for its rail but `asks` unanswered questions to the owner, each
+    /// with later posts after it.
+    fn asked(state: &str, resolution: Option<&str>, asks: u64) -> serde_json::Value {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["state"] = state.into();
+        thread["owes"] = serde_json::json!(if state == "open" { vec!["owner"] } else { vec![] });
+        thread["resolution"] = resolution.into();
+        for none in ["refs", "shelf", "continues", "continued_in"] {
+            thread.as_object_mut().unwrap().remove(none);
+        }
+        let posts = thread["posts"].as_array_mut().unwrap();
+        let ask = posts.iter_mut().find(|p| p["id"] == 34).unwrap();
+        ask["to"] = "owner".into();
+        ask["answered"] = serde_json::Value::Null;
+        let ask = ask.clone();
+        for i in 1..asks {
+            let mut more = ask.clone();
+            more["id"] = (1000 + i).into();
+            posts.push(more);
+        }
+        thread
+    }
+
+    #[test]
+    fn a_question_settled_without_an_answer_shows_no_count_and_no_control() {
+        for resolution in [
+            "Closed by the owner with a note",
+            "Dismissed by the owner",
+            "Withdrawn by surveyor: no longer needed",
+        ] {
+            for size in [WIDE, PHONE] {
+                let fake = Arc::new(Fake::console());
+                fake.serve("/api/topics/500", asked("closed", Some(resolution), 1).to_string());
+                let mut rt = opened(&fake, size, 500);
+                assert!(!has(&rt, "thread-rail"), "{resolution} {size:?}");
+                if size == PHONE {
+                    crate::ui_tests::tap(&mut rt, "thread-more");
+                    rt.frame(1.0 / 60.0);
+                    assert!(!has(&rt, "thread-details"), "{resolution}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_unanswered_question_in_a_thread_that_owes_the_owner_is_listed() {
+        let thread: client::Thread = serde_json::from_value(asked("open", None, 2)).unwrap();
+        assert_eq!(Rail::of(&thread, false).waiting, 2);
+    }
+
+    #[test]
+    fn close_with_note_updates_the_open_thread_s_count_and_list_on_its_next_read() {
+        const QUESTION: &str = "Keep the Mac's queue as a spare?";
+        let label = |rt: &Runtime<State>, key: &str| {
+            let found = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.key.as_deref() == Some(key));
+            found.and_then(|e| e.label).unwrap_or_default()
+        };
+        for size in [WIDE, PHONE] {
+            let fake = Arc::new(Fake::console());
+            served(&fake);
+            let mut closed = thread_500(0);
+            closed["state"] = "resolved".into();
+            closed["owes"] = serde_json::json!([]);
+            closed["resolution"] = "Closed by the owner with a note".into();
+            fake.after_write("POST /api/questions/39/close", "/api/topics/500", closed.to_string());
+            let mut rt = opened(&fake, size, 500);
+            crate::ui_tests::click(&mut rt, "add-note-39");
+            rt.frame(1.0 / 60.0);
+            crate::ui_tests::click(&mut rt, "note-39");
+            press(&mut rt, Key::Text("No".into()));
+            // The read after the close waits, so the count and list are up when it lands.
+            fake.hold_reads("/api/topics/500");
+            crate::ui_tests::click(&mut rt, "close-note-39");
+            crate::ui_tests::until(&mut rt, |_| fake.blocked() > 0);
+
+            let (control, open) = if size == WIDE {
+                ("thread-rail", "thread-rail")
+            } else {
+                ("thread-details", "thread-more")
+            };
+            crate::ui_tests::tap(&mut rt, open);
+            rt.frame(1.0 / 60.0);
+            assert_eq!(label(&rt, control), "Thread details, 2 waiting on you", "{size:?}");
+            if size == WIDE {
+                assert!(rows(&rt).contains(&QUESTION.to_owned()), "{:?}", rows(&rt));
+            }
+
+            fake.release_reads();
+            crate::ui_tests::until(&mut rt, |st| {
+                matches!(st.top(), Screen::Thread(t) if t.id == 500 && !t.reading && t.idle())
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(label(&rt, control), "Thread details, 1 waiting on you", "{size:?}");
+            if size == WIDE {
+                assert!(texts(&rt).contains(&"1".to_owned()), "the amber count");
+            } else {
+                crate::ui_tests::tap(&mut rt, "thread-details");
+                rt.frame(1.0 / 60.0);
+            }
+            let listed = rows(&rt);
+            assert!(!listed.contains(&QUESTION.to_owned()), "{size:?}: {listed:?}");
+            assert_eq!(listed[0], "Pick the box's disk", "{size:?}");
+        }
     }
 
     #[test]

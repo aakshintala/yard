@@ -5,6 +5,7 @@
 //! Edit it for: A change to what a ticket command does or prints.
 
 use super::*;
+use crate::store::Job;
 
 pub(super) fn commitment_command(
     command: &CommitmentCommand,
@@ -952,9 +953,17 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             }
         }
     }
-    let spent = Spent::of(&store.jobs(id)?);
+    let jobs = store.jobs(id)?;
+    let spent = Spent::of(&jobs);
     if spent.jobs > 0 {
         text += &format!("\nspent: {}", spent.line());
+    }
+    let on_author = on_author_family(&jobs, &events);
+    for (job, model, wrote) in &on_author {
+        text += &format!(
+            "\n{} job {} ran on {model}, a family that wrote the {wrote}",
+            job.kind, job.key
+        );
     }
     if let Some((reference, commit)) = saved {
         text += &format!("\nsaved work: {reference} at {commit}");
@@ -991,7 +1000,43 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     value["priority_effective"] = json!(priority.level);
     value["priority_from"] = json!(priority.from);
     value["waiting"] = waiting.map_or(Value::Null, |waiting| waiting.json());
+    // Left out when there is none, so the record reads as it did.
+    if !on_author.is_empty() {
+        value["author_family_jobs"] = on_author
+            .iter()
+            .map(|(job, model, wrote)| {
+                json!({ "job": job.key, "kind": job.kind.to_string(), "model": model,
+                        "wrote": wrote })
+            })
+            .collect();
+    }
     Output::new(value, text)
+}
+
+/// The jobs whose latest pick ran on an author's family (`author_family`),
+/// oldest first: each with its model and what that family wrote.
+fn on_author_family<'a>(
+    jobs: &'a [Job],
+    events: &'a [Event],
+) -> Vec<(&'a Job, &'a str, &'static str)> {
+    jobs.iter()
+        .filter_map(|job| {
+            let (model, on_author) = events.iter().rev().find_map(|event| match event {
+                Event::JobModelPicked {
+                    job: id,
+                    model,
+                    author_family,
+                    ..
+                } if *id == job.id => Some((model.as_str(), *author_family)),
+                _ => None,
+            })?;
+            let wrote = match job.kind {
+                JobKind::PlanVerify => "plan",
+                _ => "change",
+            };
+            on_author.then_some((job, model, wrote))
+        })
+        .collect()
 }
 
 /// The days `yard flake list` counts recent sightings over.

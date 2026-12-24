@@ -13,7 +13,7 @@ fn thread_10_draws_markdown_day_lines_groups_and_ticks_at_390_1200_and_1000() {
         assert!(has(&rt, "day-10") && !has(&rt, "day-12"), "one day, one line");
         assert!(has(&rt, "tick-10") && has(&rt, "tick-13"), "the owner's posts carry ticks");
         assert!(!has(&rt, "tick-12"), "a role's post has none");
-        // The table and the code line scroll inside the post: the post is no wider than
+        // The table wraps and the code line scrolls inside the post: the post is no wider than
         // the column it sits in.
         let column = rect(&rt, "thread-posts");
         let body = rect(&rt, "body-14");
@@ -23,7 +23,7 @@ fn thread_10_draws_markdown_day_lines_groups_and_ticks_at_390_1200_and_1000() {
 }
 
 #[test]
-fn a_wide_table_and_a_long_code_line_scroll_sideways_inside_the_post() {
+fn a_wide_table_wraps_and_a_long_code_line_scrolls_sideways_inside_the_post() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
     let column = rect(&rt, "thread-posts");
@@ -36,41 +36,36 @@ fn a_wide_table_and_a_long_code_line_scroll_sideways_inside_the_post() {
             .rect
     };
     let right = column[0] + column[2];
-    // The last table column starts outside the column, and the end of the code line is
-    // outside it.
-    for part in ["Why it matters to the change", "yard decision record"] {
-        // The question card under it is tall: scroll the part into sight first.
+    // The table's last column wraps inside the column, and the end of the code line is outside
+    // it.
+    let cell = at(&rt, "Why it matters to the change");
+    assert!(cell[0] + cell[2] <= right, "the table's last column wraps: {cell:?}");
+    let part = "yard decision record";
+    // The question card under it is tall: scroll the line into sight first.
+    for _ in 0..20 {
+        if at(&rt, part)[1] >= column[1] + 20.0 {
+            break;
+        }
+        rt.wheel_xy(column[0] + 60.0, column[1] + 100.0, 0.0, 200.0);
         for _ in 0..20 {
-            let r = at(&rt, part);
-            if r[1] >= column[1] + 20.0 {
-                break;
-            }
-            rt.wheel_xy(column[0] + 60.0, column[1] + 100.0, 0.0, 200.0);
-            for _ in 0..20 {
-                rt.frame(1.0 / 60.0);
-            }
+            rt.frame(1.0 / 60.0);
         }
-        let before = at(&rt, part);
-        assert!(before[0] + before[2] > right, "{part} is wider: {before:?}");
-        let y = before[1] + before[3] / 2.0;
-        let x = column[0] + 60.0;
-        for _ in 0..4 {
-            rt.wheel_xy(x, y, -200.0, 0.0);
-            for _ in 0..20 {
-                rt.frame(1.0 / 60.0);
-            }
-        }
-        let after = at(&rt, part);
-        assert!(after[0] < before[0] - 100.0, "{part} moved left: {before:?} then {after:?}");
-        if part.starts_with("Why") {
-            assert!(before[0] >= right, "the column starts out of sight");
-            assert!(after[0] < right - 20.0, "the column shows: {after:?}");
-        } else {
-            assert!(after[0] + after[2] <= right + 0.5, "the end of the line shows: {after:?}");
-        }
-        // The post, and the thread, did not move with it.
-        assert_eq!(rect(&rt, "thread-posts"), column);
     }
+    let before = at(&rt, part);
+    assert!(before[0] + before[2] > right, "{part} is wider: {before:?}");
+    let y = before[1] + before[3] / 2.0;
+    let x = column[0] + 60.0;
+    for _ in 0..4 {
+        rt.wheel_xy(x, y, -200.0, 0.0);
+        for _ in 0..20 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    let after = at(&rt, part);
+    assert!(after[0] < before[0] - 100.0, "{part} moved left: {before:?} then {after:?}");
+    assert!(after[0] + after[2] <= right + 0.5, "the end of the line shows: {after:?}");
+    // The post, and the thread, did not move with it.
+    assert_eq!(rect(&rt, "thread-posts"), column);
 }
 
 #[test]

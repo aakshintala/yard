@@ -56,6 +56,7 @@ fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,

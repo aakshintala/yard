@@ -367,6 +367,21 @@ pub struct Models {
     /// only the file adds one.
     #[serde(default)]
     pub pool: Vec<Model>,
+    /// Whether a review must come from another model family
+    /// (`docs/design/models.md`, section 3).
+    #[serde(default)]
+    pub review_family: ReviewFamily,
+}
+
+/// `[models] review_family`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewFamily {
+    /// A review never runs on a family that wrote the change.
+    #[default]
+    Different,
+    /// Another family is taken first, and an author's when none is usable.
+    PreferDifferent,
 }
 
 impl Models {
@@ -445,8 +460,12 @@ impl Models {
     }
 
     /// A review, behaviour or verify list with no entry of a family outside
-    /// every build and fix list could reach a review nobody may run.
+    /// every build and fix list could reach a review nobody may run. Under
+    /// `prefer_different` any list may run it, so none is refused.
     pub(super) fn check_families(&self) -> Result<(), String> {
+        if self.review_family == ReviewFamily::PreferDifferent {
+            return Ok(());
+        }
         let authors: Vec<&str> = self
             .authors()
             .iter()
