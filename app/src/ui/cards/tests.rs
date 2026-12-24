@@ -1234,6 +1234,7 @@ fn a_date_that_is_not_on_the_calendar_or_outside_its_bounds_is_not_sent() {
 }
 
 mod close;
+mod words;
 
 #[test]
 fn a_word_key_is_not_drawn_on_the_card() {
