@@ -18,6 +18,9 @@ update = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(update)
 COMMIT = "a" * 40
 OLD = "b" * 40
+# Made up, in the shape of a GitHub installation token of today: `ghs_`, seven
+# digits, `_`, then three dotted parts, the last with `-` and `_`.
+TODAYS_TOKEN = "ghs_1234567_" + ".".join(("a" * 36, "b" * 254, "c-d_" * 10 + "eee"))
 
 
 def archive(version=COMMIT[:12], extra=None):
@@ -147,6 +150,12 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(self.github.calls, calls)
         self.assertEqual(self.run_helper(), original)
         self.assertEqual(self.github.calls, calls)
+
+    def test_a_token_in_todays_shape_is_fetched_with(self):
+        self.value["token"] = TODAYS_TOKEN
+        result = self.run_helper()
+        self.assertEqual(result["outcome"], "fetched")
+        self.assertNotIn(TODAYS_TOKEN, json.dumps(result))
 
     def test_non_main_commit(self):
         self.github.commits = [{"sha": OLD}]
