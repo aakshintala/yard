@@ -7,63 +7,62 @@
 //!
 //! Edit it for: what counts as main passing for a commitment.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use super::Settings;
 use crate::config::Config;
 use crate::ports::PortError;
-use crate::ports::github::{BaseCi, GitHub, main_counted};
+use crate::ports::github::{GitHub, main_counted};
 use crate::store::{StoreError, Trigger};
 use crate::types::CommitSha;
-
-/// The commits of main looked at, newest first: the most one read lists.
-const HISTORY: usize = 100;
 
 /// Main as a wait on one commit sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainSince {
-    /// The commit is among main's newest [`HISTORY`].
-    pub listed: bool,
-    /// The newest commit at or after it that passed. One no longer listed is
-    /// older than all of them.
+    /// Main's history holds the commit.
+    pub on_main: bool,
+    /// The newest commit at or after it that passed; none when main's
+    /// history does not hold it, as a force push can leave it.
     pub green: Option<CommitSha>,
 }
 
-/// Where main has passed since each of `shas`, by the `counted` checks, from
-/// one read of its history.
+/// Where main has passed since each of `shas`, by the `counted` checks. It
+/// reads back as far as each commit, so a pass that main has long moved on
+/// from is still found.
 pub fn main_since<G: GitHub + ?Sized>(
     github: &G,
     repo: &str,
     shas: &[&str],
     counted: &[String],
 ) -> Result<Vec<MainSince>, PortError> {
-    let commits = github.base_commits(repo, HISTORY)?;
-    let at: Vec<Option<usize>> = shas
-        .iter()
-        .map(|sha| commits.iter().position(|commit| commit.0.starts_with(sha)))
-        .collect();
-    let oldest = commits.len().saturating_sub(1);
-    let deepest = at.iter().map(|at| at.unwrap_or(oldest)).max().unwrap_or(0);
-    let mut newest_green = None;
-    for (index, commit) in commits.iter().enumerate().take(deepest + 1) {
-        if github.commit_main_state(repo, &commit.0, counted)? == BaseCi::Green {
-            newest_green = Some(index);
-            break;
+    let mut passed: HashMap<CommitSha, bool> = HashMap::new();
+    let mut seen = Vec::new();
+    for sha in shas {
+        let commits = github.base_commits_from(repo, sha)?;
+        let on_main = commits.is_some();
+        let mut green = None;
+        for commit in commits.unwrap_or_default() {
+            let passes = match passed.get(&commit) {
+                Some(passes) => *passes,
+                None => {
+                    let passes = github.commit_passed(repo, &commit.0, counted)?;
+                    passed.insert(commit.clone(), passes);
+                    passes
+                }
+            };
+            if passes {
+                green = Some(commit);
+                break;
+            }
         }
+        seen.push(MainSince { on_main, green });
     }
-    Ok(at
-        .into_iter()
-        .map(|at| MainSince {
-            listed: at.is_some(),
-            green: newest_green
-                .filter(|green| *green <= at.unwrap_or(oldest))
-                .map(|green| commits[green].clone()),
-        })
-        .collect())
+    Ok(seen)
 }
 
 /// Refuse an add of `main:<repo>:green:<sha>` for a repo the config does not
-/// name, a commit main does not list, or one main has passed since. `read` is
+/// name, a commit main does not hold, or one main has passed since. `read` is
 /// [`main_since`]; any other trigger passes.
 pub fn check_main_green_add<E: From<StoreError>>(
     config: &Arc<Config>,
@@ -82,9 +81,9 @@ pub fn check_main_green_add<E: From<StoreError>>(
     let (main, required) = (settings.main_checks(), settings.required_checks());
     let seen = read(&repo, &[&sha], main_counted(&main, &required))?;
     match seen.first() {
-        Some(MainSince { listed: false, .. }) | None => Err(refused(format!(
-            "{sha} is not among the newest {HISTORY} commits of main"
-        ))),
+        Some(MainSince { on_main: false, .. }) | None => {
+            Err(refused(format!("{sha} is not a commit of main")))
+        }
         Some(MainSince {
             green: Some(green), ..
         }) => Err(refused(format!(

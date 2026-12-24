@@ -97,16 +97,26 @@ fn a_wait_on_main_fires_on_a_pass_at_or_after_its_commit_and_not_on_a_failure() 
 
     // A later commit passes: `b` is told of it, once. `d` came after it.
     history(vec![
-        (sha("e"), failed()),
+        (sha("d"), failed()),
         (sha("c"), CommitCi::Green),
         (sha("b"), failed()),
         (sha("a"), CommitCi::Green),
-        (sha("d"), failed()),
     ]);
+    // A force push drops `d`: a pass on the history that replaced it is not
+    // one at `d` or later.
     history(vec![(sha("c"), CommitCi::Green), (sha("b"), failed())]);
-    // `d` left the history in the last read, so it is older than all of it.
+    assert_eq!(told(), [passed("a", "a"), passed("b", "c")]);
+
+    // Only `d` passed, and main went on by more than a page of commits
+    // before it was read again.
+    let mut long: Vec<_> = (0..150)
+        .map(|n| (CommitSha(format!("{n:040}")), failed()))
+        .collect();
+    long.push((sha("d"), CommitCi::Green));
+    long.push((sha("c"), failed()));
+    history(long);
     assert_eq!(
         told(),
-        [passed("a", "a"), passed("b", "c"), passed("d", "c")]
+        [passed("a", "a"), passed("b", "c"), passed("d", "d")]
     );
 }

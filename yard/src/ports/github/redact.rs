@@ -757,6 +757,14 @@ impl GitHub for Redacting<'_> {
         self.github.base_commits(repo, n)
     }
 
+    fn base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        self.github.base_commits_from(repo, commit)
+    }
+
     fn commit_ci(
         &self,
         repo: &str,
@@ -772,6 +780,15 @@ impl GitHub for Redacting<'_> {
         counted: &[String],
     ) -> Result<crate::ports::github::BaseCi, PortError> {
         self.github.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        self.github.commit_passed(repo, commit, counted)
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {

@@ -45,7 +45,7 @@ fn a_wait_on_main_is_added_until_main_has_passed_there() {
         assert!(error.contains(why), "{error}");
     };
     refused(on("a"), "main has passed there already, at aaaaaaa");
-    refused(on("d"), "is not among the newest 100 commits of main");
+    refused(on("d"), "is not a commit of main");
     refused(
         "main:example/other:green:aaaaaaa".to_string(),
         "the config names no repo",
