@@ -1915,3 +1915,35 @@ fn a_publish_tells_the_repos_role_when_the_repo_sets_no_triage() {
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].addressee, "switchyard");
 }
+
+#[test]
+fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let mut imported = issue(1, "member", &["yard"]);
+    imported.body = SECRET.to_string();
+    github.add_issue(imported.clone());
+    // As `yard import github` does: the ticket is made and nothing is
+    // written to the issue.
+    let ticket = polled_ticket(&config().repos[REPO], REPO, "surveyor", &imported);
+    let id = store
+        .import_ticket(&ticket, "surveyor")
+        .unwrap()
+        .unwrap()
+        .id;
+    triage(&store, id);
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().body,
+        clean(SECRET),
+        "yard still writes the redacted text"
+    );
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-")),
+        "{archived:?}"
+    );
+}
