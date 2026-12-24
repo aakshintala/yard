@@ -1382,6 +1382,37 @@ mod tests {
         assert_eq!(open_alerts(&store, &["ops", "pace"]), [false, false]);
     }
 
+    /// t-1598: with `stall` and `churn` unset, each ticket's alert goes to
+    /// its repo's role.
+    #[test]
+    fn unset_stall_and_churn_go_to_the_tickets_repos_role() {
+        let (mut store, _) = store();
+        let mut routing = routed("");
+        routing.repo_roles = [
+            ("example/widgets".to_string(), "ops".to_string()),
+            ("example/gadgets".to_string(), "design".to_string()),
+        ]
+        .into();
+        store.set_routing(routing).unwrap();
+        let widget = ticket(&store, "a", &[]).id;
+        let mut other = crate::store::testing::new_ticket("b", &[]);
+        other.repo = "example/gadgets".to_string();
+        let gadget = store.new_ticket(&other).unwrap().id;
+        let mut sent = Vec::new();
+        for (id, role) in [(widget, "ops"), (gadget, "design")] {
+            for kind in ["stall", "churn"] {
+                let name = format!("{kind}:{id}");
+                store.condition_hold(&name, id).unwrap();
+                assert!(store.condition_alert(&name, 0, None).unwrap());
+                sent.push((kind, role, store.condition_role(&name)));
+            }
+        }
+        assert!(
+            sent.iter().all(|(_, role, to)| role == to),
+            "(kind, the repo's role, sent to): {sent:?}"
+        );
+    }
+
     #[test]
     fn a_condition_with_two_holders_closes_when_both_have_released() {
         let (store, _) = store();
