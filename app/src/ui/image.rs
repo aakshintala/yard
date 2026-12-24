@@ -1,7 +1,8 @@
 //! Files on a post (app.md, ticket 21; console-api.md, Amendment 2026-12-06 (12)), and an image
 //! at full size. An image draws in the post at most [`TALL`] points tall and the post's width,
 //! several in a wrapping row, its space reserved from its width and height and its pixels read
-//! when it nears the screen, held under a budget of memory. A press opens it as a screen of its
+//! when it nears the screen, held under a budget of memory. A channel's list draws them as small
+//! squares instead (`thumb.rs`). A press opens it as a screen of its
 //! own, fitted and read with every pixel it has (t-1168, as in Photos): a pinch or a double tap
 //! zooms it and a drag pans it once zoomed; at the fitted size a vertical drag on the iPhone
 //! carries it with the finger and closes it past [`CLOSE_TRAVEL`] or on a flick; a single tap
@@ -21,6 +22,7 @@
 
 pub mod face;
 pub mod remove;
+pub mod thumb;
 
 use crate::ui::Fit as _;
 use crate::ui::post_actions::At;
@@ -748,13 +750,6 @@ fn tile_width(w: u32, h: u32) -> f32 {
 fn tile(origin: &str, at: At, f: &File, w: u32, h: u32, k: &Kit) -> El {
     let (seen, opens, file) = (origin.to_owned(), origin.to_owned(), f.clone());
     let id = f.id;
-    let removing = Removing {
-        origin: origin.to_owned(),
-        thread: at.thread,
-        file: id,
-        name: f.name.clone(),
-    };
-    let (pressed, asked, keyed) = (removing.clone(), removing.clone(), removing);
     let mut out = el()
         .key(format!("file-{id}"))
         .w_full()
@@ -771,23 +766,36 @@ fn tile(origin: &str, at: At, f: &File, w: u32, h: u32, k: &Kit) -> El {
                 want(st, &seen, id);
             }
         })
-        .on_press(move |st: &mut State| open(st, opens.clone(), &file))
-        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
-            remove::press(st, at, pressed.clone(), [p.x, p.y]);
-        })
-        .on_key(move |st: &mut State, ev: &KeyEvent, _: &mut Tx| {
-            if remove::is_menu_key(ev) {
-                remove::focused(st, at, keyed.clone());
-            }
-            false
-        })
-        .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
-            remove::ask(st, asked.clone());
-        });
+        .on_press(move |st: &mut State| open(st, opens.clone(), &file));
+    out = removable(out, origin, at, f);
     if let Some(p) = pixels(origin, id) {
         out = out.pixels_fit(&p, SurfaceFit::Fill);
     }
     out
+}
+
+/// `out`, a picture of file `f`, with what offers its removal: the press that opens the post's
+/// menu, the menu key, and VoiceOver's "Remove file".
+fn removable(out: El, origin: &str, at: At, f: &File) -> El {
+    let removing = Removing {
+        origin: origin.to_owned(),
+        thread: at.thread,
+        file: f.id,
+        name: f.name.clone(),
+    };
+    let (pressed, asked, keyed) = (removing.clone(), removing.clone(), removing);
+    out.on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+        remove::press(st, at, pressed.clone(), [p.x, p.y]);
+    })
+    .on_key(move |st: &mut State, ev: &KeyEvent, _: &mut Tx| {
+        if remove::is_menu_key(ev) {
+            remove::focused(st, at, keyed.clone());
+        }
+        false
+    })
+    .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
+        remove::ask(st, asked.clone());
+    })
 }
 
 /// A file that is not drawn: its kind, its name and its size, opening the viewer; or the line

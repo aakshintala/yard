@@ -263,7 +263,7 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, Some(root)))
+            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, false, Some(root)))
         }
         None => {
             let marked = c.unread_marks.contains(&p.id);

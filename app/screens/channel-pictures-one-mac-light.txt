@@ -1,0 +1,77 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#202020
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
+channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
+- "#Eval" 317 52 45 21 bg=#e0e0e0 ink=#202020
+channel-counts "3 threads" 370 56 49 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 979 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
+- "30 Nov" 677 211 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 263 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 355 235 74 20 bg=#e0e0e0 ink=#202020
+- "00:54" 437 239 31 12 bg=#e0e0e0 ink=#808080
+- "Thread 1" 355 259 720 22 bg=#e0e0e0 ink=#202020
+- "1 reply" 367 288 34 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 429 286 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 433 288 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:10" 451 288 81 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 345 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 355 318 74 20 bg=#e0e0e0 ink=#202020
+- "00:56" 437 322 30 12 bg=#e0e0e0 ink=#808080
+- "Thread 3" 355 342 720 22 bg=#e0e0e0 ink=#202020
+- "1 reply" 367 370 34 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 429 368 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 433 370 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:10" 451 370 81 12 bg=#e0e0e0 ink=#808080
+- "Reply" 324 465 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 355 400 74 20 bg=#e0e0e0 ink=#202020
+- "00:55" 437 404 30 12 bg=#e0e0e0 ink=#808080
+- "Thread 2" 355 424 720 22 bg=#e0e0e0 ink=#202020
+file-801 "" 355 451 72 72 bg=#e0e0e0 ink=#000080 label="Image, screen-801.png"
+- "1 reply" 367 529 34 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 429 527 16 16 bg=#e0e0e0 ink=#202020
+- "Y" 433 529 8 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:10" 451 529 81 12 bg=#e0e0e0 ink=#808080
+new-replies "" 566 101 147 24 bg=#e0e0e0 ink=#202020 label="3 unread threads"
+- "3 unread threads" 595 103 106 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 733 103 81 20 bg=#e0e0e0 ink=#202020
+compose "" 313 563 766 138 bg=#e0e0e0 ink=#202020
+compose-text "" 315 609 762 34 bg=#e0e0e0 ink=#808080
+compose-send "" 1021 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

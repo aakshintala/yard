@@ -804,7 +804,8 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                 }
                 rows = rows.child(match item {
                     direct::Item::Thread(r) => {
-                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone)
+                        let thumbs = matches!(c.place, Place::Channel(..));
+                        entry(r, c.whole.get(&r.id), &c.origin, nav, k, device.phone, thumbs)
                     }
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
