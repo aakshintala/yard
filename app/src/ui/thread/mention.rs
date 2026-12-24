@@ -7,8 +7,8 @@
 use rune::{Key, KeyEvent, TextEdit, el, row, text};
 use rune_kit::Kit;
 
-use super::{Thread, edit, find, keep_draft};
-use crate::ui::compose::{self, Names};
+use super::{Read, Thread, edit, find, keep_draft};
+use crate::ui::compose::{self, ALL, Mark, Names};
 use crate::ui::display_names::{self, Display, Typed};
 use crate::ui::{State, home, links, rich};
 
@@ -16,7 +16,7 @@ use crate::ui::{State, home, links, rich};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mention {
     at: usize,
-    marked: usize,
+    marked: Mark,
 }
 
 /// The names picked or typed in the plain box: each in lower case with its `@`, and where that
@@ -87,10 +87,21 @@ impl Picks {
 /// The roles a reply can name: the nav's, else, with no nav read yet, the console's own list
 /// (t-1155).
 fn roles(t: &Thread) -> Vec<String> {
-    t.nav
+    let roles = t
+        .nav
         .as_ref()
         .map(|n| Names::of(n).roles)
-        .unwrap_or_else(|| t.roster.clone())
+        .unwrap_or_else(|| t.roster.clone());
+    offered(t, roles)
+}
+
+/// `roles` with "all" after them, unless this is a Direct thread: more than one role there means
+/// a new thread in a channel.
+pub(super) fn offered(t: &Thread, roles: Vec<String>) -> Vec<String> {
+    match &t.read {
+        Read::Ready(thread) if thread.direct_role().is_some() => roles,
+        _ => compose::with_all(roles),
+    }
 }
 
 fn names(t: &Thread) -> Display {
@@ -141,7 +152,7 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
     let pasted = edit.text.chars().count().abs_diff(before.chars().count()) > 1;
     let at = edit.focus;
     t.mention = match (t.mention, typed) {
-        (None, true) => Some(Mention { at: at - 1, marked: 0 }),
+        (None, true) => Some(Mention { at: at - 1, marked: Mark::default() }),
         (Some(m), _) if !pasted && query(t, &m).is_some() => Some(m),
         // The caret has left the name: a role whose name is whole there is picked.
         (Some(m), _) if !pasted => {
@@ -262,7 +273,7 @@ pub(in crate::ui) fn open(st: &mut State, id: u64) {
     t.draft.insert_user("@");
     t.mention = Some(Mention {
         at: t.draft.focus - 1,
-        marked: 0,
+        marked: Mark::default(),
     });
     keep_draft(st, id);
 }
@@ -317,16 +328,19 @@ pub(in crate::ui) fn key(st: &mut State, id: u64, ev: &KeyEvent) -> bool {
     if mods.cmd || mods.alt || mods.ctrl || (mods.shift && ev.key != Key::Tab) {
         return false;
     }
+    let q = query(t, &m).unwrap_or_default().to_owned();
     let rows = query(t, &m)
         .map(|q| choices(t, q))
         .unwrap_or_default();
     let n = rows.len();
-    m.marked = m.marked.min(n.saturating_sub(1));
+    let all = rows.iter().position(|r| r == ALL);
     match ev.key {
         Key::Escape => t.mention = None,
-        Key::Down if n > 0 => t.mention = Some(Mention { marked: (m.marked + 1) % n, ..m }),
-        Key::Up if n > 0 => t.mention = Some(Mention { marked: (m.marked + n - 1) % n, ..m }),
-        Key::Enter | Key::Tab if !mods.shift => match rows.get(m.marked) {
+        Key::Down | Key::Up if n > 0 => {
+            m.marked = m.marked.step(ev.key == Key::Down, &q, all, n);
+            t.mention = Some(m);
+        }
+        Key::Enter | Key::Tab if !mods.shift => match rows.get(m.marked.row(&q, all, n)) {
             Some(role) => {
                 let role = role.clone();
                 pick(st, id, &role);
@@ -364,7 +378,8 @@ pub(super) fn panel(t: &Thread, k: &Kit) -> Option<rune::El> {
             ),
         );
     }
-    let marked = m.marked.min(rows.len() - 1);
+    let all = rows.iter().position(|r| r == ALL);
+    let marked = m.marked.row(q, all, rows.len());
     for (i, role) in rows.into_iter().enumerate() {
         let shown = home::name(&role);
         let mut line = row()

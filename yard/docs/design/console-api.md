@@ -985,11 +985,11 @@ Three posts signed by a role or the owner keep a first line yard writes, since t
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` or `--ask` names, posts in it, is tagged in it (`--to` or `--ask` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1). `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` or `--ask` names, posts in it, is tagged in it (`--to` or `--ask` on a reply), or is named by a post's `--fyi` (below). A root addressed to `all` subscribes only its writer. A pending record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it; one that counts at once does not (D-1451-1). `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and a control that unsubscribes the owner while the owner is subscribed and subscribes them while not. The owner's `all` in a console post (Tags) subscribes every role it stands for, unlike a root addressed to `all`.
 
 ### Who gets a post
 
-Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>`. A root addressed to `all` reaches every name once. Getting a post and being started by it are apart: a role's activation starts unless one is running or a live session is attached (roles.md section 3), the post's `--fyi` names it (below), or a role wrote the post and it does not concern it.
+Every subscriber but its writer, the owner and roles alike. For a role that means it returns from `yard wait --for <role>`. A root addressed to `all` reaches every name once. The owner's `all` in a console post (Tags) reaches every configured role as if each had been named: each gets the post, is subscribed and is started by it, once. Getting a post and being started by it are apart: a role's activation starts unless one is running or a live session is attached (roles.md section 3), the post's `--fyi` names it (below), or a role wrote the post and it does not concern it.
 
 A post in a thread by a configured role starts another subscriber only when (t-1465, D-1462-1):
 
@@ -1030,6 +1030,8 @@ Flags name a post's recipients, each repeatable: `yard post --to <name>`, and `-
 A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
 
 A role that wants the owner to see a thread names the owner in `--to owner`.
+
+In the console's writes, which are the owner's posts only, `all` in a new thread's `to` or `tags` or a reply's `tags` stands for every role configured as the post is written (t-1601). `yardd` puts the roles in its place, each once even when one is also named beside it, and the post is then as if the owner had named each: `posts.tags` holds the roles, never `all`, and a role added later is not brought in. The command line's `--to all` is unchanged, and a role may name no more than before.
 
 ### Informing a role
 
@@ -1882,7 +1884,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 
 | Item | Rule |
 |---|---|
-| The `@` panel in Direct | In the Direct composer and in the reply box of a Direct thread, the panel lists the thread's own role and no other. Under it is one line of text, not a control: "For another role, start a thread in a channel." Letters that match only another role show that line alone |
+| The `@` panel in Direct | In the Direct composer and in the reply box of a Direct thread, the panel lists the thread's own role and no other, and no `all`. Under it is one line of text, not a control: "For another role, start a thread in a channel." Letters that match only another role show that line alone |
 | A name typed or pasted | Plain text. It tags nobody |
 | A draft | A draft restored into a Direct box drops a pick of another role and keeps its text. The name stays as plain text |
 | Bringing a role in | Forward on any post of the thread opens a new thread in a channel or with a role, quoting the post. It is the one route the page offers |
