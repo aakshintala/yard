@@ -1,7 +1,6 @@
 home "" 0 28 300 392 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#202020
 working-coordinator "" 30 447 11 11 empty
@@ -52,10 +45,9 @@ ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 ticket-main "" 300 89 792 323 bg=#e0e0e0 ink=#202020
 - "Ready list skips tickets whose claim lease expired" 340 -211 712 29 empty
 ticket-block "" 340 -170 712 126 empty
-- "●" 352 -158 12 48 empty label="Parked"
-- "Parked for Flywheel: merge conflict in 2 files." 374 -158 666 20 empty
-- "Merge conflict in 2 files, second time on the same step." 374 -136 666 12 empty
-- "Since 2 Dec 08:26." 374 -122 666 12 empty
+- "Parked for Flywheel: merge conflict in 2 files." 375 -158 665 20 empty
+- "Merge conflict in 2 files, second time on the same step." 375 -136 665 12 empty
+- "Since 2 Dec 08:26." 375 -122 665 12 empty
 - "Unpark" 364 -98 45 20 empty
 - "Answer" 439 -98 47 20 empty
 ticket-tabs "" 340 89 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -71,18 +63,14 @@ ticket-tab-runs "" 575 97 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 - "Runs" 585 107 26 12 bg=#e0e0e0 ink=#202020
 - "Done when" 340 24 93 23 bg=#e0e0e0 ink=#e0e0e0
 - "0 of 2" 441 24 612 22 bg=#e0e0e0 ink=#e0e0e0
-- "☐" 340 55 10 22 bg=#e0e0e0 ink=#202020 label="Not done"
-- "A ticket with an expired lease is back on the ready list within one minute" 358 55 694 22 bg=#e0e0e0 ink=#202020
-- "☐" 340 85 10 22 bg=#e0e0e0 ink=#e0e0e0 label="Not done"
-- "The old lane's events stay in the log" 358 85 694 22 bg=#e0e0e0 ink=#e0e0e0
+- "A ticket with an expired lease is back on the ready list within one minute" 363 55 689 22 bg=#e0e0e0 ink=#202020
+- "The old lane's events stay in the log" 363 85 689 22 bg=#e0e0e0 ink=#e0e0e0
 ticket-builder "" 340 135 712 32 bg=#e0e0e0 ink=#202020 label="For the builder"
-- "For the builder" 340 139 694 23 bg=#e0e0e0 ink=#202020
-- "▸" 1042 140 10 22 bg=#e0e0e0 ink=#808080
+- "For the builder" 340 139 689 23 bg=#e0e0e0 ink=#202020
 - "Details" 340 195 56 23 bg=#e0e0e0 ink=#202020
 ticket-facts "" 340 226 712 204 bg=#e0e0e0 ink=#202020
 - "State" 340 235 112 22 bg=#e0e0e0 ink=#606060
-- "●" 464 236 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 482 235 50 22 bg=#e0e0e0 ink=#202020
+- "Parked" 483 235 50 22 bg=#e0e0e0 ink=#202020
 - "Pull request" 340 276 112 22 bg=#e0e0e0 ink=#606060
 - "#45" 464 276 588 22 bg=#e0e0e0 ink=#202020 label="#45"
 - "Changes" 340 317 112 22 bg=#e0e0e0 ink=#606060

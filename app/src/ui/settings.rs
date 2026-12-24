@@ -285,11 +285,16 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
 
 /// A row that opens its screen: its label, what it holds now, and a chevron pointing right.
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
-    line_inked(key, label, detail, red, false, k)
+    line_inked(key, label, detail, red, false, false, k)
+}
+
+/// A `line` that is one choice of several: a tick stands before the chosen one's name.
+pub(super) fn choice(key: String, label: &str, picked: bool, k: &Kit) -> El {
+    line_inked(key, label, None, false, false, picked, k).a11y_selected(picked)
 }
 
 /// A row as `line` draws it, its detail drawn as bad when `bad`.
-fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, k: &Kit) -> El {
+fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, ticked: bool, k: &Kit) -> El {
     let mut out = row()
         .key(key)
         .w_full()
@@ -298,7 +303,11 @@ fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: 
         .gap(8.0)
         .center_y()
         .role("button")
-        .label(label.to_owned())
+        .label(label.to_owned());
+    if ticked {
+        out = out.child(super::icons::mark(&super::icons::CHECK, k.ty.ui.size, k.c.text_base));
+    }
+    out = out
         .child(
             text(label.to_owned())
                 .font(k.ty.ui)
@@ -391,7 +400,7 @@ fn record(system: Option<&System>, k: &Kit) -> El {
             .on_press(open_section(Kind::Answers)),
     )
     .child(
-        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, k)
+        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, false, k)
             .on_press(open_section(Kind::Backups)),
     )
 }

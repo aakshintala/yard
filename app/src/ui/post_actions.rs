@@ -15,8 +15,8 @@ use rune::{
     text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, SwipeAction, SwipeEvent,
-    SwipeRow, SwipeSide, SwipeState, TextField,
+    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem,
+    SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextField,
 };
 
 use super::channel::Place;
@@ -425,26 +425,30 @@ fn bar(at: At, k: &Kit) -> El {
             .label(format!("React with {name}")),
         );
     }
-    let tool = |glyph: &str, name: &str, key: &str| {
-        pill_button(Button::new(glyph).help(name), BAR_TARGET, k)
+    let tool = |svg: &'static rune::Icon, name: &str, key: &str| {
+        super::icons::glyph(svg, name)
+            .side(BAR_TARGET)
+            .build(k)
+            .radius(BAR_TARGET / 2.0)
             .key(format!("{id}-{key}"))
             .label(name)
     };
     out = out.child(
-        tool("☺+", "Add reaction", "add").on_press(move |st: &mut State| open_picker(st, at)),
+        tool(&super::icons::REACT, "Add reaction", "add")
+            .on_press(move |st: &mut State| open_picker(st, at)),
     );
     if !at.root {
         out = out.child(
-            tool("↩", "Reply in thread", "reply")
+            tool(&super::icons::REPLY, "Reply in thread", "reply")
                 .on_press(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
     out.child(
-        tool("↪", "Forward", "forward")
+        tool(&super::icons::FORWARD, "Forward", "forward")
             .on_press(move |st: &mut State, tx: &mut Tx| ask_forward(st, at, tx)),
     )
     .child(
-        tool("⋮", "More", "more")
+        tool(&super::icons::MORE_DOWN, "More", "more")
             .on_layout(|st: &mut State, [x, y, _, h]: [f32; 4]| st.acts.more_at = [x, y + h])
             .on_press(move |st: &mut State| {
                 let point = st.acts.more_at;
@@ -1113,11 +1117,14 @@ fn lifted(
         );
     }
     quick = quick.child(
-        pill_button(
-            Button::new("☺+").on_press(move |st: &mut State| open_picker(st, at)),
-            PILL_H,
-            k,
-        )
+        IconButton::from_el_with(|ink| {
+            super::icons::mark(&super::icons::REACT, super::icons::GLYPH, ink)
+        })
+        .variant(IconButtonVariant::Ghost)
+        .side(PILL_H)
+        .build(k)
+        .radius(PILL_H / 2.0)
+        .on_press(move |st: &mut State| open_picker(st, at))
         .key("menu-react-add")
         .label("Add reaction"),
     );
@@ -1349,7 +1356,7 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
     let mut channels = vec![choice(
         "forward-general".to_owned(),
         "General".to_owned(),
-        Sign::Channel("#"),
+        Sign::Channel(&super::icons::HASH),
         general,
     )];
     let mut direct = Vec::new();

@@ -92,7 +92,7 @@ fn the_count_stays_at_every_offset() {
     let mut steps = 0;
     loop {
         assert_eq!(channel(&mut rt, Channel::unseen), vec![2, 6, 11]);
-        assert!(texts(&rt).contains(&"↑ 3 unread threads".to_owned()), "{:?}", texts(&rt));
+        assert!(texts(&rt).contains(&"3 unread threads".to_owned()), "{:?}", texts(&rt));
         if side(&mut rt, 1) == 0 {
             break;
         }
@@ -116,7 +116,8 @@ fn the_pill_stays_while_the_only_unread_entry_is_below_the_view_and_steps_to_it(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(side(&mut rt, 12), 1, "the only unread entry is below the view");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
+    crate::ui::icons::assert_up_arrow(&mut rt, "new-replies");
     // Not `rt.click`: its settle pins the list back to its end before the press.
     let [x, y, w, h] = rect(&rt, "new-replies");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
@@ -530,7 +531,7 @@ fn the_count_covers_older_pages_not_yet_loaded_and_does_not_move_as_they_load() 
     }
     assert_eq!(channel(&mut rt, |c| c.rows.len()), 30);
     assert_eq!(channel(&mut rt, Channel::unread), 35);
-    assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"35 unread threads".to_owned()), "{:?}", texts(&rt));
     // The oldest unread are not loaded: the step goes to the top, which reads their page.
     press_as_pointer(&mut rt, "new-replies");
     until(&mut rt, |_| fake.asked().iter().any(|u| u.ends_with("before=6")));
@@ -540,7 +541,7 @@ fn the_count_covers_older_pages_not_yet_loaded_and_does_not_move_as_they_load() 
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
     });
     assert_eq!(channel(&mut rt, Channel::unread), 35, "the count did not move as the page loaded");
-    assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"35 unread threads".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -559,7 +560,7 @@ fn a_failed_tell_leaves_the_thread_unread_and_the_count_and_pill_stay() {
             .iter()
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen() == vec![12]))
     });
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
     assert!(has(&rt, "new-replies"));
 }
 
@@ -603,7 +604,7 @@ fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
     until(&mut rt, |st| {
         st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1))
     });
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -671,13 +672,13 @@ fn mark_all_read_keeps_an_unread_thread_on_a_page_not_loaded_when_a_refresh_land
     fake.release_writes();
     until(&mut rt, |_| newest_asked(&fake) > before);
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)), "the answer did not erase it");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
     fake.release_reads();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)));
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -718,7 +719,7 @@ fn mark_all_read_does_not_hide_a_new_reply_when_a_refresh_leaves_stale_rows_behi
     fake.release_writes();
     until(&mut rt, |_| newest_asked(&fake) > before);
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(35)), "not taken twice from the count");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
     fake.release_reads();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -756,7 +757,7 @@ fn a_failed_tell_is_undone_though_a_refresh_landed_that_leaves_the_thread_behind
         st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen() == vec![12]))
     });
     assert_eq!(channel(&mut rt, Channel::unread), 1, "the console's count, not counted twice");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -785,7 +786,7 @@ fn a_failed_tell_is_undone_though_a_refresh_started_and_failed_meanwhile() {
         st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1))
     });
     assert_eq!(channel(&mut rt, Channel::unseen), vec![12]);
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]

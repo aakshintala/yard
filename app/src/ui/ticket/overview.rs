@@ -76,8 +76,8 @@ fn done_when(d: &Detail, known: &links::Known, k: &Kit) -> El {
     let mut s = section("ticket-done-when", "Done when", Some(format!("{n} of {}", d.done_when.len())), k);
     let who = confirmation(d);
     for (i, line) in d.done_when.iter().enumerate() {
-        let mut mark = text(if ticked { "☑" } else { "☐" })
-            .font(reading(k))
+        let svg = if ticked { &crate::ui::icons::BOX_TICKED } else { &crate::ui::icons::BOX };
+        let mut mark = rune::icon(svg, reading(k).size)
             .color(k.c.text_muted)
             .label(if ticked { "Done" } else { "Not done" })
             .key(format!("done-box-{i}"));
@@ -105,7 +105,7 @@ fn builder(t: &Ticket, d: &Detail, at: u64, known: &links::Known, k: &Kit) -> El
             .expanded(t.builder)
             .on_press(toggle_builder(at))
             .child(text(NAME).font(heading(k)).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
-            .child(text(if t.builder { "▾" } else { "▸" }).font(reading(k)).color(k.c.text_faint).a11y_hidden()),
+            .child(crate::ui::icons::fold(t.builder, reading(k).size, k.c.text_faint)),
     );
     if t.builder {
         let mut all = col().key("ticket-builder-text").w_full().gap(20.0);

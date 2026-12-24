@@ -26,7 +26,6 @@ confirm-D-131-1-no "" 110 258 116 24 bg=#e0e0e0 ink=#808080 label="Not what I sa
 owed-about-1 "About t-49: Renamed panes" 82 476 221 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 313 438 61 12 bg=#e0e0e0 ink=#808080
 select-215 "" 0 496 390 104 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
-- "✓" 22 542 10 12 bg=#2080e0 ink=#e0e0e0
 - "t-38 parked twice on the same step: merge conflict after updating from main." 82 504 221 60 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 82 566 221 12 bg=#e0e0e0 ink=#606060
 owed-about-215 "About t-38: Split the panes" 82 580 221 12 bg=#e0e0e0 ink=#606060
@@ -36,7 +35,6 @@ owed-about-215 "About t-38: Split the panes" 82 580 221 12 bg=#e0e0e0 ink=#60606
 - "About t-38: Split the panes" 82 644 221 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:55" 313 626 61 12 bg=#e0e0e0 ink=#808080
 select-217 "" 0 664 390 64 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
-- "✓" 22 690 10 12 bg=#2080e0 ink=#e0e0e0
 - "Fiber's main is red" 82 672 221 20 bg=#e0e0e0 ink=#202020
 - "Flywheel in Direct" 82 694 221 12 bg=#e0e0e0 ink=#606060
 - "About t-38: Split the panes" 82 708 221 12 bg=#e0e0e0 ink=#606060

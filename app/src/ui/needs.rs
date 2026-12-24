@@ -534,11 +534,11 @@ pub(crate) fn check_ink(k: &Kit) -> rune::Color {
 fn circle(on: bool, k: &Kit) -> El {
     let c = el().w(22.0).h(22.0).radius(11.0).a11y_hidden();
     match on {
-        true => c.fill(k.c.text_accent).center().child(
-            text("\u{2713}")
-                .font(k.ty.small_medium)
-                .color(check_ink(k)),
-        ),
+        true => c.fill(k.c.text_accent).center().child(super::icons::mark(
+            &super::icons::CHECK,
+            k.ty.small_medium.size,
+            check_ink(k),
+        )),
         false => c.border(1.5, k.c.text_faint),
     }
 }

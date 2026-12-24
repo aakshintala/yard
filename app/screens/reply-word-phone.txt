@@ -75,8 +75,7 @@ tick-13 "" 271 -745 8 8 empty label="Picked up by Night Owl, 11:21\nPicked up by
 question-18 "" 54 55 320 616 bg=#e0e0e0 ink=#202020
 - "Asks you" 66 67 296 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 66 87 296 20 bg=#e0e0e0 ink=#202020
-- "•" 66 115 10 45 bg=#e0e0e0 ink=#606060
-- "An agent that drives a signed-in browser can click approve." 82 115 280 45 bg=#e0e0e0 ink=#202020
+- "An agent that drives a signed-in browser can click approve." 80 115 282 45 bg=#e0e0e0 ink=#202020
 - "A" 72 182 8 12 bg=#202020 ink=#e0e0e0
 - "Keep it off, and use the console in a browser no agent drives" 94 168 268 40 bg=#e0e0e0 ink=#202020
 - "Night Owl recommends this." 94 212 268 20 bg=#e0e0e0 ink=#202020
@@ -95,9 +94,7 @@ phone-shell "" 16 741 358 96 bg=#e0e0e0 ink=#202020
 reply "" 28 751 334 34 bg=#e0e0e0 ink=#202020
 - "@owl" 36 759 318 18 bg=#e0e0e0 ink=#202020 label="Reply"
 attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
-- "+" 43 799 15 22 bg=#e0e0e0 ink=#202020
 send "" 318 788 44 44 bg=#e0e0e0 ink=#202020 label="Send"
-- "↑" 331 799 19 22 bg=#e0e0e0 ink=#202020
 - "https://example.invalid/x.png" 90 -1532 192 23 empty label="https://example.invalid/x.png"
 - "run it" 62 -1394 34 23 empty label="run it"
 - "open it" 117 -1394 45 23 empty label="open it"

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
-use super::settings::{self, line, note};
+use super::settings::{self, choice, note};
 use super::{Device, Screen, State, home};
 use crate::client::Fetch;
 use crate::client::picture::WriteError;
@@ -201,8 +201,7 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
     for (role, name) in &s.roles {
         let picked = s.pick.as_deref() == Some(role.as_str());
         let held = role.clone();
-        let shown = if picked { format!("✓ {name}") } else { name.clone() };
-        body = body.child(line(format!("pick-{role}"), &shown, None, false, k).on_press(
+        body = body.child(choice(format!("pick-{role}"), name, picked, k).on_press(
             move |st: &mut State| {
                 if let Screen::TicketSheet(s) = st.top_mut() {
                     s.pick = Some(held.clone());
@@ -237,7 +236,11 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
             .gap(4.0)
             .child(text("These blockers are still open:").font(k.ty.ui_medium).color(k.c.text_base));
         for b in blockers {
-            list = list.child(text(format!("• {b}")).font(k.ty.ui).color(k.c.text_base).wrap());
+            list = list.child(super::icons::bulleted(
+                text(b.clone()).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0),
+                k.ty.ui,
+                k.c.text_base,
+            ));
         }
         body = body.child(list);
     }

@@ -374,7 +374,10 @@ fn control(s: &Setting, k: &Kit) -> El {
                     .build(k)
                     .key(format!("setting-remove-{name}"))
                     .label(format!("Remove {shown}"));
-                let grip = text("≡").font(k.ty.ui).color(k.c.text_muted).px(8.0).py(8.0);
+                let grip = row()
+                    .px(8.0)
+                    .py(8.0)
+                    .child(super::icons::mark(&super::icons::GRIP, k.ty.ui.size, k.c.text_muted));
                 let words = text(shown.clone()).font(k.ty.ui).color(k.c.text_base).fit(k).min_w(0.0).grow(1.0);
                 SortableItem::with_handle(name.clone(), shown.clone(), move |handle| {
                     row()

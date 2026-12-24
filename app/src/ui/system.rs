@@ -426,9 +426,8 @@ mod tests {
         let below = format!("{}/", root.path);
         all.iter()
             .filter(|e| e.path.starts_with(&below) && e.rect[2] > 0.0 && e.rect[3] > 0.0)
-            // A mark's sign is a glyph in its 14-point disc, which it overflows at large text
-            // sizes wherever a mark is drawn; the disc itself is a frame here.
-            .filter(|e| !matches!(e.text.as_deref(), Some("✓" | "!" | "‖")))
+            // A mark's sign is an icon in its 14-point disc; the disc itself is a frame here.
+            .filter(|e| e.role != "icon")
             .map(|e| Frame {
                 name: e.key.clone().or_else(|| e.text.clone()).unwrap_or_else(|| e.path.clone()),
                 path: e.path.clone(),

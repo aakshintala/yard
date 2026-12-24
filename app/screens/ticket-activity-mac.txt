@@ -1,7 +1,6 @@
 home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -51,10 +44,9 @@ back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Ready list skips tickets whose claim lease expired" 340 89 712 29 bg=#e0e0e0 ink=#202020
 ticket-block "" 340 130 712 126 bg=#e0e0e0 ink=#202020
-- "●" 352 142 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Flywheel: merge conflict in 2 files." 374 142 666 20 bg=#e0e0e0 ink=#202020
-- "Merge conflict in 2 files, second time on the same step." 374 164 666 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 08:26." 374 178 666 12 bg=#e0e0e0 ink=#606060
+- "Parked for Flywheel: merge conflict in 2 files." 375 142 665 20 bg=#e0e0e0 ink=#202020
+- "Merge conflict in 2 files, second time on the same step." 375 164 665 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 375 178 665 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 364 202 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 439 202 47 20 bg=#e0e0e0 ink=#202020
 ticket-tabs "" 340 256 712 48 bg=#e0e0e0 ink=#202020 label="Ticket"
@@ -70,24 +62,18 @@ ticket-tab-runs "" 575 264 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
 - "Runs" 585 274 26 12 bg=#e0e0e0 ink=#202020
 ticket-main "" 300 304 792 408 bg=#e0e0e0 ink=#202020
 - "Expand all" 976 326 64 20 bg=#e0e0e0 ink=#202020
-- "●" 340 366 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Parked" 360 366 44 20 bg=#e0e0e0 ink=#202020
-- "waits on flywheel" 411 370 552 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 971 370 64 12 bg=#e0e0e0 ink=#808080
-- "▾" 1043 366 9 20 bg=#e0e0e0 ink=#808080
+- "Parked" 361 366 44 20 bg=#e0e0e0 ink=#202020
+- "waits on flywheel" 413 370 546 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 967 370 64 12 bg=#e0e0e0 ink=#808080
 - "2 Dec 08:26" 364 396 64 20 bg=#e0e0e0 ink=#808080
 - "Parked: the job failed twice" 436 396 616 20 bg=#e0e0e0 ink=#202020
-- "✓" 340 439 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Build" 360 439 31 20 bg=#e0e0e0 ink=#202020
-- "failed once" 398 443 489 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 896 443 140 12 bg=#e0e0e0 ink=#808080
-- "▾" 1043 439 9 20 bg=#e0e0e0 ink=#808080
+- "Build" 361 439 31 20 bg=#e0e0e0 ink=#202020
+- "failed once" 400 443 483 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 891 443 140 12 bg=#e0e0e0 ink=#808080
 - "2 Dec 08:26" 364 469 64 20 bg=#e0e0e0 ink=#808080
 - "Build started" 436 469 616 20 bg=#e0e0e0 ink=#606060
 - "2 Dec 08:26" 364 495 64 20 bg=#e0e0e0 ink=#808080
 - "The gate failed" 436 495 616 20 bg=#e0e0e0 ink=#202020
-- "✓" 340 538 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Plan" 360 538 27 20 bg=#e0e0e0 ink=#202020
-- "planned" 394 542 494 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 896 542 140 12 bg=#e0e0e0 ink=#808080
-- "▸" 1043 538 9 20 bg=#e0e0e0 ink=#808080
+- "Plan" 361 538 27 20 bg=#e0e0e0 ink=#202020
+- "planned" 396 542 488 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 891 542 140 12 bg=#e0e0e0 ink=#808080

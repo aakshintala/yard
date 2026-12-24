@@ -14,7 +14,7 @@ use rune::{El, ScrollSpec, TextEdit, col, row};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
 use super::channel::{self, Place};
-use super::settings::{self, line, note};
+use super::settings::{self, choice, note};
 use super::{Device, Screen, State, home};
 use crate::client::picture::WriteError;
 use crate::client::topics::Channel;
@@ -312,9 +312,8 @@ pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
         .chain(s.roles.iter().map(|(r, n)| (Some(r.clone()), n.clone())));
     for (role, name) in picks {
         let picked = s.keeper == role;
-        let shown = if picked { format!("✓ {name}") } else { name };
         let key = format!("keeper-{}", role.as_deref().unwrap_or("none"));
-        body = body.child(line(key, &shown, None, false, k).on_press(move |st: &mut State| {
+        body = body.child(choice(key, &name, picked, k).on_press(move |st: &mut State| {
             if let Screen::NewChannel(s) = st.top_mut()
                 && !s.busy
             {

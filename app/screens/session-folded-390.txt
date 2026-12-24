@@ -13,19 +13,16 @@ group-1 "" 16 190 358 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 4 m
 - "3 commands" 16 196 80 20 bg=#e0e0e0 ink=#202020
 - "1 failed" 104 196 43 20 bg=#e0e0e0 ink=#a04040
 - "4 min" 155 196 34 20 bg=#e0e0e0 ink=#606060
-- "▸" 365 196 9 20 bg=#e0e0e0 ink=#808080
 - "10 Dec 15:35" 16 234 66 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 16 250 358 22 bg=#e0e0e0 ink=#202020
 command-6 "" 16 285 358 32 bg=#e0e0e0 ink=#202020 label="Read src/parser.rs"
 - "10 Dec 15:36" 16 295 66 12 bg=#e0e0e0 ink=#808080
-- "Read src/parser.rs" 90 291 267 20 bg=#e0e0e0 ink=#202020
-- "▸" 365 291 9 20 bg=#e0e0e0 ink=#808080
+- "Read src/parser.rs" 90 291 263 20 bg=#e0e0e0 ink=#202020
 - "10 Dec 15:37" 16 329 65 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 16 345 358 22 bg=#e0e0e0 ink=#202020
 group-8 "" 16 379 358 32 bg=#e0e0e0 ink=#202020 label="2 commands, 2 min"
 - "2 commands" 16 385 80 20 bg=#e0e0e0 ink=#202020
 - "2 min" 104 385 34 20 bg=#e0e0e0 ink=#606060
-- "▸" 365 385 9 20 bg=#e0e0e0 ink=#808080
 - "10 Dec 15:40" 16 423 66 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 16 439 358 22 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

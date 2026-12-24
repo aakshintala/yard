@@ -14,7 +14,6 @@ report-verdict "" 0 68 390 67 bg=#e0e0e0 ink=#202020
 - "Runs unattended for a week: no owner answer needed" 36 223 338 20 bg=#e0e0e0 ink=#606060
 - "Findings" 0 247 390 32 bg=#e0e0e0 ink=#808080
 finding-0 "" 16 287 358 20 bg=#e0e0e0 ink=#202020 label="One flaky test sends done tickets back for another round."
-- "!" 21 291 3 12 bg=#a04040 ink=#e0e0e0
 - "One flaky test sends done tickets back for another round." 40 287 245 20 bg=#e0e0e0 ink=#202020
 - "26 checks" 295 291 54 12 bg=#e0e0e0 ink=#202020
 finding-0-doing "" 16 311 358 22 bg=#e0e0e0 ink=#202020
@@ -24,19 +23,16 @@ finding-1 "" 16 349 358 20 bg=#e0e0e0 ink=#202020 label="Parks per merge rose to
 - "1.9 parks a merge" 260 353 93 12 bg=#e0e0e0 ink=#202020
 - "Nothing to change." 16 373 358 12 bg=#e0e0e0 ink=#606060
 finding-2 "" 16 401 358 20 bg=#e0e0e0 ink=#202020 label="Review findings land on the implementation, not the spec."
-- "✓" 18 405 10 12 bg=#008020 ink=#e0e0e0
 - "Review findings land on the implementation, not the spec." 40 401 299 20 bg=#e0e0e0 ink=#202020
 - "80%" 349 405 25 12 bg=#e0e0e0 ink=#202020
 - "Nothing to change." 16 425 358 12 bg=#e0e0e0 ink=#606060
 - "Detail" 0 445 390 32 bg=#e0e0e0 ink=#808080
 report-detail-0 "" 0 477 390 50 bg=#e0e0e0 ink=#202020 label="Parks by cause"
-- "▸" 16 496 7 12 bg=#e0e0e0 ink=#606060
-- "Parks by cause" 33 485 341 20 bg=#e0e0e0 ink=#202020
-- "Builder questions lead, then failed jobs." 33 507 341 12 bg=#e0e0e0 ink=#606060
+- "Parks by cause" 37 485 337 20 bg=#e0e0e0 ink=#202020
+- "Builder questions lead, then failed jobs." 37 507 337 12 bg=#e0e0e0 ink=#606060
 report-detail-1 "" 0 527 390 50 bg=#e0e0e0 ink=#202020 label="Tickets in flight"
-- "▸" 16 546 7 12 bg=#e0e0e0 ink=#606060
-- "Tickets in flight" 33 535 341 20 bg=#e0e0e0 ink=#202020
-- "Two tickets carry the quarantine." 33 557 341 12 bg=#e0e0e0 ink=#606060
+- "Tickets in flight" 37 535 337 20 bg=#e0e0e0 ink=#202020
+- "Two tickets carry the quarantine." 37 557 337 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

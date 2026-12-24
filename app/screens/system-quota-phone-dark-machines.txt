@@ -3,15 +3,10 @@ back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
 - "System" 68 14 50 21 bg=#000000 ink=#e0e0e0
 - "running" 126 14 47 20 bg=#000000 ink=#e0e0e0
 system-head "" 0 48 390 81 bg=#000000 ink=#e0e0e0
-- "✓" 18 61 10 12 bg=#40e080 ink=#000000
 - "Yard is running." 38 56 336 21 bg=#000000 ink=#e0e0e0
-- "✓" 18 86 10 12 bg=#40e080 ink=#000000
 - "yardd up 6 h 20 min" 35 86 104 12 bg=#000000 ink=#e0e0e0
-- "✓" 153 86 10 12 bg=#40e080 ink=#000000
 - "main green" 170 86 58 12 bg=#000000 ink=#e0e0e0
-- "✓" 242 86 10 12 bg=#40e080 ink=#000000
 - "backup 0 min ago" 259 86 93 12 bg=#000000 ink=#e0e0e0
-- "✓" 18 112 10 12 bg=#40e080 ink=#000000
 - "2 machines connected" 35 112 118 12 bg=#000000 ink=#e0e0e0
 system-tab-bar "" 0 129 390 48 bg=#000000 ink=#e0e0e0
 system-tabs "" 16 129 358 48 bg=#000000 ink=#e0e0e0 label="System"
@@ -36,10 +31,8 @@ system-panel "" 0 177 390 401 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Builds" 28 282 64 12 bg=#000000 ink=#c0c0c0
 - "Jobs" 28 300 64 12 bg=#000000 ink=#c0c0c0
 - "Disk" 28 318 64 14 bg=#000000 ink=#c0c0c0
-- "✓" 102 319 10 12 bg=#40e080 ink=#000000
 - "180 GB free" 119 319 61 12 bg=#000000 ink=#e0e0e0
 - "Memory" 28 338 64 14 bg=#000000 ink=#c0c0c0
-- "✓" 102 339 10 12 bg=#40e080 ink=#000000
 - "39 GB free" 119 339 56 12 bg=#000000 ink=#e0e0e0
 - "mac" 28 388 26 20 bg=#000000 ink=#e0e0e0
 - "connected" 62 392 55 12 bg=#000000 ink=#e0e0e0
@@ -54,7 +47,6 @@ system-panel "" 0 177 390 401 bg=#000000 ink=#e0e0e0 label="Machines"
 - "Memory" 28 486 64 12 bg=#000000 ink=#c0c0c0
 - "not known" 100 486 174 12 bg=#000000 ink=#c0c0c0
 - "Check times by repo" 16 528 137 21 bg=#000000 ink=#e0e0e0
-- "▸" 159 528 9 20 bg=#000000 ink=#c0c0c0
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#80c0e0

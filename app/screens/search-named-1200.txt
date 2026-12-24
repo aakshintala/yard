@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,18 +9,13 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
 - "Hidden channels" 16 365 268 20 bg=#e0e0e0 ink=#606060
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
@@ -58,7 +52,6 @@ chip-from "" 647 138 56 24 bg=#e0e0e0 ink=#202020 label="From"
 search-list "" 426 181 640 611 bg=#e0e0e0 ink=#202020
 search-named-head "Channels and roles" 426 181 640 32 bg=#e0e0e0 ink=#808080
 named-channel-flaky-tests "" 426 213 640 36 bg=#e0e0e0 ink=#202020 label="Flaky tests, Hidden"
-- "≈" 442 221 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 474 221 529 20 bg=#e0e0e0 ink=#202020
 - "Hidden" 1013 225 37 12 bg=#e0e0e0 ink=#606060
 named-role-flywheel "" 426 249 640 38 bg=#e0e0e0 ink=#202020 label="Flywheel"

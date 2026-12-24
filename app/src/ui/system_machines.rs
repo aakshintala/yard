@@ -329,12 +329,7 @@ fn disclosure(key: String, label: String, open: bool, words: El, k: &Kit) -> El 
         .label(label)
         .expanded(open)
         .child(words)
-        .child(
-            text(if open { "▾" } else { "▸" })
-                .font(k.ty.ui)
-                .color(k.c.text_faint)
-                .a11y_hidden(),
-        )
+        .child(crate::ui::icons::fold(open, k.ty.ui.size, k.c.text_faint))
 }
 
 /// "Check times by repo": its row, and while open one row per repo and machine.

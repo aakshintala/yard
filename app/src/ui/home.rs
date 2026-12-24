@@ -677,8 +677,17 @@ fn direct(nav: &Nav, k: &Kit) -> El {
 }
 
 /// What stands before a channel's name, by its `kind`: `work` or `stream`.
-pub(super) fn sign(kind: &str) -> &'static str {
-    if kind == "work" { "◇" } else { "≈" }
+pub(super) fn sign(kind: &str) -> &'static rune::Icon {
+    if kind == "work" { &super::icons::DIAMOND } else { &super::icons::WAVES }
+}
+
+/// A channel's mark in its column, `width` points wide, before the name.
+pub(super) fn sign_column(sign: &'static rune::Icon, width: f32, k: &Kit) -> El {
+    row()
+        .w(width)
+        .shrink_by(0.0)
+        .center_y()
+        .child(super::icons::mark(sign, k.ty.ui.size, k.c.text_faint))
 }
 
 /// General, then pieces of work, then streams, each by latest post; hidden ones are left out. On the
@@ -689,7 +698,7 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     let mut rows = vec![(
         "general",
         Channel::General,
-        "#",
+        &super::icons::HASH,
         "General".to_string(),
         g.unread,
         g.needs_you,
@@ -750,11 +759,7 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
         let open = move |st: &mut State| channel::open(st, place.clone());
         let mut line = press_row(format!("channel-{slug}"), shown.clone(), open)
             .child(
-                text(sign)
-                    .font(k.ty.ui)
-                    .color(k.c.text_faint)
-                    .w(k.text_size(22.0))
-                    .a11y_hidden(),
+                sign_column(sign, k.text_size(22.0), k),
             )
             .child(
                 text(shown)

@@ -628,7 +628,7 @@ pub(super) fn destinations(st: &State) -> Option<Picker> {
                 "Channels",
                 "shelf-to-general".to_owned(),
                 "General".to_owned(),
-                Sign::Channel("#"),
+                Sign::Channel(&super::icons::HASH),
             ),
             Of::Channel(Channel::Work(slug)) => {
                 let (name, kind) = works

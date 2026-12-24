@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
 working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
@@ -56,15 +49,13 @@ session-ticket "t-49" 402 124 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events · 1 secret removed" 435 124 655 40 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:20" 402 186 66 12 bg=#e0e0e0 ink=#808080
 - "Instructions" 476 182 74 20 bg=#e0e0e0 ink=#202020
-- "Build t-49" 558 182 516 20 bg=#e0e0e0 ink=#606060
-- "▸" 1081 182 9 20 bg=#e0e0e0 ink=#808080
+- "Build t-49" 558 182 511 20 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:20" 402 220 66 12 bg=#e0e0e0 ink=#808080
 - "I will read the parser first, then add the narrow fix." 402 236 688 22 bg=#e0e0e0 ink=#202020
 command-2 "" 402 270 688 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
 - "10 Dec 15:20" 402 280 66 12 bg=#e0e0e0 ink=#808080
-- "Ran cargo test parser" 476 276 553 20 bg=#e0e0e0 ink=#202020
-- "Failed" 1037 276 36 20 bg=#e0e0e0 ink=#a04040
-- "▸" 1081 276 9 20 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 476 276 548 20 bg=#e0e0e0 ink=#202020
+- "Failed" 1033 276 36 20 bg=#e0e0e0 ink=#a04040
 - "10 Dec 15:23" 402 314 66 12 bg=#e0e0e0 ink=#808080
 - "Context compacted · 180,000 tokens before, 42,000 after" 476 314 299 12 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:29" 402 338 66 20 bg=#e0e0e0 ink=#808080

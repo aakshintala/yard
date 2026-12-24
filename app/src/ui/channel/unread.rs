@@ -1,8 +1,8 @@
 //! A channel's unread count and how a thread comes to be read (t-833): the pill and its step,
 //! the dwell that reads an entry with no reply, and Mark all read.
 
-use rune::{El, Tx, row};
-use rune_kit::{ButtonVariant, Kit};
+use rune::{El, Tx, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Channel, Place, Read, Screen, State, find, home, load, top_shown};
 use crate::client::picture::WriteError;
@@ -70,8 +70,8 @@ impl Channel {
 pub(super) fn pill(c: &Channel, k: &Kit) -> Option<El> {
     let words = match c.unread() {
         0 => return None,
-        1 => "↑ 1 unread thread".to_owned(),
-        n => format!("↑ {n} unread threads"),
+        1 => "1 unread thread".to_owned(),
+        n => format!("{n} unread threads"),
     };
     let both = row()
         .min_w(0.0)
@@ -85,7 +85,23 @@ pub(super) fn pill(c: &Channel, k: &Kit) -> Option<El> {
         .border(1.0, k.c.border_muted)
         .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
         .child(
-            crate::ui::wrapping(words, k, |b| b.variant(ButtonVariant::Outline).on_press(step))
+            // The arrow says the thread is above; drawn, with the words free to wrap.
+            Button::new(words.clone())
+                .variant(ButtonVariant::Outline)
+                .on_press(step)
+                .label_with(move |font, ink| {
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .child(crate::ui::icons::mark(&crate::ui::icons::SEND, font.size, ink))
+                        .child(text(words).font(font).color(ink).wrap().min_w(0.0))
+                })
+                .build(k)
+                .h_fit()
+                .min_h(k.text_size(24.0))
+                .min_w(0.0)
+                .shrink()
                 .key("new-replies"),
         )
         .child(

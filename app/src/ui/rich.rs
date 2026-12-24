@@ -1029,21 +1029,6 @@ impl Format {
         }
     }
 
-    /// The glyph the control shows.
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Format::Bold => "B",
-            Format::Italic => "I",
-            Format::Strike => "S",
-            Format::Link => "🔗",
-            Format::Numbered => "1.",
-            Format::Bulleted => "•",
-            Format::Quote => "❝",
-            Format::Code => "</>",
-            Format::CodeBlock => "{ }",
-        }
-    }
-
     /// Whether the caret or selection has it: the control is drawn pressed.
     pub fn active(self, edit: &TextEdit) -> bool {
         match self {

@@ -10,7 +10,7 @@ new-channel-scope "" 16 100 358 28 bg=#e0e0e0 ink=#202020
 - "No keeper" 16 246 330 20 bg=#e0e0e0 ink=#202020
 - "Surveyor" 16 286 330 20 bg=#e0e0e0 ink=#202020
 - "Flywheel" 16 326 330 20 bg=#e0e0e0 ink=#202020
-- "✓ Switchyard" 16 366 330 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 37 366 309 20 bg=#e0e0e0 ink=#202020
 - "Coordinator" 16 406 330 20 bg=#e0e0e0 ink=#202020
 - "Design" 16 446 330 20 bg=#e0e0e0 ink=#202020
 channel-save "" 16 488 54 24 bg=#e0e0e0 ink=#404040 label="Save"

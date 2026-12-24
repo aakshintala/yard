@@ -1,7 +1,6 @@
 home "" 0 28 300 772 bg=#000000 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
 home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
-- "✓" 57 45 10 12 bg=#40e080 ink=#000000
 side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
 - "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
 - "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
@@ -10,20 +9,14 @@ needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
 - "4" 277 121 7 12 bg=#000000 ink=#e0a060
 - "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
-- "#" 16 185 22 20 bg=#000000 ink=#c0c0c0
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
-- "◇" 16 221 22 20 bg=#000000 ink=#c0c0c0
 - "Identities" 48 221 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
-- "◇" 16 257 22 20 bg=#000000 ink=#c0c0c0
 - "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
-- "◇" 16 293 22 20 bg=#000000 ink=#c0c0c0
 - "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
-- "◇" 16 329 22 20 bg=#000000 ink=#c0c0c0
 - "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
-- "≈" 16 365 22 20 bg=#000000 ink=#c0c0c0
 - "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
 - "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
 working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
@@ -50,13 +43,9 @@ system "" 300 36 892 756 bg=#000000 ink=#e0e0e0
 - "running" 385 52 47 20 bg=#000000 ink=#e0e0e0
 system-head "" 300 89 892 55 bg=#000000 ink=#e0e0e0
 - "Yard is running, with 7 things to watch." 354 97 806 21 bg=#000000 ink=#e0e0e0
-- "✓" 334 127 10 12 bg=#40e080 ink=#000000
 - "yardd up 6 h 20 min" 351 127 104 12 bg=#000000 ink=#e0e0e0
-- "!" 473 127 3 12 bg=#e0a0a0 ink=#000000
 - "main red in yard" 486 127 84 12 bg=#000000 ink=#e0e0e0
-- "!" 587 127 3 12 bg=#e0a0a0 ink=#000000
 - "backup 38 h ago" 601 127 87 12 bg=#000000 ink=#e0e0e0
-- "!" 706 127 3 12 bg=#e0a0a0 ink=#000000
 - "1 of 2 machines connected" 719 127 139 12 bg=#000000 ink=#e0e0e0
 - "Surveyor silent 1 h 20 min" 890 127 133 12 bg=#000000 ink=#e0e0e0
 system-tab-bar "" 300 144 892 48 bg=#000000 ink=#e0e0e0
@@ -74,16 +63,12 @@ system-tab-fuel "" 557 152 54 32 bg=#000000 ink=#e0e0e0 label="Fuel 2"
 - "2" 595 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
 system-panel "" 300 192 892 648 bg=#000000 ink=#e0e0e0 label="Overview"
-- "!" 349 221 3 12 bg=#e0a0a0 ink=#000000
 - "main is red in yard" 368 220 780 20 bg=#000000 ink=#e0e0e0
 - "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 368 242 780 12 bg=#000000 ink=#e0e0e0
-- "!" 349 271 3 12 bg=#e0a0a0 ink=#000000
 - "box is past its disk and memory guards" 368 270 780 20 bg=#000000 ink=#e0e0e0
 - "No new lane starts there until it is back under. Switchyard has it." 368 292 780 12 bg=#000000 ink=#e0e0e0
-- "!" 349 321 3 12 bg=#e0a0a0 ink=#000000
 - "mac is not connected since 2 Dec 13:15" 368 320 780 20 bg=#000000 ink=#e0e0e0
 - "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 368 342 780 12 bg=#000000 ink=#e0e0e0
-- "!" 349 371 3 12 bg=#e0a0a0 ink=#000000
 - "Last night's backup failed" 368 370 780 20 bg=#000000 ink=#e0e0e0
 - "The last good one to second disk is 38 h old." 368 392 780 12 bg=#000000 ink=#e0e0e0
 - "t-49 is running longer than it should" 368 420 780 20 bg=#000000 ink=#e0e0e0
@@ -100,7 +85,6 @@ glance-work "" 332 607 828 50 bg=#000000 ink=#e0e0e0 label="Work, 3 running, 0 p
 glance-machines "" 332 657 828 52 bg=#000000 ink=#e0e0e0 label="Machines, 4 of 4 lanes in use, mac isn't connected, and 1 more"
 - "Machines" 344 665 804 20 bg=#000000 ink=#e0e0e0
 - "4 of 4 lanes in use" 344 688 96 12 bg=#000000 ink=#e0e0e0
-- "!" 455 688 3 12 bg=#e0a0a0 ink=#000000
 - "mac isn't connected, and 1 more" 469 688 168 12 bg=#000000 ink=#e0a0a0
 glance-fuel "" 332 709 828 50 bg=#000000 ink=#e0e0e0 label="Fuel, All 2 last until they reset"
 - "Fuel" 344 717 804 20 bg=#000000 ink=#e0e0e0

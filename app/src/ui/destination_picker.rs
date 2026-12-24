@@ -54,7 +54,7 @@ pub(super) type Pick = Rc<dyn Fn(&mut State, &mut Tx)>;
 /// What stands before a row's name, as in the left column.
 pub(super) enum Sign {
     None,
-    Channel(&'static str),
+    Channel(&'static rune::Icon),
     Role(String),
 }
 
@@ -187,13 +187,9 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &mut Cx<State>, layer: &mut Vec<El>
             }
             line = match &c.sign {
                 Sign::None => line,
-                Sign::Channel(sign) => line.child(
-                    text((*sign).to_owned())
-                        .font(k.ty.ui)
-                        .color(k.c.text_faint)
-                        .w(k.text_size(22.0))
-                        .a11y_hidden(),
-                ),
+                Sign::Channel(sign) => {
+                    line.child(super::home::sign_column(sign, k.text_size(22.0), k))
+                }
                 Sign::Role(role) => line.child(mark::view(
                     nav.and_then(|n| n.mark(role)),
                     nav.and_then(|n| n.picture(role)),

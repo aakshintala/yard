@@ -174,7 +174,7 @@ fn detail(d: &reports::Detail, i: usize, s: &Standing, k: &Kit) -> El {
     let head = home::press_row(key.clone(), d.name.clone(), move |st| {
         toggle(st, &repo, &pressed)
     })
-    .child(text(if open { "▾" } else { "▸" }).font(k.ty.small).color(k.c.text_muted))
+    .child(crate::ui::icons::fold(open, k.ty.small.size, k.c.text_muted))
     .child(
         col()
             .grow(1.0)

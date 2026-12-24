@@ -368,7 +368,7 @@ fn folds(line: El, label: String, s: &Session, e: &Event, open: bool) -> El {
 }
 
 fn arrow(open: bool, k: &Kit) -> El {
-    text(if open { "▾" } else { "▸" }).font(k.ty.ui).color(k.c.text_faint).a11y_hidden()
+    crate::ui::icons::fold(open, k.ty.ui.size, k.c.text_faint)
 }
 
 /// The line instructions fold to: "Instructions" and their first words, a button that opens them.

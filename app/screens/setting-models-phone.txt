@@ -1,22 +1,20 @@
 setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "models.fix" 68 14 306 21 bg=#e0e0e0 ink=#202020
-setting-models "" 16 56 358 76 bg=#e0e0e0 ink=#202020 label="Models, in order"
-- "≡" 16 56 25 36 bg=#e0e0e0 ink=#606060 label="Move GPT-6.1 Terra"
-- "GPT-6.1 Terra" 49 64 244 20 bg=#e0e0e0 ink=#202020
-- "Remove" 312 64 50 20 bg=#e0e0e0 ink=#202020
-- "≡" 16 96 25 36 bg=#e0e0e0 ink=#606060 label="Move Claude Sonnet 5.5"
-- "Claude Sonnet 5.5" 49 104 244 20 bg=#e0e0e0 ink=#202020
-- "Remove" 312 104 50 20 bg=#e0e0e0 ink=#202020
-setting-add "" 16 140 102 24 bg=#e0e0e0 ink=#202020 label="Add a model"
-- "Add a model" 28 142 78 20 bg=#e0e0e0 ink=#202020
-setting-bound "model names from the file's pool" 16 172 358 12 bg=#e0e0e0 ink=#606060
-setting-why "" 16 192 358 28 bg=#e0e0e0 ink=#808080
-setting-set "" 16 228 44 24 bg=#e0e0e0 ink=#202020 label="Set"
-- "Set" 28 230 20 20 bg=#e0e0e0 ink=#202020
-setting-clear "" 68 228 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
-- "Use the default" 80 230 95 20 bg=#e0e0e0 ink=#202020
-- "Default [\"claude-sonnet-5-5\"]" 16 260 358 12 bg=#e0e0e0 ink=#606060
+setting-models "" 16 56 358 62 bg=#e0e0e0 ink=#202020 label="Models, in order"
+- "GPT-6.1 Terra" 53 61 239 20 bg=#e0e0e0 ink=#202020
+- "Remove" 312 61 50 20 bg=#e0e0e0 ink=#202020
+- "Claude Sonnet 5.5" 53 94 239 20 bg=#e0e0e0 ink=#202020
+- "Remove" 312 94 50 20 bg=#e0e0e0 ink=#202020
+setting-add "" 16 126 102 24 bg=#e0e0e0 ink=#202020 label="Add a model"
+- "Add a model" 28 128 78 20 bg=#e0e0e0 ink=#202020
+setting-bound "model names from the file's pool" 16 158 358 12 bg=#e0e0e0 ink=#606060
+setting-why "" 16 178 358 28 bg=#e0e0e0 ink=#808080
+setting-set "" 16 214 44 24 bg=#e0e0e0 ink=#202020 label="Set"
+- "Set" 28 216 20 20 bg=#e0e0e0 ink=#202020
+setting-clear "" 68 214 119 24 bg=#e0e0e0 ink=#202020 label="Use the default"
+- "Use the default" 80 216 95 20 bg=#e0e0e0 ink=#202020
+- "Default [\"claude-sonnet-5-5\"]" 16 246 358 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
