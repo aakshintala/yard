@@ -208,6 +208,10 @@ fn cancel_and_escape_put_the_draft_back_and_write_nothing() {
             frames(&mut rt);
             assert!(!editing(&mut rt), "Escape cancels");
             assert_eq!(draft_text(&mut rt), "Half a reply");
+            assert!(has(&rt, "thread-bar"), "the thread stays");
+            press(&mut rt, Key::Escape);
+            frames(&mut rt);
+            assert!(!has(&rt, "thread-bar"), "the next Escape closes the thread");
         }
         assert!(saves(&fake).is_empty());
     }

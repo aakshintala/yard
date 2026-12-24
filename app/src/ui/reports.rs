@@ -155,7 +155,7 @@ pub fn view(r: &Reports, k: &Kit, back: bool, device: &Device) -> El {
     list = match &r.read {
         Read::Loading => list,
         Read::Failed => list.child(note("Could not read it", k)),
-        Read::Ready(l) if l.is_empty() => list.child(note("None", k)),
+        Read::Ready(l) if l.is_empty() => list.child(note("No reports yet", k)),
         Read::Ready(l) => list.children(l.iter().map(|l| row_of(l, now, k))),
     };
     let week = home::press_row(key(None), "The week".into(), report::open_week).child(

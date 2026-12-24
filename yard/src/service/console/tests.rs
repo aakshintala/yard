@@ -1403,6 +1403,7 @@ mod post_edits;
 mod push;
 mod readers;
 mod refs;
+mod reports;
 mod role_sheet;
 mod roles;
 mod rounds;
