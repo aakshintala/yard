@@ -13,20 +13,25 @@ settings file, the profile, the toolchain and the signing certificate, which say
 missing and how to add it. --check stops after it. The second form puts the app icon into a
 bundle the run scripts made.
 
-Signing may stop on a Keychain prompt for the certificate's key. Runs on the Mac's own
-python3 (3.9), so it reads the settings file itself rather than with tomllib.
+With `keychain` in the settings file, the identity is looked up in that keychain alone, and the
+keychain is first in the user's search list while the bundle is signed; the list is then put back
+as it was. Signing may stop on a Keychain prompt for the certificate's key. Runs on
+the Mac's own python3 (3.9), so it reads the settings file itself rather than with tomllib.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
 import os
 import plistlib
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -59,7 +64,7 @@ CLOCK = time.monotonic
 SLEEP = time.sleep
 
 KEYS = {
-    "": {"team", "bundle_id", "console_host", "identity"},
+    "": {"team", "bundle_id", "console_host", "identity", "keychain"},
     "mac": {"profile", "notify_profile"},
     "iphone": {"profile", "device", "notify_profile"},
 }
@@ -172,8 +177,9 @@ def yard_rp_id(path: Path) -> str:
 def load_settings(path: Path, platform: str, yard_config: Path | None = None) -> dict[str, str]:
     """The settings for `platform`, flattened (both platforms' profiles are required, so that
     each is checked before any build): team, bundle_id, console_host, profile (absolute),
-    and identity, device and notify_profile (absolute) when set. console_host is `[console]
-    rp_id` of `yard_config` when one is named, else the settings file's own; the two must agree."""
+    and identity, keychain (absolute), device and notify_profile (absolute) when set. console_host
+    is `[console] rp_id` of `yard_config` when one is named, else the settings file's own; the two
+    must agree."""
     if not path.is_file():
         raise Refused([
             f"No settings file at {path}. Copy {EXAMPLE} there and fill it in, "
@@ -241,6 +247,10 @@ def load_settings(path: Path, platform: str, yard_config: Path | None = None) ->
         flat["notify_profile"] = absolute(own["notify_profile"])
     if top.get("identity"):
         flat["identity"] = top["identity"]
+    if top.get("keychain"):
+        # Absolute even beside a relative --settings: `security` and `codesign` look for a relative
+        # name under ~/Library/Keychains.
+        flat["keychain"] = os.path.abspath(absolute(top["keychain"]))
     if own.get("device"):
         flat["device"] = own["device"]
     return flat
@@ -422,9 +432,13 @@ def toolchain_problems() -> list[str]:
 
 
 def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> str:
-    """The keychain's signing identity among the certificates the profile allows: the one named
-    by `identity`, or the only one."""
-    listed = run("security", "find-identity", "-v", "-p", "codesigning").stdout
+    """The signing identity among the certificates the profile allows: the one named by
+    `identity`, or the only one. With `keychain` set, only that keychain is looked in, so a
+    certificate that another keychain holds too is counted once."""
+    keychain = settings.get("keychain")
+    only = [keychain] if keychain else []
+    where = f"the keychain {keychain}" if keychain else "the keychain"
+    listed = run("security", "find-identity", "-v", "-p", "codesigning", *only).stdout
     identities = re.findall(r'^\s*\d+\)\s+([0-9A-F]{40})\s+"([^"]+)"', listed, re.M)
     allowed = {hashlib.sha1(c).hexdigest().upper() for c in profile.get("DeveloperCertificates", [])}
     fitting = [(h, n) for h, n in identities if h in allowed]
@@ -433,20 +447,25 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
         named = [(h, n) for h, n in fitting if want in (h, n)]
         if named:
             return named[0][0]
+        command = " ".join(["security find-identity -v -p codesigning", *map(shlex.quote, only)])
         raise Refused([
-            f'identity "{want}" is not a certificate in the keychain that the {NAME[platform]} '
-            "profile allows. `security find-identity -v -p codesigning` lists the keychain's"
+            f'identity "{want}" is not a certificate in {where} that the {NAME[platform]} '
+            f"profile allows. `{command}` lists the keychain's"
         ])
     if len(fitting) == 1:
         return fitting[0][0]
     if not fitting:
+        add = "into that keychain" if keychain else "on this Mac"
         raise Refused([
-            f"No certificate in the keychain is one the {NAME[platform]} profile allows: install "
-            "the Apple Development certificate and its key on this Mac, or add this Mac's "
+            f"No certificate in {where} is one the {NAME[platform]} profile allows: install "
+            f"the Apple Development certificate and its key {add}, or add this Mac's "
             "certificate to the profile and download it again"
         ])
     names = "; ".join(n for _, n in fitting)
-    raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
+    raise Refused([
+        f"{where[0].upper()}{where[1:]} holds more than one certificate the profile allows ({names}): "
+        "name one as identity"
+    ])
 
 
 def preflight(settings_path: Path, platform: str,
@@ -630,12 +649,88 @@ def notify_entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
-def sign(identity: str, ents: dict, path: Path) -> None:
+class Interrupted(BaseException):
+    """A signal that ends the script, raised so that what it changed is put back first."""
+
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+STOPS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def ignore_stops() -> None:
+    for each in STOPS:
+        signal.signal(each, signal.SIG_IGN)
+
+
+def interrupted(signum: int, frame: object) -> None:
+    # A second signal must not cut the restore short.
+    ignore_stops()
+    raise Interrupted(signum)
+
+
+def search_list() -> list[str]:
+    """The user's keychain search list, in order. A list that cannot be read whole is refused:
+    putting back a part of it would drop the rest."""
+    listed = run("security", "list-keychains", "-d", "user")
+    lines = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
+    if listed.returncode != 0 or not all(len(line) > 1 and line[0] == line[-1] == '"' for line in lines):
+        why = listed.stderr.strip() or listed.stdout.strip() or listed.returncode
+        raise Refused([f"The keychain search list could not be read: {why}"])
+    return [line[1:-1] for line in lines]
+
+
+def set_search_list(keychains: list[str]) -> subprocess.CompletedProcess:
+    return run("security", "list-keychains", "-d", "user", "-s", *keychains)
+
+
+@contextlib.contextmanager
+def searched_first(keychain: str | None):
+    """Puts `keychain` first in the user's search list for the body, then puts back the list as
+    it was, also when the body fails or SIGINT, SIGTERM or SIGHUP arrives. `codesign` needs
+    this: `--keychain` alone finds nothing outside the list, and fails when a keychain ahead of
+    the named one holds the same certificate. With no `keychain` the list is left alone."""
+    if not keychain:
+        yield
+        return
+    before = search_list()
+    handlers = {each: signal.getsignal(each) for each in STOPS}
+    try:
+        for each, handler in handlers.items():
+            # One already ignored (nohup) stays ignored.
+            if handler != signal.SIG_IGN:
+                signal.signal(each, interrupted)
+        done = set_search_list([keychain] + [k for k in before if k != keychain])
+        if done.returncode != 0:
+            why = done.stderr.strip() or done.returncode
+            raise Refused([f"The keychain search list could not be set: {why}"])
+        yield
+    finally:
+        try:
+            # Ignored signals are inherited, so one sent to the process group spares `security`.
+            ignore_stops()
+        finally:
+            restored = set_search_list(before)
+            for each, handler in handlers.items():
+                signal.signal(each, handler)
+            if restored.returncode != 0:
+                command = " ".join(["security list-keychains -d user -s", *map(shlex.quote, before)])
+                why = restored.stderr.strip() or restored.returncode
+                raise Refused([
+                    f"The keychain search list could not be put back ({why}). Put it back with: {command}"
+                ])
+
+
+def sign(identity: str, ents: dict, path: Path, keychain: str | None = None) -> None:
+    only = ["--keychain", keychain] if keychain else []
     with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
         f.write(plistlib.dumps(ents))
     try:
         subprocess.run(
-            ["codesign", "--force", "--timestamp=none", "--sign", identity, "--entitlements", f.name, str(path)],
+            ["codesign", "--force", "--timestamp=none", *only, "--sign", identity,
+             "--entitlements", f.name, str(path)],
             check=True,
         )
     finally:
@@ -704,8 +799,11 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
         shutil.copy2(binary.with_name(NOTIFY_EXECUTABLE), exe_dir / NOTIFY_EXECUTABLE)
         (inner / "Info.plist").write_bytes(plistlib.dumps(notify_info_plist(platform, settings, commit)))
         (inner / embedded).write_bytes(notify)
-        sign(identity, notify_entitlements(platform, settings), appex)
-    sign(identity, entitlements(platform, settings), app)
+    keychain = settings.get("keychain")
+    with searched_first(keychain):
+        if notify is not None:
+            sign(identity, notify_entitlements(platform, settings), appex, keychain)
+        sign(identity, entitlements(platform, settings), app, keychain)
     return app
 
 
@@ -875,6 +973,9 @@ def main(argv: list[str]) -> int:
             install_mac(app, settings)
         else:
             install_iphone(app, settings, profile, notify[0] if notify else None)
+    except Interrupted as e:
+        print(f"install.py {args.platform}: stopped by {signal.Signals(e.signum).name}", file=sys.stderr)
+        return 128 + e.signum
     except Refused as e:
         print(f"install.py {args.platform}: refused:", file=sys.stderr)
         for line in e.problems:

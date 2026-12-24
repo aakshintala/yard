@@ -98,38 +98,50 @@ fn whose(p: &Post) -> String {
     }
 }
 
-/// One option: its key in a small filled square and its label as a heading; under it, inset,
-/// the recommendation when it is the recommended one, then its prose.
+/// The key the card draws for an option: a key of one character. A longer one, a word, is
+/// only sent and stored (console-api.md, The question card).
+fn drawn_key(o: &QuestionOption) -> Option<&str> {
+    (o.key.chars().count() == 1).then_some(o.key.as_str())
+}
+
+/// An option named in one line: its drawn key, `mark` and its label, else the label alone.
+fn named(o: &QuestionOption, mark: char) -> String {
+    match drawn_key(o) {
+        Some(key) => format!("{key}{mark} {}", o.label),
+        None => o.label.clone(),
+    }
+}
+
+/// One option: its drawn key in a small filled square and its label as a heading; under it,
+/// inset past the square, the recommendation when it is the recommended one, then its prose.
 fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Kit) -> El {
     let chosen = a.and_then(|a| a.opt).is_some_and(|c| c.key == o.key);
-    let mut head = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(
-            el().w(20.0)
-                .h(20.0)
-                .radius(4.0)
-                .fill(k.c.text_base)
-                .center()
-                .child(
-                    text(o.key.clone())
-                        .font(k.ty.small_medium)
-                        .color(k.c.bg_base),
-                ),
-        )
-        .child(
-            text(o.label.clone())
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .wrap()
-                .grow(1.0)
-                .min_w(0.0),
-        );
+    let square = drawn_key(o).map(|key| {
+        el().w(20.0)
+            .h(20.0)
+            .radius(4.0)
+            .fill(k.c.text_base)
+            .center()
+            .child(
+                text(key.to_owned())
+                    .font(k.ty.small_medium)
+                    .color(k.c.bg_base),
+            )
+    });
+    // The square and the gap after it.
+    let inset = if square.is_some() { 28.0 } else { 0.0 };
+    let mut head = row().w_full().gap(8.0).center_y().children(square).child(
+        text(o.label.clone())
+            .font(k.ty.ui_medium)
+            .color(k.c.text_base)
+            .wrap()
+            .grow(1.0)
+            .min_w(0.0),
+    );
     if let (true, Some(a)) = (chosen, a) {
         head = head.child(text(whose(a.post)).font(k.ty.small).color(k.c.success.fg));
     }
-    let mut body = col().w_full().min_w(0.0).pl(28.0).gap(4.0);
+    let mut body = col().w_full().min_w(0.0).pl(inset).gap(4.0);
     if o.recommended {
         let rec = q.recommendation.as_deref().unwrap_or("").trim_start();
         let rec = rec
@@ -204,7 +216,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     .min_w(0.0)
                     .shrink()
                     .child(
-                        text(format!("{}. {}", o.key, o.label))
+                        text(named(o, '.'))
                             .font(k.ty.small)
                             .color(k.c.success.fg)
                             .wrap()
@@ -296,7 +308,8 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                 .is_some_and(|(post, key)| *post == p.id && *key == o.key);
             let (post, key) = (p.id, o.key.clone());
             // A row, not a Button: a long label wraps inside the column instead of running out of it.
-            let words = format!("{}, {}", o.key, o.label);
+            let words = named(o, ',');
+            let spoken = format!("{words}{}", if on { ", chosen" } else { "" });
             picks = picks.child(
                 row()
                     .w_full()
@@ -324,12 +337,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                         }
                     })
                     .key(format!("pick-{}-{}", p.id, o.key))
-                    .label(format!(
-                        "{}, {}{}",
-                        o.key,
-                        o.label,
-                        if on { ", chosen" } else { "" }
-                    )),
+                    .label(spoken),
             );
         }
         // The note is the card's own field, opened by Add a note under the choices and sent
@@ -374,7 +382,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         }
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
-            line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
+            line(format!("{}: {}", whose(a.post), named(o, ',')), k)
                 .key(format!("answered-{}", p.id)),
         );
         if let Some(note) = note {

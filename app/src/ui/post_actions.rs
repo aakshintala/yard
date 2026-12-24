@@ -845,7 +845,7 @@ fn open_picker(st: &mut State, at: At) {
 /// The menu, the emoji picker and the Forward picker, over the window.
 pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     if let Some(at) = st.acts.selecting {
-        select_view(st, at, k, layer);
+        select_view(st, at, k, cx, layer);
     }
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
@@ -1228,10 +1228,13 @@ fn menu_items(
 /// Select text, on the iPhone's Direct message: the message's Markdown as selectable text, with
 /// the system's handles and Quote under it in the dialog. Done or a tap outside returns to the
 /// conversation.
-fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
+fn select_view(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     let Some(s) = said(st, at) else { return };
+    // Only the text scrolls, so Done and Quote stay on the screen however long the message is.
     let mut body = col()
         .w_full()
+        .shrink()
+        .min_h(0.0)
         .gap(12.0)
         .child(
             Button::new("Done")
@@ -1240,21 +1243,29 @@ fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .key("select-done"),
         )
         .child(
-            el().key(format!("select-body-{}", at.post))
+            col()
+                .key("select-scroll")
                 .w_full()
-                .min_w(0.0)
-                .on_selection_change(selected(at))
-                .child(crate::ui::theme::select_tree(
-                    crate::ui::tables::build(
-                        Markdown::new(&s.words)
-                            .html_as_text(true)
-                            .wrap_anywhere(true)
-                            .selectable(true),
-                        &s.words,
-                        k,
-                    ),
-                    k,
-                )),
+                .shrink()
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec::default())
+                .child(
+                    el().key(format!("select-body-{}", at.post))
+                        .w_full()
+                        .min_w(0.0)
+                        .on_selection_change(selected(at))
+                        .child(crate::ui::theme::select_tree(
+                            crate::ui::tables::build(
+                                Markdown::new(&s.words)
+                                    .html_as_text(true)
+                                    .wrap_anywhere(true)
+                                    .selectable(true),
+                                &s.words,
+                                k,
+                            ),
+                            k,
+                        )),
+                ),
         );
     // Quote sits in the dialog, under the text: the dialog is modal, so the floating Quote
     // would not take a press.
@@ -1276,6 +1287,7 @@ fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .child(body)
         .on_close(done_selecting)
         .build(k, layer);
+    super::dialog_surface::keep_clear(cx, super::dialog_surface::MARGIN, layer);
 }
 
 /// Leaves Select text: the selection goes and the conversation shows again.

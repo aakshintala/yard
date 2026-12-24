@@ -66,3 +66,22 @@ pub(crate) fn tap(rt: &mut Runtime<State>, key: &str) {
     rt.pointer_up(cx, cy);
     rt.frame(1.0 / 60.0);
 }
+
+/// Puts a finger down on the centre of what shows of the element keyed `key` and lifts it, as
+/// touch events (`tap` and `click` send the pointer's), and draws a frame after.
+#[track_caller]
+pub(crate) fn finger_tap(rt: &mut Runtime<State>, key: &str) {
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let e = element(rt, key).unwrap_or_else(|| panic!("cannot tap {key:?}: not on the screen"));
+    let [x, y, w, h] = e.visible;
+    assert!(
+        w > 0.0 && h > 0.0,
+        "cannot tap {key:?}: {:?} is clipped away",
+        e.rect
+    );
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.05);
+    rt.frame(1.0 / 60.0);
+}

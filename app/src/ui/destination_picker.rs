@@ -248,12 +248,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &mut Cx<State>, layer: &mut Vec<El>
         .child(body)
         .on_close(close)
         .build(k, layer);
-    // The dialog centres in the whole window; keep it clear of the status bar and the keyboard.
-    let [top, _, bottom, _] = cx.safe_area();
-    let bottom = bottom.max(cx.keyboard_inset());
-    if let Some(boxed) = layer.pop() {
-        layer.push(boxed.pt(MARGIN + top).pb(MARGIN + bottom));
-    }
+    super::dialog_surface::keep_clear(cx, MARGIN, layer);
 }
 
 #[cfg(test)]
