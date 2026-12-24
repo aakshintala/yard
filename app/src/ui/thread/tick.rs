@@ -86,10 +86,12 @@ fn ends_in_mark(blocks: &[Block], mark: char) -> bool {
 /// The Markdown with its stand-in drawn as the tick, sized to the text it ends. The tick takes
 /// the no-break space before it too, so neither is read out or copied, and brings the space's
 /// width along as its own padding.
-pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char) -> Markdown {
+/// With `keep` false the hook has no key, so the library builds the table rows every frame
+/// (ui/tables.rs).
+pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char, keep: bool) -> Markdown {
     let (thread, post, glyph, ink, said) = (t.id, p.id, k.glyph.check, ink(p, k), label(p));
     let key = (post, mark, p.picked_up_by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
-    md.on_inline_text(move |ctx, content| {
+    let md = md.on_inline_text(move |ctx, content| {
         let Some(at) = content.rfind(mark) else {
             return InlineDecorations::new();
         };
@@ -102,8 +104,12 @@ pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char) -> Markdown
                 .copy_replaced(false)
                 .a11y_exclude_replaced(true),
         )
-    })
-    .on_inline_text_key(key)
+    });
+    if keep {
+        md.on_inline_text_key(key)
+    } else {
+        md
+    }
 }
 
 /// The tick as a bare mark, to stand in a row of its own making (a folded question's answer).

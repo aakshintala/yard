@@ -477,7 +477,8 @@ fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() 
 #[test]
 fn on_the_iphone_a_table_cell_with_a_sentence_wraps_inside_the_screen() {
     let fake = Arc::new(Fake::console());
-    let sentence = "The deploy waits for the owner to approve the change before it starts on the box.";
+    let sentence =
+        "The deploy waits for the owner to approve the change before it starts on the box.";
     let posts = json!({"id": 600, "title": "Table", "state": "open",
     "members": ["design", "owner"],
     "posts": [
@@ -491,7 +492,7 @@ fn on_the_iphone_a_table_cell_with_a_sentence_wraps_inside_the_screen() {
     let cell = |words: &str| {
         rt.elements()
             .into_iter()
-            .find(|e| format!("{e:?}").contains(words))
+            .find(|e| e.text.as_deref() == Some(words))
             .map(|e| e.rect)
             .unwrap_or_else(|| panic!("no {words:?}"))
     };

@@ -1245,11 +1245,14 @@ fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .min_w(0.0)
                 .on_selection_change(selected(at))
                 .child(crate::ui::theme::select_tree(
-                    Markdown::new(&s.words)
-                        .html_as_text(true)
-                        .wrap_anywhere(true)
-                        .selectable(true)
-                        .build(k),
+                    crate::ui::tables::build(
+                        Markdown::new(&s.words)
+                            .html_as_text(true)
+                            .wrap_anywhere(true)
+                            .selectable(true),
+                        &s.words,
+                        k,
+                    ),
                     k,
                 )),
         );

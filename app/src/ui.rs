@@ -132,6 +132,7 @@ mod system_page;
 mod system_tabs;
 mod system_work;
 mod tabbed;
+mod tables;
 pub mod theme;
 
 use layout::{CARD_GAP, narrow_target};
