@@ -66,6 +66,6 @@ mod witness;
 mod worktree_build;
 use setup::{
     DirWatch, MINUTE, Setup, entry, flaky_check, kill_supervisor, nowhere_under, p, recorded,
-    rerun_log, run_git, running, wait_for_file,
+    rerun_log, run_git, running, wait_for_file, without_unread_note,
 };
 use witness::{Witness, wait_for_session};

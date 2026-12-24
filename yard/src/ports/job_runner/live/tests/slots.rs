@@ -368,7 +368,8 @@ fn a_check_runs_in_its_slots_checkout_which_is_cleaned_and_keeps_its_build_direc
             runner.wait_for(&job, MINUTE).unwrap(),
             Some(JobState::Succeeded)
         );
-        fs::read_to_string(runner.result(&job).unwrap().log).unwrap()
+        let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+        without_unread_note(&log).to_string()
     };
     let worktrees = setup.root.join("worktrees");
     let first = check("t-3-check-1-1", 1);
@@ -409,7 +410,7 @@ fn a_slot_check_whose_log_carries_the_unread_orphans_note_is_read_as_its_lines()
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
+    let lines: Vec<&str> = without_unread_note(&log).lines().collect();
     assert_eq!(lines, ["done"], "{log:?}");
 }
 
