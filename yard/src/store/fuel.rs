@@ -27,6 +27,11 @@ pub const RATE_WINDOW_MS: i64 = DAY_MS;
 pub struct Fuel {
     pub provider: String,
     pub quota_key: String,
+    /// The provider's name for a reader: the feed's, else made from its id.
+    pub service: String,
+    /// The quota's name for a reader: the feed's label, else made from its
+    /// key.
+    pub limit: String,
     /// Percent left, as the latest reading gives it.
     pub left: i64,
     pub resets_at: Option<Timestamp>,
@@ -81,6 +86,40 @@ pub fn project(
         projected.round()
     };
     (Some(at_reset as i64), runs_out)
+}
+
+/// A name for a reader made from an id or key the feed gave none for: what
+/// follows the last ":", split on "-", "_" and spaces, each word capitalised.
+/// One with no words there is made from the whole of it.
+fn made_name(id: &str) -> String {
+    let words = |text: &str| {
+        text.split(|c: char| c == '-' || c == '_' || c.is_whitespace())
+            .filter_map(|word| {
+                let mut letters = word.chars();
+                let first = letters.next()?;
+                Some(first.to_uppercase().chain(letters).collect::<String>())
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let name = words(after_colon(id));
+    if name.is_empty() { words(id) } else { name }
+}
+
+/// What follows the last ":" of `key`, all of it with none.
+fn after_colon(key: &str) -> &str {
+    key.rsplit_once(':').map_or(key, |(_, last)| last)
+}
+
+/// Where a quota's length puts it within its service: session, daily,
+/// weekly, monthly, then any other.
+fn length_rank(quota_key: &str) -> usize {
+    const LENGTHS: [&str; 4] = ["session", "daily", "weekly", "monthly"];
+    let length = after_colon(quota_key).to_ascii_lowercase();
+    LENGTHS
+        .iter()
+        .position(|known| *known == length)
+        .unwrap_or(LENGTHS.len())
 }
 
 impl Fuel {
@@ -191,12 +230,12 @@ impl Store {
     }
 
     /// Each subscription the feed last listed with a percent left, and its
-    /// fuel now: ordered by what is projected left at reset, least first,
-    /// those with no projection last by percent left.
+    /// fuel now: ordered by service name, ignoring case, and within a
+    /// service session, daily, weekly, monthly, then the others by name.
     pub fn fuel(&self) -> Result<Vec<Fuel>, StoreError> {
         let now = self.now();
         let mut all = Vec::new();
-        for reading in self.quota_readings()? {
+        for mut reading in self.quota_readings()? {
             if reading.source != "feed" {
                 continue;
             }
@@ -215,6 +254,11 @@ impl Store {
             all.push(Fuel {
                 provider: provider.to_string(),
                 quota_key: key.to_string(),
+                service: reading
+                    .service
+                    .take()
+                    .unwrap_or_else(|| made_name(provider)),
+                limit: reading.label.take().unwrap_or_else(|| made_name(key)),
                 left,
                 resets_at: reading.resets_at,
                 rate_per_day,
@@ -222,11 +266,14 @@ impl Store {
                 runs_out_at,
             });
         }
-        all.sort_by(|a, b| {
-            let rank = |fuel: &Fuel| (fuel.at_reset.is_none(), fuel.at_reset, fuel.left);
-            rank(a)
-                .cmp(&rank(b))
-                .then_with(|| (&a.provider, &a.quota_key).cmp(&(&b.provider, &b.quota_key)))
+        all.sort_by_cached_key(|fuel| {
+            (
+                fuel.service.to_lowercase(),
+                length_rank(&fuel.quota_key),
+                fuel.limit.to_lowercase(),
+                fuel.provider.clone(),
+                fuel.quota_key.clone(),
+            )
         });
         Ok(all)
     }

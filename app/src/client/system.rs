@@ -130,6 +130,12 @@ pub struct Condition {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Quota {
     pub name: String,
+    /// The service's name for a reader; a console older than the field sends none.
+    #[serde(default)]
+    pub service: Option<String>,
+    /// The limit's name for a reader, sent with `service`.
+    #[serde(default)]
+    pub limit: Option<String>,
     pub left: u32,
     /// When it resets, in words: "resets Mon 09:00".
     pub reset: String,
@@ -137,6 +143,21 @@ pub struct Quota {
     pub rate: Option<f64>,
     #[serde(default)]
     pub resets_at: Option<i64>,
+}
+
+impl Quota {
+    /// The service and limit it is grouped and named by, where the console sends both.
+    pub fn names(&self) -> Option<(&str, &str)> {
+        Some((self.service.as_deref()?, self.limit.as_deref()?))
+    }
+
+    /// The limit's full name, for wherever it is named outside its service's group.
+    pub fn full_name(&self) -> String {
+        match self.names() {
+            Some((service, limit)) => format!("{service} {limit}"),
+            None => self.name.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -631,7 +652,7 @@ mod tests {
         assert!(s.launching.as_ref().unwrap().on);
         assert_eq!(s.hosts[0].name, "box");
         assert_eq!(s.waiting.len(), 6);
-        assert_eq!(s.quota.len(), 4);
+        assert_eq!(s.quota.len(), 6);
         assert_eq!(
             s.start_command.as_deref(),
             Some("systemctl --user start yardd")

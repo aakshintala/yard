@@ -429,6 +429,8 @@ mod tests {
         let quota: Vec<client::Quota> = kinds
             .chars()
             .map(|c| client::Quota {
+                service: None,
+                limit: None,
                 name: c.to_string(),
                 left: 50,
                 reset: String::new(),

@@ -18,6 +18,8 @@ fn reading(provider: &str, left: i64, at: i64, resets_at: Option<i64>) -> QuotaR
         resets_at: resets_at.map(Timestamp),
         at: Timestamp(at),
         source: "feed".to_string(),
+        service: None,
+        label: None,
     }
 }
 
@@ -79,7 +81,9 @@ fn api_system_gives_each_subscription_its_runway() {
     let system = json_of(&world, "/api/system");
     let quota = system["quota"].as_array().unwrap();
     assert_eq!(quota.len(), 4, "{system}");
-    assert_eq!(quota[0]["name"], "codex weekly", "least at reset first");
+    assert_eq!(quota[0]["name"], "claude weekly", "by service");
+    assert_eq!(quota[0]["service"], "Claude");
+    assert_eq!(quota[0]["limit"], "Weekly");
 
     let codex = row(quota, "codex weekly");
     assert_eq!(codex["left"], 30);

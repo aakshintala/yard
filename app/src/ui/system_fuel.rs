@@ -40,8 +40,8 @@ pub(super) fn runway(q: &Quota, now: i64) -> Runway {
     }
 }
 
-/// What it will have left at reset, for ordering: least first.
-fn at_reset(q: &Quota, now: i64) -> f64 {
+/// What it will have left at reset, which orders Needs attention's rows: least first.
+pub(super) fn at_reset(q: &Quota, now: i64) -> f64 {
     match (q.rate, q.resets_at) {
         (Some(rate), Some(reset)) => {
             f64::from(q.left) - rate * (reset - now).max(0) as f64 / DAY as f64
@@ -68,8 +68,8 @@ fn bar(r: &Runway, left: f32, w: f32, key: String, k: &Kit) -> El {
     track
 }
 
-/// Fuel: one stacked row per subscription, `width` wide, least left at reset first: its name and
-/// reset day, then the runway, then what is left and the outcome.
+/// Fuel: one stacked row per limit, `width` wide, under its service's heading and in the server's
+/// order: the limit's name and reset day, then the runway, then what is left and the outcome.
 pub(super) fn fuel(
     sys: &client::System,
     now: i64,
@@ -78,17 +78,31 @@ pub(super) fn fuel(
     at: i64,
     k: &Kit,
 ) -> El {
-    let mut quota: Vec<&Quota> = sys.quota.iter().collect();
-    quota.sort_by(|a, b| at_reset(a, now).total_cmp(&at_reset(b, now)));
-    let short = quota
+    let short = sys
+        .quota
         .iter()
         .filter(|q| matches!(runway(q, now), Runway::RunsOut { .. }))
         .count();
     let mut body = col().w_full().gap(12.0);
-    if quota.is_empty() {
+    if sys.quota.is_empty() {
         body = body.child(text("Not known").font(k.ty.ui).color(k.c.text_muted).wrap());
     }
-    for q in quota {
+    let mut under = None;
+    for q in &sys.quota {
+        let service = q.names().map(|(service, _)| service);
+        if let Some(service) = service
+            && under != Some(service)
+        {
+            body = body.child(
+                text(service.to_owned())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted)
+                    .key(format!("fuel-service-{service}"))
+                    .wrap(),
+            );
+        }
+        under = service;
+        let named = q.names().map_or(q.name.as_str(), |(_, limit)| limit);
         let r = runway(q, now);
         let head = row()
             .w_full()
@@ -96,7 +110,7 @@ pub(super) fn fuel(
             .center_y()
             .flex_wrap()
             .child(
-                text(q.name.clone())
+                text(named.to_owned())
                     .font(k.ty.ui_medium)
                     .color(k.c.text_base)
                     .wrap(),
@@ -141,7 +155,7 @@ pub(super) fn fuel(
             .key(format!("fuel-{}", q.name))
             .w_full()
             .gap(4.0)
-            .label(format!("{}, {}% left{rate}", q.name, q.left))
+            .label(format!("{named}, {}% left{rate}", q.left))
             .child(head);
         let fill = format!("fuel-{}-fill", q.name);
         line = line.child(

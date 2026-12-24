@@ -9,7 +9,7 @@ use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::System;
-use super::system_fuel::{Runway, fuel, runway};
+use super::system_fuel::{Runway, at_reset, fuel, runway};
 use super::system_glance::at_a_glance;
 use super::system_machines::machines;
 use super::system_tabs::Tab;
@@ -398,13 +398,18 @@ fn stopped(sys: &client::System) -> Option<Row> {
 fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
     out.extend(stopped(sys));
-    for q in &sys.quota {
+    let mut quota: Vec<&client::Quota> = sys.quota.iter().collect();
+    quota.sort_by(|a, b| {
+        let by_reset = at_reset(a, now).total_cmp(&at_reset(b, now));
+        by_reset.then(a.left.cmp(&b.left))
+    });
+    for q in quota {
         if let Runway::RunsOut { at, early, .. } = runway(q, now) {
             out.push(Row {
                 mark: Mark::Watch,
                 says: format!(
                     "{} runs out {}, {early} days before it resets",
-                    q.name,
+                    q.full_name(),
                     day_part(at)
                 ),
                 line: "Work goes to the other subscriptions first.".into(),

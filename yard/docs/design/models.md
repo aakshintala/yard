@@ -99,14 +99,15 @@ The feed (D-183-1, as amended by t-1380). `GET <[quota] feed>` returns JSON of t
 
 ```
 {"generatedAt": "<RFC 3339>",
- "providers": [{"id": "claude", "status": "healthy|warning|critical|depleted",
+ "providers": [{"id": "claude", "name": "Claude", "status": "healthy|warning|critical|depleted",
                 "capturedAt": "<RFC 3339>",
-                "quotas": [{"key": "weekly", "percentRemaining": 37,
+                "quotas": [{"key": "weekly", "label": "Weekly", "percentRemaining": 37,
                             "resetsAt": "<RFC 3339>", "status": "healthy|..."}]}],
  "disabledProviderIds": ["..."]}
 ```
 
 - A provider's `id` is matched to an entry's `provider`; a quota's `key` to an entry's `quota_key`.
+- Names for a reader: a provider's `name` and a quota's `label` are optional. One that is missing, empty or not text never makes the entry unreadable. The name shown is then made from the id or key: drop everything up to the last ":", split on "-", "_" and spaces, capitalise each word (`opencode-go` is "Opencode Go", `time:Monthly` is "Monthly"). There is no table of names and no setting. Ids and keys stay the identity for readings, history and `quota_key`.
 - Status: the provider's `status`; when the entry has a `quota_key`, that quota's own `status` instead. A `quota_key` the feed does not list is `unknown`.
 - Percent left (for `min_left`): the matched quota's `percentRemaining`, else the lowest across the provider's quotas. Reset time (for a job's `depleted` with no reset in its message): `resetsAt` of the same quota, else of the quota with the lowest `percentRemaining`.
 - `at` is the provider's `capturedAt`, the feed's own time for when it read that provider, not `yardd`'s fetch time. Staleness against `max_age_minutes` is now minus `capturedAt`, so a feed serving an old cached reading reads as stale.
@@ -116,7 +117,7 @@ The feed (D-183-1, as amended by t-1380). `GET <[quota] feed>` returns JSON of t
 - A quota with no `resetsAt` keeps its percent and has no reset time. A quota with no `percentRemaining` keeps its status, has no percent, and is left out when the provider's lowest percent is picked. Absent means the field is not there: an explicit `null` is present but bad, so the entry cannot be read.
 - `percentRemaining` is compared as the feed gives it, fractions included: 9.6 is under a `min_left` of 10, and the lowest quota is chosen on the unrounded value. A reading with a status yard does not know is `unknown` but keeps its percent, so its `min_left` still applies.
 
-`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota.
+`yardd` stores one reading per provider and one per quota, the second keyed `<id>#<key>`, so an entry with a `quota_key` reads its own quota. A quota's reading also stores the feed's names, `service` (the provider's `name`) and `label`, each null when the feed gave none that is usable.
 
 Rules for a reading:
 - A feed reading older than `[quota] max_age_minutes` (default 30) is `unknown`. So is a provider the feed does not list, or lists as unavailable.
