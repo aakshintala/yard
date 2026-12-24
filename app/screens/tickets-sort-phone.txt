@@ -10,7 +10,7 @@ tickets-filters "" 97 48 78 28 bg=#c0c0c0 ink=#202020 label="Filters"
 - "Filters" 107 56 32 12 bg=#c0c0c0 ink=#202020
 tickets-sort "" 265 48 110 28 bg=#c0c0c0 ink=#202020 label="Newest first"
 - "Newest first" 275 56 64 12 bg=#c0c0c0 ink=#202020
-tickets-list "" 0 87 390 691 bg=#e0e0e0 ink=#202020
+tickets-list "" 0 87 390 691 bg=#c0c0c0 ink=#202020
 - "Status bar shows the git branch of the focused pane" 44 99 330 20 bg=#c0c0c0 ink=#202020
 - "t-58" 44 125 22 12 bg=#c0c0c0 ink=#404040
 - "5 days ago" 72 125 57 12 bg=#c0c0c0 ink=#404040
@@ -21,7 +21,16 @@ tickets-list "" 0 87 390 691 bg=#e0e0e0 ink=#202020
 - "4 days ago" 71 188 58 12 bg=#c0c0c0 ink=#404040
 - "v0.5" 135 188 22 12 bg=#c0c0c0 ink=#404040
 - "held until 17 Dec" 44 203 330 12 bg=#c0c0c0 ink=#404040
+- "Show a version skew between the box and a Mac lane host" 44 240 330 40 bg=#c0c0c0 ink=#202020
+- "t-56" 44 283 22 12 bg=#e0e0e0 ink=#404040
+- "3 days ago" 72 283 57 12 bg=#e0e0e0 ink=#404040
+- "no milestone" 135 283 66 12 bg=#e0e0e0 ink=#404040
 tickets-row-t-55 "" 0 308 390 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
+- "Renamed panes show their new name in the tab" 44 536 330 20 bg=#e0e0e0 ink=#8080a0
+- "t-49" 44 559 22 12 bg=#a0a0a0 ink=#404040
+- "3 days ago" 72 559 57 12 bg=#a0a0a0 ink=#404040
+- "no milestone" 136 559 66 12 bg=#a0a0a0 ink=#404040
+- "for surveyor: questions, 2 hours ago" 44 574 330 12 bg=#c0c0c0 ink=#604000
 - "Scrollback search keeps the current match in view" 44 611 330 20 bg=#c0c0c0 ink=#202020
 - "t-47" 44 637 22 12 bg=#c0c0c0 ink=#404040
 - "7 days ago" 72 637 57 12 bg=#c0c0c0 ink=#404040
@@ -62,10 +71,10 @@ bar-tickets "" 195 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#a0a0a0 ink=#2060a0
 bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
-- "Sort" 32 254 308 16 bg=#e0e0e0 ink=#202020
-pick-sort-0 "" 16 288 358 40 bg=#e0e0e0 ink=#202020 label="Newest first"
-- "Newest first" 32 298 298 20 bg=#e0e0e0 ink=#202020
-- "Oldest first" 32 338 326 20 bg=#e0e0e0 ink=#202020
-- "Recently updated" 32 378 326 20 bg=#e0e0e0 ink=#202020
-- "Milestone order" 32 418 326 20 bg=#e0e0e0 ink=#202020
-- "By milestone" 32 458 326 20 bg=#e0e0e0 ink=#202020
+- "Sort" 32 305 308 16 bg=#e0e0e0 ink=#202020
+pick-sort-0 "" 16 339 358 40 bg=#e0e0e0 ink=#202020 label="Newest first"
+- "Newest first" 32 349 298 20 bg=#e0e0e0 ink=#202020
+- "Oldest first" 32 389 326 20 bg=#e0e0e0 ink=#202020
+- "Recently updated" 32 429 326 20 bg=#e0e0e0 ink=#202020
+- "Milestone order" 32 469 326 20 bg=#e0e0e0 ink=#202020
+- "By milestone" 32 509 326 20 bg=#e0e0e0 ink=#202020

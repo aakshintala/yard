@@ -14,7 +14,7 @@ fn three_roles(chief: &str) -> Config {
 }
 
 /// The role each `[alerts]` key with no repo of its own goes to.
-fn alert_roles(alerts: &Alerts) -> [&RoleList; 9] {
+fn alert_roles(alerts: &Alerts) -> [&RoleList; 8] {
     [
         &alerts.host,
         &alerts.github_repo,
@@ -22,7 +22,6 @@ fn alert_roles(alerts: &Alerts) -> [&RoleList; 9] {
         &alerts.token_cap,
         &alerts.activation_failed,
         &alerts.quota,
-        &alerts.ci,
         &alerts.github,
         &alerts.idle,
     ]

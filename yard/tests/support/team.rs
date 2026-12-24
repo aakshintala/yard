@@ -27,7 +27,6 @@ pub fn team() -> ParkRouting {
             github_repo: switchyard.clone(),
             ci_queued: switchyard.clone(),
             activation_failed: switchyard.clone(),
-            ci: switchyard,
             token_cap: flywheel.clone(),
             quota: flywheel.clone(),
             idle: flywheel,

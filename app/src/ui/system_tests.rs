@@ -174,12 +174,11 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                         texts(&rt)
                     );
                     tab(&mut rt, "fuel");
-                    // The runway's bar is drawn for a subscription that lasts and one that runs
-                    // out, and for none whose rate is not known.
+                    // Each subscription has its bar, the one whose rate is not known too.
                     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-fuel"));
                     rt.frame(1.0 / 60.0);
                     assert!(has(&rt, "fuel-Claude-runway") && has(&rt, "fuel-Codex-runway"));
-                    assert!(!has(&rt, "fuel-Muse-runway"));
+                    assert!(has(&rt, "fuel-Muse-runway"));
                     for words in ["lasts, 48% to spare", "runs out Thu"] {
                         assert!(
                             texts(&rt)

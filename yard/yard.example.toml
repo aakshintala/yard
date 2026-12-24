@@ -689,8 +689,9 @@ may = ["workflows"]
 # How long a wait lasts before yardd tells the role that can act
 # (docs/design/parks.md, section 1). A GitHub outage, a host that is down and
 # a red main alert after alert_after_minutes; a ticket that has waited
-# ci_minutes on one head's checks alerts the [alerts] ci role, and the ci_queued
-# role too when a required job is queued. Each ends with a line when it clears.
+# ci_minutes on one head's checks alerts the repo's role, and the [alerts]
+# ci_queued role too when a required job is queued. Each ends with a line when
+# it clears.
 [waits]
 alert_after_minutes = 30
 ci_minutes = 60
@@ -755,7 +756,7 @@ every_hours = 4
 # wait conditions' alerts (docs/design/parks.md, section 1). A key left unset
 # goes to the role with `chief = true`, or with no chief to the role [tickets]
 # `unknown_filer` names, but for these: `fit` unset goes to the role `host`
-# names. `main`, `release` and `check_outside_main` unset go
+# names. `main`, `release`, `ci` and `check_outside_main` unset go
 # to the repo's role; set one only to send every repo's to the same roles.
 # [alerts]
 # host = "switchyard"
@@ -765,7 +766,6 @@ every_hours = 4
 # activation_failed = "switchyard"
 # owner_after_minutes = 60
 # quota = "flywheel"
-# ci = "switchyard"
 # fit = "switchyard"
 # github = ["switchyard", "flywheel"]
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or

@@ -1595,7 +1595,10 @@ mod tests {
                 .map(|post| post.body.split(':').take(2).collect::<Vec<_>>().join(":"))
                 .collect()
         };
-        assert_eq!(names("switchyard").len(), 2, "{:?}", names("switchyard"));
+        assert_eq!(names("switchyard").len(), 1, "{:?}", names("switchyard"));
+        // `ci:r` goes to the repo's role, which this store's routing has as
+        // its triage role.
+        assert_eq!(names("surveyor"), ["Wait ci:r"]);
         assert_eq!(names("flywheel").len(), 2, "{:?}", names("flywheel"));
         assert_eq!(names("owner").len(), 2, "{:?}", names("owner"));
         // The `github` alert goes to flywheel as well; each note replies to
@@ -1766,7 +1769,7 @@ mod tests {
                 ("ci:r".to_string(), vec![b])
             ]
         );
-        assert_eq!(posts_to(&store, "switchyard").len(), 1);
+        assert_eq!(posts_to(&store, "surveyor").len(), 1);
         // The outage holds and releases the old row; the checks wait stays.
         assert_eq!(store.condition_hold("github:r", a).unwrap(), Timestamp(0));
         assert!(store.condition_release("github:r", a).unwrap());

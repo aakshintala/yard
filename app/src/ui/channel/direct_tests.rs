@@ -439,6 +439,9 @@ fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
 
 #[test]
 fn a_post_drawn_while_the_window_is_hidden_or_the_app_behind_is_seen_once_it_shows() {
+    let _alone = crate::ended::FOCUS_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     for size in [PHONE, WIDE] {
         for hidden in [true, false] {
             let fake = Arc::new(Fake::console());
@@ -1181,6 +1184,70 @@ fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conver
     assert_eq!(
         box_text(&mut rt),
         "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+    assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
+}
+
+/// t-1707: a long message scrolls inside Select text, which stays inside the safe area.
+#[test]
+fn on_the_iphone_select_text_of_a_long_message_scrolls_inside_the_safe_area() {
+    let fake = Arc::new(Fake::console());
+    let long = "One more line of the answer.\n\n".repeat(60);
+    serve(&fake, &[(91, 1, "coordinator", &long)]);
+    let mut rt = opened(&fake, PHONE);
+    let safe = [59.0, 0.0, 34.0, 0.0];
+    rt.set_safe_area(safe);
+    frames(&mut rt, 2);
+    // The message is taller than the screen: press it where it shows.
+    let [x, y, w, h] = crate::ui_tests::element(&rt, "body-91").unwrap().visible;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(&mut rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(&mut rt, 2);
+    crate::ui_tests::tap(&mut rt, "menu-select");
+    frames(&mut rt, 3);
+    let [_, top, _, height] = rect(&rt, "select-text-dialog");
+    assert!(
+        top >= safe[0] && top + height <= PHONE.1 - safe[2],
+        "the dialog at {top}, {height} tall, leaves the safe area"
+    );
+    let [x, y, w, h] = rect(&rt, "select-scroll");
+    assert!(y + h <= top + height, "the text runs past the dialog");
+    let before = rect(&rt, "select-body-91")[1];
+    let (x, y) = (x + w / 2.0, y + h - 20.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for n in 1..=8 {
+        let at = y - 30.0 * n as f32;
+        rt.touch(1, rune::TouchPhase::Moved, x, at, 0.05 * f64::from(n));
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y - 240.0, 0.5);
+    rt.settle_all();
+    frames(&mut rt, 2);
+    assert!(rect(&rt, "select-body-91")[1] < before, "the text did not scroll");
+    let done = rect(&rt, "select-done");
+    assert!(done[1] >= top && done[1] + done[3] <= top + height);
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    // Quote comes under the text: it and Done both show whole, inside the dialog.
+    let [_, top, _, height] = rect(&rt, "select-text-dialog");
+    assert!(top >= safe[0] && top + height <= PHONE.1 - safe[2]);
+    for key in ["select-done", "quote-91"] {
+        let e = crate::ui_tests::element(&rt, key).unwrap_or_else(|| panic!("no {key}"));
+        assert_eq!(e.visible, e.rect, "{key} is clipped");
+        assert!(
+            e.rect[1] >= top && e.rect[1] + e.rect[3] <= top + height,
+            "{key} at {:?} runs past the dialog",
+            e.rect
+        );
+    }
+    crate::ui_tests::finger_tap(&mut rt, "quote-91");
+    frames(&mut rt, 3);
+    let quoted = box_text(&mut rt);
+    // A long quote is cut short, so only its start is checked.
+    assert!(
+        quoted.starts_with("> One more line of the answer.\n"),
+        "{quoted:?}"
     );
     assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
 }

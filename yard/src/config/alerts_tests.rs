@@ -91,10 +91,36 @@ fn unset_idle_goes_to_no_role_by_its_name() {
     assert_eq!(alerts.idle, "switchyard");
 }
 
-/// t-1598: `yard config check` lists who takes each repo's stalls and churn
-/// while their key is unset, and leaves out a key that is set.
+/// t-1719: `ci:<repo>` goes to that repo's role while `[alerts] ci` is unset,
+/// and to the set key's role for every repo; `ci-queued` does not move.
 #[test]
-fn config_check_lists_unset_stall_and_churn_per_repo() {
+fn a_ci_wait_goes_to_the_repos_role_unless_ci_is_set() {
+    let text = format!("{}\n[roles.ops]\n", testing::full("yard.db"));
+    let of = |extra: &str, name: &str| {
+        let alerts = crate::config::testing::parse(&format!("{text}{extra}"), Path::new(""))
+            .unwrap()
+            .alerts;
+        alerts.condition(name, |_| "ops".to_string()).unwrap()
+    };
+    assert_eq!(of("", "ci:example/gadgets"), "ops");
+    assert_eq!(of("", "ci-queued:example/gadgets"), "surveyor");
+    let set = "\n[alerts]\nci = \"surveyor\"\n";
+    assert_eq!(of(set, "ci:example/gadgets"), "surveyor");
+    let bad = format!("{text}\n[alerts]\nci = \"nobody\"\n");
+    let error = crate::config::testing::parse(&bad, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[alerts] ci = \"nobody\" names no configured role"),
+        "{error}"
+    );
+}
+
+/// t-1598, t-1719: `yard config check` lists who takes each repo's CI waits,
+/// stalls and churn while their key is unset, and leaves out a key that is
+/// set.
+#[test]
+fn config_check_lists_unset_ci_stall_and_churn_per_repo() {
     let text = format!("{}\n[roles.ops]\n", testing::full("yard.db"));
     let routes = |alerts: &str| {
         let mut config =
@@ -102,7 +128,7 @@ fn config_check_lists_unset_stall_and_churn_per_repo() {
         let mut other = config.repos["example/widgets"].clone();
         other.role = Some("ops".to_string());
         config.repos.insert("example/gadgets".to_string(), other);
-        super::route_check::ticket_alerts(&config)
+        super::route_check::repo_alerts(&config)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>()
@@ -110,14 +136,16 @@ fn config_check_lists_unset_stall_and_churn_per_repo() {
     assert_eq!(
         routes(""),
         [
+            "example/gadgets ci alerts: ops",
             "example/gadgets stall alerts: ops",
             "example/gadgets churn alerts: ops",
+            "example/widgets ci alerts: flywheel",
             "example/widgets stall alerts: flywheel",
             "example/widgets churn alerts: flywheel",
         ]
     );
     assert_eq!(
-        routes("\n[alerts]\nstall = \"surveyor\"\n"),
+        routes("\n[alerts]\nci = \"surveyor\"\nstall = \"surveyor\"\n"),
         [
             "example/gadgets churn alerts: ops",
             "example/widgets churn alerts: flywheel",

@@ -111,9 +111,10 @@ pub struct Alerts {
     /// A provider's quota holds tickets (`quota:<kind>`).
     #[serde(default)]
     pub quota: RoleList,
-    /// A repo's CI does not start (`ci:<repo>`).
+    /// A ticket of the repo has waited too long on its checks
+    /// (`ci:<repo>`). Unset, the repo's role.
     #[serde(default)]
-    pub ci: RoleList,
+    pub ci: Option<RoleList>,
     /// No host can run a step's harness (`fit:<step>`). Unset, `host`'s.
     #[serde(default)]
     pub fit: Option<RoleList>,
@@ -158,7 +159,7 @@ impl Default for Alerts {
             main: None,
             release: None,
             quota: RoleList::default(),
-            ci: RoleList::default(),
+            ci: None,
             fit: None,
             github: RoleList::default(),
             check_outside_main: None,
@@ -191,7 +192,6 @@ impl Alerts {
             &mut self.token_cap,
             &mut self.activation_failed,
             &mut self.quota,
-            &mut self.ci,
             &mut self.github,
             &mut self.idle,
         ] {
@@ -210,13 +210,13 @@ impl Alerts {
             ("token_cap", &self.token_cap),
             ("activation_failed", &self.activation_failed),
             ("quota", &self.quota),
-            ("ci", &self.ci),
             ("github", &self.github),
             ("idle", &self.idle),
         ];
         let optional = [
             ("main", &self.main),
             ("release", &self.release),
+            ("ci", &self.ci),
             ("check_outside_main", &self.check_outside_main),
             ("fit", &self.fit),
             ("stall", &self.stall),
@@ -233,8 +233,8 @@ impl Alerts {
     /// The roles condition `name` goes to, or `None` for a condition no
     /// key routes: the owner takes it. `repo_role` names the role of the
     /// repo a condition is about, which takes `main:<repo>`,
-    /// `release:<repo>`, `stall:<ticket>` and `churn:<ticket>` when their
-    /// key is unset.
+    /// `release:<repo>`, `ci:<repo>`, `stall:<ticket>` and `churn:<ticket>`
+    /// when their key is unset.
     pub fn condition(
         &self,
         name: &str,
@@ -247,7 +247,7 @@ impl Alerts {
             "ci-queued" => &self.ci_queued,
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
-            "ci" => &self.ci,
+            "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
             "quota" => &self.quota,
@@ -398,7 +398,6 @@ mod tests {
             "quota:build",
             "idle:box",
             "github",
-            "ci:r",
             "host:box:disk",
             "fit:build",
             "github:r",
@@ -406,6 +405,7 @@ mod tests {
         ] {
             assert_eq!(of(name), Some(RoleList::of(&["surveyor"])));
         }
+        assert_eq!(of("ci:r"), Some(RoleList::of(&["role-of-r"])));
         assert_eq!(of("other:x"), None);
         let outside = alerts.outside_main(|| "role-of-r".to_string());
         assert_eq!(outside, "role-of-r");
