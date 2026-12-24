@@ -54,6 +54,37 @@ If Yard is running, the Mac install first asks it to quit, as the Quit menu item
 
 The open panel is Rune's (`Tx::open_file`, `Tx::open_files`), shown as a sheet on the window and never run modally, so when AppKit's panel service fails (it did on a replaced bundle) the event loop keeps running and the app stays responsive (t-827). It needs AppKit's panel service, so it has no unit test; to check it by hand, open the installed Yard, then replace its bundle under it without the script's quit (`ditto target/install/mac/Yard.app /Applications/Yard.app` after an install built elsewhere, or `codesign --force --sign - /Applications/Yard.app`), wait a minute and press attach in a draft. If the panel opens, the bundle still matched: change the bundle again and retry. When AppKit logs `Unable to display open panel` (Console, `com.apple.AppKit`) and shows its alert, the app must still answer clicks, scroll, and quit with Cmd-Q.
 
+### A keychain for remote installs
+
+The login keychain refuses to sign for a remote session. To install over one, keep the certificate and its key in a keychain of their own and name it at the top of the settings file as `keychain`. The script then looks for the identity only there, so the copy in the login keychain does not count as a second certificate, and passes it to every `codesign --sign` call. While it signs, it puts that keychain first in the user's search list, and then puts back the list as it was, also when signing fails or the session drops. There is nothing to add to the list by hand.
+
+Once, on the Mac: export the certificate with its key from Keychain Access as a `.p12` file, then
+
+```sh
+KC="$HOME/Library/Keychains/signing.keychain-db"
+security create-keychain "$KC"              # asks for a new password for it
+security set-keychain-settings "$KC"        # no lock after a time
+security import certificate.p12 -k "$KC" -T /usr/bin/codesign
+security set-key-partition-list -S apple-tool:,apple: -s "$KC"   # lets codesign use the key without a prompt
+```
+
+Delete the `.p12` file afterwards.
+
+The keychain is locked again after a restart. In the remote session, before the install:
+
+```sh
+security unlock-keychain "$HOME/Library/Keychains/signing.keychain-db"   # asks for its password
+security list-keychains -d user > "$HOME/.config/yard/app/keychains.before"   # the search list, to put back by hand
+```
+
+A script killed with `SIGKILL` cannot put the search list back, and may leave the signing keychain first in it. Put back the saved list, in its order:
+
+```sh
+xargs security list-keychains -d user -s < "$HOME/.config/yard/app/keychains.before"
+```
+
+Do this before you save the list or run the script again: both would take the changed list for the original. If the script cannot put the list back itself, it exits with an error and prints a command that does, with the list as it was.
+
 A profile lasts a year. To renew it, make it again on the developer site, replace the file the settings name, and run the script again.
 
 ### First install
