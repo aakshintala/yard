@@ -611,24 +611,26 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             None => shown.clone(),
         };
         let picture = nav.picture(&d.role);
-        let mut face = mark::view(
-            d.mark.as_ref(),
-            picture,
-            &d.role,
-            22.0,
-            // A state's dot has the corner the session's dot would.
-            d.reading && state.is_none(),
-            k,
-        );
-        let dot = state.map(|state| mark::state_dot(&d.role, state, k));
-        // The dot stands beside the picture's control, not in it: a press on it is the row's.
+        let mut face = mark::view(d.mark.as_ref(), picture, &d.role, 22.0, false, k);
+        // A state's dot has the corner the session's dot would.
+        let dot = match state {
+            Some(state) => Some(mark::state_dot(&d.role, state, k)),
+            None => d.reading.then(|| mark::running_dot(&d.role, 22.0, k)),
+        };
+        let role = d.role.clone();
+        let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
+        // The dot stands beside the picture's control, not in it, and takes its own press: the
+        // control under it would else have it. A press on the dot is the row's.
         if image::face::opens(&d.role, picture).is_some() {
-            face = el().w(22.0).h(22.0).child(image::face::in_row(face, &d.role, picture, 22.0)).children(dot);
+            let dot = dot.map(|dot| dot.a11y_hidden().on_press(open.clone()));
+            face = el()
+                .w(22.0)
+                .h(22.0)
+                .child(image::face::in_row(face, &d.role, picture, 22.0))
+                .children(dot);
         } else {
             face = face.children(dot);
         }
-        let role = d.role.clone();
-        let open = move |st: &mut State| channel::open(st, Place::Role(role.clone()));
         let row = press_row(format!("role-{}", d.role), label, open);
         let mut line = image::face::action(row, &d.role, picture)
             .child(face)

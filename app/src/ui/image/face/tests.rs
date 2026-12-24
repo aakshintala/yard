@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use ::image::ImageFormat;
 use rune::Runtime;
+use rune::rune_a11y::{Action, ActionData};
 
 use super::*;
 use crate::fixtures::Fake;
@@ -24,6 +25,11 @@ fn stored() -> Vec<u8> {
 
 /// A console where every role has [`stored`] as its picture, and `coordinator` a display name.
 fn pictured() -> Arc<Fake> {
+    pictured_with(|_| {})
+}
+
+/// [`pictured`], with `change` made to `coordinator`'s row under Direct.
+fn pictured_with(change: impl Fn(&mut serde_json::Value)) -> Arc<Fake> {
     let fake = Fake::console();
     let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
     for (role, of) in nav["roles"].as_object_mut().unwrap() {
@@ -31,6 +37,11 @@ fn pictured() -> Arc<Fake> {
         fake.picture(role, &hash(), &stored());
     }
     nav["roles"][ROLE]["name"] = "The Coordinator".into();
+    for row in nav["direct"].as_array_mut().unwrap() {
+        if row["role"] == ROLE {
+            change(row);
+        }
+    }
     fake.serve("/api/nav", nav.to_string());
     Arc::new(fake)
 }
@@ -77,6 +88,14 @@ fn viewing(rt: &mut Runtime<State>) -> Option<String> {
     read(rt, |st| match st.top() {
         Screen::Image(i) if i.face.is_some() => Some(i.name.clone()),
         _ => None,
+    })
+}
+
+fn in_conversation(rt: &mut Runtime<State>) -> bool {
+    read(rt, |st| {
+        st.open().any(
+            |s| matches!(s, Screen::Channel(c) if c.place == channel::Place::Role(ROLE.into())),
+        )
     })
 }
 
@@ -143,10 +162,7 @@ fn a_picture_in_the_role_list_opens_and_the_rest_of_its_row_opens_the_conversati
             let mut rt = at_home(&fake, size, true);
             click_at(&mut rt, px, py);
             assert_eq!(viewing(&mut rt), None);
-            assert!(
-                read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == channel::Place::Role(ROLE.into())))),
-                "({px}, {py}) opens the conversation"
-            );
+            assert!(in_conversation(&mut rt), "({px}, {py}) opens the conversation");
         }
     }
 }
@@ -212,12 +228,76 @@ fn a_role_with_no_picture_has_nothing_to_open() {
 }
 
 #[test]
+fn a_press_on_the_dot_at_the_picture_s_corner_opens_the_conversation() {
+    type Change = fn(&mut serde_json::Value);
+    let reading: Change = |row| {
+        row["reading"] = true.into();
+        row.as_object_mut().unwrap().remove("state");
+    };
+    let working: Change = |row| row["state"] = "working".into();
+    for (change, dot) in [(reading, "running-coordinator"), (working, "working-coordinator")] {
+        for size in SIZES {
+            let fake = pictured_with(change);
+            let mut rt = at_home(&fake, size, true);
+            let face = element(&rt, "face-coordinator").expect("its picture").rect;
+            let [x, y, w, h] = element(&rt, dot).expect("the dot").rect;
+            // A point of the dot that lies over the picture too.
+            let (px, py) = (x + w / 4.0, y + h / 4.0);
+            assert!(px < face[0] + face[2] && py < face[1] + face[3], "{dot} is on the picture");
+            click_at(&mut rt, px, py);
+            assert_eq!(viewing(&mut rt), None, "{dot}");
+            assert!(in_conversation(&mut rt), "{dot} opens the conversation");
+        }
+    }
+}
+
+/// The accessibility node keyed `key` in `tree`.
+fn node<'a>(tree: &'a serde_json::Value, key: &str) -> Option<&'a serde_json::Value> {
+    if tree["key"] == key {
+        return Some(tree);
+    }
+    tree["children"].as_array()?.iter().find_map(|c| node(c, key))
+}
+
+/// Whether anything under `node` can be acted on.
+fn holds_a_control(node: &serde_json::Value) -> bool {
+    node["children"].as_array().into_iter().flatten().any(|c| {
+        let acts = c["actions"].as_array().into_iter().flatten();
+        acts.into_iter().any(|a| a == "click" || a == "focus") || holds_a_control(c)
+    })
+}
+
+#[test]
 fn voice_over_finds_the_row_as_one_stop_with_view_picture_on_it() {
-    let fake = pictured();
-    let rt = at_home(&fake, PHONE, true);
-    let tree = rt.accessibility_json().to_string();
-    assert!(tree.contains("View picture"), "{tree}");
-    assert!(!tree.contains("The Coordinator, picture"), "{tree}");
+    for size in SIZES {
+        let fake = pictured();
+        let mut rt = at_home(&fake, size, true);
+        let tree: serde_json::Value =
+            serde_json::from_str(&rt.accessibility_json().to_string()).unwrap();
+        let row = node(&tree, "role-coordinator").expect("the row's node");
+        assert_eq!(row["role"], "button");
+        assert!(!holds_a_control(row), "one stop: {row}");
+        assert!(node(&tree, "face-coordinator").is_none(), "{tree}");
+        let extra = row["customActions"].as_array().expect("its extra action");
+        assert_eq!(extra.len(), 1, "{row}");
+        assert_eq!(extra[0]["description"], "View picture");
+        let id = i32::try_from(extra[0]["id"].as_i64().unwrap()).unwrap();
+
+        assert!(rt.accessibility_action(
+            "role-coordinator",
+            Action::CustomAction,
+            Some(ActionData::CustomAction(id)),
+        ));
+        frames(&mut rt);
+        assert_eq!(viewing(&mut rt).as_deref(), Some("The Coordinator"));
+        assert!(!in_conversation(&mut rt));
+
+        let mut rt = at_home(&fake, size, true);
+        assert!(rt.accessibility_action("role-coordinator", Action::Click, None));
+        frames(&mut rt);
+        assert_eq!(viewing(&mut rt), None);
+        assert!(in_conversation(&mut rt));
+    }
 }
 
 #[test]

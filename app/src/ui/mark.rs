@@ -171,18 +171,22 @@ pub fn view(
     };
     let mut out = drawn.a11y_hidden();
     if running {
-        let dot = size * 0.4;
-        out = out.child(
-            el().key(format!("running-{role}"))
-                .pin(None, None, Some(-2.0), Some(-2.0))
-                .w(dot)
-                .h(dot)
-                .radius(dot / 2.0)
-                .fill(k.c.success.icon)
-                .border(1.5, k.c.bg_base),
-        );
+        out = out.child(running_dot(role, size, k));
     }
     out
+}
+
+/// The dot of a session running, for the lower right of `role`'s mark or picture of `size`
+/// points, keyed `running-<role>`.
+pub fn running_dot(role: &str, size: f32, k: &Kit) -> El {
+    let dot = size * 0.4;
+    el().key(format!("running-{role}"))
+        .pin(None, None, Some(-2.0), Some(-2.0))
+        .w(dot)
+        .h(dot)
+        .radius(dot / 2.0)
+        .fill(k.c.success.icon)
+        .border(1.5, k.c.bg_base)
 }
 
 /// The dot of `role`'s state for the lower right of its mark or picture, keyed
