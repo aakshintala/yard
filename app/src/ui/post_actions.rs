@@ -465,14 +465,24 @@ fn bar(at: At, k: &Kit) -> El {
     )
 }
 
+/// A reaction chip's height: the kit's Regular button, its default size. Its corners are half of
+/// it, so each chip is a pill as the hover bar's buttons are.
+const CHIP_H: f32 = 24.0;
+
 /// The chips under a post: each emoji and its count, tinted when the owner is among those who
-/// reacted, naming them on hover. A press adds or takes away the owner's.
+/// reacted, naming them on hover. A press adds or takes away the owner's. Each is a pill with a
+/// hairline border, and they wrap onto a second line rather than run off the post.
 pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
     let id = at.key();
-    let mut out = row().key(format!("{id}-chips")).gap(4.0).pt(4.0);
+    let mut out = row()
+        .key(format!("{id}-chips"))
+        .gap(4.0)
+        .pt(4.0)
+        .flex_wrap();
+    let border = k.c.border_muted;
     for (i, r) in list.iter().enumerate() {
         let mine = r.by.iter().any(|b| b == "owner");
         let names =
@@ -492,9 +502,15 @@ pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
                 } else {
                     ButtonVariant::Outline
                 })
+                // The tinted chip has no ring of its own; both get the same hairline border.
+                .skin_with(move |s| ButtonSkin {
+                    ring: Some((1.0, border)),
+                    ..s
+                })
                 .help(names)
                 .on_press(move |st: &mut State, tx: &mut Tx| react(st, at, emoji.clone(), tx))
                 .build(k)
+                .radius(CHIP_H / 2.0)
                 .key(format!("{id}-chip-{i}"))
                 .label(label),
         );

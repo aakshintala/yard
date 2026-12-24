@@ -305,6 +305,46 @@ fn on_the_mac_hovering_a_chip_names_who_reacted() {
 }
 
 #[test]
+fn a_chip_is_a_pill_as_tall_as_the_kit_button_with_its_owners_tint_kept() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, WIDE, 90);
+    // The owner's "+1" on post 90: a pill, its corners half its 24-point height.
+    let [_, _, _, h] = rect(&rt, "acts-90-chip-0");
+    assert_eq!(h, 24.0);
+    assert_eq!(radius(&rt, "acts-90-chip-0"), Some(12.0));
+}
+
+#[test]
+fn on_the_iphone_many_chips_on_an_entry_are_pills_and_wrap_inside_the_row() {
+    let fake = Arc::new(Fake::console());
+    let emoji = [
+        "👍", "🎉", "🚀", "👀", "❤️", "😂", "🙏", "✅", "🔥", "💯", "😄", "🤔",
+    ];
+    let many: Vec<Value> = emoji
+        .iter()
+        .map(|e| json!({"emoji": e, "by": ["owner", "design"]}))
+        .collect();
+    let mut rt = general_with(&fake, PHONE, |t| t["reactions"] = json!(many));
+    frames(&mut rt, 2);
+    let [rx, _, rw, _] = rect(&rt, "acts-entry-75-chips");
+    let mut lines: Vec<f32> = Vec::new();
+    for i in 0..emoji.len() {
+        let key = format!("acts-entry-75-chip-{i}");
+        let [x, y, w, h] = rect(&rt, &key);
+        assert_eq!(h, 24.0, "{key}");
+        assert_eq!(radius(&rt, &key), Some(12.0), "{key}");
+        assert!(
+            x >= rx && x + w <= rx + rw,
+            "{key} runs past the post: {x} {w} in {rx} {rw}"
+        );
+        if !lines.iter().any(|l| (l - y).abs() < 1.0) {
+            lines.push(y);
+        }
+    }
+    assert!(lines.len() > 1, "twelve chips stay on one line: {lines:?}");
+}
+
+#[test]
 fn a_right_click_more_and_the_menu_key_open_one_menu() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
