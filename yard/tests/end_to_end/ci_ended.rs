@@ -9,7 +9,7 @@ use super::*;
 use ci_wait::{draft_conductor, late_passed};
 use yard::conductor::{check_ci_ended_add, end_unwaited_ci};
 use yard::ports::github::{Check, PrSnapshot};
-use yard::store::{PostFilter, PostKind, StoreError};
+use yard::store::{Hold, PostFilter, PostKind, StoreError};
 
 const ROLE: &str = "switchyard";
 
@@ -225,6 +225,173 @@ fn a_parked_ticket_follows_its_head_and_is_told_what_github_shows() {
         ": fail: late; yard has not judged this head",
     );
     refused(&world, &conductor, ticket, "have ended already");
+}
+
+/// Hold the ticket, so yard is not waiting on its CI.
+fn hold(world: &World, ticket: TicketId) {
+    let until = Timestamp(world.store.now().0 + 86_400_000);
+    world.store.release_claim(ticket, "lane-a").unwrap();
+    world.store.hold(ticket, &Hold::Date { until }).unwrap();
+}
+
+#[test]
+fn a_push_during_the_read_of_the_old_head_moves_the_wait_to_the_new_one() {
+    let world = World::new();
+    let ticket = waiting_on_ci(&world);
+    let conductor = requiring_ci(&world);
+    add(&world, &conductor, ticket).unwrap();
+    hold(&world, ticket);
+
+    end_unwaited_ci(&world.store, &conductor.config, ticket, |_, _| {
+        world
+            .store
+            .append_event(ticket, "push.done", &serde_json::json!({"commit": "h2"}))
+            .unwrap();
+        Some(FakeGitHub::snapshot(&sha("c1"), CheckState::Passed))
+    })
+    .unwrap();
+    assert!(told(&world).is_empty(), "{:?}", told(&world));
+
+    let ended = FakeGitHub::snapshot(&CommitSha("h2".to_string()), CheckState::Failed);
+    world.github.set_pr(PrNumber(1), ended).unwrap();
+    look(&world, &conductor, ticket);
+    assert_told(
+        &world,
+        "required checks",
+        " on h2: fail: ci; yard has not judged this head",
+    );
+}
+
+#[test]
+fn an_add_is_refused_when_github_shows_a_merge_yard_has_not_recorded() {
+    let world = World::new();
+    let ticket = waiting_on_ci(&world);
+    let conductor = requiring_ci(&world);
+    let mut merged = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    merged.state = PrState::Merged;
+    world.github.set_pr(PrNumber(1), merged).unwrap();
+
+    refused(&world, &conductor, ticket, "merged, so no CI wait is left");
+    assert!(world.store.ci_waits().unwrap().is_empty());
+}
+
+#[test]
+fn a_failure_with_a_check_still_pending_is_told_once_all_have_ended() {
+    let world = World::new().zero_fix_ci();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = requiring_ci(&world);
+    conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
+    world.github.open_with(CheckState::Pending);
+    conductor.run(ticket).unwrap();
+    add(&world, &conductor, ticket).unwrap();
+
+    // `ci` is no Actions job, so yard parks on it without a rerun.
+    let mut failed = two_checks("c1", CheckState::Failed, CheckState::Pending);
+    failed.checks[0].run = None;
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    look(&world, &conductor, ticket);
+    assert!(told(&world).is_empty(), "{:?}", told(&world));
+
+    let ended = two_checks("c1", CheckState::Failed, CheckState::Failed);
+    world.github.set_pr(PrNumber(1), ended).unwrap();
+    look(&world, &conductor, ticket);
+    look(&world, &conductor, ticket);
+    assert_told(
+        &world,
+        "required checks",
+        ": fail: ci, late; yard has not judged this head",
+    );
+}
+
+#[test]
+fn a_failed_rerun_with_a_check_still_pending_is_not_told_yet() {
+    let world = World::new().zero_fix_ci();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let mut conductor = requiring_ci(&world);
+    conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
+    world.github.open_with(CheckState::Failed);
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.record(ticket).last().unwrap(), "wait_ci.rerun");
+    add(&world, &conductor, ticket).unwrap();
+
+    let mut failed = two_checks("c1", CheckState::Failed, CheckState::Pending);
+    failed.checks[0] = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2).checks[0].clone();
+    world.github.set_pr(PrNumber(1), failed.clone()).unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    look(&world, &conductor, ticket);
+    assert!(told(&world).is_empty(), "{:?}", told(&world));
+
+    failed.checks[1].state = CheckState::Passed;
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    look(&world, &conductor, ticket);
+    assert_told(
+        &world,
+        "required checks",
+        ": fail: ci; yard has not judged this head",
+    );
+}
+
+#[test]
+fn a_ticket_held_during_a_rerun_of_a_judged_head_is_told_the_reruns_result() {
+    let world = World::new().parking_ci();
+    let ticket = waiting_on_ci(&world);
+    let conductor = requiring_ci(&world);
+    world
+        .github
+        .set_pr(PrNumber(1), failed_not_actions("c1"))
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    refused(&world, &conductor, ticket, "have ended already");
+
+    // Released while the check runs again, yard waits on the head it judged.
+    world.store.unpark(ticket, "flywheel", || Ok(())).unwrap();
+    let pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    add(&world, &conductor, ticket).unwrap();
+    hold(&world, ticket);
+    look(&world, &conductor, ticket);
+    assert!(told(&world).is_empty());
+
+    let passed = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), passed).unwrap();
+    look(&world, &conductor, ticket);
+    assert_told(
+        &world,
+        "required checks",
+        ": pass; yard has not judged this head",
+    );
+}
+
+#[test]
+fn a_ticket_held_just_after_a_rerun_is_not_told_the_old_attempts_failure() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = requiring_ci(&world);
+    world.github.open_with(CheckState::Failed);
+    conductor.run(ticket).unwrap();
+    assert_eq!(world.record(ticket).last().unwrap(), "wait_ci.rerun");
+    // GitHub still shows the attempt before the rerun.
+    let old = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    world.github.set_pr(PrNumber(1), old).unwrap();
+    hold(&world, ticket);
+    add(&world, &conductor, ticket).unwrap();
+    look(&world, &conductor, ticket);
+    assert!(told(&world).is_empty(), "{:?}", told(&world));
+
+    let passed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.github.set_pr(PrNumber(1), passed).unwrap();
+    look(&world, &conductor, ticket);
+    assert_told(
+        &world,
+        "required checks",
+        ": pass; yard has not judged this head",
+    );
 }
 
 #[test]

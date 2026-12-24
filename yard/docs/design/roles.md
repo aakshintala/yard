@@ -291,14 +291,14 @@ The `due` post's event line says "draft checks" or "required checks", the head, 
 
 Which of two cases applies is decided when the checks end, not at `add`:
 
-- While yard is in its CI wait for the ticket (not parked or held, and at its wait, rerun or merge step), it fires on yard's own verdict for the head. A rerun means the checks haven't ended; a merge of main moves the head, and the wait follows it. Failures main already has don't count as failed: the post says pass and names them as "also failing on main". A verdict that fails fires for that head, also when a CI fix round then pushes a new one.
-- Otherwise (parked, held or at another step) it fires when every check in the set has ended on the current head, with GitHub's results as they stand, and the post adds "yard has not judged this head". The dispatcher reads these PRs on its periodic refresh.
+- While yard is in its CI wait for the ticket (not parked or held, and at its wait, rerun or merge step), it fires on yard's own verdict for the head. A rerun means the checks haven't ended; a merge of main moves the head, and the wait follows it. Failures main already has don't count as failed: the post says pass and names them as "also failing on main". A verdict that fails fires for that head, also when a CI fix round then pushes a new one. A failure can park the ticket or send it to a fix while other checks in the set still run: that is not the end of CI, so nothing fires yet and the case below applies.
+- Otherwise (parked, held or at another step) it fires when every check in the set has ended on the current head, with GitHub's results as they stand, and the post adds "yard has not judged this head". A verdict yard gave on the head before is not used: a rerun may have changed the result. A check that still shows the attempt before a rerun yard asked for has not ended. The dispatcher reads these PRs on its periodic refresh; when the ticket's record changed during the read, it fires nothing and looks again on the next one, since the head it read may be an old one.
 
 `add` is refused, saying so:
 
 - when the head's set is empty;
 - when the head's checks have ended already: yard has given its verdict on it, or, while yard isn't waiting, every check in the set has ended;
-- when the ticket is closed or merged.
+- when the ticket is closed or merged, or GitHub shows its PR merged before yard has recorded it.
 
 With no head pushed yet the add is accepted, and waits for the first one; it is refused only when both sets are empty. If the set that then applies is empty, it fires once and says there were no checks to wait for. A ticket that closes or merges before the commitment fires leaves it `met`, as the other `ticket:<id>:` triggers. `yard park --until` does not take this trigger. `yardd` keeps each verdict in table `ci_ends` (migration `202612232300_ci_ends`), by ticket, head and set.
 
