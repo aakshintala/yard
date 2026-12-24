@@ -196,7 +196,7 @@ fn put_to(fake: &Fake, rt: &mut Runtime<State>) -> Vec<String> {
 #[test]
 fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
     let fake = Arc::new(Fake::console());
-    let rt = forward_to(&fake, (1100.0, 1200.0), false);
+    let mut rt = forward_to(&fake, (1100.0, 1200.0), false);
     assert_eq!(headings(&rt, "forward-list"), ["Channels", "Direct"]);
     let rows = rows(&rt, "forward-list");
     let drawn = in_list(&rt, "forward-list");
@@ -205,7 +205,27 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
         .filter(|e| e.role == "icon")
         .map(|e| e.rect)
         .collect();
-    for name in ["General", "Identities", "Flaky tests"] {
+    // Points of the sign's 24-unit view with ink and without: General's hash, a piece of work's
+    // diamond and a stream's two waves.
+    type Points = [(f32, f32)];
+    let hash: (&Points, &Points) = (
+        &[(12.0, 9.0), (12.0, 15.0), (9.0, 12.0), (15.0, 12.0)],
+        &[(12.0, 12.0), (12.0, 3.0)],
+    );
+    let diamond: (&Points, &Points) = (
+        &[(7.5, 7.5), (16.5, 7.5), (16.5, 16.5), (7.5, 16.5)],
+        &[(12.0, 12.0), (12.0, 9.0), (12.0, 15.0)],
+    );
+    let waves: (&Points, &Points) = (
+        &[(7.5, 6.75), (16.5, 11.25), (7.5, 13.75), (16.5, 18.25)],
+        &[(12.0, 12.5), (12.0, 3.0), (12.0, 21.0)],
+    );
+    let mut signs = Vec::new();
+    for (name, shape) in [
+        ("General", hash),
+        ("Identities", diamond),
+        ("Flaky tests", waves),
+    ] {
         let (_, _, [x, y, _, h]) = rows.iter().find(|r| r.1 == name).expect(name);
         let at = |words: &str| {
             drawn
@@ -216,6 +236,7 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
         };
         let signed = |r: &[f32; 4]| r[0] >= *x && r[0] < x + 48.0 && r[1] >= *y && r[1] < y + h;
         let sign = icons.iter().find(|r| signed(r)).expect("a drawn sign");
+        signs.push((name, *sign, shape));
         assert!(sign[0] < at(name), "{name}: the sign is at the row's left");
         assert_eq!(at(name), x + 48.0, "{name}: the name follows it");
     }
@@ -226,6 +247,9 @@ fn forward_to_groups_its_rows_with_the_left_column_s_marks_and_names() {
         .find(|(t, r)| t == "Coordinator" && r[1] >= *y && r[1] < y + h)
         .unwrap();
     assert_eq!(label.1[0], x + 48.0);
+    for (name, sign, (inked, bare)) in signs {
+        crate::ui::icons::assert_shape(&mut rt, sign, &format!("{name}'s sign"), inked, bare);
+    }
 }
 
 #[test]

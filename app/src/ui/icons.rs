@@ -200,22 +200,45 @@ pub(crate) fn assert_glyph(rt: &rune::Runtime<super::State>, key: &str, name: &s
     assert!(drawn.count() > 0, "{key} draws no icon");
 }
 
-/// Tests only: the one icon in the element keyed `key` is an arrow pointing up, told by the
-/// pixels it renders: Rune's element list does not say which icon an element is.
+/// Tests only: the one icon in the element keyed `key` is an arrow pointing up.
 #[cfg(test)]
 pub(crate) fn assert_up_arrow(rt: &mut rune::Runtime<super::State>, key: &str) {
-    let all = rt.elements();
-    let root = all.iter().find(|e| e.key.as_deref() == Some("kit-root"));
-    let root = root.expect("the kit's root is keyed").rect;
     let within = format!("{key}/");
-    let icons: Vec<_> = all
+    let icons: Vec<_> = rt
+        .elements()
         .iter()
         .filter(|e| e.role == "icon" && e.path.contains(&within))
         .map(|e| e.rect)
         .collect();
-    let [[x, y, w, h]] = icons[..] else {
+    let [icon] = icons[..] else {
         panic!("{key} draws {icons:?}, not one icon");
     };
+    // The tip, both sides of the head below it and the foot of the stem; then beside the
+    // stem's foot and above the head's ends.
+    assert_shape(
+        rt,
+        icon,
+        &format!("{key}'s arrow"),
+        &[(12.0, 5.5), (8.5, 8.5), (15.5, 8.5), (12.0, 18.0)],
+        &[(6.0, 18.0), (18.0, 18.0), (5.0, 5.0), (19.0, 5.0)],
+    );
+}
+
+/// Tests only: the icon drawn in `rect` has ink at each `inked` point of its 24-unit view and
+/// none at any `bare` one. It is told by the pixels it renders: Rune's element list does not
+/// say which icon an element is.
+#[cfg(test)]
+pub(crate) fn assert_shape(
+    rt: &mut rune::Runtime<super::State>,
+    rect: [f32; 4],
+    what: &str,
+    inked: &[(f32, f32)],
+    bare: &[(f32, f32)],
+) {
+    let all = rt.elements();
+    let root = all.iter().find(|e| e.key.as_deref() == Some("kit-root"));
+    let root = root.expect("the kit's root is keyed").rect;
+    let [x, y, w, h] = rect;
     let (pw, _, rgba) = rt
         .capture_subtree_pixels("kit-root")
         .expect("the screen renders with no window")
@@ -229,18 +252,16 @@ pub(crate) fn assert_up_arrow(rt: &mut rune::Runtime<super::State>, key: &str) {
         let i = ((py * pw + px) * 4) as usize;
         [rgba[i], rgba[i + 1], rgba[i + 2]]
     };
-    let ground = at((1.0, 1.0));
-    let inked = |point| {
+    let ground = at((0.5, 0.5));
+    let has_ink = |point| {
         let off = at(point).into_iter().zip(ground);
         off.map(|(a, b)| u32::from(a.abs_diff(b))).sum::<u32>() > 96
     };
-    // The tip, both sides of the head below it and the foot of the stem.
-    for point in [(12.0, 5.5), (8.5, 8.5), (15.5, 8.5), (12.0, 18.0)] {
-        assert!(inked(point), "{key}'s arrow has nothing at {point:?}");
+    for &point in inked {
+        assert!(has_ink(point), "{what} has nothing at {point:?}");
     }
-    // Beside the stem's foot and above the head's ends.
-    for point in [(6.0, 18.0), (18.0, 18.0), (5.0, 5.0), (19.0, 5.0)] {
-        assert!(!inked(point), "{key}'s arrow has ink at {point:?}");
+    for &point in bare {
+        assert!(!has_ink(point), "{what} has ink at {point:?}");
     }
 }
 
@@ -305,7 +326,8 @@ mod tests {
         }
     }
 
-    /// The hover bar, the + buttons and the Tickets menus draw icons of 20 to 22 points.
+    /// The hover bar, the + buttons, the iPhone box's Send and the Tickets menus draw icons of
+    /// 20 to 22 points.
     #[test]
     fn hover_bar_attach_new_thread_and_tickets_menus_draw_icons() {
         let drawn = |rt: &rune::Runtime<State>, key: &str| {
@@ -333,7 +355,18 @@ mod tests {
         drawn(&home_ready(PHONE), "home-new");
 
         let fake = Arc::new(Fake::console());
-        drawn(&opened(&fake, PHONE, 10), "attach-plus");
+        let mut rt = opened(&fake, PHONE, 10);
+        drawn(&rt, "attach-plus");
+        // The iPhone box shows Send once it holds something to send.
+        rt.update(|st: &mut State, _| {
+            let Screen::Thread(t) = st.top_mut() else {
+                panic!("a thread")
+            };
+            t.files = vec![Attached::held("a.txt")];
+        });
+        rt.frame(1.0 / 60.0);
+        drawn(&rt, "send");
+        super::assert_up_arrow(&mut rt, "send");
 
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 90);
