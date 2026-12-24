@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer};
 
-use super::{from_another_user, peer_uid};
+use super::peer_uid;
 
 /// `[role]` in a role runner's config. Every key is required.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -63,16 +63,59 @@ impl RoleRunner {
     }
 }
 
-/// Why the runner closes `stream` unread, if it does. A role runner takes
-/// its named user alone; any other confined one, any user but its own.
+/// Why the runner closes `stream` unread, if it does.
 pub(super) fn refusal(
     role: Option<&RoleRunner>,
     confined: bool,
     stream: &UnixStream,
 ) -> Option<&'static str> {
+    // SAFETY: geteuid cannot fail.
+    let own = unsafe { libc::geteuid() };
+    refusal_of(role, confined, peer_uid(stream.as_raw_fd()), own)
+}
+
+/// [`refusal`] for a runner running as `own` and the user `peer`, `None`
+/// where the kernel will not name one. A role runner takes its named user
+/// alone; any other confined one, any user but its own.
+fn refusal_of(
+    role: Option<&RoleRunner>,
+    confined: bool,
+    peer: Option<u32>,
+    own: u32,
+) -> Option<&'static str> {
     match role {
-        Some(role) => (peer_uid(stream.as_raw_fd()) != Some(role.uid))
-            .then_some("a user other than the one its config names"),
-        None => (confined && !from_another_user(stream)).then_some("the runner's own user"),
+        Some(role) => {
+            (peer != Some(role.uid)).then_some("a user other than the one its config names")
+        }
+        None => {
+            let another = peer.is_some_and(|peer| peer != own);
+            (confined && !another).then_some("the runner's own user")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Three users: the runner's own, the named one and another role's.
+    #[test]
+    fn a_role_runner_takes_the_named_user_and_neither_its_own_nor_a_third() {
+        let (own, named, third) = (1001, 1002, 1003);
+        let role = RoleRunner {
+            uid: named,
+            store: PathBuf::new(),
+            app_keys: Vec::new(),
+            worker_tokens: Vec::new(),
+        };
+        let refused = |peer| refusal_of(Some(&role), true, peer, own).is_some();
+        assert!(!refused(Some(named)));
+        assert!(refused(Some(own)));
+        assert!(refused(Some(third)));
+        assert!(refused(None));
+        // With no role, a confined runner takes any user but its own.
+        assert!(refusal_of(None, true, Some(third), own).is_none());
+        assert!(refusal_of(None, true, Some(own), own).is_some());
+        assert!(refusal_of(None, true, None, own).is_some());
     }
 }

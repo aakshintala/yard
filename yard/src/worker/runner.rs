@@ -1110,14 +1110,6 @@ fn token_held(dir: &Path) -> bool {
     dir.join("exit").exists() && fs::symlink_metadata(dir.join(builtin::TOKEN_FILE)).is_ok()
 }
 
-/// Whether the peer of `stream` is a user other than this process's own.
-/// A peer whose user the kernel will not name is not.
-fn from_another_user(stream: &UnixStream) -> bool {
-    // SAFETY: geteuid cannot fail.
-    let own = unsafe { libc::geteuid() };
-    peer_uid(stream.as_raw_fd()).is_some_and(|peer| peer != own)
-}
-
 fn peer_uid(fd: RawFd) -> Option<u32> {
     peer_ids(fd).map(|(uid, _)| uid)
 }

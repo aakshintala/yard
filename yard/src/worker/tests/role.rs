@@ -155,10 +155,15 @@ fn a_role_runner_refuses_to_start_while_it_reads_the_store_or_a_key() {
     write(own_uid());
     let refused = start(true);
     assert!(refused.contains("its own user"), "{refused}");
+
+    // Another user named, and none of the files to read: nothing is found.
+    let mut config = role_config(&dir, own_uid().wrapping_add(1));
+    config.token_file = dir.join("absent");
+    assert_eq!(runner::unconfined(&config), Vec::<String>::new());
 }
 
 #[test]
-fn a_role_session_is_run_and_messaged_across_a_runner_restart() {
+fn a_role_session_and_a_helper_are_run_across_a_runner_restart() {
     use std::os::unix::fs::PermissionsExt;
     let dir = temp_dir("role-session");
     let home = dir.join("home");
@@ -179,7 +184,9 @@ fn a_role_session_is_run_and_messaged_across_a_runner_restart() {
     )
     .unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
-    let config = role_config(&dir, own_uid());
+    let mut config = role_config(&dir, own_uid());
+    // A role has no worker to renew a lease: a missing one holds nothing back.
+    config.lease = Some(dir.join("no-lease"));
     let mut order = check_order(&home);
     order.kind = JobKind::Activation;
     order.ticket = None;
@@ -197,8 +204,26 @@ fn a_role_session_is_run_and_messaged_across_a_runner_restart() {
         carries_env: true,
     });
     let key = "t-0-activation-1000-1".to_string();
-    let session = config.state.join(&key).join("session");
     let socket = config.runner.with_extension("send").join(&key);
+    let mut helper_order = order.clone();
+    helper_order.kind = JobKind::Helper;
+    let helper = "t-0-helper-1000-2".to_string();
+    let find_helper = |id| Message::Find {
+        id,
+        key: helper.clone(),
+    };
+    let helper_result = |id| Message::Result {
+        id,
+        key: helper.clone(),
+    };
+    let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    // What another user in the role's group reaches them by.
+    let group_reaches = || {
+        assert_eq!(mode(&config.runner), 0o660);
+        assert_eq!(mode(socket.parent().unwrap()), 0o750);
+        assert_eq!(mode(&socket), 0o660);
+    };
+    let session = config.state.join(&key).join("session");
     let send = |text: &str| builtin::post(&socket, text).unwrap().answer().unwrap();
     let find = |id| Message::Find {
         id,
@@ -221,9 +246,26 @@ fn a_role_session_is_run_and_messaged_across_a_runner_restart() {
     wait_until("the session and its send socket", || {
         session.exists() && socket.exists()
     });
+    group_reaches();
     assert_eq!(send("before"), harness::Sent::Sent);
     let handle = client.ok(2, find(2));
     assert!(!handle.is_null());
+    let launch = Message::Launch {
+        id: 7,
+        key: helper.clone(),
+        order: Box::new(helper_order),
+        token: None,
+    };
+    let started = client.call(7, launch);
+    assert!(
+        matches!(started, Some(Message::Started { .. })),
+        "{started:?}"
+    );
+    wait_until("the helper's session", || {
+        config.state.join(&helper).join("session").exists()
+    });
+    let helper_handle = client.ok(8, find_helper(8));
+    assert!(!helper_handle.is_null());
 
     serving.stop();
     let serving = Serving::start(&config);
@@ -234,6 +276,9 @@ fn a_role_session_is_run_and_messaged_across_a_runner_restart() {
         key: key.clone(),
     };
     assert_eq!(client.ok(4, result(4)), serde_json::Value::Null);
+    assert_eq!(client.ok(9, find_helper(9)), helper_handle);
+    assert_eq!(client.ok(10, helper_result(10)), serde_json::Value::Null);
+    group_reaches();
     assert_eq!(send("after"), harness::Sent::Sent);
     let heard = fs::read_to_string(&read_log).unwrap();
     assert!(
@@ -251,6 +296,17 @@ fn a_role_session_is_run_and_messaged_across_a_runner_restart() {
     );
     wait_until("the stopped session's result", || {
         !client.ok(6, result(6)).is_null()
+    });
+    client.ok(
+        11,
+        Message::Cancel {
+            id: 11,
+            key: helper.clone(),
+            kind: JobKind::Helper,
+        },
+    );
+    wait_until("the stopped helper's result", || {
+        !client.ok(12, helper_result(12)).is_null()
     });
     serving.stop();
 }

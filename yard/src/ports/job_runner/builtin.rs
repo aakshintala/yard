@@ -869,11 +869,19 @@ enum Senders {
 impl Senders {
     fn take(self, stream: &UnixStream) -> bool {
         use std::os::fd::AsRawFd;
+        let peer = crate::worker::runner::peer_ids(stream.as_raw_fd());
+        // SAFETY: geteuid cannot fail.
+        let own = unsafe { libc::geteuid() };
+        self.takes(peer.map(|(uid, _)| uid), own)
+    }
+
+    /// Whether a supervisor running as `own` takes a `send` from the user
+    /// `peer`, `None` where the kernel will not name one.
+    fn takes(self, peer: Option<u32>, own: u32) -> bool {
         match self {
             Senders::Any => true,
-            Senders::Others => from_another_user(stream),
-            Senders::Only(uid) => crate::worker::runner::peer_ids(stream.as_raw_fd())
-                .is_some_and(|(peer, _)| peer == uid),
+            Senders::Others => peer.is_some_and(|peer| peer != own),
+            Senders::Only(uid) => peer == Some(uid),
         }
     }
 }
@@ -916,15 +924,6 @@ fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &Atomic
         "unknown"
     };
     let _ = writeln!(&stream, "{answer}");
-}
-
-/// Whether the peer of `stream` is a user other than this process's own.
-/// A peer the kernel will not name is not.
-fn from_another_user(stream: &UnixStream) -> bool {
-    use std::os::fd::AsRawFd;
-    // SAFETY: geteuid cannot fail.
-    let own = unsafe { libc::geteuid() };
-    crate::worker::runner::peer_ids(stream.as_raw_fd()).is_some_and(|(uid, _)| uid != own)
 }
 
 /// A message written to a supervisor's socket and not yet answered.
@@ -1100,6 +1099,18 @@ pub fn session(dir: &Path) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Three users: the supervisor's own, the one a role runner named and
+    /// another role's. `ctl` and the send socket both ask this.
+    #[test]
+    fn a_named_sender_is_the_only_user_a_supervisor_takes() {
+        let (own, named, third) = (1001, 1002, 1003);
+        let takes = |peer| Senders::Only(named).takes(peer, own);
+        assert!(takes(Some(named)));
+        assert!(!takes(Some(own)));
+        assert!(!takes(Some(third)));
+        assert!(!takes(None));
+    }
 
     /// A line with no newline is left for the next read while the job runs,
     /// and is a line, `unreadable` when it is not JSON, once the job has
