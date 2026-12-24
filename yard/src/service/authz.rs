@@ -168,7 +168,7 @@ pub fn authorize(
         Who::Owner | Who::Admin | Who::Role(_) | Who::OwnerToken
     ) && edits_a_channel(command)
     {
-        return refuse("edit a channel: only the owner, or a role that opened or keeps it, may");
+        return refuse(CHANNEL_EDITORS);
     }
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
@@ -1139,6 +1139,11 @@ pub fn owner_token_may(command: &Command) -> bool {
         _ => false,
     }
 }
+
+/// What a job's or a worker's token is refused `yard work edit` with, after
+/// its name and "may not" (console-api.md, Channels).
+pub const CHANNEL_EDITORS: &str =
+    "edit a channel: only the owner, or a role that opened or keeps it, may";
 
 /// Whether `command` is `yard work edit`.
 pub fn edits_a_channel(command: &Command) -> bool {

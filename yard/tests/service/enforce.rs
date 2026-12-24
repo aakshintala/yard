@@ -692,10 +692,25 @@ fn work_edit_takes_its_writer_from_the_token() {
 
         let ticket = world.ticket("Fire it", TicketKind::Task);
         let lane = lane_token(&world, ticket);
+        let holder = "run@lane-host";
+        let hour = Duration::from_secs(3600);
+        world.store.claim(ticket, holder, hour).unwrap();
+        let run = world.store.start_run(ticket, "lane-host").unwrap();
+        let review = world.store.new_job(run, ticket, JobKind::Review).unwrap();
+        let reviewer = "yard_reviewer_edit".to_string();
+        let hash = yard::service::actor::hash(&reviewer);
+        world
+            .store
+            .issue_reviewer_token(ticket, holder, &hash, &review.key)
+            .unwrap();
         let edit = ["work", "edit", "kiln", "--name", "Hearth"];
-        let error = refusal(ask_as(&world, &edit, role_uid(), Some(&lane)));
-        assert!(error.contains("opened or keeps it"), "{enforce}: {error}");
-        assert_eq!(world.store.work("kiln").unwrap().name, "Ovens");
+        for (kind, token) in [("lane", lane), ("reviewer", reviewer)] {
+            let error = refusal(ask_as(&world, &edit, role_uid(), Some(&token)));
+            let who = format!("{kind}:{ticket} may not edit a channel: only the owner");
+            assert!(error.contains(&who), "{enforce}: {error}");
+            assert!(error.contains("opened or keeps it"), "{enforce}: {error}");
+            assert_eq!(world.store.work("kiln").unwrap().name, "Ovens");
+        }
     }
 }
 
