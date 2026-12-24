@@ -6,13 +6,13 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Place, direct, find, keep, load};
+use super::{Place, direct, find, keep, load, names_of};
 use crate::client::ReadError;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::ui::attach::{self, Target};
-use crate::ui::compose::{Draft, Names, Saved};
+use crate::ui::compose::{Draft, Saved};
 use crate::ui::{State, home, signin};
 
 /// Whether a send that got no answer went through, as the read after it says.
@@ -249,7 +249,7 @@ fn left(
         None => {}
         Some(Ok(())) => {
             // The draft is done with, unless it was edited since.
-            let names = home::nav_now(st).map(Names::of).unwrap_or_default();
+            let names = names_of(place, home::nav_now(st));
             let same = crate::prefs::get::<Saved>(&st.prefs, &draft)
                 .is_none_or(|saved| Draft::restored(saved).sending(&names).text == text);
             if same {

@@ -107,9 +107,10 @@ pub struct Choice {
 /// Tags), so a box sends it as it sends a role's id.
 pub const ALL: &str = "all";
 
-/// `roles` with "all" after them, for a box that offers it: every box but a Direct one.
+/// `roles` with "all" after them, for a box that offers it: every box but a Direct one. It stands
+/// with no role too: the nav may be out of date, and `yardd` knows the roles.
 pub fn with_all(mut roles: Vec<String>) -> Vec<String> {
-    if !roles.is_empty() && !roles.iter().any(|r| r == ALL) {
+    if !roles.iter().any(|r| r == ALL) {
         roles.push(ALL.into());
     }
     roles

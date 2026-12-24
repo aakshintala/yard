@@ -10,10 +10,10 @@ use super::channel::tests::opened as channel_opened;
 use super::compose::{Draft, Named, Names, with_all};
 use super::display_names::Display;
 use super::thread::tests::opened as thread_opened;
-use super::{State, mac_box, rich};
+use super::{State, channel, mac_box, rich};
 use crate::client::Method;
 use crate::fixtures::Fake;
-use crate::ui_tests::{MAC, PHONE, has, press, rect, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, has, kept, press, rect, runtime, until};
 
 /// A role whose id starts with "all" beside one that does not.
 fn names() -> Names {
@@ -227,5 +227,140 @@ fn a_direct_reply_box_offers_no_all() {
         });
         let body = sent(&fake, "/api/topics/500/reply").remove(0);
         assert_eq!(body["tags"], json!([]), "{size:?} {body}");
+    }
+}
+
+/// A console whose nav is the fixture's as `change` leaves it.
+fn with_nav(change: impl FnOnce(&mut Value)) -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+    change(&mut nav);
+    fake.serve("/api/nav", nav.to_string());
+    fake
+}
+
+/// The one new thread sent from the open box, once Send is pressed.
+fn new_thread_sent(rt: &mut Runtime<State>, fake: &Fake) -> Value {
+    crate::ui_tests::tap(rt, "compose-send");
+    until(rt, |_| !sent(fake, "/api/topics").is_empty());
+    sent(fake, "/api/topics").remove(0)
+}
+
+/// The one reply sent from the box of thread 10, once Send is pressed.
+fn reply_sent(rt: &mut Runtime<State>, fake: &Fake) -> Value {
+    fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+    crate::ui_tests::tap(rt, "send");
+    until(rt, |_| !sent(fake, "/api/topics/10/reply").is_empty());
+    sent(fake, "/api/topics/10/reply").remove(0)
+}
+
+fn new_thread_box(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = channel_opened(fake, size, "channel-identities");
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    frame(&mut rt);
+    rt
+}
+
+fn reply_box(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = thread_opened(fake, size, 10);
+    crate::ui_tests::tap(&mut rt, "reply");
+    frame(&mut rt);
+    rt
+}
+
+#[test]
+fn both_boxes_offer_and_send_all_when_the_nav_names_no_role() {
+    for size in [PHONE, MAC] {
+        let no_roles = || {
+            with_nav(|nav| {
+                nav["roles"] = json!({});
+                nav["direct"] = json!([]);
+            })
+        };
+        let fake = no_roles();
+        let mut rt = new_thread_box(&fake, size);
+        write(&mut rt, "@");
+        assert!(has(&rt, "choice-all"), "{size:?}");
+        write(&mut rt, "all look");
+        let body = new_thread_sent(&mut rt, &fake);
+        assert_eq!(body["tags"], json!(["all"]), "{size:?} {body}");
+
+        let fake = no_roles();
+        let mut rt = reply_box(&fake, size);
+        write(&mut rt, "@");
+        assert!(has(&rt, "reply-choice-all"), "{size:?}");
+        write(&mut rt, "all look");
+        let body = reply_sent(&mut rt, &fake);
+        assert_eq!(body["tags"], json!(["all"]), "{size:?} {body}");
+    }
+}
+
+#[test]
+fn the_new_thread_box_offers_all_before_any_nav_is_read() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/nav", Some(500));
+        let mut rt = runtime(&fake, kept(KEPT), size);
+        rt.update(|st, _| {
+            let general = crate::client::topics::Channel::General;
+            channel::open(st, channel::Place::Channel(general, "General".into()));
+        });
+        frame(&mut rt);
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        frame(&mut rt);
+        write(&mut rt, "@");
+        assert!(has(&rt, "choice-all"), "{size:?}");
+        write(&mut rt, "all look");
+        let body = new_thread_sent(&mut rt, &fake);
+        // General has no roles of its own, so what is named is the address.
+        assert_eq!(body["to"], json!("all"), "{size:?} {body}");
+    }
+}
+
+#[test]
+fn a_nav_that_lands_under_the_open_list_keeps_all_in_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = new_thread_box(&fake, PHONE);
+    write(&mut rt, "@");
+    assert!(has(&rt, "choice-all"));
+    rt.update(|st, _| channel::nav_landed(st));
+    frame(&mut rt);
+    assert!(has(&rt, "choice-surveyor") && has(&rt, "choice-all"));
+}
+
+#[test]
+fn all_names_every_role_beside_a_role_shown_as_all() {
+    let shown_as_all = || with_nav(|nav| nav["roles"]["surveyor"]["name"] = json!("All"));
+    for size in [PHONE, MAC] {
+        // Typed, in either case, and picked; then the row of the role shown by that name.
+        for (typed, row, tag) in [
+            ("@all ", None, "all"),
+            ("@All ", None, "all"),
+            ("@", Some("all"), "all"),
+            ("@", Some("surveyor"), "surveyor"),
+        ] {
+            let at = format!("{size:?} {typed:?} {row:?}");
+            let fake = shown_as_all();
+            let mut rt = new_thread_box(&fake, size);
+            write(&mut rt, typed);
+            if let Some(row) = row {
+                crate::ui_tests::tap(&mut rt, &format!("choice-{row}"));
+                frame(&mut rt);
+            }
+            write(&mut rt, "look");
+            let body = new_thread_sent(&mut rt, &fake);
+            assert_eq!(body["tags"], json!([tag]), "new thread {at} {body}");
+
+            let fake = shown_as_all();
+            let mut rt = reply_box(&fake, size);
+            write(&mut rt, typed);
+            if let Some(row) = row {
+                crate::ui_tests::tap(&mut rt, &format!("reply-choice-{row}"));
+                frame(&mut rt);
+            }
+            write(&mut rt, "look");
+            let body = reply_sent(&mut rt, &fake);
+            assert_eq!(body["tags"], json!([tag]), "reply {at} {body}");
+        }
     }
 }

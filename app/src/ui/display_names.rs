@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::compose::ALL;
 use crate::client::nav::Nav;
 
 /// Each role that has a display name: its id and the name.
@@ -31,9 +32,16 @@ pub(super) fn all() -> Display {
     SHOWN.with(|s| s.borrow().clone())
 }
 
+/// Whether `text` is "all", whatever its case. It names every role, so a role shown by that name
+/// is never written by it, only by its id (Role names).
+fn is_all(text: &str) -> bool {
+    text.eq_ignore_ascii_case(ALL)
+}
+
 /// A mention of `role` as a box writes it: `@` and its display name, else its id.
 pub(super) fn mention(role: &str, names: &Display) -> String {
-    format!("@{}", names.get(role).map_or(role, String::as_str))
+    let name = names.get(role).filter(|n| !is_all(n));
+    format!("@{}", name.map_or(role, String::as_str))
 }
 
 /// Whether `text` starts `of`, whatever the case.
@@ -87,7 +95,7 @@ fn unique<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)
     }
     holders
         .into_iter()
-        .filter(|(_, by)| by.len() == 1)
+        .filter(|(run, by)| by.len() == 1 && !is_all(run))
         .map(|(run, by)| (run, by[0], true))
         .collect()
 }
@@ -96,7 +104,10 @@ fn unique<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)
 fn keys<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)> {
     ids.iter()
         .flat_map(|id| {
-            let name = names.get(id).map(|n| (n.clone(), id.as_str(), true));
+            let name = names
+                .get(id)
+                .filter(|n| !is_all(n))
+                .map(|n| (n.clone(), id.as_str(), true));
             name.into_iter().chain([(id.clone(), id.as_str(), false)])
         })
         .collect()
@@ -127,13 +138,13 @@ pub(super) fn runs_on(c: char, named: bool) -> bool {
 
 /// The longest of `ways` that `text` starts with and that ends there: nothing follows, or a space
 /// or punctuation does ([`runs_on`]). A name is read whatever its case, and so is an id unless
-/// `exact_ids`.
+/// `exact_ids`; "all" is read whatever its case even then.
 fn best<'a>(ways: &[(String, &'a str, bool)], text: &str, exact_ids: bool) -> Option<Match<'a>> {
     let mut best: Option<Match<'a>> = None;
     for (key, id, named) in ways {
         // The bytes of `text` the way takes: its own length, which differs from the key's when
         // a letter changes length in lower case.
-        let len = match exact_ids && !named {
+        let len = match exact_ids && !named && !is_all(key) {
             true => text.starts_with(key.as_str()).then_some(key.len()),
             false => folded_len(text, key),
         };
