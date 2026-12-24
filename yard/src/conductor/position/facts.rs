@@ -227,6 +227,7 @@ pub struct Facts {
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
     /// A fix was made since the findings were last judged.
+    /// Never set with no `fix_base`: a verify needs one (t-1696).
     pub fix_unverified: bool,
     /// Each finding the last verify left open, with how many verifies in a
     /// row have left it open, counted from the verify that added it. An

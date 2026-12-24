@@ -1953,3 +1953,142 @@ fn the_first_poll_after_an_import_does_not_reread_an_unchanged_closed_issue() {
         "the poll read the closed issue's comments again"
     );
 }
+
+#[test]
+fn a_redacted_import_nobody_edited_is_not_reported_as_replaced() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let mut imported = issue(1, "member", &["yard"]);
+    imported.body = SECRET.to_string();
+    github.add_issue(imported.clone());
+    // As `yard import github` does: the ticket is made and nothing is
+    // written to the issue.
+    let ticket = polled_ticket(&config().repos[REPO], REPO, "surveyor", &imported);
+    let id = store
+        .import_ticket(&ticket, "surveyor")
+        .unwrap()
+        .unwrap()
+        .id;
+    triage(&store, id);
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    assert_eq!(
+        github.issue(IssueNumber(1)).unwrap().body,
+        clean(SECRET),
+        "yard still writes the redacted text"
+    );
+    assert_eq!(replaced_notices(&store), 0);
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-")),
+        "{archived:?}"
+    );
+}
+
+/// Import issue 1 as `yard import github` does, with its title and text
+/// holding `lid`, which the test redactor shortens, and triage it. Returns
+/// its ticket.
+fn imported_and_triaged(store: &Store, github: &FakeGitHub) -> TicketId {
+    let mut imported = issue(1, "member", &["yard"]);
+    imported.title = "The lid sticks".to_string();
+    imported.body = SECRET.to_string();
+    github.add_issue(imported.clone());
+    let ticket = polled_ticket(&config().repos[REPO], REPO, "surveyor", &imported);
+    let id = store
+        .import_ticket(&ticket, "surveyor")
+        .unwrap()
+        .unwrap()
+        .id;
+    triage(store, id);
+    id
+}
+
+/// How many notices yard has posted that a text on issue 1 was replaced on
+/// GitHub.
+fn replaced_notices(store: &Store) -> usize {
+    store
+        .posts_since(crate::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| {
+            post.headline()
+                .starts_with(&replaced_text_headline(IssueNumber(1)))
+        })
+        .count()
+}
+
+#[test]
+fn a_redacted_import_nobody_edited_is_not_reported_on_poll() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    imported_and_triaged(&store, &github);
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    let written = github.issue(IssueNumber(1)).unwrap();
+    assert_eq!(written.title, clean("The lid sticks"), "title redacted");
+    assert_eq!(written.body, clean(SECRET), "body redacted");
+    assert!(
+        store
+            .archived_issue(REPO, IssueNumber(1))
+            .unwrap()
+            .iter()
+            .all(|row| !row.url.contains("#yard-replaced-"))
+    );
+    assert_eq!(replaced_notices(&store), 0);
+}
+
+#[test]
+fn a_redacted_import_edited_in_yard_is_published_without_a_notice() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    let id = imported_and_triaged(&store, &github);
+    let at = store.ticket(id).unwrap().revision;
+    store
+        .edit_ticket(
+            id,
+            &TicketEdit {
+                at: Some(at),
+                title: Some("A new title."),
+                body: Some("It leaks more."),
+                by: "surveyor",
+                running: false,
+            },
+        )
+        .unwrap();
+    publish(&store, &config(), &github, REPO, &clean).unwrap();
+    let written = github.issue(IssueNumber(1)).unwrap();
+    assert_eq!(written.title, "A new title.");
+    assert_eq!(written.body, "It leaks more.");
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    assert!(
+        !archived
+            .iter()
+            .any(|row| row.url.contains("#yard-replaced-")),
+        "{archived:?}"
+    );
+    assert_eq!(replaced_notices(&store), 0);
+}
+
+#[test]
+fn a_real_edit_of_a_redacted_import_is_kept_and_reported_once() {
+    let (store, _clock) = store();
+    let github = FakeGitHub::new();
+    let clean = |text: &str| text.replace("lid", "[redacted]");
+    imported_and_triaged(&store, &github);
+    github.edit_issue(IssueNumber(1), |issue| {
+        issue.body = "Someone's real edit.".into()
+    });
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    poll(&store, &config(), &github, REPO, &clean).unwrap();
+    let archived = store.archived_issue(REPO, IssueNumber(1)).unwrap();
+    let rows: Vec<_> = archived
+        .iter()
+        .filter(|row| row.url.contains("#yard-replaced-"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{archived:?}");
+    assert!(rows[0].body.contains("Someone's real edit."), "{rows:?}");
+    assert_eq!(replaced_notices(&store), 1);
+}

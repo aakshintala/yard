@@ -447,6 +447,8 @@ A fix sent no finding has no `F-<id>` to key its evidence by: a role placed the 
 
 That verify is sent no finding, so it has no id to name. Its brief names the decision that placed the ticket, with its text, and the verify judges the fix against it. It gives `findings` as `{}` and ends `approved` when the fix does what the decision asked. When the fix falls short, it gives each shortfall in `new` and ends `findings`, and each one opens as a finding for the next fix. When it names an id anyway, the form refuses the id and says what to give instead.
 
+A fix whose commit is the first on the ticket's record gets no verify: a ticket brought in with its work done and placed at fix has no commit before that fix to diff from. No review has read an earlier head either, so the reviews read the whole change, that fix included, with the placing decision in their amendments. A finding of theirs goes straight to a fix, whose verify runs from the first fix's commit. This is read from the record as it stands and not recorded at the placement, so a ticket already placed goes on after a plain unpark (t-1696).
+
 ## What is not built
 
 No plan step separate from the ticket. A plan step adds a job and a review before every build. The evidence does not pay for it: a wrong ticket or plan was rarely the main cause of rounds, and where it mattered it showed up as a ruling, which the `spec_gap` park asks for at round 0. The tickets that landed in 1 or 2 rounds had a quoted doc line, a named file and line and a stated cause, which the question pass and the diagnosis verdict require without a separate step.

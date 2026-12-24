@@ -359,8 +359,8 @@ fn ticketed(
         }
     }
     let before = store.published(id)?.unwrap_or_else(|| published(&ticket));
-    let title_edited = issue.title != clean(&before.title);
-    let body_edited = issue.body != clean(&before.body);
+    let title_edited = edited(&issue.title, &before.title, clean);
+    let body_edited = edited(&issue.body, &before.body, clean);
     let edited = title_edited || body_edited;
     if edited && !closed && store.is_untriaged(id)? {
         // Only the field that changed on GitHub is taken: the other keeps
@@ -817,6 +817,14 @@ fn keep_replaced(
     })
 }
 
+/// Whether `text`, a title or body on GitHub, is an edit made there since
+/// yard last wrote `before`: it is neither `before` nor `clean(before)`, the
+/// form the redactor writes it in. yard's own redaction is not an edit
+/// (move.md, section 5).
+fn edited(text: &str, before: &str, clean: Clean<'_>) -> bool {
+    text != before && text != clean(before)
+}
+
 /// What `issue` holds, for an issue yard filed and did not record: the
 /// ticket may have changed since, so the issue's own text, not the ticket's,
 /// is what yard last wrote.
@@ -1045,13 +1053,13 @@ fn publish_changes(
         let mut replaced_on_github = false;
         if now.title != before.title {
             write.title = Some(now.title.clone());
-            replaced_on_github |= remote.issue.title != clean(&before.title)
+            replaced_on_github |= edited(&remote.issue.title, &before.title, clean)
                 && remote.issue.title != clean(&now.title);
         }
         if now.body != before.body {
             write.body = Some(now.body.clone());
-            replaced_on_github |=
-                remote.issue.body != clean(&before.body) && remote.issue.body != clean(&now.body);
+            replaced_on_github |= edited(&remote.issue.body, &before.body, clean)
+                && remote.issue.body != clean(&now.body);
         }
         if replaced_on_github {
             if store.is_untriaged(ticket.id)? {

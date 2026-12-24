@@ -11,6 +11,7 @@ mod fix_cancel;
 mod fix_ci;
 mod gap_ruling;
 mod pipeline;
+mod placed_fix;
 mod plan_placed;
 mod round_limit;
 mod rounds;
