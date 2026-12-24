@@ -259,7 +259,7 @@ pub use handoffs::{
 pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
 pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
-pub use issue_sync::Published;
+pub use issue_sync::{IssueImport, Published, github_time};
 #[cfg(test)]
 pub(crate) use journal::tests as journal_tests;
 pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};

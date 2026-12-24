@@ -375,14 +375,19 @@ impl Dispatcher {
     /// launching is paused, globally or for the repo, nothing is polled there, so no ticket is made from an
     /// issue before the switch's import maps it (INSTALL.md, "The switch");
     /// the first poll after a resume reads what changed since the last.
+    ///
+    /// Each repo's sync runs on a thread of its own, one at a time, so a
+    /// long one holds no launch; a repo still syncing is left to it.
     pub(super) fn sync_issues(&mut self) {
+        self.syncs.retain(|_, sync| !sync.is_finished());
         let every = Duration::from_secs(self.config.github.issue_poll_secs);
         let now = self.clock.monotonic();
         // A repo paused on its own is not polled either; others are
         // (settings.md, "A pause for one repo").
         for repo in self.config.repos.keys() {
-            // Read at each repo, not once for all: a pause that lands during
-            // an earlier repo's sync still holds this one's import.
+            if self.syncs.contains_key(repo) {
+                continue;
+            }
             let paused = self.shared.lock().launch_paused(repo);
             let poll = !paused
                 && self
@@ -392,9 +397,13 @@ impl Dispatcher {
             if poll {
                 self.last_poll.insert(repo.clone(), now);
             }
-            if let Err(error) = self.lanes.sync_issues(repo, poll) {
-                eprintln!("yardd: syncing the issues of {repo}: {error}");
-            }
+            let (lanes, name) = (self.lanes.clone(), repo.clone());
+            let sync = std::thread::spawn(move || {
+                if let Err(error) = lanes.sync_issues(&name, poll) {
+                    eprintln!("yardd: syncing the issues of {name}: {error}");
+                }
+            });
+            self.syncs.insert(repo.clone(), sync);
         }
     }
 }

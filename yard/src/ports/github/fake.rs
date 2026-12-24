@@ -97,6 +97,13 @@ pub struct FakeGitHub {
     /// When each issue last changed, by a count every change raises.
     updated: RefCell<Vec<(IssueNumber, u64)>>,
     changes: Cell<u64>,
+    /// When the changes made from now on happened, once [`FakeGitHub::set_time`]
+    /// says, and the `updated_at` of each change made since.
+    time: RefCell<Option<String>>,
+    times: RefCell<Vec<(u64, String)>>,
+    /// Every [`GitHub::issue_comments`] call, and the issue whose call fails.
+    comment_reads: RefCell<Vec<IssueNumber>>,
+    failing_comments: Cell<Option<IssueNumber>>,
     issue_writes: RefCell<Vec<(IssueNumber, IssueWrite)>>,
     /// What [`GitHub::held_tokens`] answers.
     held: RefCell<Vec<String>>,
@@ -216,6 +223,10 @@ impl FakeGitHub {
             closers: RefCell::new(Vec::new()),
             updated: RefCell::new(Vec::new()),
             changes: Cell::new(0),
+            time: RefCell::new(None),
+            times: RefCell::new(Vec::new()),
+            comment_reads: RefCell::new(Vec::new()),
+            failing_comments: Cell::new(None),
             issue_writes: RefCell::new(Vec::new()),
             held: RefCell::new(Vec::new()),
             auto_merge: RefCell::new(Vec::new()),
@@ -396,9 +407,37 @@ impl FakeGitHub {
     fn touch(&self, issue: IssueNumber) {
         let now = self.changes.get() + 1;
         self.changes.set(now);
+        if let Some(time) = self.time.borrow().clone() {
+            self.times.borrow_mut().push((now, time));
+        }
         let mut updated = self.updated.borrow_mut();
         updated.retain(|(n, _)| *n != issue);
         updated.push((issue, now));
+    }
+
+    /// Date the changes made from now on: their `updated_at` is `at`, as
+    /// GitHub writes it, not the change count.
+    pub fn set_time(&self, at: Timestamp) {
+        *self.time.borrow_mut() = Some(crate::store::github_time(at));
+    }
+
+    /// The issue of every [`GitHub::issue_comments`] call so far, in order.
+    pub fn comment_reads(&self) -> Vec<IssueNumber> {
+        self.comment_reads.borrow().clone()
+    }
+
+    /// Make [`GitHub::issue_comments`] fail for `issue`.
+    pub fn fail_comments_of(&self, issue: Option<IssueNumber>) {
+        self.failing_comments.set(issue);
+    }
+
+    /// The `updated_at` of the change counted `at`.
+    fn updated_at(&self, at: u64) -> String {
+        self.times
+            .borrow()
+            .iter()
+            .find(|(n, _)| *n == at)
+            .map_or_else(|| format!("{at:012}"), |(_, time)| time.clone())
     }
 
     /// Change the issue as someone on GitHub would: its title, body, labels
@@ -466,7 +505,7 @@ impl FakeGitHub {
                 .find(|(n, _)| *n == issue.number)
                 .map(|(_, login)| login.clone()),
             issue,
-            updated_at: format!("{at:012}"),
+            updated_at: self.updated_at(at),
         })
     }
 
@@ -1731,6 +1770,10 @@ impl GitHub for FakeGitHub {
         _repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
+        self.comment_reads.borrow_mut().push(issue);
+        if self.failing_comments.get() == Some(issue) {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
         // The comments a test added, then the marked ones `upsert_comment` wrote.
         let upserted = self.comments.borrow();
         Ok(self
@@ -1760,7 +1803,7 @@ impl GitHub for FakeGitHub {
             .borrow()
             .iter()
             .map(|(issue, at)| (*at, *issue))
-            .filter(|(at, _)| since.is_none_or(|since| format!("{at:012}").as_str() >= since))
+            .filter(|(at, _)| since.is_none_or(|since| self.updated_at(*at).as_str() >= since))
             .collect();
         changed.sort();
         changed

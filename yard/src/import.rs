@@ -16,8 +16,8 @@ use crate::config::{BlockerThen, Config, HoldWord, Import, ImportState, Repo, St
 use crate::ports::PortError;
 use crate::ports::github::{GitHub, Issue, IssueComment, IssueState};
 use crate::store::{
-    ArchiveRow, FromLabels, Hold, ImportedText, ImportedTicket, Moved, NewTicket, OWNER, Store,
-    StoreError, TicketKind,
+    ArchiveRow, FromLabels, Hold, ImportedText, ImportedTicket, IssueImport, Moved, NewTicket,
+    OWNER, Store, StoreError, TicketKind,
 };
 use crate::types::{IssueNumber, TicketId, Tier};
 
@@ -639,6 +639,20 @@ fn comments_of<'a>(
     Ok(of)
 }
 
+/// What the import archives of `issue`. The comments of an issue that has a
+/// ticket are left to the issue poll, which acts only on those it finds new.
+fn texts(
+    repo: &str,
+    issue: &Issue,
+    closed: bool,
+    comments: &[IssueComment],
+    ticketed: bool,
+) -> Vec<ArchiveRow> {
+    let mut rows = archive_rows(repo, issue, closed, comments);
+    rows.retain(|row| !(ticketed && row.comment));
+    rows
+}
+
 /// Read the repo's open issues and decide every ticket. Writes nothing.
 pub fn plan(
     store: &Store,
@@ -691,8 +705,9 @@ pub fn plan(
     let mut open_elsewhere: BTreeMap<IssueNumber, bool> = BTreeMap::new();
     for issue in &issues {
         let comments = comments_of.remove(&issue.number).unwrap_or_default();
-        archive.push(archive_rows(repo, issue, false, &comments));
-        if let Some(existing) = store.ticket_for_issue(repo, issue.number)? {
+        let existing = store.ticket_for_issue(repo, issue.number)?;
+        archive.push(texts(repo, issue, false, &comments, existing.is_some()));
+        if let Some(existing) = existing {
             planned.push(Planned {
                 issue: issue.number,
                 title: issue.title.clone(),
@@ -953,7 +968,8 @@ pub fn plan(
     }
     for issue in &closed {
         let comments = comments_of.remove(&issue.number).unwrap_or_default();
-        archive.push(archive_rows(repo, issue, true, &comments));
+        let ticketed = store.ticket_for_issue(repo, issue.number)?.is_some();
+        archive.push(texts(repo, issue, true, &comments, ticketed));
     }
     archive.retain(|rows| !rows.is_empty());
     let planned = blockers_first(planned, &settings.triage);
@@ -1202,6 +1218,10 @@ pub fn github(
     by: &str,
 ) -> Result<Report, ImportError> {
     let parks = park_files(parks)?;
+    // Read before the first GitHub read: the poll after this import starts
+    // from here (move.md section 5).
+    let began = store.now();
+    let had_tickets = store.any_issue_ticketed(repo)?;
     let plan = plan(store, config, github, repo, &parks, by)?;
     if dry_run {
         let text = render(&plan);
@@ -1212,11 +1232,19 @@ pub fn github(
             text,
         });
     }
-    let made = apply(store, &plan, None)?;
+    // Before the tickets: a run stopped and started again must not find the
+    // comments of the tickets it made unarchived.
     let mut archived = 0;
     for rows in &plan.archive {
         archived += store.archive(rows)?;
     }
+    let made = apply(store, &plan, None)?;
+    let only_label = settings(config, repo)?.repo.only_label.clone();
+    store.record_import(
+        repo,
+        &IssueImport { began, had_tickets },
+        only_label.as_deref(),
+    )?;
     let mut text = String::new();
     for warning in &plan.warnings {
         text += &format!("warning: {warning}\n");
@@ -1254,7 +1282,7 @@ mod tests {
         BaseCi, CommentWrite, FailedLog, IssueClose, IssueWrite, NewIssue, PolledIssue, PrSnapshot,
         Rerun, Reruns, ReviewStatus,
     };
-    use crate::store::testing::{dump, store};
+    use crate::store::testing::{execute, store};
     use crate::store::{GATE_BODY, parse_day};
     use crate::types::{CommitSha, PrNumber, Timestamp};
 
@@ -1427,6 +1455,13 @@ then = { park = "owner" }
         github
     }
 
+    /// The store's rows, but for the record each finished import leaves for
+    /// the issue poll, which names that run.
+    fn dump(store: &Store) -> String {
+        execute(store, "DELETE FROM issue_imports", []);
+        crate::store::testing::dump(store)
+    }
+
     fn run(store: &Store, github: &FakeGitHub, parks: &[(String, String)], dry: bool) -> Report {
         super::github(store, &config(), github, REPO, parks, dry, "surveyor").unwrap()
     }
@@ -1482,6 +1517,10 @@ then = { park = "owner" }
                 "surveyor",
             )
             .unwrap();
+            // A run stops with its texts archived: that comes first.
+            for rows in &plan.archive {
+                resumed.archive(rows).unwrap();
+            }
             assert_eq!(apply(&resumed, &plan, Some(stop)).unwrap().len(), stop);
             run(&resumed, &github, &[], false);
             assert_eq!(dump(&resumed), dump(&full), "stopped after {stop}");

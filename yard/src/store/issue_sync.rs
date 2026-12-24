@@ -1,6 +1,7 @@
 //! What the issue sync (`docs/design/move.md`, section 5) keeps between
-//! ticks: each repo's poll cursor, and per ticket the text, carried labels
-//! and milestone yard last wrote to the ticket's issue.
+//! ticks: each repo's poll cursor, what its last import left for the next
+//! poll, and per ticket the text, carried labels and milestone yard last
+//! wrote to the ticket's issue.
 
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::parks::{open_stop, stop_reason};
 use super::{Store, StoreError};
-use crate::types::{IssueNumber, TicketId};
+use crate::types::{IssueNumber, TicketId, Timestamp};
 
 /// A row of `issue_published`: title, body, labels and milestone.
 type PublishedRow = (
@@ -17,6 +18,23 @@ type PublishedRow = (
     Option<String>,
     Option<String>,
 );
+
+/// A finished import the poll has not yet been through its listing after.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueImport {
+    /// When it began, before its first GitHub read.
+    pub began: Timestamp,
+    /// Whether any issue of the repo had a ticket when it began.
+    pub had_tickets: bool,
+}
+
+/// `at` as GitHub writes an issue's `updated_at`, to the second, so the two
+/// compare as text.
+pub fn github_time(at: Timestamp) -> String {
+    let minute = super::format_at(at);
+    let second = at.0.rem_euclid(60_000) / 1_000;
+    format!("{}:{second:02}Z", &minute[..minute.len() - 1])
+}
 
 /// What yard last wrote to a ticket's issue.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,6 +64,80 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// The place the last poll of `repo` got to, under whatever
+    /// `only_label`.
+    pub fn poll_place(&self, repo: &str) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT since FROM issue_polls WHERE repo = ?1",
+                [repo],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Whether any issue of `repo` has a ticket.
+    pub fn any_issue_ticketed(&self, repo: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND github_issue IS NOT NULL)",
+            [repo],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Record an import of `repo` that finished, for the next poll.
+    pub fn record_import(
+        &self,
+        repo: &str,
+        import: &IssueImport,
+        only_label: Option<&str>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO issue_imports (repo, began, only_label, had_tickets)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![repo, import.began.0, only_label, import.had_tickets],
+        )?;
+        Ok(())
+    }
+
+    /// The import of `repo` the poll is still to go through its listing
+    /// after. One made under another `only_label` is forgotten: the poll
+    /// then starts from the first issue.
+    pub fn poll_import(
+        &self,
+        repo: &str,
+        only_label: Option<&str>,
+    ) -> Result<Option<IssueImport>, StoreError> {
+        self.conn.execute(
+            "DELETE FROM issue_imports WHERE repo = ?1 AND only_label IS NOT ?2",
+            params![repo, only_label],
+        )?;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT began, had_tickets FROM issue_imports WHERE repo = ?1",
+                [repo],
+                |row| {
+                    Ok(IssueImport {
+                        began: Timestamp(row.get(0)?),
+                        had_tickets: row.get(1)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Forget `import`, the poll having been through its listing. One
+    /// recorded since is kept.
+    pub fn end_import(&self, repo: &str, import: &IssueImport) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM issue_imports WHERE repo = ?1 AND began = ?2",
+            params![repo, import.began.0],
+        )?;
+        Ok(())
     }
 
     pub fn set_poll_since(
