@@ -414,3 +414,51 @@ fn leaving_for_another_place_before_a_routed_thread_is_read_keeps_the_place_thre
     go(&mut rt, "channel-general");
     until(&mut rt, thread_ready(id));
 }
+
+/// t-1741: every thread's posts share one scroll state, so a thread left at its foot comes back
+/// at the offset of the thread it replaces on screen, and a reply posted meanwhile is off view.
+#[test]
+fn a_thread_left_at_its_foot_comes_back_at_the_newest_reply() {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    let first = first_row(&mut rt);
+    fake.serve(&format!("/api/topics/{first}"), long(first, 60));
+    let id = open_first(&mut rt);
+    let at_foot = |rt: &Runtime<State>| {
+        let at = rt.scroll_offset_f64("thread-posts");
+        let max = rt.scroll_max_f64("thread-posts");
+        at.zip(max)
+            .is_some_and(|(o, m)| m.1 > 100.0 && (m.1 - o.1).abs() < 1.0)
+    };
+    wait(&mut rt, "it opens at the foot", at_foot);
+
+    go(&mut rt, "channel-eval");
+    let other = first_row(&mut rt);
+    fake.serve(&format!("/api/topics/{other}"), long(other, 30));
+    open_first(&mut rt);
+    wait(&mut rt, "the other thread opens at the foot", at_foot);
+    let [x, y, w, h] = rect(&rt, "thread-posts");
+    rt.wheel(x + w / 2.0, y + h / 2.0, 400.0);
+    wait_state(
+        &mut rt,
+        "the other thread is scrolled up",
+        |st| matches!(st.top(), Screen::Thread(t) if thread::keep::is_away(t)),
+    );
+
+    fake.serve(&format!("/api/topics/{id}"), long(id, 61));
+    go(&mut rt, "channel-general");
+    wait_state(&mut rt, "the new reply is read", |st| {
+        matches!(st.top(), Screen::Thread(t) if t.id == id
+            && matches!(&t.read, ThreadRead::Ready(th) if th.posts.len() == 61))
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let at = rt.scroll_offset_f64("thread-posts").map(|o| o.1);
+    let max = rt.scroll_max_f64("thread-posts").map(|m| m.1);
+    assert!(
+        at_foot(&rt),
+        "the newest reply is in view: scrolled to {at:?} of {max:?}"
+    );
+}
