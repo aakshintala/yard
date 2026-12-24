@@ -903,6 +903,7 @@ fn start(
         revision: 0,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: Tier::Normal,
         repair: None,

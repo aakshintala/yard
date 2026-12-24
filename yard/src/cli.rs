@@ -1302,6 +1302,7 @@ fn pipeline_command(
             match node.kind {
                 NodeType::Job(brief) => value["brief"] = json!(brief.name()),
                 NodeType::Review(kind) => value["kind"] = json!(kind),
+                NodeType::Group => value["members"] = json!(node.members),
                 _ => {}
             }
             if let Some(command) = &node.command {

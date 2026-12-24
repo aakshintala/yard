@@ -128,14 +128,16 @@ questions → diagnose (bugs) → build → check → review → publish → wai
 
 `review` is still two nodes in a row, `code` then `behaviour`. A fix leads to `check` and then to `review`, whose scoped verify reads the fix. A fix-CI job (section 3) does the same. After the verify approves, `publish` pushes and `wait_ci` waits.
 
+A repo may instead list `check` and its `review` nodes as the members of one `group` node (pipeline.md section 1, "Groups"; t-1736). All its reviews then run before the author is sent back, once, with every finding. The members still run one after another, and the built-in pipeline has no group.
+
 The reviewer reads a head nobody has pushed to a branch from its wip ref (D-859-2). The job that made the head (build, fix or fix-CI) has saved it to `refs/yard/wip/<branch>`, as every job does (parks.md section 3), and the review order names that ref. The review worker fetches it, and reviews only when the fetched commit is the head yardd recorded for the job; a ref at any other commit, or none, fails the job as a host error, not a finding, and the sha is not fetched in its place (D-859-9). The order says whether a push already carried the head to its branch: only a head already pushed is fetched by its sha. `publish` then pushes the same commit to `refs/heads/<branch>` and opens the PR. A push to a ref outside `refs/heads` and `refs/tags` starts no workflow, so CI still runs once, on the reviewed head.
 
 Most reviews ask for changes. Today each costs a CI run on a head that will change; after this, CI runs once on a head the reviewers approved, and again only for a CI failure.
 
 The merge rule does not change: the merge node merges only a head whose CI is green and on which every review node is approved. What changes is how config load proves the order. pipeline.md section 1's two rules on edges into `merge` and into `review` are replaced by:
 
-- An edge into a `merge` node comes from the `pass` outcome of a `wait_ci` node, or from the `approved` outcome of a `review` node.
-- On every path into a `merge` node, after the last job node, there is an `approved` outcome of each `review` node the pipeline has and a `pass` outcome of a `wait_ci` node, in either order. In a pipeline that sets `unreviewed = true`, the `wait_ci` alone.
+- An edge into a `merge` node comes from the `pass` outcome of a `wait_ci` node, or from the `approved` outcome of a `review` node, or from the `pass` outcome of a `group` node.
+- On every path into a `merge` node, after the last job node, there is an `approved` outcome of each `review` node the pipeline has and a `pass` outcome of a `wait_ci` node, in either order. A group's `pass` counts as the `approved` of each review in it. In a pipeline that sets `unreviewed = true`, the `wait_ci` alone.
 
 `wait_ci` changes the tree only by merging main into the branch, and that keeps its rule from conductor-holes.md section 4: a clean merge keeps the reviews, a repaired one gets a `merge` review. The load rule counts job nodes because they are the nodes a model writes in.
 
