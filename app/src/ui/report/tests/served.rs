@@ -28,9 +28,9 @@ fn the_week_yardd_answers_is_the_apps_week() {
             p90_hours: Some(48.0)
         }
     );
-    let findings = BTreeMap::from([("implementation".into(), 1), ("spec_gap".into(), 1)]);
+    let findings = BTreeMap::from([("implementation".into(), 2), ("spec_gap".into(), 1)]);
     assert_eq!(week.findings, findings);
-    assert_eq!(week.jobs_without_cost, 1);
+    assert_eq!(week.jobs_without_cost, 2);
 }
 
 #[test]

@@ -234,7 +234,7 @@ fn wall(at: Timestamp) -> Wall {
 }
 
 /// The calendar day of `at` in the owner's time zone, `2026-12-24`.
-pub(super) fn local_date(at: Timestamp) -> String {
+pub(crate) fn local_date(at: Timestamp) -> String {
     let then = wall(at);
     format!("{:04}-{:02}-{:02}", then.year, then.month + 1, then.mday)
 }

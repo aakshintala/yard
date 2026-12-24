@@ -1,28 +1,38 @@
 //! `GET /api/reports` through a socket (console-api.md, "Reports"). The days
-//! here are read in the process's time zone, so every record is at noon UTC,
-//! the same date in any zone within 12 hours of it; the zone's midnights are
-//! `tests/reports_zone.rs`.
+//! here are read in the time zone the test process inherits, so every record is
+//! placed around that zone's own noon and the same dates come out in any zone;
+//! the zone's midnights are `tests/reports_zone.rs`.
 
 use serde_json::{Value, json};
 
 use super::tickets::{at, json_of, rebuilt};
 use super::*;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
+use crate::store::cards::local_date;
 use crate::store::{Cause, NewTicket, TicketKind};
-use crate::types::TicketId;
+use crate::types::{TicketId, Timestamp};
 
-const DAY: i64 = 24 * 60 * 60 * 1000;
+const HOUR: i64 = 60 * 60 * 1000;
+const DAY: i64 = 24 * HOUR;
 
-/// Noon UTC on December `day`, 2026.
+/// Noon on December `day`, 2026, in the process's time zone: 12 hours after
+/// the first quarter hour of that date. Zones are whole quarter hours from UTC,
+/// at most 14 hours ahead of it and 12 behind.
 fn noon(day: i64) -> i64 {
     // 2026-12-24 is day 20811 since 1970-01-01.
-    (20_811 - 24 + day) * DAY + DAY / 2
+    let utc_midnight = (20_811 - 24 + day) * DAY;
+    let date = format!("2026-12-{day}");
+    let begins = (-14 * 4..=12 * 4)
+        .map(|quarter| utc_midnight + quarter * HOUR / 4)
+        .find(|ms| local_date(Timestamp(*ms)) == date)
+        .unwrap();
+    begins + 12 * HOUR
 }
 
-fn filed(world: &World, title: &str) -> TicketId {
+fn filed(world: &World, repo: &str, title: &str) -> TicketId {
     let new = NewTicket {
         github_issue: None,
-        repo: "example/repo".to_string(),
+        repo: repo.to_string(),
         title: title.to_string(),
         body: String::new(),
         kind: TicketKind::Task,
@@ -53,26 +63,30 @@ fn ended(world: &World, id: TicketId, kind: JobKind, cost: Option<f64>) {
 
 #[test]
 fn the_week_is_seven_days_of_merges_filings_parks_spend_and_findings() {
+    // Two repos, each with some of every figure: the reply counts both.
+    let (one, other) = ("example/repo", "example/other");
     let world = world("reports-week", Duration::from_secs(5));
     at(&world, noon(10));
-    let old = filed(&world, "Filed before the week");
+    let old = filed(&world, other, "Filed before the week");
     at(&world, noon(18));
-    let first = filed(&world, "First");
+    let first = filed(&world, one, "First");
     at(&world, noon(19));
-    record(&world, old, "parked", json!({"reason": "questions"}));
-    record(&world, old, "unparked", json!({}));
+    record(&world, first, "parked", json!({"reason": "questions"}));
+    record(&world, first, "unparked", json!({}));
     at(&world, noon(20));
     record(&world, first, "merge.done", json!({}));
     ended(&world, first, JobKind::Build, Some(1.5));
+    ended(&world, first, JobKind::Build, None);
     super::rounds::reviewed(&world, first, &[Cause::Implementation, Cause::SpecGap]);
-    at(&world, noon(22) - DAY / 2);
-    let second = filed(&world, "Second");
-    at(&world, noon(22));
+    at(&world, noon(22) - 6 * HOUR);
+    let second = filed(&world, other, "Second");
+    at(&world, noon(22) + 6 * HOUR);
     record(&world, second, "merge.done", json!({}));
     ended(&world, second, JobKind::Build, Some(2.25));
     ended(&world, second, JobKind::Build, None);
     // A check runs no model: it has no cost to record.
     ended(&world, second, JobKind::Check, None);
+    super::rounds::reviewed(&world, second, &[Cause::Implementation]);
     at(&world, noon(23));
     record(&world, old, "parked", json!({"reason": "job_failed"}));
     at(&world, noon(24));
@@ -91,7 +105,26 @@ fn the_week_is_seven_days_of_merges_filings_parks_spend_and_findings() {
         json!({"day": "2026-12-21", "merged": 0, "filed": 0, "parks": {}, "spend_usd": 0.0}),
         "a day with nothing"
     );
-    assert_eq!(week["jobs_without_cost"], 1);
+    // `one`'s ticket was filed on the 18th, parked on the 19th and merged on
+    // the 20th; `other`'s was filed and merged on the 22nd, and its older one
+    // parked on the 23rd.
+    let of = |day: usize, figure: &str| week["days"][day][figure].clone();
+    assert_eq!((of(0, "filed"), of(4, "filed")), (json!(1), json!(1)));
+    assert_eq!((of(2, "merged"), of(4, "merged")), (json!(1), json!(1)));
+    assert_eq!(
+        (of(2, "spend_usd"), of(4, "spend_usd")),
+        (json!(1.5), json!(2.25))
+    );
+    assert_eq!(
+        (of(1, "parks"), of(5, "parks")),
+        (json!({"questions": 1}), json!({"job_failed": 1}))
+    );
+    assert_eq!(
+        week["findings"],
+        json!({"implementation": 2, "spec_gap": 1}),
+        "an implementation finding in each repo"
+    );
+    assert_eq!(week["jobs_without_cost"], 2, "one in each repo");
     assert_eq!(
         week["lead_time"],
         json!({"median_hours": 12.0, "p90_hours": 48.0})

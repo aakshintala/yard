@@ -55,10 +55,10 @@
     }
   ],
   "findings": {
-    "implementation": 1,
+    "implementation": 2,
     "spec_gap": 1
   },
-  "jobs_without_cost": 1,
+  "jobs_without_cost": 2,
   "lead_time": {
     "median_hours": 12.0,
     "p90_hours": 48.0
