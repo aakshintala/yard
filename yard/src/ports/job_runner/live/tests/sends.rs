@@ -159,6 +159,41 @@ fn a_send_through_the_send_socket_reaches_the_session_in_order() {
     assert!(!socket.exists(), "the send socket outlives the run");
 }
 
+/// t-1734: a job that outlives its runner keeps receiving through its send
+/// socket once a new runner is bound to the same send directory, as after
+/// `yard-update` restarts the unit. The unit's directory is kept by
+/// `RuntimeDirectoryPreserve=yes` (`deploy/systemd`, checked by
+/// `tests/runner_units.rs`); systemd's removal itself is not run here.
+#[test]
+fn a_send_reaches_a_job_after_its_runner_is_replaced_on_the_same_send_dir() {
+    let setup = Setup::new("sendrestart");
+    reading_one_message(&setup);
+    let mut config = setup.harnessed(&[]);
+    config.own_uid_sends = true;
+    let sends = setup.root.join("sends");
+    config.send_dir = Some(sends.clone());
+    let key = "t-3-build-1-1";
+    let _witness = Witness::new(setup.job_dir(key));
+    let first = LiveJobRunner::new(config.clone());
+    let job = first.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+    // The runner stops; the job's supervisor keeps running.
+    drop(first);
+    let restarted = LiveJobRunner::new(config);
+    let socket = sends.join(key);
+    assert!(socket.exists(), "no send socket at {}", socket.display());
+
+    let posted = builtin::post(&socket, DECISION).unwrap();
+    assert_eq!(posted.answer().unwrap(), harness::Sent::Sent);
+    assert_eq!(
+        restarted.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(setup.bin("claude.read")).unwrap()).unwrap();
+    assert_eq!(read["message"]["content"][0]["text"], DECISION);
+}
+
 /// `[hosts.<name>] send_mid_run` false: a local runner answers `ended` too,
 /// and nothing reaches the session.
 #[test]
