@@ -53,6 +53,9 @@ fn row(id: u64) -> Value {
     row["title"] = format!("Thread {id}").into();
     row["root_text"] = "Headless screenshot for this finding.".into();
     row["root_more"] = false.into();
+    // Read already: an unread entry with no reply is read after a second on screen, which is
+    // as long as `compare` draws, so the pill would be in the drawing only some of the time.
+    row["unread"] = false.into();
     row["ticket"] = Value::Null;
     row["ticket_title"] = Value::Null;
     row
