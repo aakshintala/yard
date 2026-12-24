@@ -181,6 +181,10 @@ fn a_guards_freer_does_not_outlive_the_socket_directory() {
         while !stopping.load(Ordering::SeqCst) {
             match listener.accept() {
                 Ok((mut stream, _)) => {
+                    // macOS hands the listener's non-blocking mode down to each
+                    // accepted stream; Linux does not. Read the request blocking,
+                    // as the other fake servers in these tests do.
+                    stream.set_nonblocking(false).unwrap();
                     let mut request = String::new();
                     std::io::BufReader::new(&stream)
                         .read_line(&mut request)
