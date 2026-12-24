@@ -179,7 +179,7 @@ fn under_900_points_the_threads_own_menu_starts_with_the_subscribers_and_a_rows_
 
         let mut rt = opened(&fake, size, 10);
         rt.update(|st, _| {
-            crate::ui::thread::menu::open_row_at(st, 10, "Row".into(), [200.0, 200.0], false)
+            crate::ui::thread::menu::open_row_at(st, 10, "Row".into(), [200.0, 200.0], crate::ui::thread::menu::RowThread { inside: false, unread: None })
         });
         settle(&mut rt);
         assert!(has(&rt, "thread-rename"), "the row's menu is open");

@@ -12,9 +12,9 @@ mark-owner "" 16 180 28 28 bg=#a0a0a0 ink=#202020
 - "You" 54 180 24 20 bg=#c0c0c0 ink=#202020
 - "12:20" 84 184 28 12 bg=#c0c0c0 ink=#606060
 - "How long until the Touch ID prompt is gone?" 54 202 320 22 bg=#c0c0c0 ink=#202020
-phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#e0e0e0
-attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#e0e0e0 label="Attach"
-reply "" 68 728 302 34 bg=#e0e0e0 ink=#e0e0e0
+phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+reply "" 68 728 302 34 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
 bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Inbox, 4 need you"
@@ -22,7 +22,8 @@ bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
 - "Flywheel" 62 456 55 20 bg=#e0e0e0 ink=#202020
 - "Find in thread" 32 495 84 20 bg=#e0e0e0 ink=#202020
-- "Rename" 32 539 50 20 bg=#e0e0e0 ink=#202020
-- "Move" 32 583 34 20 bg=#e0e0e0 ink=#202020
-- "Summarise" 32 627 69 20 bg=#e0e0e0 ink=#202020
-- "Subscribe" 32 671 62 20 bg=#e0e0e0 ink=#202020
+- "Mark unread" 32 539 78 20 bg=#e0e0e0 ink=#202020
+- "Rename" 32 583 50 20 bg=#e0e0e0 ink=#202020
+- "Move" 32 627 34 20 bg=#e0e0e0 ink=#202020
+- "Summarise" 32 671 69 20 bg=#e0e0e0 ink=#202020
+- "Subscribe" 32 715 62 20 bg=#e0e0e0 ink=#202020

@@ -1,6 +1,6 @@
-//! A thread's ⋯ (console-api.md, Screens, The thread's bar, row "⋯"): Rename, Move, Summarise
-//! and Subscribe or Unsubscribe (whichever the owner's follow of the thread is), from the thread's
-//! bar or a long press or right click on a thread's row in a list. A menu on the Mac and a sheet
+//! A thread's ⋯ (console-api.md, Screens, The thread's bar, row "⋯"): Mark unread or Mark read,
+//! Rename, Move, Summarise and Subscribe or Unsubscribe (whichever the owner's follow of the thread
+//! is), from the thread's bar or a long press or right click on a thread's row in a list. A menu on the Mac and a sheet
 //! on iPhone (app.md). Threads never close: there is no Mark done, Reopen, Mute or Close.
 
 use std::cell::{Cell, RefCell};
@@ -31,10 +31,8 @@ pub struct ThreadMenu {
     title: TextEdit,
     /// The thread being moved.
     moving: Option<u64>,
-    /// Set when a list row opened the menu: whether the row's thread is inside a Direct
-    /// conversation, decided from the row's data, so the menu holds no Thread details and offers
-    /// Move alone before the thread is read (D-1517-1).
-    row: Option<bool>,
+    /// Set when a list row opened the menu: what the row's data says of its thread.
+    row: Option<RowThread>,
     /// The threads whose summary is shown under the bar.
     summary: HashSet<u64>,
     /// The owner's follow of each thread the menu read itself, for a menu opened where no thread
@@ -48,15 +46,27 @@ pub struct ThreadMenu {
     written: HashMap<u64, (u64, bool)>,
 }
 
+/// What a list row's own data says of its thread, which its menu goes by before any read.
+#[derive(Clone, Copy)]
+pub(in crate::ui) struct RowThread {
+    /// It is inside a Direct conversation, so the menu holds no Thread details and offers
+    /// neither Rename, Summarise nor Subscribe (D-1517-1).
+    pub inside: bool,
+    /// When the row is unread, its newest post: the menu says Mark read, which sends it.
+    pub unread: Option<u64>,
+}
+
 /// Hands each read of the menu its own token, so the newest read of a thread is the one that lands.
 static READS: AtomicU64 = AtomicU64::new(0);
 
 /// What the menu knows of a thread from its read: whether the owner follows it (`owner` is among
-/// its subscribers) and whether it is a message's thread inside a Direct conversation.
+/// its subscribers), whether it is a message's thread inside a Direct conversation and, when it
+/// holds the owner's unread mark, its newest post.
 #[derive(Clone, Copy)]
 struct Follow {
     subscribed: bool,
     direct: bool,
+    marked: Option<u64>,
 }
 
 impl Follow {
@@ -64,6 +74,7 @@ impl Follow {
         Follow {
             subscribed: th.members.iter().any(|m| m == "owner"),
             direct: th.direct_in.is_some(),
+            marked: th.posts.last().filter(|_| th.marked).map(|p| p.id),
         }
     }
 }
@@ -154,16 +165,15 @@ pub(in crate::ui) fn trigger(
 }
 
 /// Opens the menu for thread `id` at `point`: a long press or a right click on its row in a list.
-/// `in_conversation` is the row's own data: a thread inside a Direct conversation offers Move alone.
 pub(in crate::ui) fn open_row_at(
     st: &mut State,
     id: u64,
     title: String,
     point: [f32; 2],
-    in_conversation: bool,
+    row: RowThread,
 ) {
     open(st, id, title, Some(point));
-    st.acts.thread.row = Some(in_conversation);
+    st.acts.thread.row = Some(row);
 }
 
 /// The thread `id`'s read, when it is open and read.
@@ -197,7 +207,77 @@ fn in_conversation(st: &State, id: u64) -> bool {
 /// Whether the open menu's thread `id` is inside a Direct conversation: a row's own data says so
 /// before anything loads (D-1517-1), and a read says so where the row did not.
 fn inside(st: &State, id: u64) -> bool {
-    st.acts.thread.row == Some(true) || in_conversation(st, id)
+    st.acts.thread.row.is_some_and(|r| r.inside) || in_conversation(st, id)
+}
+
+/// The post Mark read sends when the menu's thread is unread, or `None`, where it offers Mark
+/// unread. A row that is unread says by its own data. A row can be older than a mark made on
+/// another device, so otherwise the thread's read says: the open screen's, else the menu's own.
+/// The thread was read by opening it, so on an open screen only a mark made since is unread.
+fn unread(st: &State, id: u64) -> Option<u64> {
+    let row = st.acts.thread.row;
+    if let Some(post) = row.and_then(|r| r.unread) {
+        return Some(post);
+    }
+    let open = st.nav.entries();
+    let screen = st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id => match &t.read {
+            super::Read::Ready(th) => Some((t.opening_mark, th)),
+            _ => None,
+        },
+        _ => None,
+    });
+    match screen {
+        Some((opening, th)) if th.marked && th.mark > opening => th.posts.last().map(|p| p.id),
+        Some(_) => None,
+        None => row.and_then(|_| st.acts.thread.follow.get(&id)?.marked),
+    }
+}
+
+/// Mark unread. The thread's own screen, when it is on top, is being left: it tells no read from
+/// here on, and closes once the console takes the mark (`After::Unread`).
+pub(in crate::ui) fn mark_unread(st: &mut State, id: u64) {
+    st.acts.thread.close();
+    if let Screen::Thread(t) = st.top_mut()
+        && t.id == id
+    {
+        t.left = true;
+    }
+    send(st, id, "unread", json!({}), "Marked unread", After::Unread);
+}
+
+/// Mark read: the thread's newest post is seen, with no `mark`, which clears the owner's.
+fn mark_read(st: &mut State, id: u64, post: u64) {
+    st.acts.thread.close();
+    send(st, id, "seen", json!({ "post": post }), "Marked read", After::Read);
+}
+
+/// Mark read from a channel's row or a Direct message, which may not know the thread's newest
+/// post (a Direct fold): the thread is then read for it.
+pub(in crate::ui) fn mark_read_listed(st: &mut State, id: u64, post: Option<u64>) {
+    if let Some(post) = post {
+        return mark_read(st, id, post);
+    }
+    let Some(origin) = st.kept() else { return };
+    let _ = crate::ui::run(
+        st,
+        move |fetch| client::get(fetch, &origin, id),
+        move |st, answer, tx| match answer.ok().and_then(|th| th.posts.last().map(|p| p.id)) {
+            Some(post) => mark_read(st, id, post),
+            None => attach::notice(st, "Could not read the thread", tx),
+        },
+    );
+}
+
+/// A Mark unread that was not taken: the screen reads as before.
+fn stayed(st: &mut State, id: u64) {
+    for (_, s) in &mut st.screens {
+        if let Screen::Thread(t) = s
+            && t.id == id
+        {
+            t.left = false;
+        }
+    }
 }
 
 /// Whether `th` is a role's standing topic itself, the Direct conversation. `yardd`
@@ -326,6 +406,16 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
                         .on_select_tx(|st: &mut State, tx: &mut Tx| find_in_thread(st, tx)),
                 );
             }
+            if movable {
+                menu = menu.item(match unread(st, id) {
+                    Some(post) => MenuItem::new("Mark read")
+                        .key("thread-read")
+                        .on_select(move |st: &mut State| mark_read(st, id, post)),
+                    None => MenuItem::new("Mark unread")
+                        .key("thread-unread")
+                        .on_select(move |st: &mut State| mark_unread(st, id)),
+                });
+            }
             let whole = movable && !inside(st, id);
             if whole {
                 menu = menu.item(MenuItem::new("Rename").key("thread-rename").on_select_tx(
@@ -400,6 +490,14 @@ fn actions_sheet(
         rows = rows.child(sheet_row("thread-find", "Find in thread", k, |st, tx| {
             find_in_thread(st, tx)
         }));
+    }
+    if movable {
+        rows = rows.child(match unread(st, id) {
+            Some(post) => sheet_row("thread-read", "Mark read", k, move |st, _| {
+                mark_read(st, id, post)
+            }),
+            None => sheet_row("thread-unread", "Mark unread", k, move |st, _| mark_unread(st, id)),
+        });
     }
     let whole = movable && !inside(st, id);
     if whole {
@@ -546,12 +644,17 @@ enum After {
     Summary,
     /// The owner follows the thread (`true`) or not: the menu's row and the open reads agree.
     Follow(bool),
+    /// The thread holds the owner's mark: its screen, if on top, closes as by the bar's Close.
+    Unread,
+    /// The mark is gone from every open read.
+    Read,
 }
 
 /// The owner's follow of thread `id` is now `on`: every open read of it says so, and so does the
 /// menu's own read of it.
 fn set_followed(st: &mut State, id: u64, on: bool) {
-    let direct = known(st, id).is_some_and(|f| f.direct);
+    let was = known(st, id);
+    let (direct, marked) = (was.is_some_and(|f| f.direct), was.and_then(|f| f.marked));
     for (_, s) in &mut st.screens {
         if let Screen::Thread(t) = s
             && t.id == id
@@ -565,7 +668,7 @@ fn set_followed(st: &mut State, id: u64, on: bool) {
     }
     // A read still in flight was asked before this write and would say the old follow.
     st.acts.thread.asked.remove(&id);
-    st.acts.thread.follow.insert(id, Follow { subscribed: on, direct });
+    st.acts.thread.follow.insert(id, Follow { subscribed: on, direct, marked });
     let n = written(st, id) + 1;
     st.acts.thread.written.insert(id, (n, on));
 }
@@ -608,19 +711,43 @@ fn send(st: &mut State, id: u64, what: &'static str, body: Value, done: &'static
                         super::refresh(st, id);
                     }
                     After::Follow(on) => set_followed(st, id, *on),
+                    After::Unread => {
+                        if matches!(st.top(), Screen::Thread(t) if t.id == id) {
+                            crate::ui::places::close_thread(st);
+                        }
+                    }
+                    After::Read => {
+                        for (_, s) in &mut st.screens {
+                            if let Screen::Thread(t) = s
+                                && t.id == id
+                                && let super::Read::Ready(th) = &mut t.read
+                            {
+                                th.marked = false;
+                            }
+                        }
+                    }
                 }
                 attach::notice(st, done.to_owned(), tx);
                 crate::ui::home::refresh(st);
+                if matches!(after, After::Unread | After::Read) {
+                    // The channel's row says so at once, not at its next poll.
+                    crate::ui::channel::tick(st);
+                }
             }
             Err(WriteError::SignIn) => crate::ui::signin::refused(
                 st,
                 Box::new(move |st, ok| {
                     if ok {
                         send(st, id, what, body, done, after);
+                    } else {
+                        stayed(st, id);
                     }
                 }),
             ),
-            Err(e) => attach::notice(st, e.line(), tx),
+            Err(e) => {
+                stayed(st, id);
+                attach::notice(st, e.line(), tx);
+            }
         },
     );
 }
@@ -1013,7 +1140,8 @@ mod tests {
     }
 
     fn open_from_a_row(rt: &mut Runtime<State>) {
-        rt.update(|st, _| super::open_row_at(st, 90, "Opened".into(), [200.0, 200.0], false));
+        let row = super::RowThread { inside: false, unread: None };
+        rt.update(move |st, _| super::open_row_at(st, 90, "Opened".into(), [200.0, 200.0], row));
     }
 
     /// A list row's menu has the actions a thread's own ⋯ has, but no Find in thread: no thread
@@ -1262,3 +1390,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "menu_unread_tests.rs"]
+mod unread_tests;

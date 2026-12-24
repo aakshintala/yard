@@ -101,6 +101,11 @@ pub struct Thread {
     /// The newest post `yardd` has been told the owner has seen, and the one being told now.
     marked: u64,
     marking: Option<u64>,
+    /// The `mark` of the read this screen opened the thread with: its first tell sends it, which
+    /// clears an unread mark made before, and Mark read is offered only for a later one.
+    opening_mark: u64,
+    /// Mark unread was pressed on this screen, which is being left: it tells no read.
+    left: bool,
     /// Where the posts' viewport was last laid out, and the content it was laid out with.
     scroll: Rc<Cell<(ScrollPos, u64)>>,
     pull_armed: bool,
@@ -342,6 +347,8 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         covered: false,
         marked: 0,
         marking: None,
+        opening_mark: 0,
+        left: false,
         scroll: Rc::default(),
         pull_armed: true,
         pull_busy: false,
@@ -595,6 +602,9 @@ fn landed(
     // A read that failed leaves the old posts on the screen, which say nothing of a Save.
     let landed_read = answer.is_some();
     let opening = !matches!(t.read, Read::Ready(_));
+    if opening && let Some(th) = &answer {
+        t.opening_mark = th.mark;
+    }
     // An answer for words the find bar's field no longer holds sets no marks and no state
     // (D-1516-1); the posts it brings still land.
     let find_current = t.find.as_ref().is_some_and(finder::asks_field);
@@ -854,17 +864,19 @@ fn away(st: &mut State, id: u64, far: bool) {
 }
 
 /// Tells `yardd` the newest post the owner has seen, when it has not been told. One tell is out
-/// at a time; a failed one is made again with the next read.
+/// at a time; a failed one is made again with the next read. The first one is the opening, and
+/// carries the read's `mark`; a post read on screen after it sends 0, which clears no mark.
 fn mark_seen(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
-    if t.marking.is_some() || t.seen <= t.marked {
+    if t.left || t.marking.is_some() || t.seen <= t.marked {
         return;
     }
     let (uid, post, origin) = (t.uid, t.seen, t.origin.clone());
+    let mark = if t.marked == 0 { t.opening_mark } else { 0 };
     t.marking = Some(post);
-    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post);
+    let work = move |fetch: &dyn crate::client::Fetch| client::seen(fetch, &origin, id, post, mark);
     let started = super::run(st, work, move |st, answer, _| {
         let Some(t) = find_uid(st, id, uid) else {
             return;

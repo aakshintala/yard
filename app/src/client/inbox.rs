@@ -8,7 +8,11 @@ use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/inbox`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Inbox, ReadError> {
-    super::read(fetch, &format!("{origin}/api/inbox"))
+    let mut inbox: Inbox = super::read(fetch, &format!("{origin}/api/inbox"))?;
+    for u in &mut inbox.unread {
+        u.mark = inbox.mark;
+    }
+    Ok(inbox)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -16,6 +20,9 @@ pub struct Inbox {
     /// Every other thread the owner is subscribed to that holds an unread post, the latest post
     /// first.
     pub unread: Vec<Unread>,
+    /// The number of the newest unread mark this read saw, which Mark all read sends.
+    #[serde(default)]
+    pub mark: u64,
 }
 
 /// One unread thread: an entry as a channel's read gives it, with its place and latest post.
@@ -23,6 +30,9 @@ pub struct Inbox {
 pub struct Unread {
     pub id: u64,
     pub title: String,
+    /// [`Inbox::mark`] of the read that held this row ([`get`]).
+    #[serde(skip)]
+    pub mark: u64,
     /// Where the thread is: "#<slug>", "Direct" for a standing topic, "Direct · <role>" for a
     /// thread inside one, a role's name for another Direct thread, or "General".
     #[serde(default)]

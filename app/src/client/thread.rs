@@ -75,9 +75,16 @@ pub fn act(
 }
 
 /// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
-/// then read, and `yardd` stops marking it unread.
-pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), WriteError> {
-    let body = serde_json::json!({ "post": post });
+/// then read. `mark` is, on opening, the opening read's `mark`, which clears the owner's unread
+/// mark made before that read; a look that is no opening sends 0, which clears none.
+pub fn seen(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    post: u64,
+    mark: u64,
+) -> Result<(), WriteError> {
+    let body = serde_json::json!({ "post": post, "mark": mark });
     let url = format!("{origin}/api/topics/{id}/seen");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
@@ -157,6 +164,12 @@ pub struct Thread {
     #[serde(default)]
     pub owes: Vec<String>,
     pub posts: Vec<Post>,
+    /// It holds the owner's unread mark.
+    #[serde(default)]
+    pub marked: bool,
+    /// The number of its newest unread mark, which the seen write of an opening sends.
+    #[serde(default)]
+    pub mark: u64,
     /// The thread's kind: `park` for a stop's thread, whose bar offers the owner's park writes.
     #[serde(default)]
     pub kind: String,
@@ -729,13 +742,13 @@ mod tests {
     #[test]
     fn a_seen_mark_is_json_with_the_post() {
         let fake = Fake::console();
-        seen(&fake, ORIGIN, 10, 18).unwrap();
+        seen(&fake, ORIGIN, 10, 18, 4).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].0, Method::Json);
         assert_eq!(written[0].1, format!("{ORIGIN}/api/topics/10/seen"));
         let body: serde_json::Value = serde_json::from_slice(&written[0].2).unwrap();
-        assert_eq!(body, serde_json::json!({"post": 18}));
+        assert_eq!(body, serde_json::json!({"post": 18, "mark": 4}));
     }
 
     #[test]
