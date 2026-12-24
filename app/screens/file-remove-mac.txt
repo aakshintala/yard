@@ -65,7 +65,9 @@ mark-owner "" 317 410 28 28 bg=#a0a0a0 ink=#202020
 - "12:30" 387 414 28 12 bg=#a0a0a0 ink=#606060
 - "Nothing has merged since noon. What's stuck?" 355 434 248 45 bg=#c0c0c0 ink=#202020
 - "1 reply" 367 485 34 12 bg=#c0c0c0 ink=#202020
-- "Last reply 12:48" 429 485 83 12 bg=#c0c0c0 ink=#606060
+mark-owner "" 451 483 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 455 485 8 12 bg=#a0a0a0 ink=#202020
+- "Last reply 12:48" 473 485 83 12 bg=#c0c0c0 ink=#606060
 new-replies "" 336 101 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 348 103 111 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 491 103 81 20 bg=#c0c0c0 ink=#202020
