@@ -135,8 +135,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         );
     }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
-    search::picker(st, &k, width, &mut layer);
-    tickets::picker(st, &k, width, &mut layer);
+    search::picker(st, &k, width, cx, &mut layer);
+    tickets::picker(st, &k, width, cx, &mut layer);
     phone_box::menu(st, &k, &mut layer);
     mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);

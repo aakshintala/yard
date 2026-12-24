@@ -260,6 +260,126 @@ fn a_menu_is_a_sheet_on_the_phone() {
     assert!(shows(&rt, "Recently updated"), "{:?}", texts(&rt));
 }
 
+#[test]
+fn a_long_sheet_on_the_phone_scrolls_to_its_last_row() {
+    let mut rt = listed(PHONE);
+    click(&mut rt, "tickets-filters");
+    let last = on_drawn(&mut rt, |t| {
+        entries(t, Pick::Filters)
+            .iter()
+            .rposition(|e| matches!(e, Entry::Choice { .. }))
+    })
+    .flatten()
+    .expect("Filters has choices");
+    let last = format!("pick-filters-{last}");
+    // A finger drags the sheet up, several times over.
+    let [x, y, w, _] = rect(&rt, "pick-filters-1");
+    let (x, y) = (x + w / 2.0, 600.0_f32.max(y));
+    for _ in 0..8 {
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        for n in 1..=8 {
+            rt.touch(1, rune::TouchPhase::Moved, x, y - 60.0 * n as f32, 0.05 * f64::from(n));
+        }
+        rt.touch(1, rune::TouchPhase::Ended, x, y - 480.0, 0.5);
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+    }
+    let [_, top, _, height] = rect(&rt, "picker-tickets-filters-dialog");
+    let row = crate::ui_tests::element(&rt, &last);
+    assert!(
+        row.as_ref()
+            .is_some_and(|e| e.visible[3] > 0.0 && e.visible[1] + e.visible[3] <= top + height),
+        "{last} is not reached: {:?}; first row {:?}",
+        row.map(|e| (e.rect, e.visible)),
+        crate::ui_tests::element(&rt, "pick-filters-1").map(|e| (e.rect, e.visible)),
+    );
+}
+
+/// Drags a finger up from `from` by `by` points, as a scroll does.
+fn drag_up(rt: &mut Runtime<State>, from: &str, by: f32) {
+    let [x, y, w, h] = rect(rt, from);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for n in 1..=8 {
+        let at = y - by * n as f32 / 8.0;
+        rt.touch(1, rune::TouchPhase::Moved, x, at, 0.05 * f64::from(n));
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y - by, 0.5);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn every_sheet_stays_inside_the_safe_area_and_its_last_row_can_be_pressed() {
+    // Short enough, between a status bar and a home indicator, that State and Filters overflow.
+    let (size, safe) = ((390.0, 420.0), [59.0, 0.0, 34.0, 0.0]);
+    for (pill, pick_) in [
+        ("tickets-tab", Pick::Tab),
+        ("tickets-state", Pick::State),
+        ("tickets-filters", Pick::Filters),
+        ("tickets-sort", Pick::Sort),
+    ] {
+        let mut rt = listed(size);
+        rt.set_safe_area(safe);
+        rt.frame(1.0 / 60.0);
+        if !has(&rt, pill) {
+            assert_eq!(pill, "tickets-tab", "{pill} is not drawn");
+            continue;
+        }
+        click(&mut rt, pill);
+        let name = pick_.name();
+        let n = on_drawn(&mut rt, |t| {
+            entries(t, pick_)
+                .iter()
+                .rposition(|e| matches!(e, Entry::Choice { .. }))
+        })
+        .flatten()
+        .expect("choices");
+        let last = format!("pick-{name}-{n}");
+        let panel = format!("picker-tickets-{name}-dialog");
+        let [_, top, _, height] = rect(&rt, &panel);
+        assert!(
+            top >= safe[0] && top + height <= size.1 - safe[2],
+            "{name}: the sheet at {top}, {height} tall, leaves the safe area"
+        );
+        // The first row of every sheet is its first entry, or the one under its heading.
+        let first = if has(&rt, &format!("pick-{name}-0")) {
+            format!("pick-{name}-0")
+        } else {
+            format!("pick-{name}-1")
+        };
+        for _ in 0..12 {
+            let [_, y, _, h] = rect(&rt, &last);
+            if y + h <= top + height {
+                break;
+            }
+            let from = crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with(&format!("pick-{name}-")))
+                .find(|k| {
+                    let [_, y, _, h] = rect(&rt, k);
+                    y >= top + height / 2.0 && y + h <= top + height
+                })
+                .unwrap_or_else(|| first.clone());
+            drag_up(&mut rt, &from, 120.0);
+            assert!(has(&rt, &panel), "{name}: a drag picked a row");
+        }
+        let [_, y, _, h] = rect(&rt, &last);
+        assert!(y + h <= top + height, "{name}: {last} is not reached");
+        let chosen = |rt: &mut Runtime<State>| {
+            on_drawn(rt, |t| {
+                matches!(entries(t, pick_)[n], Entry::Choice { on: true, .. })
+            })
+            .expect("the screen")
+        };
+        assert!(!chosen(&mut rt), "{name}: {last} was already picked");
+        crate::ui_tests::finger_tap(&mut rt, &last);
+        assert!(!has(&rt, &panel), "{name}: the sheet stays open");
+        assert!(chosen(&mut rt), "{name}: {last} was not picked");
+    }
+}
+
 fn ticket_ready(st: &State, id: &str) -> bool {
     matches!(st.top(), Screen::Ticket(t) if t.id == id && !matches!(t.read, super::super::ticket::Read::Loading))
 }
