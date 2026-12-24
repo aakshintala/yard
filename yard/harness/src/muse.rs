@@ -375,7 +375,7 @@ pub(crate) fn attempt(
         out.session_id = spec.resume.clone();
         out
     };
-    let prompt = match PromptFile::create(&spec.prompt) {
+    let prompt = match PromptFile::create(&spec.one_message()) {
         Ok(p) => p,
         Err(e) => return failed(parser, format!("prompt file: {e}")),
     };
@@ -422,7 +422,7 @@ pub(crate) fn attempt(
 
 #[cfg(test)]
 #[path = "../../src/testing/hermetic.rs"]
-mod hermetic;
+pub(crate) mod hermetic;
 
 #[cfg(test)]
 mod tests {

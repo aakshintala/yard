@@ -302,7 +302,15 @@ fn a_stop_to_the_owner_as_taker_gives_next_and_folds_both_controls_and_the_title
         happened: "The check ci-tests failed on the fix's head.".into(),
         ..stop()
     };
-    let card = park_card(&stop, OWNER, None, None, Timestamp(0), String::new());
+    let card = park_card(
+        &stop,
+        OWNER,
+        None,
+        None,
+        Timestamp(0),
+        String::new(),
+        &Default::default(),
+    );
     assert_eq!(card.means, "The check ci-tests failed on the fix's head.");
     let bare = "Next: read the failing check, then unpark with a ruling.";
     assert_eq!(card.act, vec![bare.to_string()]);
@@ -327,7 +335,15 @@ fn a_stop_to_a_role_names_no_one_it_waits_on_and_folds_the_whole_title() {
         title: title.clone(),
         ..stop()
     };
-    let card = park_card(&stop, "switchyard", None, None, Timestamp(0), String::new());
+    let card = park_card(
+        &stop,
+        "switchyard",
+        None,
+        None,
+        Timestamp(0),
+        String::new(),
+        &Default::default(),
+    );
     assert_eq!(card.first, "t-5 stopped in ci: ci-tests failed after a fix");
     assert_eq!(card.means, "");
     assert_eq!(card.act, vec![stop.next.clone()]);
@@ -577,7 +593,10 @@ fn a_parked_row_names_the_cause_its_notice_names_for_every_reason() {
             _ => park(&store, id, reason, seen),
         }
         let row = stop_row(&store, id);
-        let notice_cause = store.stop_notice(&row, reason).unwrap().cause;
+        let notice_cause = store
+            .stop_notice(&row, reason, &Default::default())
+            .unwrap()
+            .cause;
         let parked = store.parks().unwrap();
         let listed = parked.iter().find(|park| park.ticket == id).unwrap();
         assert_eq!(listed.cause, notice_cause, "{reason}");
@@ -600,7 +619,10 @@ fn a_parked_row_takes_the_summary_of_the_job_that_stopped_and_no_earlier_one() {
     let row = stop_row(&store, id);
     assert_eq!(store.parks().unwrap()[0].cause, "the box was overloaded");
     assert_eq!(
-        store.stop_notice(&row, "environment").unwrap().cause,
+        store
+            .stop_notice(&row, "environment", &Default::default())
+            .unwrap()
+            .cause,
         "the box was overloaded"
     );
 
@@ -614,7 +636,10 @@ fn a_parked_row_takes_the_summary_of_the_job_that_stopped_and_no_earlier_one() {
         .unwrap();
     park(&store, id, "job_failed", "it crashed");
     let row = stop_row(&store, id);
-    let expected = store.stop_notice(&row, "job_failed").unwrap().cause;
+    let expected = store
+        .stop_notice(&row, "job_failed", &Default::default())
+        .unwrap()
+        .cause;
     assert_eq!(expected, "The build job failed");
     assert_eq!(store.parks().unwrap()[0].cause, expected);
 }
@@ -635,7 +660,15 @@ fn every_command_goes_from_the_owners_next_line_not_only_the_last() {
         next: next_line("finding_stuck", TicketId(5)),
         ..stop()
     };
-    let card = park_card(&stop, OWNER, None, None, Timestamp(0), String::new());
+    let card = park_card(
+        &stop,
+        OWNER,
+        None,
+        None,
+        Timestamp(0),
+        String::new(),
+        &Default::default(),
+    );
     assert_eq!(
         card.act,
         vec!["Next: settle the finding or unpark with a ruling.".to_string()]

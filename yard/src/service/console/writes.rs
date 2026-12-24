@@ -4,7 +4,8 @@
 //! writes, unpark and park-move, are `yard unpark` and `yard park move` by
 //! `owner`, through the same store calls. Retract takes back an owner answer
 //! a role recorded from its session (`docs/design/identities.md`, section
-//! 4a).
+//! 4a). The one post here that is not the owner's is the app's report, which
+//! is `yardd`'s.
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -12,20 +13,25 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, PostKind, Pressed, QuestionBody,
-    QuestionCard, Store, StoreError, SummaryLimits, check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
+    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
 /// A write endpoint, with the id or name its path carries, unparsed.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Target {
+    /// `POST /api/app-reports`: the app's report of how it ended.
+    AppReport,
     /// `POST /api/topics`: start a thread.
     Open,
     /// `POST /api/works`: open a channel, with or without a keeper.
     Works,
     /// `POST /api/works/{slug}/hidden`: hide or show a channel.
     Hidden(String),
+    /// `POST /api/works/{slug}`: edit a channel. A session write, and an
+    /// action one when the body names `keeper`.
+    Work(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
     /// `POST /api/topics/{id}/subscribe`.
@@ -34,6 +40,8 @@ pub enum Target {
     Unsubscribe(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
+    /// `POST /api/topics/{id}/unread`: keep the thread unread.
+    Unread(String),
     /// `POST /api/seen?in=<channel>`: Mark all read. [`Target::of`] reads
     /// only the path, so it names an empty channel; the route fills it from
     /// the query.
@@ -41,7 +49,11 @@ pub enum Target {
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
+    /// `POST /api/posts/{id}/edit`: revision-checked author text edit.
+    Edit(String),
     Answer(String),
+    /// Close the question with only a note.
+    Close(String),
     Note(String),
     Unpark(String),
     ParkMove(String),
@@ -83,6 +95,9 @@ pub enum Target {
     /// `POST /api/works/{slug}/shelf`, or with `None` `/api/general/shelf`:
     /// put a ticket or a link on a channel's shelf. A session write.
     Shelve(Option<String>),
+    /// `POST /api/direct/{role}/shelf`: put a ticket or a link on a role's
+    /// Direct shelf. A session write.
+    ShelveDirect(String),
     /// `POST /api/shelf/{id}/pin`: pin or unpin an item. A session write.
     ShelfPin(String),
     /// `/api/shelf/{id}`, which only `DELETE` writes: the route makes a
@@ -98,6 +113,7 @@ impl Target {
         let rest = path.strip_prefix("/api/")?;
         match rest {
             "topics" => return Some(Target::Open),
+            "app-reports" => return Some(Target::AppReport),
             "works" => return Some(Target::Works),
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
@@ -111,6 +127,7 @@ impl Target {
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             ["needs-you", "dismiss"] => return Some(Target::Dismiss),
             ["general", "shelf"] => return Some(Target::Shelve(None)),
+            ["works", slug] => return Some(Target::Work(slug.to_string())),
             ["shelf", id] => return Some(Target::ShelfItem(id.to_string())),
             _ => {}
         }
@@ -121,21 +138,25 @@ impl Target {
         match (base, action) {
             ("works", "hidden") => Some(Target::Hidden(id)),
             ("works", "shelf") => Some(Target::Shelve(Some(id))),
+            ("direct", "shelf") => Some(Target::ShelveDirect(id)),
             ("shelf", "pin") => Some(Target::ShelfPin(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "subscribe") => Some(Target::Subscribe(id)),
             ("topics", "unsubscribe") => Some(Target::Unsubscribe(id)),
             ("topics", "seen") => Some(Target::Seen(id)),
+            ("topics", "unread") => Some(Target::Unread(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "summary") => Some(Target::Summary(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
+            ("questions", "close") => Some(Target::Close(id)),
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
             ("tickets", "park-move") => Some(Target::ParkMove(id)),
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
+            ("posts", "edit") => Some(Target::Edit(id)),
             ("posts", "reactions") => Some(Target::React(id)),
             _ => None,
         }
@@ -254,7 +275,28 @@ impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
-            StoreError::Settled(_) => 409,
+            StoreError::PostRevision {
+                post,
+                revision,
+                text,
+            } => {
+                let mut refusal = Refusal::new(409, "revision");
+                refusal.fields.extend([
+                    ("post".into(), json!(post)),
+                    ("revision".into(), json!(revision)),
+                    ("text".into(), json!(text)),
+                ]);
+                return refusal;
+            }
+            StoreError::PostEdit { code, reason } => {
+                let status = match *code {
+                    "author" | "protected" => 403,
+                    "size" => 413,
+                    _ => 400,
+                };
+                return Refusal::coded(status, code, reason);
+            }
+            StoreError::Settled(_) | StoreError::Taken(_) => 409,
             StoreError::NotAParty { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
             // A board rule refused it: a tag of a name that is no role, say.
@@ -270,7 +312,7 @@ impl From<StoreError> for Refusal {
             StoreError::Shelf { code, reason } => {
                 let status = match *code {
                     "duplicate" => 409,
-                    "work" | "missing" => 404,
+                    "work" | "role" | "missing" => 404,
                     _ => 400,
                 };
                 return Refusal::coded(status, code, reason);
@@ -321,6 +363,33 @@ struct Reply {
     /// (t-1147); in another thread a name here is refused.
     #[serde(default)]
     to: Option<String>,
+}
+
+/// The body of `POST /api/questions/{id}/close`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Close {
+    text: String,
+    /// Uploads to put on the note.
+    #[serde(default)]
+    files: Vec<i64>,
+}
+
+/// Close a question with only a note (console-api.md, Writes).
+fn close_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Close { text, files } = parse(body)?;
+    let post = store.close_with_note(post_id(id)?, &text, &files)?;
+    let reply = json!({ "ok": true, "text": "Closed with a note", "post": post.id });
+    Ok((reply, Some(post.id)))
+}
+
+/// The body of `POST /api/app-reports`. It names no sender and no reader:
+/// the route sets both.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AppReport {
+    id: String,
+    text: String,
 }
 
 #[derive(Deserialize)]
@@ -377,6 +446,52 @@ pub(super) struct Works {
     keeper: Option<String>,
 }
 
+/// `POST /api/works/{slug}`: what to change. An absent field stays as it
+/// is; `keeper: null` removes the keeper.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edit {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    scope: Option<String>,
+    #[serde(default, deserialize_with = "present")]
+    keeper: Option<Option<String>>,
+}
+
+/// A field that is there, `null` or not.
+fn present<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+/// `POST /api/works/{slug}`, by `owner` (console-api.md, "Channels"). 404 for
+/// a slug no channel has, 400 `general` for General, 409 for a name another
+/// place shows.
+fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Edit {
+        name,
+        scope,
+        keeper,
+    } = parse(body)?;
+    if slug == "general" {
+        return Err(Refusal::coded(400, "general", "General cannot be edited"));
+    }
+    if store.find_work(slug)?.is_none() {
+        return Err(Refusal::new(404, format!("no channel has slug {slug}")));
+    }
+    let edit = WorkEdit {
+        name,
+        scope,
+        keeper,
+    };
+    let edited = store.edit_work(slug, &edit, OWNER)?;
+    let (text, staying, slug) = (edited.text(), edited.staying, edited.work.slug);
+    let value = json!({ "ok": true, "text": text, "slug": slug, "staying": staying });
+    Ok((value, None))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Hidden {
@@ -427,11 +542,24 @@ struct Reaction {
 #[serde(deny_unknown_fields)]
 struct Seen {
     post: i64,
+    /// The number of the newest unread mark the view saw, 0 when it is no
+    /// opening; none, as an older app sends, clears any mark.
+    #[serde(default)]
+    mark: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Nothing {}
+
+/// `POST /api/seen?in=inbox`: the newest post id the Inbox read held.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Through {
+    through: i64,
+    #[serde(default)]
+    mark: Option<i64>,
+}
 
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
 #[derive(Deserialize)]
@@ -478,6 +606,19 @@ pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
         return Err(bad_body("it must be an object".into()));
     }
     from_value(value)
+}
+
+/// Whether `POST /api/seen?in=<slug>` with this body is a channel's Mark all
+/// read: no body or an empty object, and a channel has the slug.
+fn marks_a_channel(store: &Store, slug: &str, body: &[u8]) -> Result<bool, Refusal> {
+    if !body.iter().all(u8::is_ascii_whitespace) && parse::<Nothing>(body).is_err() {
+        return Ok(false);
+    }
+    match store.work(slug) {
+        Ok(_) => Ok(true),
+        Err(StoreError::Board(_)) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A body already read as an object, as `T`.
@@ -612,6 +753,18 @@ fn post_id(id: &str) -> Result<i64, Refusal> {
         .map_err(|_| Refusal::new(404, format!("post {id} does not exist")))
 }
 
+/// How the owner makes a write.
+#[derive(Debug, Clone, Copy)]
+pub struct By<'a> {
+    /// The label of the passkey the session signed in with.
+    pub label: &'a str,
+    /// Whether the write itself is signed.
+    pub signed: bool,
+    /// `[console] signed_writes`: with it on, a keep-list approval needs a
+    /// signature, so a typed one is only a reply.
+    pub signed_writes: bool,
+}
+
 /// Make the write `target` names with `body`: the reply, and the post it
 /// wrote.
 pub fn run(
@@ -620,7 +773,7 @@ pub fn run(
     triage: &str,
     target: &Target,
     body: &[u8],
-    signed: bool,
+    by: By<'_>,
     limits: SummaryLimits,
 ) -> Result<(Value, Option<i64>), Refusal> {
     match target {
@@ -632,6 +785,7 @@ pub fn run(
             Err(Refusal::new(405, "Method Not Allowed"))
         }
         Target::Open => open_write(store, roles, triage, body),
+        Target::AppReport => app_report_write(store, body),
         Target::Works => works_write(store, roles, body),
         Target::Place(id) => place_write(store, id, body),
         Target::Summary(id) => {
@@ -678,13 +832,18 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
-        Target::Shelve(work) => super::shelf::put(store, work.as_deref(), body),
+        Target::Work(slug) => edit_write(store, slug, body),
+        Target::Shelve(work) => super::shelf::put(store, work.as_deref().into(), body),
+        Target::ShelveDirect(role) => {
+            super::shelf::configured(roles, role)?;
+            super::shelf::put(store, ShelfPlace::Direct(role), body)
+        }
         Target::ShelfPin(id) => super::shelf::pin(store, id, body),
         Target::Unshelve(id) => super::shelf::remove(store, id, body),
         Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Dismiss => {
             let Dismiss { topics } = parse(body)?;
-            let dismissed = store.dismiss_alerts(&topics)?;
+            let dismissed = store.dismiss_waiting(&topics)?;
             let text = format!("Dismissed {dismissed} alerts");
             Ok((
                 json!({ "ok": true, "text": text, "dismissed": dismissed }),
@@ -703,6 +862,15 @@ pub fn run(
             store.unsubscribe_topic(id, OWNER)?;
             Ok((json!({ "ok": true, "text": "Unsubscribed" }), None))
         }
+        Target::Edit(id) => {
+            let super::post_edits::Edit { text, at } = parse(body)?;
+            let post = store.edit_post(post_id(id)?, at, OWNER, &text)?;
+            Ok((
+                json!({"ok": true, "post": post.id, "text": post.body,
+                "revision": post.revision, "edited": post.edited}),
+                None,
+            ))
+        }
         Target::React(id) => {
             let Reaction { emoji } = parse(body)?;
             store.react(post_id(id)?, OWNER, &emoji)?;
@@ -714,7 +882,7 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Removed" }), None))
         }
         Target::Seen(id) => {
-            let Seen { post } = parse(body)?;
+            let Seen { post, mark } = parse(body)?;
             // A post's thread inside a Direct conversation has a mark of
             // its own (D-998-1).
             let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
@@ -730,8 +898,41 @@ pub fn run(
                     format!("post {post} is not in topic {root}"),
                 ));
             }
-            store.mark_read(root, post)?;
+            store.see(root, post, mark)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        Target::Unread(id) => {
+            // The body is none; an empty object is taken too.
+            if !body.iter().all(u8::is_ascii_whitespace) {
+                let Nothing {} = parse(body)?;
+            }
+            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
+            let root = topic.root.id;
+            if store.is_standing_topic(root)? {
+                return Err(Refusal::coded(
+                    409,
+                    "standing",
+                    "a Direct conversation cannot be marked unread; mark a thread in it",
+                ));
+            }
+            let standing = super::topics::dm::standing_of(store, &topic)?;
+            store.mark_unread(root, standing)?;
+            Ok((json!({ "ok": true, "text": "Marked unread" }), None))
+        }
+        // The Inbox's Unread. A channel with that slug, opened before it was
+        // refused, keeps its own Mark all read, which sends no `through`.
+        Target::SeenIn(name) if name == "inbox" && !marks_a_channel(store, name, body)? => {
+            let Through { through, mark } = parse(body)?;
+            let newest = store.last_post_id()?;
+            if through > newest {
+                return Err(Refusal::new(
+                    400,
+                    format!("through {through} is past the newest post, {newest}"),
+                ));
+            }
+            let marked = super::topics::inbox::mark(store, through, mark)?;
+            let text = format!("Marked {marked} threads read");
+            Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
         Target::SeenIn(name) => {
             // The body is none; an empty object is taken too.
@@ -748,8 +949,9 @@ pub fn run(
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
-        Target::Reply(id) => reply_write(store, id, body),
-        Target::Answer(id) => answer_write(store, id, body, signed),
+        Target::Reply(id) => reply_write(store, id, body, by),
+        Target::Answer(id) => answer_write(store, id, body, by.signed),
+        Target::Close(id) => close_write(store, id, body),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
             if !roles.contains(&name.as_str()) {
@@ -871,6 +1073,38 @@ fn decision_refusal(error: StoreError) -> Refusal {
 }
 
 /// [`run`]'s `Open` write, in its own frame (t-470).
+/// The longest id a report may carry.
+const APP_REPORT_ID_MAX: usize = 64;
+
+/// The app's report of a launch that ended badly (console-api.md, "The
+/// app's reports"): a post from `yardd`, so nothing in it is the owner's
+/// message, answer or approval.
+fn app_report_write(store: &Store, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let AppReport { id, text } = parse(body)?;
+    if id.is_empty() || id.len() > APP_REPORT_ID_MAX {
+        return Err(Refusal::new(
+            400,
+            format!("`id` is 1 to {APP_REPORT_ID_MAX} bytes"),
+        ));
+    }
+    if text.trim().is_empty() {
+        return Err(Refusal::new(400, "`text` is empty"));
+    }
+    let Some(role) = store.app_reports_role() else {
+        return Err(Refusal::new(
+            409,
+            "[console] app_reports is not set: it names the role that gets the app's reports",
+        ));
+    };
+    let topic = store.post_app_report(&id, &text, role)?;
+    // No post id goes back to the session's write: the record of the
+    // owner's writes must not hold this one.
+    Ok((
+        json!({"ok": true, "text": "Report taken", "topic": topic}),
+        None,
+    ))
+}
+
 fn open_write(
     store: &Store,
     roles: &[&str],
@@ -1008,12 +1242,6 @@ fn works_write(
         ));
     }
     let slug = slug_of(&name);
-    if store.work(&slug).is_ok() {
-        return Err(Refusal::new(
-            409,
-            format!("slug {slug} is taken: a channel has it"),
-        ));
-    }
     let work = store.open_work(&NewWork {
         slug,
         name,
@@ -1060,8 +1288,27 @@ fn place_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     Ok((json!({ "ok": true, "text": event.body }), Some(event.id)))
 }
 
-/// [`run`]'s `Reply` write, in its own frame (t-470).
-fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+/// Write the owner's answer `body` to `question`, which has no card.
+fn write_answer(store: &Store, question: i64, body: String) -> Result<Post, StoreError> {
+    store.new_post(&NewPost {
+        sender: OWNER.to_string(),
+        addressee: None,
+        kind: PostKind::Answer,
+        ticket: None,
+        reply_to: Some(question),
+        body,
+    })
+}
+
+/// [`run`]'s `Reply` write, in its own frame (t-470). A reply of only "yes"
+/// or "no" also answers the open keep-list question it replies to, in the
+/// same transaction, unless `signed_writes` is on (identities.md section 4).
+fn reply_write(
+    store: &Store,
+    id: &str,
+    body: &[u8],
+    by: By<'_>,
+) -> Result<(Value, Option<i64>), Refusal> {
     let Reply {
         text,
         reply_to,
@@ -1097,45 +1344,55 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     };
     // Files alone make a reply, as a screenshot on its own (D-319-1, 1).
     // The quote is stored in the reply's transaction.
-    let post = store.joined(|| -> Result<_, Refusal> {
-        let post = store
-            .new_post_files(
-                &NewPost {
-                    sender: OWNER.to_string(),
-                    addressee: to,
-                    kind: PostKind::Post,
-                    ticket: None,
-                    reply_to: Some(reply_to),
-                    body: text,
-                },
-                &tags,
-                &files,
-                OWNER,
-                seen,
-            )
-            .map_err(|error| match error {
-                // A reply written against a stale read of its thread.
-                StoreError::Stale { newest, newer, .. } => {
-                    match crate::cli::file::posts_json(store, &newer) {
-                        Ok(newer) => {
-                            let mut refusal = Refusal::new(409, "stale");
-                            refusal.fields.insert("newer".into(), newer);
-                            refusal.fields.insert("seen".into(), json!(newest));
-                            refusal
-                        }
-                        Err(error) => error.into(),
+    let (post, answered) = store.joined(|| -> Result<_, Refusal> {
+        let typed = match by.signed_writes {
+            true => None,
+            false => store.typed_answer(id, quote, &text)?,
+        };
+        let new = NewPost {
+            sender: OWNER.to_string(),
+            addressee: to,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(reply_to),
+            body: text,
+        };
+        let write = || store.new_post_files(&new, &tags, &files, OWNER, seen);
+        let post = match &typed {
+            Some(typed) => store.before_answer(&typed.question.sender, write),
+            None => write(),
+        }
+        .map_err(|error| match error {
+            // A reply written against a stale read of its thread.
+            StoreError::Stale { newest, newer, .. } => {
+                match crate::cli::file::posts_json(store, &newer) {
+                    Ok(newer) => {
+                        let mut refusal = Refusal::new(409, "stale");
+                        refusal.fields.insert("newer".into(), newer);
+                        refusal.fields.insert("seen".into(), json!(newest));
+                        refusal
                     }
+                    Err(error) => error.into(),
                 }
-                error => error.into(),
-            })?;
+            }
+            error => error.into(),
+        })?;
         if let Some(quoted) = quote {
             store.quote_post(&post, quoted)?;
         }
-        Ok(post)
+        let Some(typed) = typed else {
+            return Ok((post, None));
+        };
+        let answer = write_answer(store, typed.question.id, typed.body)?;
+        store.record_owner_write(answer.id, by.label, by.signed)?;
+        Ok((post, Some(answer)))
     })?;
     let reply = json!({
         "ok": true,
-        "text": format!("Reply sent to {}", post.addressee),
+        "text": match answered {
+            Some(answer) => format!("Answered {} with {}", answer.addressee, answer.body),
+            None => format!("Reply sent to {}", post.addressee),
+        },
         "post": post.id,
     });
     Ok((reply, Some(post.id)))
@@ -1155,6 +1412,19 @@ fn answer_write(
         error => error,
     })?;
     if !topic.open {
+        // A card its ticket's close or its role withdrew is told apart from
+        // one an answer settled (console-api.md, Errors, 409).
+        let withdrawn = topic
+            .settled_by
+            .as_ref()
+            .is_some_and(|post| crate::store::resolves(post) && post.body.starts_with("Withdrawn"));
+        if withdrawn {
+            return Err(Refusal::coded(
+                409,
+                "withdrawn",
+                &format!("question {} was withdrawn", topic.root.id),
+            ));
+        }
         return Err(StoreError::Settled(topic.root.id).into());
     }
     // `{id}` names a question inside the thread, or any post of a
@@ -1199,14 +1469,7 @@ fn answer_write(
         Some(words) => format!("{}. {}\n\n{words}", chosen.key, chosen.label),
         None => format!("{}. {}", chosen.key, chosen.label),
     };
-    let post = store.new_post(&NewPost {
-        sender: OWNER.to_string(),
-        addressee: None,
-        kind: PostKind::Answer,
-        ticket: None,
-        reply_to: Some(question.id),
-        body,
-    })?;
+    let post = write_answer(store, question.id, body)?;
     store.attach_files(post.id, &files, OWNER)?;
     let reply = json!({
         "ok": true,

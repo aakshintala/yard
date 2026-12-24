@@ -1,6 +1,6 @@
 //! `yard wait` across a `yardd` restart (t-480): a connection closed with no
-//! answer, or refused, is asked again with the same `--after`, after a
-//! pause; a real error ends the wait at once; `--timeout` bounds it all.
+//! answer, or refused, or a proxy's 502 page, is asked again with the same
+//! `--after`, after a pause; a real error ends the wait at once; `--timeout` bounds it all.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -191,10 +191,7 @@ fn a_refusal_or_a_reply_that_is_not_json_ends_the_wait_at_once() {
         let peer = std::thread::spawn(move || {
             let (mut stream, _) = accept(&listener);
             match reply {
-                None => answer(
-                    stream,
-                    &Response::Error("unknown role surveyor".to_string()),
-                ),
+                None => answer(stream, &Response::Error("unknown role surveyor".into())),
                 Some(bytes) => stream.write_all(bytes).unwrap(),
             }
             drop(listener);
@@ -209,60 +206,92 @@ fn a_refusal_or_a_reply_that_is_not_json_ends_the_wait_at_once() {
     }
 }
 
-/// Answer one request on a loopback port with `reply`, a whole HTTP
-/// response, then stop listening, so a retry would be refused.
-fn serve_http(reply: &'static [u8]) -> (String, std::thread::JoinHandle<()>) {
+/// Answer one request on a loopback port with each of `replies` in turn, each
+/// a whole HTTP response, then stop listening, so one more ask would be
+/// refused. The thread ends with the body of each request.
+fn serve_http(replies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let peer = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut seen = Vec::new();
-        let mut byte = [0u8; 1];
-        while !seen.ends_with(b"\r\n\r\n") {
-            stream.read_exact(&mut byte).unwrap();
-            seen.push(byte[0]);
+        let mut bodies = Vec::new();
+        for reply in replies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut byte = [0u8; 1];
+            while !seen.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                seen.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&seen).to_lowercase();
+            let length: usize = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length: "))
+                .map_or(0, |value| value.trim().parse().unwrap());
+            let mut body = vec![0u8; length];
+            stream.read_exact(&mut body).unwrap();
+            stream.write_all(&reply).unwrap();
+            bodies.push(String::from_utf8(body).unwrap());
         }
-        let head = String::from_utf8_lossy(&seen).to_lowercase();
-        let length: usize = head
-            .lines()
-            .find_map(|line| line.strip_prefix("content-length: "))
-            .map_or(0, |value| value.trim().parse().unwrap());
-        stream.read_exact(&mut vec![0u8; length]).unwrap();
-        stream.write_all(reply).unwrap();
-        drop(listener);
+        bodies
     });
     (url, peer)
 }
 
+/// `yard wait` through the network API at `url`.
+fn wait_url(url: &str, timeout: &str) -> Output {
+    hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .args(["wait", "--for", "surveyor", "--after", "7"])
+        .args(["--timeout", timeout])
+        .env("YARD_URL", url)
+        .env("YARD_TOKEN", "token")
+        .env_remove("YARD_CONFIG")
+        .output()
+        .unwrap()
+}
+
 #[test]
 fn a_network_reply_that_is_not_json_or_not_text_ends_the_wait_at_once() {
-    let bad_gateway: &[u8] =
-        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json";
+    // Not a 502, 503 or 504: those with no yardd answer are asked again.
+    let server_error: &[u8] =
+        b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json";
     let not_text: &[u8] =
         b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n\xff\n";
-    for (name, reply) in [("502-with-a-body", bad_gateway), ("not-utf8", not_text)] {
-        let (url, peer) = serve_http(reply);
+    for (name, reply) in [("500-with-a-body", server_error), ("not-utf8", not_text)] {
+        let (url, peer) = serve_http(vec![reply.to_vec()]);
         // A retry would find nothing listening, print a line and end at the
         // timeout with exit 3.
-        let out = hermetic::command(env!("CARGO_BIN_EXE_yard"))
-            .args([
-                "wait",
-                "--for",
-                "surveyor",
-                "--after",
-                "7",
-                "--timeout",
-                "3",
-            ])
-            .env("YARD_URL", &url)
-            .env("YARD_TOKEN", "token")
-            .env_remove("YARD_CONFIG")
-            .output()
-            .unwrap();
+        let out = wait_url(&url, "3");
         peer.join().unwrap();
         assert_eq!(out.status.code(), Some(1), "{name}: {out:?}");
         assert!(out.stdout.is_empty(), "{name}: {out:?}");
         assert_eq!(stderr_lines(&out).len(), 1, "{name}: {out:?}");
+    }
+}
+
+#[test]
+fn a_proxys_502_page_is_asked_again_and_the_wait_returns_the_next_post() {
+    let page =
+        b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 8\r\nConnection: close\r\n\r\nnot json";
+    let body = serde_json::to_string(&post()).unwrap();
+    let posts = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (url, peer) = serve_http(vec![page.to_vec(), posts.into_bytes()]);
+    let out = wait_url(&url, "30");
+    // Before the join: a wait that gave up leaves the server waiting.
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "8\tpost from flywheel\n"
+    );
+    let lines = stderr_lines(&out);
+    assert_eq!(lines.len(), 1, "one line per retry: {lines:?}");
+    assert!(lines[0].contains("502 Bad Gateway"), "{lines:?}");
+    let bodies = peer.join().unwrap();
+    assert_eq!(bodies.len(), 2, "{bodies:?}");
+    for body in &bodies {
+        assert!(body.contains(r#""after":7"#), "keeps --after: {body}");
     }
 }
 

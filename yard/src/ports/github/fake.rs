@@ -38,6 +38,7 @@ pub struct FakeGitHub {
     /// read, in call order.
     order: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
+    pr_created: RefCell<Vec<Option<Timestamp>>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
@@ -172,6 +173,7 @@ impl FakeGitHub {
             squashes: RefCell::new(Vec::new()),
             order: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
+            pr_created: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
@@ -518,6 +520,13 @@ impl FakeGitHub {
         self.extra_runs
             .borrow_mut()
             .push((commit.clone(), run, finished));
+    }
+
+    /// Set the PR's creation time for branch lookup tests.
+    pub fn set_pr_created(&self, pr: PrNumber, at: Timestamp) {
+        if let Some(created) = self.pr_created.borrow_mut().get_mut(pr.0 as usize - 1) {
+            *created = Some(at);
+        }
     }
 
     /// Replace what GitHub shows for `pr`.
@@ -945,6 +954,7 @@ impl GitHub for FakeGitHub {
         if open.is_none() {
             opened.push(request.clone());
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
+            self.pr_created.borrow_mut().push(None);
         } else {
             self.bodies.borrow_mut().push((pr, request.body.clone()));
             self.titles.borrow_mut().push((pr, request.title.clone()));
@@ -952,14 +962,25 @@ impl GitHub for FakeGitHub {
         Ok(pr)
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
         let opened = self.opened.borrow();
         let prs = self.prs.borrow();
-        // `opened` and `prs` run in step: entry n is pull request n + 1.
+        let created = self.pr_created.borrow();
         let theirs: Vec<usize> = opened
             .iter()
             .enumerate()
-            .filter(|(_, earlier)| earlier.repo == repo && earlier.branch == branch)
+            .filter(|(index, earlier)| {
+                earlier.repo == repo
+                    && earlier.branch == branch
+                    && created_since.is_none_or(|since| {
+                        created[*index].is_none_or(|at| at.0 >= since.0.div_euclid(1_000) * 1_000)
+                    })
+            })
             .map(|(index, _)| index)
             .collect();
         let open = theirs
@@ -1586,6 +1607,19 @@ impl GitHub for FakeGitHub {
         Ok(commits)
     }
 
+    /// The history down to `commit`, whole: no page limit.
+    fn base_commits_from(
+        &self,
+        _repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        let history = self.history.borrow();
+        let at = history
+            .iter()
+            .position(|(sha, _)| sha.0.starts_with(commit));
+        Ok(at.map(|at| history[..=at].iter().map(|(sha, _)| sha.clone()).collect()))
+    }
+
     fn commit_ci(&self, _repo: &str, commit: &str) -> Result<super::CommitCi, PortError> {
         let history = self.history.borrow();
         let found = history.iter().find(|(sha, _)| sha.0 == commit);
@@ -1605,6 +1639,16 @@ impl GitHub for FakeGitHub {
             Some((_, super::CommitCi::Ended(_))) => BaseCi::Red,
             _ => BaseCi::Pending,
         })
+    }
+
+    /// The history's CI at `commit` is green: every counted check is there.
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        Ok(self.commit_main_state(repo, commit, counted)? == BaseCi::Green)
     }
 
     fn commit_failed(&self, _repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
@@ -1661,6 +1705,25 @@ impl GitHub for FakeGitHub {
             .collect();
         closed.sort_by_key(|issue| issue.number);
         Ok(closed)
+    }
+
+    /// As if the list were 100 a page.
+    fn repo_comments(
+        &self,
+        _repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        let mut all = self.issue_comments.borrow().clone();
+        all.extend(self.comments.borrow().iter().map(|(issue, body)| {
+            let comment = IssueComment {
+                author: String::new(),
+                body: body.clone(),
+                url: String::new(),
+                created_at: Timestamp(0),
+            };
+            (*issue, comment)
+        }));
+        Ok((all.len().div_ceil(100) <= instead_of).then_some(all))
     }
 
     fn issue_comments(
@@ -1918,6 +1981,45 @@ mod tests {
             .post_status("example/widgets", &head, ReviewStatus::Approved)
             .unwrap();
         (pr, head)
+    }
+
+    #[test]
+    fn find_pr_keeps_a_pr_from_the_tickets_fractional_second() {
+        let github = FakeGitHub::new();
+        let (pr, _) = approved(&github, CheckState::Passed);
+        github.set_pr_created(pr, Timestamp(1_000));
+        assert_eq!(
+            github
+                .find_pr("example/widgets", "yard/t-1", Some(Timestamp(1_500)))
+                .unwrap(),
+            Some(pr)
+        );
+    }
+
+    #[test]
+    fn find_pr_filters_old_open_prs_before_selecting_open_else_latest() {
+        let github = FakeGitHub::new();
+        let (old, head) = approved(&github, CheckState::Passed);
+        let mut closed = FakeGitHub::snapshot(&head, CheckState::Passed);
+        closed.state = PrState::Closed;
+        github.set_pr(old, closed.clone()).unwrap();
+        github.set_pr_created(old, Timestamp(0));
+        let (new, _) = approved(&github, CheckState::Passed);
+        github.set_pr_created(new, Timestamp(2_000));
+        github.set_pr(new, closed).unwrap();
+        github
+            .set_pr(old, FakeGitHub::snapshot(&head, CheckState::Passed))
+            .unwrap();
+        assert_eq!(
+            github.find_pr("example/widgets", "yard/t-1", None).unwrap(),
+            Some(old)
+        );
+        assert_eq!(
+            github
+                .find_pr("example/widgets", "yard/t-1", Some(Timestamp(1_500)))
+                .unwrap(),
+            Some(new)
+        );
     }
 
     #[test]

@@ -17,8 +17,8 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
-//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall` |
-//! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn` |
+//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
+//! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
 //!
@@ -39,6 +39,7 @@ use super::alerts::{AlertKind, Raise};
 use super::cards::{Card, github_card, queued_card, wait_cleared};
 use super::posts::{NewPost, OWNER, PostKind};
 use super::{Store, StoreError};
+use crate::config::RepoOf;
 use crate::ports::job_runner::JobKind;
 use crate::types::{TicketId, Tier, Timestamp};
 
@@ -950,9 +951,25 @@ impl Store {
 
     /// [`Self::condition_role`] and the other roles sent the same.
     fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
-        match self.routing.alerts.condition(name) {
+        let alerts = &self.routing.alerts;
+        match alerts.condition(name, |of| self.role_of(of)) {
             Some(list) => (list.first().to_string(), list.rest().to_vec()),
             None => (OWNER.to_string(), Vec::new()),
+        }
+    }
+
+    /// The role of the repo a condition is about. A ticket the store does
+    /// not hold has no repo, so its alert goes to the triage role.
+    fn role_of(&self, of: RepoOf<'_>) -> String {
+        match of {
+            RepoOf::Repo(repo) => self.repo_role(repo),
+            RepoOf::Ticket(id) => {
+                let repo = id
+                    .parse()
+                    .ok()
+                    .and_then(|id| self.ticket_repo(id).ok().flatten());
+                self.repo_role(repo.as_deref().unwrap_or_default())
+            }
         }
     }
 
@@ -1381,6 +1398,97 @@ mod tests {
         assert_eq!(open_alerts(&store, &["ops", "pace"]), [false, false]);
     }
 
+    /// t-1598: with `stall` and `churn` unset, each ticket's alert goes to
+    /// its repo's role.
+    #[test]
+    fn unset_stall_and_churn_go_to_the_tickets_repos_role() {
+        let (mut store, _) = store();
+        let mut routing = routed("");
+        routing.repo_roles = [
+            ("example/widgets".to_string(), "ops".to_string()),
+            ("example/gadgets".to_string(), "design".to_string()),
+        ]
+        .into();
+        store.set_routing(routing).unwrap();
+        let widget = ticket(&store, "a", &[]).id;
+        let mut other = crate::store::testing::new_ticket("b", &[]);
+        other.repo = "example/gadgets".to_string();
+        let gadget = store.new_ticket(&other).unwrap().id;
+        let mut sent = Vec::new();
+        for (id, role) in [(widget, "ops"), (gadget, "design")] {
+            for kind in ["stall", "churn"] {
+                let name = format!("{kind}:{id}");
+                store.condition_hold(&name, id).unwrap();
+                assert!(store.condition_alert(&name, 0, None).unwrap());
+                sent.push((kind, role, store.condition_role(&name)));
+            }
+        }
+        assert!(
+            sent.iter().all(|(_, role, to)| role == to),
+            "(kind, the repo's role, sent to): {sent:?}"
+        );
+        let mut posted: Vec<String> = store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|post| post.kind == PostKind::Alert)
+            .map(|post| post.addressee)
+            .collect();
+        posted.sort();
+        assert_eq!(posted, ["design", "design", "ops", "ops"]);
+    }
+
+    /// t-1598: a set `stall` or `churn`, one role or a list, wins over the
+    /// role of the ticket's repo.
+    #[test]
+    fn a_set_stall_or_churn_wins_over_the_tickets_repos_role() {
+        let (mut store, _) = store();
+        let mut routing = routed("stall = \"pace\"\nchurn = [\"pace\", \"design\"]");
+        routing.repo_roles = [("example/widgets".to_string(), "ops".to_string())].into();
+        store.set_routing(routing).unwrap();
+        let t = ticket(&store, "a", &[]).id;
+        for (kind, to) in [("stall", &["pace"][..]), ("churn", &["pace", "design"])] {
+            let before = store.posts_since(Timestamp(0)).unwrap().len();
+            let name = format!("{kind}:{t}");
+            store.condition_open(&name, None).unwrap();
+            assert!(store.condition_alert(&name, 0, None).unwrap());
+            let posts = store.posts_since(Timestamp(0)).unwrap();
+            let sent: Vec<&str> = posts[before..]
+                .iter()
+                .map(|post| post.addressee.as_str())
+                .collect();
+            assert_eq!(sent, to, "{kind}");
+        }
+    }
+
+    /// t-1598: an alert open when a reload unsets its key stays with the
+    /// role it was posted to: it ends in that thread, and the repo's role
+    /// hears nothing.
+    #[test]
+    fn an_alert_open_when_its_key_is_unset_ends_in_its_own_thread() {
+        for kind in ["stall", "churn"] {
+            let (mut store, _) = store();
+            store
+                .set_routing(routed(&format!("{kind} = \"pace\"")))
+                .unwrap();
+            let t = ticket(&store, "a", &[]).id;
+            let name = format!("{kind}:{t}");
+            store.condition_open(&name, None).unwrap();
+            assert!(store.condition_alert(&name, 0, None).unwrap());
+            let mut routing = routed("");
+            routing.repo_roles = [("example/widgets".to_string(), "ops".to_string())].into();
+            store.set_routing(routing).unwrap();
+            assert_eq!(store.condition_role(&name), "ops", "the reload took");
+            // A later pass finds it already alerted.
+            assert!(!store.condition_alert(&name, 0, None).unwrap());
+            assert_eq!(open_alerts(&store, &["pace"]), [true]);
+            assert!(store.condition_close(&name).unwrap());
+            assert_eq!(open_alerts(&store, &["pace"]), [false]);
+            assert_eq!(posts_to(&store, "pace").len(), 2, "the alert and its end");
+            assert!(posts_to(&store, "ops").is_empty(), "{kind}");
+        }
+    }
+
     #[test]
     fn a_condition_with_two_holders_closes_when_both_have_released() {
         let (store, _) = store();
@@ -1463,13 +1571,13 @@ mod tests {
             "github",
             "github:r",
             "host:h",
-            "main:r",
+            "main:example/widgets",
             "ci:r",
             "ci-queued:r",
         ] {
             store.condition_hold(name, a).unwrap();
             // A red main's alert waits for the checks it names.
-            if name == "main:r" {
+            if name == "main:example/widgets" {
                 assert!(!store.condition_alert(name, 0, None).unwrap(), "{name}");
             }
             // A host's wait raises no alert: worker.md's host alert covers
@@ -1478,7 +1586,7 @@ mod tests {
                 assert!(!store.condition_alert(name, 0, None).unwrap(), "{name}");
                 continue;
             }
-            let detail = (name == "main:r").then_some("Failed: ci.");
+            let detail = (name == "main:example/widgets").then_some("Failed: ci.");
             assert!(store.condition_alert(name, 0, detail).unwrap(), "{name}");
         }
         let names = |to: &str| -> Vec<String> {
@@ -1510,7 +1618,10 @@ mod tests {
             .iter()
             .map(|open| (open.name.as_str(), open.role.as_str()))
             .collect();
-        assert!(roles.contains(&("main:r", "flywheel")), "{roles:?}");
+        assert!(
+            roles.contains(&("main:example/widgets", "flywheel")),
+            "{roles:?}"
+        );
         assert!(roles.contains(&("github:r", "switchyard")), "{roles:?}");
     }
 
@@ -1532,7 +1643,7 @@ mod tests {
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
         store
-            .condition_set("main:r", &[a, b], Some("Failed: ci (run 7)"))
+            .condition_set("main:example/widgets", &[a, b], Some("Failed: ci (run 7)"))
             .unwrap();
         clock.advance(std::time::Duration::from_secs(31 * 60));
         assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
@@ -1540,8 +1651,8 @@ mod tests {
         let alert = &posts_to(&store, "flywheel")[0];
         assert!(whole(alert).contains("2 tickets"), "{}", whole(alert));
         assert!(whole(alert).contains("ci (run 7)"), "{}", whole(alert));
-        assert!(store.condition_close("main:r").unwrap());
-        assert!(!store.condition_close("main:r").unwrap());
+        assert!(store.condition_close("main:example/widgets").unwrap());
+        assert!(!store.condition_close("main:example/widgets").unwrap());
         let posts = posts_to(&store, "flywheel");
         assert_eq!(posts.len(), 2);
         // t-1194: the clearing line resolves the alert's own thread, never a

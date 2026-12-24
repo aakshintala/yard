@@ -1,7 +1,8 @@
 //! Sends to the Yard app through Apple's push service (app.md,
 //! Notifications; D-301-1), against the fake push service: what each
 //! notification carries, the host the device's environment picks, the key
-//! file's mode, the token's renewal, and the settings that turn it off.
+//! file's mode, the token's renewal, and the settings that turn it off. What
+//! is sealed of a post's message is in `text.rs`.
 
 use std::os::unix::fs::PermissionsExt;
 
@@ -11,11 +12,11 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED, EcdsaKeyPair, KeyPair as _, Unpar
 use super::*;
 use crate::push::apns::{self, Settings, TOKEN_RENEW};
 
-const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+pub(super) const TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
 const SANDBOX_TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 
 /// An Apple push key, as the `.p8` file holds it, and its public half.
-fn p8() -> (String, Vec<u8>) {
+pub(super) fn p8() -> (String, Vec<u8>) {
     let rng = ring::rand::SystemRandom::new();
     let der = EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng)
         .unwrap();
@@ -39,18 +40,18 @@ fn p8() -> (String, Vec<u8>) {
 }
 
 /// Write `pem` to `AuthKey.p8` in `dir` with `mode`.
-fn key_file(dir: &Path, pem: &str, mode: u32) -> PathBuf {
+pub(super) fn key_file(dir: &Path, pem: &str, mode: u32) -> PathBuf {
     let path = dir.join("AuthKey.p8");
     std::fs::write(&path, pem).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
     path
 }
 
-const SETTINGS: &str =
+pub(super) const SETTINGS: &str =
     "apns_key_id = \"KEY123\"\napns_team_id = \"TEAM456\"\napns_topic = \"dev.yard.app\"\n";
 
 /// A bench whose four settings are set and whose key file is `mode`.
-fn app_bench(name: &str, mode: u32) -> (Bench, String, Vec<u8>) {
+pub(super) fn app_bench(name: &str, mode: u32) -> (Bench, String, Vec<u8>) {
     let (pem, public) = p8();
     let held = pem.clone();
     let bench = bench_with(name, move |dir| {
@@ -68,7 +69,7 @@ impl Bench {
         self.keyed_app(token, environment, None)
     }
 
-    fn keyed_app(&self, token: &str, environment: &str, key: Option<&str>) -> i64 {
+    pub(super) fn keyed_app(&self, token: &str, environment: &str, key: Option<&str>) -> i64 {
         self.store
             .add_apns_device(token, environment, key, "Phone app", &self.bound(), OWNER)
             .unwrap()
@@ -77,7 +78,7 @@ impl Bench {
 
 /// A device key pair, as the app would make it: the private half and the
 /// public half as the app sends it, raw X9.63 in base64.
-fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
+pub(super) fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
     use hpke::{Kem as _, Serializable as _};
     let (private, public) = apns::Kem::gen_keypair();
     (private, STANDARD.encode(public.to_bytes()))
@@ -85,7 +86,7 @@ fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
 
 /// `ct` and `enc` of `sent` opened with `private`, as the app's extension
 /// will.
-fn open(sent: &Value, private: &<apns::Kem as hpke::Kem>::PrivateKey) -> Value {
+pub(super) fn open(sent: &Value, private: &<apns::Kem as hpke::Kem>::PrivateKey) -> Value {
     use hpke::Deserializable as _;
     let enc = STANDARD.decode(sent["enc"].as_str().unwrap()).unwrap();
     let ct = STANDARD.decode(sent["ct"].as_str().unwrap()).unwrap();
@@ -130,7 +131,7 @@ fn clear_text(sent: &Value) -> String {
 fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     let (mut bench, _, _) = app_bench("apns-keyed", 0o600);
     let (private, key) = device_key();
-    bench.keyed_app(TOKEN, "production", Some(&key));
+    let id = bench.keyed_app(TOKEN, "production", Some(&key));
     let root = bench.post(
         "surveyor",
         OWNER,
@@ -147,10 +148,18 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     assert_eq!(sent["aps"]["mutable-content"], 1);
     assert!(sent["aps"].get("category").is_none(), "{sent}");
     assert_eq!(sent["thread"], json!(root.to_string()));
+    // In the clear: the app reads it without the extension.
+    assert_eq!(sent["device"], json!(id.to_string()));
     assert_eq!(clear_text(&sent), "surveyor needs you");
+    // The message is the title again, so no subtitle is sealed.
     assert_eq!(
         open(&sent, &private),
-        json!({ "title": "Ship the docs today?", "card_id": root.to_string(), "origin": null })
+        json!({
+            "title": "Ship the docs today?",
+            "card_id": root.to_string(),
+            "origin": null,
+            "text": "Ship the docs today?",
+        })
     );
 
     // The test has no thread: a null card id, no category.
@@ -161,6 +170,24 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     assert_eq!(
         open(&sent, &private),
         json!({ "title": "Test notification", "card_id": null, "origin": null })
+    );
+
+    // A record to confirm: the question asked is sealed, and the record's
+    // name rides in the clear so a press opens its card.
+    let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
+    let record = record_on(&bench, ticket);
+    let got = bench.tick();
+    let sent = payload(&got[0]);
+    assert_eq!(clear_text(&sent), "surveyor needs you");
+    assert_eq!(sent["confirm"], record.name());
+    assert_eq!(
+        open(&sent, &private),
+        json!({
+            "title": "Needs you to confirm an answer: May I rotate the key?",
+            "card_id": null,
+            "origin": null,
+            "text": "May I rotate the key?",
+        })
     );
 }
 
@@ -189,10 +216,10 @@ fn a_keyed_device_is_sent_the_consoles_origin_sealed_with_the_card() {
 #[test]
 fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
     let (mut bench, _, _) = app_bench("apns-unkeyed", 0o600);
-    bench.app(TOKEN, "production");
+    let unkeyed = bench.app(TOKEN, "production");
     // A stored key that is not a P-256 point, as an older or damaged row
     // could hold: sealing fails.
-    bench.keyed_app(SANDBOX_TOKEN, "sandbox", Some("AAAA"));
+    let damaged = bench.keyed_app(SANDBOX_TOKEN, "sandbox", Some("AAAA"));
     let card = bench.post("flywheel", OWNER, PostKind::Question, None, "Ship it?");
     let got = bench.tick();
     assert_eq!(got.len(), 2);
@@ -204,10 +231,16 @@ fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
             json!({ "title": "flywheel", "body": "needs you" })
         );
         assert_eq!(sent["thread"], json!(card.to_string()));
+        // Each is told its own registration.
+        let id = match got.endpoint.ends_with(SANDBOX_TOKEN) {
+            true => damaged,
+            false => unkeyed,
+        };
+        assert_eq!(sent["device"], json!(id.to_string()));
     }
 }
 
-fn payload(got: &Got) -> Value {
+pub(super) fn payload(got: &Got) -> Value {
     serde_json::from_slice(&got.body).unwrap()
 }
 
@@ -233,13 +266,13 @@ fn token_of(got: &Got, public: &[u8]) -> (Value, Value) {
 }
 
 /// Every rule's notification reaches the app as the role's name and one of
-/// two fixed lines, with the thread's id and the Needs you count as the
-/// badge, and nothing else: never the title, the post's text, the command
+/// two fixed lines, with the thread's id, the device's registration id and
+/// the Needs you count as the badge, and nothing else: never the title, the post's text, the command
 /// or an alert's headline. The host is the one the device registered for.
 #[test]
 fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_else() {
     let (mut bench, _, public) = app_bench("apns-words", 0o600);
-    bench.app(TOKEN, "production");
+    let id = bench.app(TOKEN, "production");
     let root = bench.post(
         "surveyor",
         OWNER,
@@ -259,6 +292,7 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         json!({
             "aps": { "alert": { "title": "surveyor", "body": "needs you" }, "badge": 1 },
             "thread": root.to_string(),
+            "device": id.to_string(),
         })
     );
     let body = String::from_utf8_lossy(&got.body);
@@ -297,9 +331,9 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
     assert!(got[0].headers.get("apns-collapse-id").is_none());
     assert!(!sent.to_string().contains("box"));
 
-    // A record to confirm that names no thread: no ticket, no words.
+    // A record to confirm that names no thread: its name, and no words.
     let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
-    record_on(&bench, ticket);
+    let record = record_on(&bench, ticket);
     let got = bench.tick();
     let sent = payload(&got[0]);
     assert_eq!(
@@ -307,6 +341,7 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         json!({ "title": "surveyor", "body": "needs you" })
     );
     assert!(sent.get("thread").is_none(), "{sent}");
+    assert_eq!(sent["confirm"], record.name());
     assert!(
         !sent.to_string().contains("rotate") && !sent.to_string().contains(&ticket.to_string())
     );
@@ -321,7 +356,8 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
     assert_eq!(
         payload(&got[0]),
         json!({ "aps": { "alert": { "title": "yard", "body": "Test notification" },
-                         "badge": crate::service::console::topics::needs_you_count(&bench.store).unwrap() } })
+                         "badge": crate::service::console::topics::needs_you_count(&bench.store).unwrap() },
+                "device": id.to_string() })
     );
 }
 
@@ -491,4 +527,101 @@ fn a_device_token_is_hex_and_the_environment_is_known() {
     assert_eq!(apns::host_for("sandbox"), Some(apns::SANDBOX_HOST));
     assert_eq!(apns::host_for("production"), Some(apns::PRODUCTION_HOST));
     assert_eq!(apns::host_for("staging"), None);
+}
+
+/// systemd hands `LoadCredential=` to a `User=` service as a root-owned file
+/// whose ACL mask reads as group-readable. `/etc/sudoers` has that owner and
+/// mode, so with `/etc` as the credentials directory it stands for one: the
+/// mode rule lets it through, and only reading it fails here. A child process
+/// carries the variable, so no other test sees it.
+#[test]
+fn a_root_owned_0440_credential_is_not_refused_for_its_mode() {
+    const NAME: &str = "a_root_owned_0440_credential_is_not_refused_for_its_mode";
+    // hermetic: this test sets it for the child it starts below.
+    if std::env::var_os("CREDENTIALS_DIRECTORY").is_some_and(|dir| dir == "/etc") {
+        let line = apns::ApnsKey::open(Path::new("/etc/sudoers")).unwrap_err();
+        assert!(!line.contains("group or others"), "{line}");
+        return;
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let out = crate::testing::command(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("{module}::{NAME}"), "--nocapture"])
+        .env("CREDENTIALS_DIRECTORY", "/etc")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("1 passed"), "{said}");
+}
+
+/// A root-owned credential directly in the credentials directory is read in
+/// any group-readable mode; the same mode elsewhere, a file another user owns,
+/// a file others can read, or one group can write is refused (t-1422).
+#[test]
+fn a_credential_is_read_by_its_mode_only_in_the_credentials_directory() {
+    assert!(
+        apns::mode_allows(0o100440, 0, true),
+        "0440 root-owned credential"
+    );
+    assert!(!apns::mode_allows(0o100440, 0, false), "0440 elsewhere");
+    assert!(
+        !apns::mode_allows(0o100440, 1000, true),
+        "0440 not root-owned"
+    );
+    assert!(!apns::mode_allows(0o100444, 0, true), "others can read it");
+    assert!(!apns::mode_allows(0o100460, 0, true), "group can write it");
+    assert!(apns::mode_allows(0o100600, 1000, false), "0600 elsewhere");
+}
+
+/// A valid key as systemd hands it over loads through the whole of opening it:
+/// root-owned, 0440, directly in the credentials directory. The owner is
+/// given, since a test cannot make a root-owned file. The same key elsewhere,
+/// one others can read or its group can write, and one another user owns are
+/// each refused for their mode (t-1422).
+#[test]
+fn a_valid_0440_credential_loads_and_others_are_refused() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = crate::testing::TempDir::new("apns", "credential");
+    let credentials = dir.join("credentials");
+    let below = credentials.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    let (pem, _) = p8();
+    let open = |at: &Path, mode: u32, owner: u32| {
+        let path = key_file(at, &pem, mode);
+        let got = apns::ApnsKey::open_owned(&path, Some(&credentials), |_| owner);
+        std::fs::remove_file(&path).unwrap();
+        got.map(|_| ())
+    };
+    assert_eq!(open(&credentials, 0o440, 0), Ok(()));
+    for (why, at, mode, owner) in [
+        ("elsewhere", &*dir, 0o440, 0),
+        ("in a directory below", &below, 0o440, 0),
+        ("others can read it", &credentials, 0o444, 0),
+        ("group can write it", &credentials, 0o460, 0),
+        ("another user owns it", &credentials, 0o440, 1000),
+    ] {
+        let line = open(at, mode, owner).unwrap_err();
+        assert!(line.contains("group or others"), "{why}: {line}");
+    }
+
+    // `open_in` goes by the file's real owner: this test's own user.
+    let path = key_file(&credentials, &pem, 0o440);
+    let root = std::fs::metadata(&path).unwrap().uid() == 0;
+    let got = apns::ApnsKey::open_in(&path, Some(&credentials));
+    assert_eq!(got.is_ok(), root, "{got:?}");
+}
+
+/// A key file in a directory other than the credentials directory, with group
+/// access, is refused by `open_in`: the exception does not reach it.
+#[test]
+fn a_group_readable_key_outside_the_credentials_directory_is_refused() {
+    let dir = crate::testing::temp_path("apns-outside-credentials");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("credentials")).unwrap();
+    let path = dir.join("apns.p8");
+    std::fs::write(&path, p8().0).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o440)).unwrap();
+    let line = apns::ApnsKey::open_in(&path, Some(&dir.join("credentials"))).unwrap_err();
+    assert!(line.contains("group or others"), "{line}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

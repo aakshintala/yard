@@ -23,6 +23,7 @@ fn serial() -> std::sync::MutexGuard<'static, ()> {
 /// these to hand: `say <line>`, `tool` (a tool call starts), `answered` (its
 /// result), `take` (read one message line from stdin into `$m` and append
 /// it to `N.read`), `replay` (show `$m` in the stream as the model given it),
+/// `unasked` (the result line of a message sent without asking the model),
 /// `result <text>`, `mark <name>` and `wait_for <name>`. Every step is
 /// appended to `trace`.
 fn fake() -> PathBuf {
@@ -55,6 +56,10 @@ replay() {
   printf '%s\n' "$m" | sed 's/^{/{"isReplay":true,"session_id":"s-1",/'
   trace "given $(printf '%s' "$m" | sed 's/.*"text":"\([^"]*\)".*/\1/')"
 }
+unasked() {
+  say '{"type":"result","subtype":"success","is_error":false,"num_turns":0,"result":"","session_id":"s-1","total_cost_usd":0,"usage":{"input_tokens":0,"output_tokens":0},"model_usage_since_last_result":{}}'
+  trace unasked
+}
 result() {
   printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"s-1"}\n' "$1"
   trace "result $1"
@@ -84,7 +89,7 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(60),
         deadline: None,
         grace: Duration::from_secs(2),
-        prompt_tool: None,
+        owner_messages: Vec::new(),
         keep_days: None,
         compact_tokens: None,
         startup: None,
@@ -406,6 +411,145 @@ fn a_message_during_a_retried_attempt_is_held_and_read_in_it() {
     assert_eq!(handle.send("after"), Sent::Ended);
 }
 
+/// A run with two owner messages: Claude Code is written yard's text and
+/// each message as a user message of its own, and only the last asks the
+/// model. The result line of an unasked message ends no turn, so a message
+/// sent later still reaches the run.
+#[test]
+fn claude_gets_each_owner_message_as_its_own_user_message() {
+    let _serial = serial();
+    let dir = fake();
+    script(
+        &dir,
+        1,
+        "take\ntake\nunasked\nunasked\ntool\nmark in-tool\ntake\nanswered\nreplay\n\
+         result 'ok\\n\\nSTATUS: DONE'\ncat >/dev/null\n",
+    );
+    let handle = Handle::default();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let spec = Spec {
+        owner_messages: vec!["Yes, go.\n\nBut not on Friday. ".into(), "/ship it".into()],
+        ..spec(&dir)
+    };
+    let run = {
+        let (h, told) = (handle.clone(), std::sync::Arc::clone(&told));
+        std::thread::spawn(move || {
+            harness::run(&spec, &h, &mut |e| {
+                if let harness::Event::Told(text) = e {
+                    told.lock().unwrap().push(text.clone());
+                }
+            })
+        })
+    };
+    wait_for(&dir, "in-tool");
+    assert_eq!(send(&handle, "mid-run").join().unwrap(), Sent::Sent);
+    let done = run.join().unwrap();
+    assert_eq!(done.last.text, "ok\n\nSTATUS: DONE");
+    assert_eq!(done.status, "DONE");
+
+    let yards = harness::status::with_instruction("do it");
+    assert_eq!(texts(&dir, "1.stdin"), std::slice::from_ref(&yards));
+    assert_eq!(
+        texts(&dir, "1.read"),
+        ["Yes, go.\n\nBut not on Friday. ", "/ship it", "mid-run"]
+    );
+    let asks = |file: &str| -> Vec<bool> {
+        std::fs::read_to_string(dir.join(file))
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let v: serde_json::Value = serde_json::from_str(line).unwrap();
+                assert_eq!(v["message"]["content"].as_array().unwrap().len(), 1);
+                v["shouldQuery"] != false
+            })
+            .collect()
+    };
+    assert_eq!(asks("1.stdin"), [false]);
+    assert_eq!(asks("1.read"), [false, true, true]);
+    assert_eq!(
+        *told.lock().unwrap(),
+        [
+            format!("{yards}\n\nYes, go.\n\nBut not on Friday. \n\n/ship it"),
+            "mid-run".to_string()
+        ]
+    );
+}
+
+/// A further attempt resumes a session that was seen to take the owner's
+/// message, so it does not give it again.
+#[test]
+fn a_retried_attempt_does_not_repeat_the_owner_messages() {
+    let _serial = serial();
+    let dir = fake();
+    script(
+        &dir,
+        1,
+        "m=$prompt\nreplay\nunasked\ntake\nreplay\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\
+         \"is_error\":true,\"api_error_status\":500,\"num_turns\":0,\
+         \"result\":\"overloaded\",\"session_id\":\"s-1\"}'\ncat >/dev/null\n",
+    );
+    script(
+        &dir,
+        2,
+        "result 'ok\\n\\nSTATUS: DONE'\ncat > \"$d/2.rest\"\n",
+    );
+    let spec = Spec {
+        owner_messages: vec!["Yes, go.".into()],
+        ..spec(&dir)
+    };
+    let done = harness::run(&spec, &Handle::default(), &mut |_| {});
+    assert_eq!(done.retries, 1);
+    assert_eq!(done.status, "DONE");
+    assert_eq!(texts(&dir, "1.read"), ["Yes, go."]);
+    assert_eq!(texts(&dir, "2.stdin").len(), 1);
+    assert!(!texts(&dir, "2.stdin")[0].contains("Yes, go."));
+    assert_eq!(std::fs::read_to_string(dir.join("2.rest")).unwrap(), "");
+}
+
+/// An attempt that ends on a provider error before the session took every
+/// owner message: the next gives those it did not take, and only those, and
+/// again while they stay untaken.
+#[test]
+fn a_retried_attempt_gives_the_owner_messages_the_session_did_not_take() {
+    let _serial = serial();
+    let dir = fake();
+    let error = "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\
+         \"is_error\":true,\"api_error_status\":500,\"num_turns\":0,\
+         \"result\":\"overloaded\",\"session_id\":\"s-1\"}'\n";
+    script(
+        &dir,
+        1,
+        &format!("m=$prompt\nreplay\nunasked\ntake\nreplay\n{error}"),
+    );
+    // Its session takes the retry's own text, then fails too.
+    script(&dir, 2, &format!("m=$prompt\nreplay\nunasked\n{error}"));
+    script(
+        &dir,
+        3,
+        "m=$prompt\nreplay\nunasked\ntake\nreplay\nresult 'ok\\n\\nSTATUS: DONE'\n\
+         cat > \"$d/3.rest\"\n",
+    );
+    let spec = Spec {
+        owner_messages: vec!["Yes, go.".into(), "Not on Friday.".into()],
+        ..spec(&dir)
+    };
+    let mut told = Vec::new();
+    let done = harness::run(&spec, &Handle::default(), &mut |e| {
+        if let harness::Event::Told(text) = e {
+            told.push(text.clone());
+        }
+    });
+    assert_eq!(done.retries, 2);
+    assert_eq!(done.status, "DONE");
+    assert_eq!(texts(&dir, "1.read"), ["Yes, go."]);
+    let retry = harness::status::with_instruction(harness::RETRY_PROMPT);
+    assert_eq!(texts(&dir, "3.stdin"), std::slice::from_ref(&retry));
+    assert_eq!(texts(&dir, "3.read"), ["Not on Friday."]);
+    assert_eq!(std::fs::read_to_string(dir.join("3.rest")).unwrap(), "");
+    let again = format!("{retry}\n\nNot on Friday.");
+    assert_eq!(told[1..], [again.clone(), again]);
+}
+
 /// A scratch dir with a stand-in `cursor-agent`. `--version` prints a
 /// version. Attempt N writes its argv to `N.argv` and its whole standard
 /// input to `N.stdin` (Cursor reads the prompt to its end), then runs
@@ -517,6 +661,85 @@ fn a_message_to_an_ended_cursor_run_answers_ended() {
         std::fs::read_to_string(dir.join("count")).unwrap().trim(),
         "1"
     );
+}
+
+/// Cursor takes one message: yard's text, then the owner's messages in
+/// order, theirs last.
+#[test]
+fn a_cursor_run_gets_the_owner_messages_last_in_its_one_message() {
+    let _serial = serial();
+    let dir = fake_cursor();
+    script(&dir, 1, "result 'ok\\n\\nSTATUS: DONE'\n");
+    let spec = Spec {
+        owner_messages: vec!["Yes, go.".into(), "Not on Friday.".into()],
+        ..cursor_spec(&dir)
+    };
+    let done = harness::run(&spec, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("1.stdin")).unwrap(),
+        format!(
+            "{}\n\nYes, go.\n\nNot on Friday.",
+            harness::status::with_instruction("do it")
+        )
+    );
+}
+
+/// The real Claude Code holds each owner message as a user message of its
+/// own, before the model's first tool call: read from the session's own
+/// record, not the stream. Starts a model, so it runs only when asked, as
+/// the test below.
+#[test]
+#[ignore = "starts a real model"]
+fn live_claude_holds_each_owner_message_as_its_own_user_message() {
+    let _serial = serial();
+    let dir = std::fs::canonicalize(fake()).unwrap();
+    let parts = [
+        "This is yard's text. The owner's messages follow.",
+        "Run `echo PELICAN` with your Bash tool, then reply with the word it printed.",
+        "Also run `echo HERON` with your Bash tool, and reply with both words.",
+    ];
+    let spec = Spec {
+        program: hermetic::opt_in("HARNESS_CLAUDE").unwrap_or_else(|| "claude".into()),
+        model: hermetic::opt_in("HARNESS_MODEL").unwrap_or_else(|| "claude-opus-5-5".into()),
+        prompt: parts[0].into(),
+        owner_messages: parts[1..].iter().map(|p| p.to_string()).collect(),
+        status: false,
+        ..spec(&dir)
+    };
+    let done = harness::run(&spec, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last.error);
+    let text = &done.last.text;
+    assert!(text.contains("PELICAN") && text.contains("HERON"), "{text}");
+
+    let record = harness::claude::sessions_dir(&dir, &hermetic::opt_in)
+        .unwrap()
+        .join(format!("{}.jsonl", done.last.session_id.unwrap()));
+    let mut held = Vec::new();
+    let mut called = false;
+    for line in std::fs::read_to_string(record).unwrap().lines() {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let content = &v["message"]["content"];
+        if v["type"] == "assistant" {
+            called = content
+                .as_array()
+                .is_some_and(|items| items.iter().any(|item| item["type"] == "tool_use"));
+            if called {
+                break;
+            }
+        } else if v["type"] == "user" {
+            // One entry per user message, with all its text blocks.
+            held.push(match content.as_str() {
+                Some(text) => vec![text.to_string()],
+                None => (content.as_array().unwrap().iter())
+                    .map(|item| item["text"].as_str().unwrap_or_default().to_string())
+                    .collect(),
+            });
+        }
+    }
+    assert!(called, "the model called no tool");
+    assert_eq!(held, parts.map(|part| vec![part.to_string()]));
+    eprintln!("harness {:?}, held {held:?}", done.last.version);
 }
 
 /// The run in harness.md's Evidence, repeated through the channel: the real

@@ -26,6 +26,7 @@ mod calls;
 mod config;
 mod link;
 mod serve;
+mod update;
 
 pub use config::{WorkerConfig, WorkerError, bare_root, key_kind, key_ticket};
 use link::{Ending, Link, ask_yardd, fetch_token_from, stop_named};
@@ -44,7 +45,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::ports::PortError;
 use crate::ports::git::live::LiveGit;
-use protocol::{FILES, Message};
+use protocol::{FILES, Message, RERUN_LOG};
 
 // What `tests` reaches through `use super::*`.
 #[cfg(test)]
@@ -252,6 +253,15 @@ pub struct Worker {
     /// Tests: how many heartbeat acks were taken in.
     #[cfg(test)]
     pub(crate) acks_taken: AtomicU64,
+    /// Held while an order for the update helper is carried out: the helper
+    /// takes one request at a time.
+    updating: Mutex<()>,
+    /// The last order the helper never answered, until one is.
+    unanswered: Mutex<Option<crate::update_helper::Answer>>,
+    /// The version the worker registers with; [`protocol::VERSION`] but in
+    /// tests.
+    #[cfg(test)]
+    pub(crate) version: Mutex<String>,
     /// The number of the live connection; 0 while none is.
     live: AtomicU64,
     connections: AtomicU64,
@@ -384,9 +394,16 @@ pub(crate) fn job_file(state: &Path, key: &str, name: &str) -> Option<PathBuf> {
     let key = &files_key(state, key);
     match name {
         "base/stdout" => Some(state.join(format!("{key}-base")).join("stdout")),
+        RERUN_LOG => Some(rerun_log(state, key)),
         name if FILES.contains(&name) => Some(state.join(key).join(name)),
         _ => None,
     }
+}
+
+/// The log of the rerun of the check whose files are under `key`.
+fn rerun_log(state: &Path, key: &str) -> PathBuf {
+    let suffix = crate::ports::job_runner::live::RERUN_SUFFIX;
+    state.join(format!("{key}{suffix}")).join("stdout")
 }
 
 /// The key whose job dir holds the files of the job under `key`: the test

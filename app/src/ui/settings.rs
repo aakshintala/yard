@@ -285,11 +285,16 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
 
 /// A row that opens its screen: its label, what it holds now, and a chevron pointing right.
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
-    line_inked(key, label, detail, red, false, k)
+    line_inked(key, label, detail, red, false, false, k)
+}
+
+/// A `line` that is one choice of several: a tick stands before the chosen one's name.
+pub(super) fn choice(key: String, label: &str, picked: bool, k: &Kit) -> El {
+    line_inked(key, label, None, false, false, picked, k).a11y_selected(picked)
 }
 
 /// A row as `line` draws it, its detail drawn as bad when `bad`.
-fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, k: &Kit) -> El {
+fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, ticked: bool, k: &Kit) -> El {
     let mut out = row()
         .key(key)
         .w_full()
@@ -298,7 +303,11 @@ fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: 
         .gap(8.0)
         .center_y()
         .role("button")
-        .label(label.to_owned())
+        .label(label.to_owned());
+    if ticked {
+        out = out.child(super::icons::mark(&super::icons::CHECK, k.ty.ui.size, k.c.text_base));
+    }
+    out = out
         .child(
             text(label.to_owned())
                 .font(k.ty.ui)
@@ -366,8 +375,7 @@ fn running(read: Option<&Read>, k: &Kit) -> El {
             )
             .on_press(open_section(Kind::Limits)),
         )
-        .child(line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)))
-        .child(line("settings-roles".into(), "Roles", None, false, k).on_press(open_section(Kind::Roles)));
+        .child(line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)));
     out
 }
 
@@ -392,7 +400,7 @@ fn record(system: Option<&System>, k: &Kit) -> El {
             .on_press(open_section(Kind::Answers)),
     )
     .child(
-        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, k)
+        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, false, k)
             .on_press(open_section(Kind::Backups)),
     )
 }
@@ -469,6 +477,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
     let seen = col()
         .w_full()
         .child(heading("What you see", k))
+        .child(super::theme::row(device.theme, k, device.pane[0]))
         .child(
             line(
                 "settings-text-size".into(),
@@ -651,7 +660,6 @@ pub(super) mod tests {
             ("settings-models", "section"),
             ("settings-limits", "section"),
             ("settings-files", "section"),
-            ("settings-roles", "section"),
             ("settings-answers", "section"),
             ("settings-backups", "section"),
             ("settings-restart-role", "act"),
@@ -1009,23 +1017,6 @@ pub(super) mod tests {
         assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-error"));
         assert!(!has(&rt, "confirm-D-131-1-no"), "a retracted answer has no button");
         assert!(texts(&rt).contains(&"Not what I said".to_owned()), "{:?}", texts(&rt));
-    }
-
-    #[test]
-    fn a_role_opens_its_sheet_and_a_role_with_no_direct_row_is_listed() {
-        let fake = Arc::new(Fake::console());
-        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
-        nav["roles"]["scout"] = json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null});
-        fake.serve("/api/nav", nav.to_string());
-        let mut rt = settings(&fake);
-        reach(&mut rt, "settings-roles");
-        click(&mut rt, "settings-roles");
-        assert!(has(&rt, "settings-role-scout"), "a role with a mark and no Direct row");
-        compare(&mut rt, "section-roles-phone");
-        click(&mut rt, "settings-role-surveyor");
-        // The role's sheet (console-api.md, "A role's sheet"), not the Direct conversation page.
-        until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.role == "surveyor"));
-        assert!(has(&rt, "sheet") && !has(&rt, "channel"));
     }
 
     #[test]

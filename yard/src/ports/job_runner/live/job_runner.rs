@@ -245,6 +245,41 @@ impl JobRunner for LiveJobRunner {
         })
     }
 
+    /// With the environment of the job's order, so it asks the hub of the
+    /// same `FIBER_HOME` the job did.
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let order = read(&self.dir(key).join(ORDER))?
+            .ok_or_else(|| failed(format!("no job under key {key}")))?;
+        let order: Order =
+            serde_json::from_str(&order).map_err(|e| failed(format!("order of {key}: {e}")))?;
+        Ok(harness::fiber::answers::answers(&order.env, within))
+    }
+
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let order = read(&self.dir(key).join(ORDER))?
+            .ok_or_else(|| failed(format!("no job under key {key}")))?;
+        let order: Order =
+            serde_json::from_str(&order).map_err(|e| failed(format!("job {key}: order: {e}")))?;
+        let stop = harness::fiber::stop::stop(&order.env, session, within);
+        let usage = stop.usage;
+        Ok(SessionStop {
+            stopped: stop.stopped,
+            input_tokens: usage.map(|u| u.input),
+            output_tokens: usage.map(|u| u.output),
+            cache_read_tokens: usage.map(|u| u.cache_read),
+            cache_write_tokens: usage.map(|u| u.cache_write),
+        })
+    }
+
     fn compactions_confirmed(
         &self,
         job: &JobHandle,
@@ -282,7 +317,12 @@ impl JobRunner for LiveJobRunner {
             return Ok(result);
         }
         if kind == JobKind::Check {
-            let (failed, flaky) = self.after_rerun(key)?;
+            let AfterRerun {
+                mut failed,
+                flaky,
+                log,
+            } = self.after_rerun(key)?;
+            failed.extend(self.check_scans(key)?);
             let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.
             // A base run killed at its timeout fails the tests it names as
@@ -292,6 +332,8 @@ impl JobRunner for LiveJobRunner {
                     let base = base_key(key);
                     let (mut on_base, running) = self.check_named(&base)?;
                     on_base.extend(running);
+                    let base_log = read(&self.dir(&base).join("stdout"))?.unwrap_or_default();
+                    on_base.extend(failed_scans(&base_log));
                     (on_base, self.timed_out_check(&base)?)
                 }
                 None => (Vec::new(), false),
@@ -312,7 +354,7 @@ impl JobRunner for LiveJobRunner {
                 .trim()
                 .to_string();
             return Ok(JobResult {
-                log: dir.join("stdout").display().to_string(),
+                log: log.display().to_string(),
                 tokens: None,
                 usage: Usage {
                     build: self.check_measure(key),
@@ -347,7 +389,30 @@ impl JobRunner for LiveJobRunner {
             usage.worktree_build_mb = worktree_build_mb;
             usage
         };
-        let record = match self.ended_record(key, Duration::ZERO)? {
+        let ended = self.ended_record(key, Duration::ZERO)?;
+        if ended.is_some() && kind == JobKind::Helper {
+            let policy = self
+                .output_roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&dir)
+                .cloned();
+            let collect = match policy {
+                Some(Some((identity, limits))) => Some((limits, Some(identity))),
+                Some(None) => None,
+                None => fs::read_to_string(dir.join(ORDER))
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Order>(&text).ok())
+                    .and_then(|order| order.outputs)
+                    .map(|limits| (limits, None)),
+            };
+            if let Some((limits, expected)) = collect
+                && let Err(error) = outputs::finish(&dir, &limits, expected)
+            {
+                eprintln!("could not publish helper output manifest: {error}");
+            }
+        }
+        let record = match ended {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");

@@ -7,18 +7,22 @@ use serde_json::{Value, json};
 
 use super::{Held, Moved, NewTicket, Store, StoreError};
 use crate::ports::job_runner::Slice;
+use crate::service::console::{intro, section};
 use crate::types::TicketId;
 
 /// The event a split records on its parent and on each slice.
 pub const TICKET_SPLIT: &str = "ticket.split";
 /// The event a ruling at a `too_big` park records: the ticket stays whole.
 pub const TICKET_WHOLE: &str = "ticket.whole";
+/// The heading a slice keeps its parent's problem under.
+const PARENT_PROBLEM: &str = "The problem of the ticket this was split from";
 /// How many slices a split may have.
 pub const SLICES: std::ops::RangeInclusive<usize> = 2..=3;
 
 /// What is wrong with a questions form's `estimate` and `split`, against the
 /// repo's `split_lines`: a split needs 2 or 3 slices, each a non-blank
-/// `title`, `body` and `leaves`, and only an estimate over `split_lines`
+/// `title`, `body` and `leaves`, a body that opens with `## Problem` and
+/// `## After this`, and only an estimate over `split_lines`
 /// has one. Questions asked park first and split once answered; a completed
 /// form (no questions) on a ticket no split filed must carry an `estimate`,
 /// and over `split_lines` it must have a split.
@@ -38,6 +42,7 @@ pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> 
     }
     if given {
         faults.extend(slice_faults(split));
+        faults.extend(opening_faults(split));
         if asking {
             faults.push(
                 "`split`: not with `questions`: ask them, and split once they are answered"
@@ -102,6 +107,25 @@ fn slice_faults(split: &Value) -> Vec<String> {
     faults
 }
 
+/// The slices of a job's `split` whose body does not open with its two
+/// parts. A split by hand is not asked: its filer is warned instead.
+fn opening_faults(split: &Value) -> Vec<String> {
+    let slices = split.as_array().into_iter().flatten().enumerate();
+    slices
+        .filter_map(|(n, slice)| {
+            let body = slice["body"]
+                .as_str()
+                .filter(|text| !text.trim().is_empty())?;
+            let fault = crate::ticket_body::opening_fault(body)?;
+            Some(format!(
+                "`split` slice {}: `body` must open with `## Problem` then `## After this`, \
+                 each with text: {fault}",
+                n + 1
+            ))
+        })
+        .collect()
+}
+
 impl Store {
     /// The `split_lines` of `repo`, or the default.
     pub fn split_lines(&self, repo: &str) -> u32 {
@@ -121,6 +145,15 @@ impl Store {
                     .as_array()
                     .is_some_and(|slices| slices.iter().any(|id| id.as_str() == Some(&own)))
         }))
+    }
+
+    /// Whether `ticket` is part of split work: a `ticket.split` is on its
+    /// record, as a slice or as the ticket that was split.
+    pub fn is_split_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .any(|row| row.name == TICKET_SPLIT))
     }
 
     /// Whether the ticket's newest questions pass asked questions with no
@@ -182,12 +215,13 @@ impl Store {
         })
     }
 
-    /// The triage role's split by hand, at a `too_big` park: the same filing
+    /// The triage role's split by hand, at a `too_big` or `plan_review`
+    /// park: the same filing
     /// as [`Store::file_split`], in one transaction with the parent's close
     /// request, so the slices are recorded as slices (no questions step
     /// splits them again), the parent's dependents wait on the last slice,
     /// and the parent closes "split into ...". Only the repo's triage role
-    /// may, and only while `ticket` is parked `too_big`. `slices` is the
+    /// may, and only while `ticket` is parked `too_big` or `plan_review`. `slices` is the
     /// questions form's `split` list. Returns the slices in order.
     pub fn split_by_hand(
         &self,
@@ -203,24 +237,31 @@ impl Store {
         let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
         let tx = self.transaction()?;
         let rows = self.events(ticket)?;
-        if super::decisions::open_park(&rows) != Some(crate::conductor::ParkReason::TooBig) {
-            return Err(refuse(format!(
-                "{ticket} is not parked too_big: only a ticket parked too_big is split by hand"
-            )));
-        }
+        use crate::conductor::ParkReason;
+        let parked = match super::decisions::open_park(&rows) {
+            Some(ParkReason::TooBig) => "too_big",
+            // A role's plan review splits as a too-big park does (t-1260).
+            Some(ParkReason::PlanReview) => "plan_review",
+            _ => {
+                return Err(refuse(format!(
+                    "{ticket} is not parked too_big or plan_review: only a ticket parked at \
+                     one of them is split by hand"
+                )));
+            }
+        };
         // The recorded taker: a park moved by hand, or opened before a
         // routing change, is split by the role holding it.
         let taker = match self.open_park(ticket)? {
             Some(park) => park.addressee,
             None => {
                 let repo = self.ticket(ticket)?.repo;
-                self.routing.taker_in("too_big", None, Some(&repo))
+                self.routing.taker_in(parked, None, Some(&repo))
             }
         };
         // Admin passes every role check (identities.md, section 1).
         if by != taker && by != super::ADMIN {
             return Err(refuse(format!(
-                "{ticket} is parked too_big: only {taker}, its park's taker, splits it"
+                "{ticket} is parked {parked}: only {taker}, its park's taker, splits it"
             )));
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {
@@ -248,9 +289,10 @@ impl Store {
         {
             let held_ticket = parent;
             let parent = self.ticket(parent)?;
+            let problem = parent_problem(&parent.body);
             let mut filed: Vec<TicketId> = Vec::new();
             for (n, slice) in slices.iter().enumerate() {
-                let body = format!(
+                let mut body = format!(
                     "{}\n\nSlice {} of {} of {}: {}. It leaves working: {}",
                     slice.body.trim_end(),
                     n + 1,
@@ -259,6 +301,16 @@ impl Store {
                     parent.title,
                     slice.leaves.trim(),
                 );
+                // A slice keeps its parent's evidence (t-1250), under its own
+                // heading, unless it is the slice's own problem word for word.
+                if let Some(problem) = problem.as_deref()
+                    && section(&slice.body, "problem").as_deref() != Some(problem)
+                {
+                    body.push_str("\n\n## ");
+                    body.push_str(PARENT_PROBLEM);
+                    body.push_str("\n\n");
+                    body.push_str(problem);
+                }
                 let new = NewTicket {
                     github_issue: None,
                     repo: parent.repo.clone(),
@@ -271,6 +323,7 @@ impl Store {
                 };
                 let moved = Moved {
                     milestone: parent.milestone.clone(),
+                    labels: parent.labels.clone(),
                     ..Moved::default()
                 };
                 let ticket = self.new_ticket_moved_by(Some(&parent.filed_by), &new, &moved)?;
@@ -329,12 +382,53 @@ impl Store {
     }
 }
 
+/// The problem a parent states, for its slices: its `## Problem` section
+/// when it has one with text, else its prose before `Done when`, either as a
+/// `## Done when` heading or a line opening `Done when`, without the
+/// headings in it.
+fn parent_problem(body: &str) -> Option<String> {
+    if let Some(problem) = section(body, "problem").filter(|text| !text.is_empty()) {
+        return Some(problem);
+    }
+    let text = intro(body)?;
+    let prose: Vec<&str> = text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("Done when"))
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let prose = prose.join("\n").trim().to_string();
+    (!prose.is_empty()).then_some(prose)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// t-1250: a slice takes its parent's `## Problem`, else the prose
+    /// before `Done when`, else nothing.
+    #[test]
+    fn a_parents_problem_is_its_section_else_its_opening_prose() {
+        let headed = "## Problem\n\nIt breaks.\n\n## After\n\nIt works.\n";
+        assert_eq!(parent_problem(headed).as_deref(), Some("It breaks."));
+        let prose = "The file is too long.\n\nEvery ticket conflicts.\n\nDone when: split.\n";
+        assert_eq!(
+            parent_problem(prose).as_deref(),
+            Some("The file is too long.\n\nEvery ticket conflicts.")
+        );
+        let heading = "It is slow.\n\n## Done when\n\n- [ ] fast\n";
+        assert_eq!(parent_problem(heading).as_deref(), Some("It is slow."));
+        assert_eq!(parent_problem("## Done when\n\n- [ ] x\n"), None);
+        // Prose under another heading is the problem without the heading.
+        let background = "## Background\n\nThe tests conflict.\n\n## Done when\n\n- [ ] x\n";
+        assert_eq!(
+            parent_problem(background).as_deref(),
+            Some("The tests conflict.")
+        );
+    }
+
     fn slice(title: &str) -> Value {
-        json!({"title": title, "body": "Do part.", "leaves": "main green"})
+        let body = "## Problem\n\nIt breaks.\n\n## After this\n\nIt works.";
+        json!({"title": title, "body": body, "leaves": "main green"})
     }
 
     #[test]
@@ -386,5 +480,15 @@ mod tests {
         assert!(split_faults(&huge, 800, false)[0].contains("`estimate`: at most"));
         let text = json!({"estimate": 1200, "split": "two parts"});
         assert!(split_faults(&text, 800, false)[0].contains("must be a list"));
+    }
+
+    #[test]
+    fn a_jobs_slice_without_its_opening_parts_is_named() {
+        let bare = json!({"title": "b", "body": "## Done when", "leaves": "main green"});
+        let split = json!({"estimate": 1200, "split": [slice("a"), bare]});
+        let faults = split_faults(&split, 800, false);
+        assert_eq!(faults.len(), 1, "{faults:?}");
+        assert!(faults[0].contains("slice 2"), "{faults:?}");
+        assert!(faults[0].contains("`## Problem`"), "{faults:?}");
     }
 }

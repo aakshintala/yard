@@ -34,7 +34,10 @@ pub fn standing_of(store: &Store, topic: &Topic) -> Result<Option<i64>, StoreErr
 /// standing topic's, `read` its own seen mark. `event` posts are left out.
 pub fn threads_json(replies: &[Post], marks: &DmMarks, read: i64) -> BTreeMap<i64, Value> {
     let mut held: BTreeMap<i64, Vec<&Post>> = BTreeMap::new();
-    for post in replies.iter().filter(|post| post.kind != PostKind::Event) {
+    for post in replies
+        .iter()
+        .filter(|post| post.kind != PostKind::Event && !post.turn)
+    {
         if let Some(top) = marks.tops.get(&post.id) {
             held.entry(*top).or_default().push(post);
         }
@@ -88,5 +91,21 @@ pub fn standing_threads(store: &Store, standing: Option<i64>) -> Result<Vec<Valu
         return Ok(Vec::new());
     };
     let read = store.read_of(standing)?.map_or(0, |(post, _)| post);
-    Ok(threads_json(&replies, &marks, read).into_values().collect())
+    let marked = store.unread_marks_in(standing)?;
+    Ok(threads_json(&replies, &marks, read)
+        .into_iter()
+        .map(|(top, mut thread)| {
+            thread["marked"] = json!(marked.contains_key(&top));
+            thread
+        })
+        .collect())
+}
+
+/// The messages of the standing topic of root `standing` whose thread the
+/// owner marked unread, those with no reply too.
+pub fn marked_messages(store: &Store, standing: Option<i64>) -> Result<Vec<i64>, StoreError> {
+    let Some(standing) = standing else {
+        return Ok(Vec::new());
+    };
+    Ok(store.unread_marks_in(standing)?.into_keys().collect())
 }

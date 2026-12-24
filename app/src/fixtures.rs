@@ -105,12 +105,23 @@ pub struct Fake {
     /// The token of the console's live session: with one, a write under `/api/` that does not
     /// carry it is 401 `sign_in`.
     session: Mutex<Option<String>>,
+    /// While set, a read under `/api/` that does not carry the live session's token is 401
+    /// `sign_in`, as every read is on a console (console-api.md, "Every read wants a reader").
+    readers: Mutex<bool>,
     /// While set, a write is recorded but its answer is held back.
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
-    reads_held: (Mutex<Option<String>>, Condvar),
+    reads_held: (Mutex<Vec<String>>, Condvar),
+    /// The next read of this path is held, then answered with this body whatever is served by then.
+    held_next: Mutex<Option<(String, String)>>,
+    /// While set, the read held by `held_next` waits.
+    next_held: (Mutex<bool>, Condvar),
+    blocked: Mutex<usize>,
     /// A read whose path starts with this is answered with the status.
     failing: Mutex<Option<(String, u16)>>,
+    /// A read whose path starts with this waits the duration, as one the client gives up on,
+    /// then has no answer.
+    timing_out: Mutex<Option<(String, std::time::Duration)>>,
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The answer to every upload, or `None` to store each under the next id.
@@ -147,9 +158,14 @@ impl Fake {
             heads: Mutex::default(),
             auth: Mutex::default(),
             session: Mutex::default(),
+            readers: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
-            reads_held: (Mutex::new(None), Condvar::new()),
+            reads_held: (Mutex::new(Vec::new()), Condvar::new()),
+            held_next: Mutex::new(None),
+            next_held: (Mutex::new(false), Condvar::new()),
+            blocked: Mutex::new(0),
             failing: Mutex::new(None),
+            timing_out: Mutex::new(None),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
@@ -185,6 +201,12 @@ impl Fake {
     /// other with 401 `sign_in`.
     pub fn require_session(&self, token: &str) {
         *self.session.lock().unwrap() = Some(token.to_owned());
+    }
+
+    /// From now on, answer a read under `/api/` 401 `sign_in` unless it carries the token
+    /// [`Fake::require_session`] named.
+    pub fn require_reader(&self) {
+        *self.readers.lock().unwrap() = true;
     }
 
     /// Each write's headers.
@@ -296,13 +318,42 @@ impl Fake {
         *self.failing.lock().unwrap() = status.map(|s| (prefix.to_owned(), s));
     }
 
+    /// From now on a read of a path that starts with `prefix` waits `stall`, as a read does that
+    /// the client gives up on at its limit, then has no answer; `None` stops.
+    pub fn time_out_reads(&self, prefix: &str, stall: Option<std::time::Duration>) {
+        *self.timing_out.lock().unwrap() = stall.map(|d| (prefix.to_owned(), d));
+    }
+
+    /// How many reads are held back now, past being recorded.
+    pub fn blocked(&self) -> usize {
+        *self.blocked.lock().unwrap()
+    }
+
     pub fn hold_reads(&self, path: &str) {
-        *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
+        *self.reads_held.0.lock().unwrap() = vec![path.to_owned()];
+    }
+
+    /// Holds the reads of `path` as well as those already held.
+    pub fn hold_reads_also(&self, path: &str) {
+        self.reads_held.0.lock().unwrap().push(path.to_owned());
+    }
+
+    /// Holds the next read of `path` alone, and answers it with `body` once
+    /// [`Fake::release_next_read`] lets it go, whatever the console serves by then.
+    pub fn hold_next_read(&self, path: &str, body: impl Into<String>) {
+        *self.held_next.lock().unwrap() = Some((path.to_owned(), body.into()));
+        *self.next_held.0.lock().unwrap() = true;
+    }
+
+    /// Lets the read held by [`Fake::hold_next_read`] go.
+    pub fn release_next_read(&self) {
+        *self.next_held.0.lock().unwrap() = false;
+        self.next_held.1.notify_all();
     }
 
     /// Lets the held reads go.
     pub fn release_reads(&self) {
-        *self.reads_held.0.lock().unwrap() = None;
+        self.reads_held.0.lock().unwrap().clear();
         self.reads_held.1.notify_all();
     }
 
@@ -438,11 +489,38 @@ impl Fake {
     fn answer(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
+        let next = {
+            let mut next = self.held_next.lock().unwrap();
+            match next.as_ref() {
+                Some((held, _)) if *held == path => next.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, body)) = next {
+            let mut held = self.next_held.0.lock().unwrap();
+            while *held {
+                held = self.next_held.1.wait(held).unwrap();
+            }
+            drop(held);
+            return Ok(Answer { status: 200, body });
+        }
         let mut held = self.reads_held.0.lock().unwrap();
-        while held.as_deref() == Some(path.as_str()) {
-            held = self.reads_held.1.wait(held).unwrap();
+        if held.contains(&path) {
+            *self.blocked.lock().unwrap() += 1;
+            while held.contains(&path) {
+                held = self.reads_held.1.wait(held).unwrap();
+            }
+            *self.blocked.lock().unwrap() -= 1;
         }
         drop(held);
+        let stall = match &*self.timing_out.lock().unwrap() {
+            Some((prefix, stall)) if path.starts_with(prefix.as_str()) => Some(*stall),
+            _ => None,
+        };
+        if let Some(stall) = stall {
+            std::thread::sleep(stall);
+            return Err(NoAnswer);
+        }
         if let Some((prefix, status)) = &*self.failing.lock().unwrap()
             && path.starts_with(prefix.as_str())
         {
@@ -487,16 +565,19 @@ impl Fake {
 }
 
 impl Fetch for Fake {
+    /// A console's reads that want a signed-in session are 401 without its token, which every
+    /// read sends, as `Http` does.
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if owner_only(url) {
-            return self.refused(url);
-        }
-        self.answer_read(url)
+        self.get_session(url)
     }
-    /// A console's reads that want a signed-in session are 401 without its token, which only
-    /// `get_session` sends, as `Http` does.
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
         if owner_only(url) && self.token(crate::client::origin_of(url)).is_none() {
+            return self.refused(url);
+        }
+        if *self.readers.lock().unwrap()
+            && path(url).starts_with("/api/")
+            && self.token(crate::client::origin_of(url)) != *self.session.lock().unwrap()
+        {
             return self.refused(url);
         }
         self.answer_read(url)

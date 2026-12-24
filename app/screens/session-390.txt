@@ -2,29 +2,25 @@ session "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Session 12" 68 14 306 21 bg=#e0e0e0 ink=#202020
 session-events "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-session-facts "" 16 48 358 44 bg=#e0e0e0 ink=#202020
-session-ticket "t-49" 16 52 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
-- "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 1 secret removed" 49 52 325 40 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:20" 16 104 66 20 bg=#e0e0e0 ink=#808080
-- "Told" 90 104 27 20 bg=#e0e0e0 ink=#202020
-- "# Build t-49\n\nMake the change the ticket asks for, with tests." 16 128 358 60 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 16 200 66 20 bg=#e0e0e0 ink=#808080
-- "Said" 90 200 27 20 bg=#e0e0e0 ink=#202020
-- "I will read the parser first, then add the narrow fix." 16 224 358 20 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 16 256 66 20 bg=#e0e0e0 ink=#808080
-- "Bash" 90 256 31 20 bg=#e0e0e0 ink=#202020
-- "failed" 129 256 34 20 bg=#e0e0e0 ink=#a04040
-- "{\"command\":\"cargo test parser\"}" 16 280 358 18 bg=#e0e0e0 ink=#202020
-- "running 3 tests\ntest parser::empty ... FAILED" 16 302 358 36 bg=#e0e0e0 ink=#606060
-- "412 bytes left out" 16 342 358 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:23" 16 366 66 20 bg=#e0e0e0 ink=#808080
-- "Context compacted" 90 366 122 20 bg=#e0e0e0 ink=#202020
-- "180000 tokens before, 42000 after" 16 390 358 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:25" 16 414 66 24 bg=#e0e0e0 ink=#808080
-- "Tokens: 1200 input · 800 output · 95000 cache read · 3000 cache write" 90 414 284 24 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:29" 16 450 66 20 bg=#e0e0e0 ink=#808080
-- "Ended" 90 450 39 20 bg=#e0e0e0 ink=#202020
-- "DONE" 137 450 37 20 bg=#e0e0e0 ink=#606060
+session-totals "" 16 48 358 44 bg=#e0e0e0 ink=#202020
+- "Done · 9 min · $1.84 · 1 command, 1 failed · 100,000 tokens, 96% read from cache" 16 52 358 40 bg=#e0e0e0 ink=#202020
+session-facts "" 16 104 358 64 bg=#e0e0e0 ink=#202020
+session-ticket "t-49" 16 108 27 60 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
+- "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events · 1 secret removed" 49 108 325 60 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:20" 16 190 66 12 bg=#e0e0e0 ink=#808080
+- "Instructions" 90 186 74 20 bg=#e0e0e0 ink=#202020
+- "Build t-49" 172 186 181 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:20" 16 224 66 12 bg=#e0e0e0 ink=#808080
+- "I will read the parser first, then add the narrow fix." 16 240 358 22 bg=#e0e0e0 ink=#202020
+command-2 "" 16 274 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
+- "10 Dec 15:20" 16 284 66 12 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 90 280 218 20 bg=#e0e0e0 ink=#202020
+- "Failed" 317 280 36 20 bg=#e0e0e0 ink=#a04040
+- "10 Dec 15:23" 16 318 66 12 bg=#e0e0e0 ink=#808080
+- "Context compacted · 180,000 tokens before, 42,000 after" 16 338 299 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:29" 16 362 66 20 bg=#e0e0e0 ink=#808080
+- "Ended" 90 362 39 20 bg=#e0e0e0 ink=#202020
+- "DONE" 137 362 37 20 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

@@ -72,20 +72,30 @@ pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::Pa
     }
 }
 
-/// Refuse `--recheck` on any park but `job_failed` at the check step: it
-/// says the host, not the change, failed the check, so it answers only a
-/// park the check made (parks.md section 3a).
+/// A host-fit park may be rechecked only while a check failure stands on
+/// the head; a job-failed check park retains its existing behavior.
 fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
-    let reason = match open_park_report(rows) {
-        Some(report)
-            if report.reason == ParkReason::JobFailed
-                && report.step == crate::conductor::Step::Check =>
-        {
+    let report = open_park_report(rows);
+    if let Some(report) = &report
+        && report.step == crate::conductor::Step::Check
+    {
+        if report.reason == ParkReason::JobFailed {
             return Ok(());
         }
+        if report.reason == ParkReason::HostFit {
+            let events = rows
+                .iter()
+                .map(Event::from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            if crate::conductor::Facts::fold(&events).failed_here(None) {
+                return Ok(());
+            }
+        }
+    }
+    let reason = match report {
         Some(report) => format!(
             "--recheck runs a failed check again, and {ticket} is parked {} at step {}, \
-             not job_failed at step check",
+             not job_failed at step check or host_fit at step check with a failed check on the head",
             text(&report.reason)?,
             text(&report.step)?
         ),
@@ -282,6 +292,13 @@ impl Decision {
 }
 
 impl Store {
+    /// Whether the ticket's open park is `plan_review`: a role's plain
+    /// unpark of it accepts the plan, and needs no reason (pipeline.md,
+    /// the plan step; t-1260).
+    pub fn parked_plan_review(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(open_park(&self.events(ticket)?) == Some(ParkReason::PlanReview))
+    }
+
     /// Record a decision on `ticket`, made by `decided_by`, and return it
     /// with its number. A decision given `ratified_by` is ratified now.
     pub fn record_decision(
@@ -380,6 +397,7 @@ impl Store {
     ) -> Result<Decision, StoreError> {
         let tx = self.join()?;
         let rows = self.events(ticket)?;
+        self.refuse_recorder_only(ticket, sentence)?;
         let refused = |reason| StoreError::Refused { ticket, reason };
         let mut before = before(&rows).map_err(refused)?;
         // A release of a `workflow_edit` park records the role's push
@@ -398,10 +416,31 @@ impl Store {
         Ok(decision)
     }
 
+    /// Refuse to move `ticket` on `text` when it cites a keep-list record
+    /// for its recorder only: a job's brief lacks it (D-1452-1). An id no
+    /// decision has is left to whoever reads the text.
+    fn refuse_recorder_only(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
+        for name in text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .map(|word| word.trim_matches('-'))
+            .filter(|word| word.starts_with("D-"))
+        {
+            let decision = match self.decision_named(name) {
+                Ok(decision) => decision,
+                Err(StoreError::OwnerSaid(_)) => continue,
+                Err(error) => return Err(error),
+            };
+            if let Some(reason) = self.not_for_a_ticket(&decision)? {
+                return Err(StoreError::Refused { ticket, reason });
+            }
+        }
+        Ok(())
+    }
+
     /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
     /// `decision`, after `check` reads the record, in one transaction. When
-    /// the open park is a `pipeline_changed` one the placement is its
-    /// remedy, and it is released in the same transaction, as a bare
+    /// the open park is a `pipeline_changed` one, or a `plan_review` one a
+    /// replan answers (t-1260), the placement is its remedy, and it is released in the same transaction, as a bare
     /// unpark by `by` releases it.
     pub fn place_ticket(
         &self,
@@ -414,14 +453,19 @@ impl Store {
         let tx = self.join()?;
         let rows = self.events(ticket)?;
         check(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
+        self.refuse_recorder_only(ticket, decision)?;
         let placed = Event::TicketPlaced {
             node: node.to_string(),
             by: by.to_string(),
             decision: decision.to_string(),
+            after_job: self.jobs(ticket)?.last().map(|job| job.id),
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
-        if open_park(&rows) == Some(ParkReason::PipelineChanged) {
+        if matches!(
+            open_park(&rows),
+            Some(ParkReason::PipelineChanged | ParkReason::PlanReview)
+        ) {
             written.push(self.unpark(ticket, by, || Ok(()))?);
         }
         if let Some(tx) = tx {
@@ -494,6 +538,7 @@ impl Store {
     ) -> Result<EventRow, StoreError> {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        self.refuse_recorder_only(ticket, why.unwrap_or_default())?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
         refuse_questions_park(ticket, &rows)?;
@@ -524,13 +569,15 @@ impl Store {
                     })?
                     .collect::<Result<Vec<_>, _>>()?;
                 // The newest that counts: an owner answer in session that a
-                // later owner answer replaced is no ruling.
+                // later owner answer replaced is no ruling, and neither is
+                // one for its recorder only.
                 let mut found = None;
                 for n in candidates {
                     let name = format!("D-{}-{n}", ticket.0);
                     let decision = self.decision_named(&name)?;
                     if decision.kind != DecisionKind::OwnerSession
-                        || self.owner_answer_holds(&decision)?
+                        || (self.owner_answer_holds(&decision)?
+                            && !self.recorder_only(&decision)?)
                     {
                         found = Some(name);
                         break;
@@ -657,6 +704,8 @@ impl Store {
         } = ruled;
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
+        self.refuse_recorder_only(ticket, ruling)?;
+        self.refuse_recorder_only(ticket, body.unwrap_or_default())?;
         let rows = self.events(ticket)?;
         refuse_questions_park(ticket, &rows)?;
         refuse_past_max_round(self, ticket, &rows)?;
@@ -1160,6 +1209,104 @@ mod tests {
         park(ParkReason::JobFailed, Step::Check);
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert!(row.payload.get("recheck").is_none());
+    }
+
+    #[test]
+    fn host_fit_after_failed_check_can_be_rechecked() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::types::{CommitSha, JobId};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let commit = CommitSha("c1".to_string());
+        for event in [
+            Event::Built {
+                job: JobId(1),
+                commit: commit.clone(),
+                node: None,
+            },
+            Event::CheckFailed {
+                job: JobId(2),
+                commit,
+                tests: Vec::new(),
+                running: None,
+                log: "missing target".to_string(),
+                named: false,
+            },
+            Event::Parked(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::HostFit,
+                seen: "no model fits".to_string(),
+                logs: Vec::new(),
+            }),
+        ] {
+            let (name, payload) = event.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        }
+        store
+            .unpark_rechecking(id, "flywheel", true, || Ok(()))
+            .unwrap();
+    }
+
+    /// A host-fit park can be rechecked only for a current failed check.
+    #[test]
+    fn host_fit_recheck_requires_a_failed_check_on_the_head() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::types::{CommitSha, JobId};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let append = |event: Event| {
+            let (name, payload) = event.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        };
+        let park = |step| {
+            Event::Parked(ParkReport {
+                step,
+                reason: ParkReason::HostFit,
+                seen: "no model".into(),
+                logs: vec![],
+            })
+        };
+        append(Event::Built {
+            job: JobId(1),
+            commit: CommitSha("c1".into()),
+            node: None,
+        });
+        append(park(Step::Check));
+        assert!(
+            store
+                .unpark_rechecking(id, "role", true, || Ok(()))
+                .is_err()
+        );
+        append(Event::CheckFailed {
+            job: JobId(2),
+            commit: CommitSha("old".into()),
+            tests: vec![],
+            running: None,
+            log: "failed".into(),
+            named: false,
+        });
+        append(park(Step::Check));
+        assert!(
+            store
+                .unpark_rechecking(id, "role", true, || Ok(()))
+                .is_err()
+        );
+        append(Event::CheckFailed {
+            job: JobId(3),
+            commit: CommitSha("c1".into()),
+            tests: vec![],
+            running: None,
+            log: "failed".into(),
+            named: false,
+        });
+        append(park(Step::Build));
+        assert!(
+            store
+                .unpark_rechecking(id, "role", true, || Ok(()))
+                .is_err()
+        );
+        append(park(Step::Check));
+        assert!(store.unpark_rechecking(id, "role", true, || Ok(())).is_ok());
     }
 
     #[test]

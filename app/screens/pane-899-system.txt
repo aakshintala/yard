@@ -2,185 +2,54 @@ system "" 0 28 899 706 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "System" 68 42 50 21 bg=#e0e0e0 ink=#202020
 - "running" 126 42 47 20 bg=#e0e0e0 ink=#606060
-system-list "" 0 76 899 658 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 58 76 806 21 bg=#e0e0e0 ink=#202020
-- "✓" 38 114 10 12 bg=#008020 ink=#e0e0e0
+system-head "" 0 76 899 55 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 6 things to watch." 58 84 806 21 bg=#e0e0e0 ink=#202020
 - "yardd up 6 h 20 min" 55 114 104 12 bg=#e0e0e0 ink=#202020
-- "✓" 173 114 10 12 bg=#008020 ink=#e0e0e0
 - "main green" 190 114 58 12 bg=#e0e0e0 ink=#202020
-- "✓" 262 114 10 12 bg=#008020 ink=#e0e0e0
 - "backup 0 min ago" 279 114 93 12 bg=#e0e0e0 ink=#202020
-- "✓" 386 114 10 12 bg=#008020 ink=#e0e0e0
 - "2 machines connected" 403 114 118 12 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 36 143 828 12 bg=#e0e0e0 ink=#808080
-- "!" 53 180 3 12 bg=#a04040 ink=#e0e0e0
-- "mac is past its disk guard" 72 179 780 20 bg=#e0e0e0 ink=#202020
-- "No new lane starts there until it is back under." 72 201 780 12 bg=#e0e0e0 ink=#606060
-- "t-49 is running longer than it should" 72 229 780 20 bg=#e0e0e0 ink=#202020
-- "It holds its lane until it ends." 72 251 780 12 bg=#e0e0e0 ink=#606060
-- "github" 72 279 780 20 bg=#e0e0e0 ink=#202020
-- "Switchyard has it; t-41, t-49 wait on it." 72 301 780 12 bg=#e0e0e0 ink=#606060
-- "Failed: test (run 7 on ubuntu-latest)." 72 329 780 20 bg=#e0e0e0 ink=#202020
-- "Flywheel has it; t-39 wait on it." 72 351 780 12 bg=#e0e0e0 ink=#606060
-- "Design has no daily budget" 72 379 780 20 bg=#e0e0e0 ink=#202020
-- "3 posts to it since 2 Dec 09:50 started nothing." 72 401 780 12 bg=#e0e0e0 ink=#606060
-- "A topic waits for Surveyor to triage it" 72 429 780 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 72 451 780 12 bg=#e0e0e0 ink=#606060
-- "Machines" 36 487 65 21 bg=#e0e0e0 ink=#202020
-- "2 connected" 108 492 755 12 bg=#e0e0e0 ink=#606060
-- "box" 48 528 384 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 48 554 64 12 bg=#e0e0e0 ink=#808080
-- "+2 waiting" 352 554 54 12 bg=#e0e0e0 ink=#806000
-- "Builds" 48 572 64 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 48 590 64 12 bg=#e0e0e0 ink=#808080
-- "Disk" 48 608 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 120 608 224 12 bg=#e0e0e0 ink=#808080
-- "Memory" 48 626 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 120 626 224 12 bg=#e0e0e0 ink=#808080
-- "Worker" 48 644 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 120 644 224 12 bg=#e0e0e0 ink=#606060
-- "mac" 468 528 384 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 468 554 64 12 bg=#e0e0e0 ink=#808080
-- "Builds" 468 572 64 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 468 590 64 12 bg=#e0e0e0 ink=#808080
-- "Disk" 468 608 64 14 bg=#e0e0e0 ink=#808080
-- "!" 545 609 3 12 bg=#a04040 ink=#e0e0e0
-- "12 GB free" 559 609 54 12 bg=#e0e0e0 ink=#202020
-- "Memory" 468 628 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 542 629 10 12 bg=#008020 ink=#e0e0e0
-- "6 GB free" 559 629 49 12 bg=#e0e0e0 ink=#202020
-- "Worker" 468 648 64 28 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 540 648 224 12 bg=#e0e0e0 ink=#606060
-- "token expires in 3 days" 559 663 120 12 bg=#e0e0e0 ink=#202020
-- "Work" 36 706 35 21 bg=#e0e0e0 ink=#202020
-- "4 running, 2 parked, 3 waiting" 79 710 524 12 bg=#e0e0e0 ink=#606060
-- "Running 4" 623 706 63 20 bg=#e0e0e0 ink=#202020
-- "Parked 2" 712 706 55 20 bg=#e0e0e0 ink=#202020
-- "Waiting 3" 793 706 58 20 bg=#e0e0e0 ink=#202020
-- "t-41" 36 744 44 12 under the bar
-- "Console 45: System: what is running" 90 740 774 20 under the bar
-- "building" 90 762 41 12 under the bar
-- "box" 141 762 19 12 under the bar
-- "0 min" 170 762 29 12 under the bar
-- "t-49" 36 788 44 12 under the bar
-- "Console 46: System: the page" 90 784 774 20 under the bar
-- "in review" 90 806 46 12 empty
-- "box" 146 806 19 12 empty
-- "0 min" 175 806 29 12 empty
-- "t-39" 36 832 44 12 empty
-- "Retry the flaky upload test" 90 828 774 20 empty
-- "waiting on CI" 90 850 68 12 empty
-- "box" 167 850 19 12 empty
-- "0 min" 196 850 29 12 empty
-- "t-44" 36 876 44 12 empty
-- "Lane cap per host" 90 872 774 20 empty
-- "fixing 2 review findings" 90 894 121 12 empty
-- "mac" 220 894 22 12 empty
-- "0 min" 252 894 29 12 empty
-- "Fuel" 36 926 28 21 empty
-- "0 of 4 run out before their reset" 71 931 792 12 empty
-- "Claude" 36 956 90 20 empty
-- "58% left" 136 960 64 12 empty
-- "now" 210 965 134 12 empty
-- "reset" 343 965 26 12 empty
-- "lasts, 17% to spare" 380 960 97 12 empty
-- "resets Mon 09:00" 487 960 92 12 empty
-- "Codex" 36 985 90 20 empty
-- "31% left" 136 989 64 12 empty
-- "lasts, 19% to spare" 380 989 98 12 empty
-- "resets Fri 00:00" 487 989 82 12 empty
-- "OpenCode" 36 1013 90 20 empty
-- "74% left" 136 1017 64 12 empty
-- "lasts, 70% to spare" 380 1017 99 12 empty
-- "resets in 3 h" 489 1017 64 12 empty
-- "Muse" 36 1041 90 20 empty
-- "88% left" 136 1045 64 12 empty
-- "resets Dec 14" 210 1045 70 12 empty
-- "Fix rounds by cause, last 7 days" 36 1077 213 21 empty
-- "Cause" 36 1106 644 12 empty
-- "Rounds" 688 1106 84 12 empty
-- "Share" 780 1106 84 12 empty
-- "spec gap" 36 1126 57 20 empty
-- "2.0" 688 1126 84 20 empty
-- "50%" 780 1126 84 20 empty
-- "regression" 36 1156 65 20 empty
-- "1.0" 688 1156 84 20 empty
-- "25%" 780 1156 84 20 empty
-- "implementation" 36 1186 94 20 empty
-- "0.7" 688 1186 84 20 empty
-- "17%" 780 1186 84 20 empty
-- "test gap" 36 1216 50 20 empty
-- "0.3" 688 1216 84 20 empty
-- "8%" 780 1216 84 20 empty
-- "Over 3 tickets merged." 36 1246 828 12 empty
-- "Where waiting went, last 7 days" 36 1274 212 21 empty
-- "Reason" 36 1303 276 12 empty
-- "Tickets" 320 1303 84 12 empty
-- "Total" 412 1303 84 12 empty
-- "Median" 504 1303 84 12 empty
-- "90th percentile" 596 1303 84 12 empty
-- "Most at once" 688 1303 84 12 empty
-- "Holding a lane" 780 1303 84 12 empty
-- "lane cap on box" 36 1323 98 20 empty
-- "1" 320 1323 84 20 empty
-- "167.3 h" 412 1323 84 20 empty
-- "167.3 h" 504 1323 84 20 empty
-- "167.3 h" 596 1323 84 20 empty
-- "1" 688 1323 84 20 empty
-- "0 min" 780 1323 84 20 empty
-- "job cap on box" 36 1353 91 20 empty
-- "1" 320 1353 84 20 empty
-- "15 min" 412 1353 84 20 empty
-- "15 min" 504 1353 84 20 empty
-- "15 min" 596 1353 84 20 empty
-- "1" 688 1353 84 20 empty
-- "15 min" 780 1353 84 20 empty
-- "Not recorded" 36 1383 81 20 empty
-- "0 min" 412 1383 84 20 empty
-- "Parked, held and blocked tickets are in the parks report." 36 1413 828 12 empty label="Parked, held and blocked tickets are in the parks report."
-- "Blocked on a ticket, last 7 days" 36 1441 206 21 empty
-- "Blocking ticket" 36 1470 460 24 empty
-- "State" 504 1470 84 24 empty
-- "Tickets" 596 1470 84 24 empty
-- "Total" 688 1470 84 24 empty
-- "Only blocker (upper bound)" 780 1470 84 24 empty
-- "t-5" 36 1502 15 20 empty
-- "Stuck" 59 1502 35 20 empty
-- "open" 504 1502 84 20 empty
-- "1" 596 1502 84 20 empty
-- "30 min" 688 1502 84 20 empty
-- "30 min" 780 1502 84 20 empty
-- "Merged with no help, last 7 days: 2 of 3" 36 1540 263 21 empty
-- "No park and no hand between claim and merge." 36 1569 828 12 empty
-- "Parks, last 7 days" 36 1597 117 21 empty
-- "Reason" 36 1626 460 12 empty
-- "Parks" 504 1626 84 12 empty
-- "Median" 596 1626 84 12 empty
-- "90th percentile" 688 1626 84 12 empty
-- "Repeated" 780 1626 84 12 empty
-- "ci failed" 36 1646 48 20 empty
-- "1" 504 1646 84 20 empty
-- "20 min" 596 1646 84 20 empty
-- "20 min" 688 1646 84 20 empty
-- "0%" 780 1646 84 20 empty
-- "questions" 36 1676 60 20 empty
-- "1" 504 1676 84 20 empty
-- "30 min" 596 1676 84 20 empty
-- "30 min" 688 1676 84 20 empty
-- "0%" 780 1676 84 20 empty
-- "Wait conditions, last 7 days" 36 1714 182 21 empty
-- "Condition" 36 1743 552 12 empty
-- "Opened" 596 1743 84 12 empty
-- "Time open" 688 1743 84 12 empty
-- "Most tickets" 780 1743 84 12 empty
-- "github" 36 1763 39 20 empty
-- "1" 596 1763 84 20 empty
-- "15 min" 688 1763 84 20 empty
-- "1" 780 1763 84 20 empty
-- "host:box" 36 1793 53 20 empty
-- "1" 596 1793 84 20 empty
-- "15 min" 688 1793 84 20 empty
-- "2" 780 1793 84 20 empty
+system-tab-bar "" 0 131 899 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 36 131 828 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 36 139 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 46 149 50 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 109 139 60 32 bg=#e0e0e0 ink=#202020 label="Work 9"
+- "Work" 119 149 27 12 bg=#e0e0e0 ink=#202020
+- "9" 153 149 7 12 bg=#e0e0e0 ink=#606060
+system-tab-machines "" 173 139 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 183 149 50 12 bg=#e0e0e0 ink=#202020
+- "2" 240 149 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 260 139 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
+- "Fuel" 270 149 22 12 bg=#e0e0e0 ink=#202020
+- "4" 298 149 7 12 bg=#e0e0e0 ink=#606060
+system-list "" 0 179 899 555 bg=#e0e0e0 ink=#202020
+system-panel "" 0 179 899 598 under the bar label="Overview"
+- "mac is past its disk guard" 72 207 780 20 bg=#e0e0e0 ink=#202020
+- "No new lane starts there until it is back under." 72 229 780 12 bg=#e0e0e0 ink=#606060
+- "t-49 is running longer than it should" 72 257 780 20 bg=#e0e0e0 ink=#202020
+- "It holds its lane until it ends." 72 279 780 12 bg=#e0e0e0 ink=#606060
+- "github" 72 307 780 20 bg=#e0e0e0 ink=#202020
+- "Switchyard has it; t-41, t-49 wait on it." 72 329 780 12 bg=#e0e0e0 ink=#606060
+- "Failed: test (run 7 on ubuntu-latest)." 72 357 780 20 bg=#e0e0e0 ink=#202020
+- "Flywheel has it; t-39 wait on it." 72 379 780 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 72 407 780 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 72 429 780 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 72 457 780 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 72 479 780 12 bg=#e0e0e0 ink=#606060
+system-glance "" 36 515 828 181 bg=#e0e0e0 ink=#202020
+- "At a glance" 36 515 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 36 544 828 50 bg=#e0e0e0 ink=#202020 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 48 552 804 20 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 48 574 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 36 594 828 52 bg=#e0e0e0 ink=#202020 label="Machines, 4 of 6 lanes in use, mac: 12 GB disk free"
+- "Machines" 48 602 804 20 bg=#e0e0e0 ink=#202020
+- "4 of 6 lanes in use" 48 625 96 12 bg=#e0e0e0 ink=#606060
+- "mac: 12 GB disk free" 172 625 106 12 bg=#e0e0e0 ink=#202020
+glance-fuel "" 36 646 828 50 bg=#e0e0e0 ink=#202020 label="Fuel, no estimate for 1 of 4"
+- "Fuel" 48 654 804 20 bg=#e0e0e0 ink=#202020
+- "no estimate for 1 of 4" 48 676 110 12 bg=#e0e0e0 ink=#606060
+system-version "" 36 712 828 41 under the bar
+- "Version" 36 712 51 21 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 36 741 828 12 under the bar
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0

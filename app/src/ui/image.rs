@@ -6,27 +6,39 @@
 //! zooms it and a drag pans it once zoomed; at the fitted size a vertical drag on the iPhone
 //! carries it with the finger and closes it past [`CLOSE_TRAVEL`] or on a flick; a single tap
 //! does nothing and the scroll wheel does not zoom. Esc closes it, and on the Mac so does a
-//! press on the backdrop. Any other kind is a row: a sign for its kind, its name and its size,
-//! which opens the console's viewer in the system's browser.
+//! press on the backdrop. Any other kind is a row: a sign for its kind, its name and its size.
+//! A press on it opens a short Markdown, text, CSV or JSON file on a screen of its own
+//! (`text_file.rs`), and any other file in the console's viewer in the system's browser.
 //!
 //! Pictures are read and decoded by Rune's `ImageCache`, through the app's own fetcher (signed
 //! in, as every read is): it runs each read once, off the UI thread, and wakes the window when
 //! the pixels are ready. The cache holds an image only while a handle to it lives, so the app
 //! keeps the handles: the tiles under [`TILE_BYTES`], and the one full-size image.
+//!
+//! A role's picture opens on the same screen (`face.rs`).
+//!
+//! The owner removes a file from a sent post from the post's menu (`remove.rs`).
+
+pub mod face;
+pub mod remove;
 
 use crate::ui::Fit as _;
-use super::icons::{RETRY, glyph};
+use crate::ui::post_actions::At;
+use remove::Removing;
+use super::icons::{RETRY, SHARE, glyph};
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+pub mod share;
 
 use rune::{
-    AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, Live, Phase, Spring,
-    SurfaceFit, Tx, col, el, row, text,
+    AppHandle, Color, Drag, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, Live, Phase,
+    KeyEvent, PointerPress, Spring, SurfaceFit, Tx, col, el, row, text,
 };
 use rune_kit::{Kit, Stage, StageZoom};
 
-use super::{Device, Screen, State, attach};
+use super::{Device, Screen, State, attach, mark};
 use crate::client::files::{self, File};
 
 /// The tallest an image draws in a post.
@@ -99,9 +111,12 @@ thread_local! {
     /// thread's only, as are the handles below.
     static CACHE: RefCell<Option<ImageCache>> = const { RefCell::new(None) };
     static TILES: RefCell<Tiles> = RefCell::new(Tiles::default());
-    /// The one image the full-size screen shows.
-    static FULL: RefCell<Option<(Key, Picture)>> = const { RefCell::new(None) };
+    /// The one image the full-size screen shows, and the original bytes it was decoded from.
+    static FULL: RefCell<Option<(Key, Picture, Bytes)>> = const { RefCell::new(None) };
 }
+
+/// The original bytes of an image, as its read put them: filled by the fetch, read by Share.
+type Bytes = Arc<Mutex<Option<Arc<[u8]>>>>;
 
 /// Forgets every image, as a new state starts, and makes the cache that reads them, which wakes
 /// the window through `handle` as each lands. With no handle nothing is read.
@@ -125,6 +140,18 @@ pub(super) fn with_cache<R>(f: impl FnOnce(&ImageCache) -> R) -> Option<R> {
 /// Lets go of the full-size image, as its screen closes.
 pub fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);
+    face::drop_shown();
+}
+
+/// Lets go of the full-size image only when it is image `id` of `origin`: another image shown
+/// since, whose read is still in flight, keeps its handle.
+pub fn drop_full_of(origin: &str, id: u64) {
+    FULL.with(|f| {
+        let mut f = f.borrow_mut();
+        if matches!(&*f, Some((k, _, _)) if k.0 == origin && k.1 == id) {
+            *f = None;
+        }
+    });
 }
 
 /// The cache's key for image `id` of `origin`: the console's origin and the file's id, hashed,
@@ -141,9 +168,12 @@ fn image_id(at: &Key) -> ImageId {
 
 /// Reads image `at` through the cache, decoded at most `side` on its longer side; `None` with no
 /// cache. A read that failed before is let go of first, so this one reads again.
-fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>) -> Option<Picture> {
+/// `bytes` is filled with the original bytes when the read lands; a cache hit reads nothing, so
+/// it stays as it was.
+fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>, bytes: &Bytes) -> Option<Picture> {
     let (origin, id) = at.clone();
     let get = Arc::clone(&st.fetch);
+    let bytes = Arc::clone(bytes);
     CACHE.with(|c| {
         let c = c.borrow();
         let cache = c.as_ref()?;
@@ -152,7 +182,13 @@ fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>) -> Option<Pi
         }
         Some(cache.fetch_keyed_scaled(image_id(at), side as f32, 1.0, move |_| {
             files::get(&*get, &origin, id)
-                .map(Arc::from)
+                .map(|b| {
+                    let b: Arc<[u8]> = Arc::from(b);
+                    if let Ok(mut slot) = bytes.lock() {
+                        *slot = Some(Arc::clone(&b));
+                    }
+                    b
+                })
                 .map_err(|e| ImageError(format!("{e:?}")))
         }))
     })
@@ -177,6 +213,12 @@ pub fn full_loaded(origin: &str, id: u64) -> bool {
     full(origin, id).0.is_some()
 }
 
+/// Whether image `id` of `origin` is the full-size image held, read or not yet.
+#[cfg(test)]
+pub fn full_held(origin: &str, id: u64) -> bool {
+    FULL.with(|f| matches!(&*f.borrow(), Some((k, _, _)) if k.0 == origin && k.1 == id))
+}
+
 /// Whether reading image `id` of `origin` at full size failed.
 #[cfg(test)]
 pub fn full_failed(origin: &str, id: u64) -> bool {
@@ -198,6 +240,15 @@ pub fn held() -> (usize, usize) {
     })
 }
 
+/// How many held tiles are still being read: each holds no bytes yet, and its landing queues a
+/// trim on a later update.
+#[cfg(test)]
+pub fn reading() -> usize {
+    TILES.with(|t| {
+        t.borrow().held.iter().filter(|(_, i)| i.size().is_none() && i.error().is_none()).count()
+    })
+}
+
 /// The width and height the tile of image `id` of `origin` was decoded at.
 #[cfg(test)]
 pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
@@ -213,7 +264,7 @@ pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
 pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     FULL.with(|f| {
         let f = f.borrow();
-        let (k, image) = f.as_ref()?;
+        let (k, image, _) = f.as_ref()?;
         (k.0 == origin && k.1 == id).then(|| image.size()).flatten().map(|[w, h]| (w, h))
     })
 }
@@ -259,7 +310,7 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
         Some(Some(old)) => Some(old),
         None => None,
     };
-    if let Some(image) = fetch(st, &at, TILE_SIDE, failed.as_ref()) {
+    if let Some(image) = fetch(st, &at, TILE_SIDE, failed.as_ref(), &Bytes::default()) {
         keep(at, image);
     }
 }
@@ -268,17 +319,36 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
 /// failure is shown there, with Retry, which asks again.
 pub fn want_full(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
-    // The one shown is held until the new one is asked for, so the same image is not read twice.
-    let old = FULL.with(|f| f.borrow_mut().take());
-    let failed = old.as_ref().filter(|(k, i)| *k == at && i.error().is_some());
-    let image = fetch(st, &at, FULL_SIDE, failed.map(|(_, i)| i));
-    FULL.with(|f| *f.borrow_mut() = image.map(|i| (at, i)));
+    // The one shown is held until the new one is asked for, so the same image is not read twice:
+    // one read or being read for this image is kept as it is.
+    let failed = match FULL.with(|f| f.borrow_mut().take()) {
+        Some((k, i, b)) if k == at && i.error().is_none() => {
+            FULL.with(|f| *f.borrow_mut() = Some((k, i, b)));
+            return;
+        }
+        Some((k, i, _)) if k == at => Some(i),
+        _ => None,
+    };
+    let bytes = Bytes::default();
+    let image = fetch(st, &at, FULL_SIDE, failed.as_ref(), &bytes);
+    FULL.with(|f| *f.borrow_mut() = image.map(|i| (at, i, bytes)));
 }
 
 fn full(origin: &str, id: u64) -> (Option<rune::Pixels>, bool) {
     FULL.with(|f| match &*f.borrow() {
-        Some((k, image)) if k.0 == origin && k.1 == id => (ready(image), image.error().is_some()),
+        Some((k, image, _)) if k.0 == origin && k.1 == id => (ready(image), image.error().is_some()),
         _ => (None, false),
+    })
+}
+
+/// The original bytes of image `id` of `origin` at full size, once it is decoded; `None` while it
+/// is read, when it failed, or when it is not the one shown.
+pub(super) fn full_bytes(origin: &str, id: u64) -> Option<Arc<[u8]>> {
+    FULL.with(|f| match &*f.borrow() {
+        Some((k, image, bytes)) if k.0 == origin && k.1 == id && image.size().is_some() => {
+            bytes.lock().ok()?.clone()
+        }
+        _ => None,
     })
 }
 
@@ -287,11 +357,29 @@ pub struct Image {
     pub origin: String,
     pub id: u64,
     pub name: String,
+    /// The role's picture shown in place of a file; `id` is then 0.
+    pub face: Option<face::Face>,
     natural: [f32; 2],
     pub zoom: StageZoom,
     dismiss: Dismiss,
     /// When the fade that closes the viewer under Reduce Motion ends, on the frame clock.
     closing: Option<f64>,
+}
+
+impl Image {
+    /// The screen for a role's picture, titled `name`. Its size comes with its pixels.
+    fn of_face(origin: String, name: String, face: face::Face) -> Image {
+        Image {
+            origin,
+            id: 0,
+            name,
+            face: Some(face),
+            natural: [1.0, 1.0],
+            zoom: StageZoom::default(),
+            dismiss: Dismiss::default(),
+            closing: None,
+        }
+    }
 }
 
 /// Where a drag that may close the image has carried it: its offset, its scale and how much of
@@ -454,12 +542,14 @@ fn travel(d: &Drag, zoomed: bool) -> [f32; 2] {
 pub fn open(st: &mut State, origin: String, file: &File) {
     let (w, h) = file.image().unwrap_or((1, 1));
     want_full(st, &origin, file.id);
+    super::places::cover(st);
     super::push(
         st,
         Screen::Image(Image {
             origin,
             id: file.id,
             name: file.name.clone(),
+            face: None,
             natural: [w as f32, h as f32],
             zoom: StageZoom::default(),
             dismiss: Dismiss::default(),
@@ -503,6 +593,12 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         .pr(16.0)
         .gap(8.0)
         .center_y();
+    let (pixels, failed) = match &i.face {
+        Some(f) => face::full(&i.origin, f),
+        None => full(&i.origin, i.id),
+    };
+    // A role's picture shows the mark's small one, enlarged, until the full one is here.
+    let small = i.face.as_ref().filter(|_| pixels.is_none()).and_then(|f| mark::picture(&f.hash));
     if back {
         bar = bar.child(
             super::icons::back(k),
@@ -517,14 +613,70 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
             .fit(k)
             .key("image-name"),
     );
-    // The stage is what the stack leaves under the bar: the bottom bar keeps its room clear
-    // (`bar::CLEAR`) on this screen too, so the picture fits that height at every text size.
-    let size = [
+    // Share is absent when the read failed; while it reads it is drawn and disabled. Its
+    // original bytes are the read's own, so nothing is read again to share them.
+    if !failed {
+        let (origin, id, name, face) = (i.origin.clone(), i.id, i.name.clone(), i.face.clone());
+        bar = bar.child(
+            glyph(&SHARE, "Share")
+                .disabled(pixels.is_none())
+                .on_press(move |st: &mut State, tx: &mut Tx| match &face {
+                    Some(face) => share::press_face(st, &origin, face, &name, tx),
+                    None => share::press(st, &origin, id, &name, tx),
+                })
+                .build(k)
+                .key("image-share"),
+        );
+    }
+    // The stage is what the stack leaves under the bar: under 900 points the bottom bar keeps its
+    // room clear (`bar::CLEAR`) on this screen too, so the picture fits that height at every text
+    // size. From 900 points the image has no bar (layout.rs, `narrow`), so it takes that height.
+    let clear = if device.pane[0] >= super::WIDE { 0.0 } else { super::bar::CLEAR };
+    let mut size = [
         device.pane[0],
-        (device.pane[1] - bar_h - device.band - super::bar::CLEAR).max(0.0),
+        (device.pane[1] - bar_h - device.band - clear).max(0.0),
     ];
-    let (pixels, failed) = full(&i.origin, i.id);
-    let body = match pixels {
+    let retry = || {
+        let (origin, id, face) = (i.origin.clone(), i.id, i.face.clone());
+        col()
+            .gap(8.0)
+            .items_center()
+            .child(
+                text("This image could not be loaded.")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .key("image-failed"),
+            )
+            .child(
+                glyph(&RETRY, "Retry")
+                    .on_press(move |st: &mut State| match &face {
+                        Some(face) => face::want(st, &origin, face),
+                        None => want_full(st, &origin, id),
+                    })
+                    .build(k)
+                    .key("image-retry"),
+            )
+    };
+    // With the small picture kept after a failed read, the line and Retry go under it.
+    let under = (failed && small.is_some()).then(|| {
+        let h = 2.0 * bar_h + 16.0;
+        size[1] = (size[1] - h).max(0.0);
+        el().w_full().h(h).center().child(retry())
+    });
+    // The full picture's own size; the small one is fitted as a picture of the largest would be.
+    let natural = match (&pixels, &small) {
+        (Some(p), _) if i.face.is_some() => {
+            let (w, h) = p.size();
+            [w as f32, h as f32]
+        }
+        (None, Some(p)) => {
+            let (w, h) = p.size();
+            let up = crate::pictures::MAX_SIDE as f32 / w.max(h).max(1) as f32;
+            [w as f32 * up, h as f32 * up]
+        }
+        _ => i.natural,
+    };
+    let body = match pixels.or(small) {
         Some(p) => {
             // The pixels take the image's presses themselves, ahead of the stage's own drag
             // (whose single click zooms), and draw where a closing drag carries them.
@@ -546,33 +698,19 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                 .fill(k.c.layer_01)
                 .live_opacity(i.dismiss.fade.smooth(SPRING_BACK))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-            el().key("image-stage")
+            let stage = el()
+                .key("image-stage")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .child(backdrop)
-                .child(Stage::new(zoom, i.natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size))
+                .child(Stage::new(zoom, natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size));
+            match under {
+                Some(under) => col().w_full().grow(1.0).min_h(0.0).child(stage).child(under),
+                None => stage,
+            }
         }
-        None if failed => {
-            let (origin, id) = (i.origin.clone(), i.id);
-            el().key("image-stage").w_full().grow(1.0).center().child(
-                col()
-                    .gap(8.0)
-                    .items_center()
-                    .child(
-                        text("This image could not be loaded.")
-                            .font(k.ty.ui)
-                            .color(k.c.text_muted)
-                            .key("image-failed"),
-                    )
-                    .child(
-                        glyph(&RETRY, "Retry")
-                            .on_press(move |st: &mut State| want_full(st, &origin, id))
-                            .build(k)
-                            .key("image-retry"),
-                    ),
-            )
-        }
+        None if failed => el().key("image-stage").w_full().grow(1.0).center().child(retry()),
         None => el().key("image-stage").w_full().grow(1.0).center().child(
             text("Loading")
                 .font(k.ty.ui)
@@ -607,9 +745,16 @@ fn tile_width(w: u32, h: u32) -> f32 {
 
 /// One image in a post: its space kept from its size until its pixels come, and a press that
 /// opens it at full size.
-fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
+fn tile(origin: &str, at: At, f: &File, w: u32, h: u32, k: &Kit) -> El {
     let (seen, opens, file) = (origin.to_owned(), origin.to_owned(), f.clone());
     let id = f.id;
+    let removing = Removing {
+        origin: origin.to_owned(),
+        thread: at.thread,
+        file: id,
+        name: f.name.clone(),
+    };
+    let (pressed, asked, keyed) = (removing.clone(), removing.clone(), removing);
     let mut out = el()
         .key(format!("file-{id}"))
         .w_full()
@@ -619,13 +764,26 @@ fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
         .clip_soft(8.0)
         .fill(k.c.bg_deep)
         .role("button")
+        .focusable(true)
         .label(f.name.clone())
         .on_visible(move |st: &mut State, on: bool, _: &mut Tx| {
             if on {
                 want(st, &seen, id);
             }
         })
-        .on_press(move |st: &mut State| open(st, opens.clone(), &file));
+        .on_press(move |st: &mut State| open(st, opens.clone(), &file))
+        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+            remove::press(st, at, pressed.clone(), [p.x, p.y]);
+        })
+        .on_key(move |st: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if remove::is_menu_key(ev) {
+                remove::focused(st, at, keyed.clone());
+            }
+            false
+        })
+        .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
+            remove::ask(st, asked.clone());
+        });
     if let Some(p) = pixels(origin, id) {
         out = out.pixels_fit(&p, SurfaceFit::Fill);
     }
@@ -634,7 +792,7 @@ fn tile(origin: &str, f: &File, w: u32, h: u32, k: &Kit) -> El {
 
 /// A file that is not drawn: its kind, its name and its size, opening the viewer; or the line
 /// that it was removed or is missing.
-fn file_row(origin: &str, f: &File, k: &Kit) -> El {
+fn file_row(origin: &str, at: At, f: &File, k: &Kit) -> El {
     let key = format!("file-{}", f.id);
     if f.removed || f.missing {
         let line = match f.removed {
@@ -648,6 +806,14 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
             .key(key);
     }
     let url = files::viewer(origin, f.id);
+    let (file, origin) = (f.clone(), origin.to_owned());
+    let removing = Removing {
+        origin: origin.clone(),
+        thread: at.thread,
+        file: f.id,
+        name: f.name.clone(),
+    };
+    let (pressed, asked, keyed) = (removing.clone(), removing.clone(), removing);
     row()
         .key(key)
         .max_w(420.0)
@@ -660,8 +826,27 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         .fill(k.c.bg_deep)
         .border(1.0, k.c.border_muted)
         .role("link")
+        .focusable(true)
         .label(format!("{}, {}", f.name, attach::size(f.size)))
-        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .on_press(move |st: &mut State, tx: &mut Tx| {
+            if file.reads_in_app() {
+                super::text_file::open(st, origin.clone(), &file);
+            } else {
+                crate::platform::open_url(tx, &url);
+            }
+        })
+        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+            remove::press(st, at, pressed.clone(), [p.x, p.y]);
+        })
+        .on_key(move |st: &mut State, ev: &KeyEvent, _: &mut Tx| {
+            if remove::is_menu_key(ev) {
+                remove::focused(st, at, keyed.clone());
+            }
+            false
+        })
+        .a11y_action("remove-file", "Remove file", move |st: &mut State, _: &mut Tx| {
+            remove::ask(st, asked.clone());
+        })
         .child(
             text(f.kind.to_uppercase())
                 .font(k.ty.text_xsmall)
@@ -693,7 +878,7 @@ pub fn has_tile(list: &[File]) -> bool {
 }
 
 /// The files on a post: its images in a wrapping row, then a row for each other file.
-pub fn on_post(origin: &str, list: &[File], k: &Kit) -> Option<El> {
+pub fn on_post(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
@@ -703,10 +888,10 @@ pub fn on_post(origin: &str, list: &[File], k: &Kit) -> Option<El> {
     for f in list {
         match f.image() {
             Some((w, h)) if !f.removed && !f.missing => {
-                images = images.child(tile(origin, f, w, h, k));
+                images = images.child(tile(origin, at, f, w, h, k));
                 drawn = true;
             }
-            _ => out = out.child(file_row(origin, f, k)),
+            _ => out = out.child(file_row(origin, at, f, k)),
         }
     }
     if drawn {
@@ -742,6 +927,82 @@ mod tests {
         let mut rt = opened(&fake, size, 500);
         image_open(&mut rt);
         rt
+    }
+
+    #[test]
+    fn wide_image_has_no_bottom_bar() {
+        let rt = open_on((900.0, 720.0));
+        assert!(!has(&rt, "home-bar"), "wide image must not show the phone bottom bar");
+    }
+
+    #[test]
+    fn under_900_points_a_full_size_image_keeps_the_bottom_bar() {
+        let rt = open_on((899.0, 720.0));
+        assert!(has(&rt, "home-bar"), "under 900 the bar is drawn over the image's screen");
+    }
+
+    #[test]
+    fn from_900_points_no_image_from_a_rail_thread_a_channel_or_a_shelf_has_the_bottom_bar() {
+        for size in [(900.0, 720.0), (1200.0, 800.0)] {
+            // A thread in the rail, beside its channel.
+            let rt = open_on(size);
+            assert!(!has(&rt, "home-bar"), "rail thread at {size:?}");
+
+            // A channel: a role's page, whose thread holds the image.
+            let fake = Arc::new(Fake::console());
+            crate::ui::channel::files_tests::serve_root_files(&fake, |_| {});
+            fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+            let mut rt = crate::ui::channel::files_tests::coordinator(&fake, size);
+            crate::ui_tests::tap(&mut rt, "file-5");
+            until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
+            until(&mut rt, |_| full_loaded(crate::ui_tests::KEPT, 5));
+            assert!(!has(&rt, "home-bar"), "channel image at {size:?}");
+
+            // The shelf, opened from a channel's header (a work channel, not a role page): an
+            // image pushed over it.
+            let fake = Arc::new(Fake::console());
+            fake.file(5, &crate::pictures::tests::picture(600, 800, false, ::image::ImageFormat::Png));
+            let mut rt =
+                crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), size);
+            rt.update(|st, _| crate::ui::home::refresh(st));
+            until(&mut rt, crate::ui_tests::home_settled);
+            crate::ui_tests::tap(&mut rt, "channel-identities");
+            until(&mut rt, |st| {
+                st.open().any(|s| matches!(s, Screen::Channel(c) if c.nav.is_some()))
+            });
+            crate::ui_tests::tap(&mut rt, "channel-shelf");
+            rt.frame(1.0 / 60.0);
+            let file: File = serde_json::from_value(serde_json::json!({
+                "id": 5, "name": "a.png", "kind": "png", "size": 300,
+                "width": 600, "height": 800, "removed": false, "missing": false,
+            }))
+            .unwrap();
+            rt.update(move |st, _| super::open(st, crate::ui_tests::KEPT.into(), &file));
+            until(&mut rt, |_| full_loaded(crate::ui_tests::KEPT, 5));
+            assert!(!has(&rt, "home-bar"), "shelf image at {size:?}");
+        }
+    }
+
+    #[test]
+    fn resizing_across_900_points_adds_or_removes_the_bar_and_the_image_keeps_its_place() {
+        let mut rt = open_on((899.0, 720.0));
+        assert!(has(&rt, "home-bar"));
+        let under = rect(&rt, "image-stage")[3];
+        rt.set_viewport((900.0, 720.0), 2.0);
+        frames(&mut rt, 30);
+        assert!(!has(&rt, "home-bar"), "from 900 the bar goes");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.id == 7)),
+            "the image is still the top screen"
+        );
+        assert!(
+            rect(&rt, "image-stage")[3] >= under + crate::ui::bar::CLEAR - 0.5,
+            "the picture takes the bar's height"
+        );
+        rt.set_viewport((899.0, 720.0), 2.0);
+        frames(&mut rt, 30);
+        assert!(has(&rt, "home-bar"), "under 900 the bar is back");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Image(i) if i.id == 7)));
     }
 
     fn frames(rt: &mut Runtime<State>, n: usize) {

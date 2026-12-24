@@ -3,8 +3,8 @@
 //!
 //! A topic (a thread) is a root post and every post that replies into it.
 //! Each of those carries the root's id in `topic`. Threads never close: a
-//! question's is settled by its answer, and an alert, park or permission
-//! request at its root by `yardd`'s resolving `event` (console-api.md, The
+//! question's is settled by its answer, and an alert or park at its root
+//! by `yardd`'s resolving `event` (console-api.md, The
 //! board). `closed` rows written before t-695 stay in the table and are
 //! left out of every read.
 //!
@@ -16,7 +16,6 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 pub use dm_threads::DmMarks;
-pub(super) use dm_threads::thread_tops;
 
 use super::{Store, StoreError, parsed};
 use crate::ports::github::redact::Known;
@@ -41,11 +40,6 @@ pub enum PostKind {
     /// A fact about a topic, such as a placement: written by `yardd`
     /// only, inside a topic. It subscribes no one and starts nothing.
     Event,
-    /// A role's session asks the owner for a tool call (harness.md,
-    /// Amendment 2026-12-05): written by `yardd` only, from the role to the
-    /// owner. It opens a topic in Needs you until the request is answered
-    /// or expires, which closes it.
-    Permission,
 }
 
 impl PostKind {
@@ -61,27 +55,27 @@ impl PostKind {
             PostKind::Due => "due",
             PostKind::Park => "park",
             PostKind::Event => "event",
-            PostKind::Permission => "permission",
         }
     }
 
-    /// A question, a plain post or a permission: the kinds whose root
-    /// opens a topic. A park opens none: its notice goes to its taker in no
+    /// A question or a plain post: the kinds whose root opens a topic. A park opens none: its notice goes to its taker in no
     /// thread (console-api.md, "A stop's notice").
     pub(super) fn opens_topic(self) -> bool {
-        matches!(
-            self,
-            PostKind::Question | PostKind::Post | PostKind::Permission
-        )
+        matches!(self, PostKind::Question | PostKind::Post)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Post {
+    /// One before the first edit, then raised by each successful edit.
+    pub revision: i64,
+    /// Whether this post has a text edit in its history.
+    pub edited: bool,
     pub id: i64,
     pub at: Timestamp,
     pub sender: String,
-    /// A name, or `all` for everyone.
+    /// A name, `all` for everyone, or empty on a role's root that names
+    /// roles with `--fyi` alone.
     pub addressee: String,
     pub kind: PostKind,
     pub ticket: Option<TicketId>,
@@ -97,6 +91,10 @@ pub struct Post {
     /// The names the post tagged: each is subscribed to its thread.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// The roles `--fyi` named: each is subscribed and sent the post, and
+    /// the post starts no run of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fyi: Vec<String>,
     /// A decision's reach, document and what it replaces; none on posts of
     /// other kinds. In JSON its fields sit beside the post's.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -114,6 +112,12 @@ pub struct Post {
     /// On the owner's answer by a card's button: `source`, `values`,
     /// `changed` and `signed`. None on every other post.
     pub card_answer: Option<serde_json::Value>,
+    /// A post from `yardd` to one role that only tells it to take a turn:
+    /// a stand-up's ask of its chair, a due promise, a reaction's notice.
+    /// Its writer sets it; the owner's reads count it nowhere and `yard
+    /// read` still gives it (console-api.md, Turn messages).
+    #[serde(skip)]
+    pub turn: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +276,10 @@ pub struct Topic {
     /// The title a rename stored on the root, if any. Read [`Topic::title`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_title: Option<String>,
+    /// The current title of the root's ticket, for the console's line naming
+    /// it: `None` for a thread with no ticket, or one the store has no row for.
+    #[serde(skip)]
+    pub ticket_title: Option<String>,
     /// Whether `yardd` resolved the alert at its root: an `event` from it
     /// with detail [`RESOLVED_DETAIL`]. Kept here, so a reader that drops
     /// the thread's events still knows it.
@@ -310,6 +318,7 @@ impl Topic {
             subscribers,
             subscribed_at,
             stored_title: None,
+            ticket_title: None,
             resolved,
             dismissed,
             settled_by,
@@ -323,6 +332,32 @@ impl Topic {
             return title.clone();
         }
         self.root.headline()
+    }
+
+    /// The post the owner reads the thread as starting with: its root, or,
+    /// when that is a turn message, the first reply that is neither one nor
+    /// an `event` (console-api.md, Turn messages). With none, the root.
+    pub fn shown_root(&self) -> &Post {
+        std::iter::once(&self.root)
+            .chain(&self.replies)
+            .find(|post| !post.turn && post.kind != PostKind::Event)
+            .unwrap_or(&self.root)
+    }
+
+    /// The title the owner reads: [`Topic::title`], from
+    /// [`Topic::shown_root`] when no rename stored one.
+    pub fn shown_title(&self) -> String {
+        match &self.stored_title {
+            Some(title) => title.clone(),
+            None => self.shown_root().headline(),
+        }
+    }
+
+    /// The topic as it stood when its post `id` was written: the root and the
+    /// replies before `id`, without subscribers or a stored title.
+    pub(super) fn before(&self, id: i64) -> Topic {
+        let earlier = self.replies.iter().filter(|post| post.id < id);
+        Topic::new(self.root.clone(), earlier.cloned().collect(), Vec::new())
     }
 
     /// Whether `question`, the root or one inside the topic, has an answer.
@@ -388,14 +423,12 @@ impl Topic {
 
     /// What in the open thread waits on `name` (console-api.md, The board,
     /// Needs you): the oldest of a question to it with no answer, and a
-    /// root to it that is an alert `yardd` has not resolved. A permission
-    /// request's thread is never in it, whatever it holds: its card is gone
-    /// and the thread is shown nowhere (t-1184, D-1184-1). `None` on a
+    /// root to it that is an alert `yardd` has not resolved. `None` on a
     /// closed thread. A park is in Needs you by
     /// [`Store::parks`], not by a thread: a park thread of old is not
     /// counted twice.
     pub fn needs(&self, name: &str) -> Option<&Post> {
-        if !self.open || self.root.kind == PostKind::Permission {
+        if !self.open {
             return None;
         }
         let resolved = self.resolved;
@@ -504,8 +537,8 @@ pub(super) const CLOSES: &str = "((c.kind = 'answer' AND NOT EXISTS
      (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))";
 
-/// The detail of the `event` from `yardd` that resolves a thread's alert,
-/// park or permission request when its cause ends (console-api.md, "When
+/// The detail of the `event` from `yardd` that resolves a thread's alert
+/// or park when its cause ends (console-api.md, "When
 /// it ends": the thread shows the clearing line and reads as resolved).
 pub(super) const RESOLVED_DETAIL: &str = "card resolved";
 
@@ -565,9 +598,18 @@ pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
 }
 
 impl Post {
+    /// The addressee as a line of text shows it: `-` when it is to nobody.
+    pub fn addressee_shown(&self) -> &str {
+        match self.addressee.as_str() {
+            "" => "-",
+            name => name,
+        }
+    }
+
     /// The post's headline: the first line of its body, or of a question's
     /// title, fitted to 140 bytes as [`fit_headline`] does (console-api.md,
-    /// Headlines). Only the owner's may be longer as written (D-996-1).
+    /// Headlines). The line may be longer as written (D-996-1, t-1489): a
+    /// body is stored whole, its leading blank lines dropped.
     pub fn headline(&self) -> String {
         // A template `yardd` wrote holds the one 70-character rule, not
         // the 140 bytes (D-1157-1): a long non-ASCII name is not cut twice.
@@ -629,8 +671,8 @@ pub fn fit_headline(text: &str) -> String {
 }
 
 /// The most characters a headline `yardd` writes from a template holds
-/// (console-api.md, "One template for every post `yardd` writes"). A role's
-/// post is still held to [`HEADLINE_MAX`] bytes.
+/// (console-api.md, "One template for every post `yardd` writes"). Any
+/// other sender's headline is fitted to [`HEADLINE_MAX`] bytes instead.
 pub const TEMPLATE_HEADLINE_CHARS: usize = 70;
 
 /// The most lines below the headline a post `yardd` writes shows.
@@ -752,25 +794,23 @@ fn headed_fitted(headline: String, body: &str) -> String {
     format!("{headline}\n\n{body}")
 }
 
-/// Why a body a writer gave is refused for its headline: its first line is
-/// blank or over 140 bytes (console-api.md, Headlines). Nothing is written
-/// then. A question's headline is its title, checked the same.
-pub fn check_headline(kind: PostKind, body: &str) -> Result<(), String> {
-    let line = match kind {
-        PostKind::Question => match QuestionBody::parse(body) {
-            Ok(question) => first_line(&question.title).to_string(),
-            Err(_) => return Ok(()),
-        },
-        _ => first_line(body).to_string(),
+/// Why the question in `body` is refused for its title, which the card asks
+/// and which is its headline: blank, or over 140 bytes (console-api.md,
+/// Headlines). Nothing is written then. A body that is no question passes;
+/// no other post is refused for the length of its first line.
+pub fn check_question_title(body: &str) -> Result<(), String> {
+    let Ok(question) = QuestionBody::parse(body) else {
+        return Ok(());
     };
-    if line.is_empty() {
-        return Err("the first line is the headline, and it is blank".into());
+    let title = first_line(&question.title);
+    if title.is_empty() {
+        return Err("the question's title is blank".into());
     }
-    if line.len() > HEADLINE_MAX {
+    if title.len() > HEADLINE_MAX {
         return Err(format!(
-            "the first line is the headline, at most {HEADLINE_MAX} bytes; this one is {}: \
-             put a short line first and the rest below it",
-            line.len()
+            "a question's title is at most {HEADLINE_MAX} bytes; this one is {}: \
+             shorten it and put the rest in the context",
+            title.len()
         ));
     }
     Ok(())
@@ -779,10 +819,10 @@ pub fn check_headline(kind: PostKind, body: &str) -> Result<(), String> {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision, turn, fyi";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 22;
+pub(super) const COLUMN_COUNT: usize = 25;
 
 /// A column holding JSON text, or NULL.
 fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
@@ -799,7 +839,22 @@ fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_jso
     .transpose()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Decoded payload rows on this test thread, not rows SQLite scans.
+    static POST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn measured_post_reads<T>(read: impl FnOnce() -> T) -> (T, usize) {
+    POST_READS.with(|count| count.set(0));
+    let result = read();
+    (result, POST_READS.with(|count| count.get()))
+}
+
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+    #[cfg(test)]
+    POST_READS.with(|count| count.set(count.get() + 1));
     let kind: PostKind = parsed(row, 4)?;
     let names = |index: usize| -> rusqlite::Result<Vec<String>> {
         let text: String = row.get(index)?;
@@ -812,6 +867,8 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         })
     };
     Ok(Post {
+        revision: row.get(22)?,
+        edited: row.get::<_, i64>(22)? > 1,
         id: row.get(0)?,
         at: Timestamp(row.get(1)?),
         sender: row.get(2)?,
@@ -822,11 +879,13 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         body: row.get(7)?,
         topic: row.get(8)?,
         tags: names(9)?,
+        fyi: names(24)?,
         decision: super::reach::row_reach(row, 11, kind == PostKind::Decision)?,
         detail: row.get(17)?,
         card: json_column(row, 18)?,
         card_text: row.get(19)?,
         card_answer: json_column(row, 20)?,
+        turn: row.get(23)?,
     })
 }
 
@@ -844,8 +903,10 @@ pub enum PostActivation {
 
 /// The one place that decides which activations `post` starts: one for
 /// its addressee, each name it tags, and each of `subscribers`, the
-/// thread's subscribers once it is written, other than its writer, among
-/// the roles `yardd` activates (console-api.md, The board, "Who gets a
+/// thread's subscribers once it is written that it concerns (a role's post
+/// does not concern them all: `Store::post_activations` passes those it
+/// does), other than its writer and the
+/// names its `--fyi` marks, among the roles `yardd` activates (console-api.md, The board, "Who gets a
 /// post"). A report, a close and `yardd`'s own `due`, `park`, `event` and
 /// `action` posts start none here (a park and a fired commitment start
 /// theirs from the record, not the post). A role with no daily budget is
@@ -871,7 +932,11 @@ pub fn post_activations(
         .chain(&post.tags)
         .chain(subscribers)
     {
-        if *name != post.sender && routing.starting.contains(name) && !names.contains(&name) {
+        if *name != post.sender
+            && !post.fyi.contains(name)
+            && routing.starting.contains(name)
+            && !names.contains(&name)
+        {
             names.push(name);
         }
     }
@@ -959,12 +1024,22 @@ impl Store {
     }
 }
 
+pub(crate) use between::BetweenFilter;
 pub use between::{BETWEEN_PAGE, BetweenPage};
 
+mod edits;
+pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
 mod dm_threads;
+mod names;
+pub(super) use names::index_stored;
+mod nav;
+pub(crate) use nav::TopicNav;
+mod pages;
+pub(crate) use pages::TopicPage;
 mod rows;
 mod topics;
+mod unstarted;
 mod write;
 
 #[cfg(test)]

@@ -258,7 +258,7 @@ fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
 fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
     let world = world("ci-failed-no-owner", Duration::from_secs(5));
     let read =
-        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+        |path: &str| -> Value { serde_json::from_str(body(&owner_get(&world, path))).unwrap() };
     let before = read("/api/nav")["needs_you"].clone();
     let id = parked(&world, &[]);
     world
@@ -280,7 +280,7 @@ fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
 fn a_park_thread_says_what_the_owners_park_bar_offers() {
     let world = world("park-offer", Duration::from_secs(5));
     let read =
-        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+        |path: &str| -> Value { serde_json::from_str(body(&owner_get(&world, path))).unwrap() };
     let old = |id| {
         world
             .store
@@ -305,7 +305,7 @@ fn a_park_thread_says_what_the_owners_park_bar_offers() {
 fn stale_alert_leaves_needs_you(name: &str, end: impl FnOnce(&World, TicketId, i64)) {
     let world = world(name, Duration::from_secs(5));
     let read =
-        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+        |path: &str| -> Value { serde_json::from_str(body(&owner_get(&world, path))).unwrap() };
     let id = parked(&world, &[]);
     let topic = world.store.open_park(id).unwrap().unwrap().id;
     world.clock.advance(Duration::from_secs(30 * 60));
@@ -369,7 +369,7 @@ fn a_takers_event_resolves_the_stale_alert_in_needs_you() {
 fn a_park_the_owner_takes_is_in_needs_you_with_no_thread() {
     let world = world("owner-park", Duration::from_secs(5));
     let read =
-        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+        |path: &str| -> Value { serde_json::from_str(body(&owner_get(&world, path))).unwrap() };
     let id = parked(&world, &[]);
     let taker = world.store.open_park(id).unwrap().unwrap().addressee;
     let moved = world.store.move_park(
@@ -420,7 +420,7 @@ fn an_unparks_why_is_on_its_activity_entry() {
     let hand = parked(&world, &[]);
     let pushed = json!({"by": "switchyard", "pushed": "c1", "why": "pushed by the grant holder"});
     world.store.append_event(hand, "unparked", &pushed).unwrap();
-    let activity: Value = serde_json::from_str(body(&get(world.addr, "/api/activity"))).unwrap();
+    let activity: Value = serde_json::from_str(body(&owner_get(&world, "/api/activity"))).unwrap();
     let texts: Vec<&str> = activity["items"]
         .as_array()
         .unwrap()
@@ -441,4 +441,32 @@ fn an_unparks_why_is_on_its_activity_entry() {
             .unpark_why(id, "flywheel", false, Some("  "), || Ok(())),
         Err(crate::store::StoreError::BlankWhy)
     ));
+}
+
+#[test]
+fn the_ticket_read_says_when_a_pending_until_unparks_the_park() {
+    let (world, _phone) = enrolled("p-until");
+    let id = ticket(&world.store, "one", &[]).id;
+    let lease = std::time::Duration::from_secs(60);
+    world.store.claim(id, "lane", lease).unwrap();
+    let payload = json!({"step": "build", "reason": "stopped", "seen": "stopped", "logs": []});
+    world.store.append_event(id, "parked", &payload).unwrap();
+    let path = format!("/api/tickets/{id}");
+    let read = || -> Value {
+        let session = Some(reader(&world));
+        let answer = request(world.addr, session, "GET", &path, "", None);
+        serde_json::from_str(body(&answer)).unwrap()
+    };
+    let value = read();
+    assert_eq!(value["park"].get("unparks"), Some(&Value::Null), "{value}");
+    let until = world
+        .store
+        .check_until(id, "surveyor", "host:a:free", &["a".to_string()])
+        .unwrap();
+    world.store.set_until(id, "surveyor", &until).unwrap();
+    let value = read();
+    assert_eq!(
+        value["park"]["unparks"], "unparks when host:a:free",
+        "{value}"
+    );
 }

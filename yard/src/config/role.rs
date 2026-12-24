@@ -82,6 +82,12 @@ pub struct Role {
     /// none.
     #[serde(default = "default_activations")]
     pub activations: bool,
+    /// Whether the role is the chief of staff (roles.md section 1): the one
+    /// role that runs `yard job run`, and `--edit`, outside an activation
+    /// (harness.md section 1, t-1211). Needs `activations = false`; at most
+    /// one role has it.
+    #[serde(default)]
+    pub chief: bool,
     /// The tokens the role's activations may spend in a day. A role's tag
     /// of an activating role without one is refused, and a role's post to
     /// one starts nothing, so two roles cannot start each other without a
@@ -126,7 +132,15 @@ pub struct Role {
     /// prints after the subject header.
     #[serde(default = "default_restore_posts_max_bytes")]
     pub restore_posts_max_bytes: usize,
+    /// The prompt cache lifetime of a Claude Code activation, `"5m"` or `"1h"`
+    /// (roles.md section 1). Unset is `1h`, which sets nothing. Config load
+    /// refuses it when no model of the role runs on Claude Code.
+    #[serde(default)]
+    pub prompt_cache: Option<String>,
 }
+
+/// The values `prompt_cache` takes (roles.md section 1).
+pub const PROMPT_CACHE_VALUES: [&str; 2] = ["5m", "1h"];
 
 /// The smallest `compact_window_tokens` Claude Code accepts.
 pub const MIN_COMPACT_WINDOW_TOKENS: u64 = 100_000;
@@ -192,6 +206,7 @@ impl Default for Role {
             may_not: Vec::new(),
             model: None,
             activations: default_activations(),
+            chief: false,
             max_tokens_per_day: None,
             wake_on: Vec::new(),
             max_parallel: default_max_parallel(),
@@ -202,6 +217,7 @@ impl Default for Role {
             compact_window_tokens: default_compact_window_tokens(),
             compaction_hooks: default_activations(),
             restore_posts_max_bytes: default_restore_posts_max_bytes(),
+            prompt_cache: None,
         }
     }
 }
@@ -262,10 +278,14 @@ impl Grant {
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
 /// commands (harness.md H9), to 6,600 for `--seen` (t-364), to 6,700 for the
 /// reaction line (t-448), to 7,700 for cards and the path in `{{cards}}`,
-/// to 7,800 for `yard topic pass` (t-1142), and to 8,300 for the store
-/// tables (t-1164), which leaves the default budgets 4 bytes under
-/// `brief_max_bytes`.
-pub const PREAMBLE_MAX_BYTES: usize = 8300;
+/// to 7,800 for `yard topic pass` (t-1142), to 8,300 for the store
+/// tables (t-1164), to 8,500 for the owner's agreement-only-post clause
+/// and the RATIFIED example (t-1453, D-1453-2), and to 9,300 for the
+/// question a keep-list action needs first (t-1452), and to 10,300 for the
+/// role names part, 1,000 bytes (`briefs::ROLE_NAMES_MAX_BYTES`, console-api.md,
+/// Display names). The subject's default fell by the last three rises, to
+/// 26,000, so the default budgets stay 4 bytes under `brief_max_bytes`.
+pub const PREAMBLE_MAX_BYTES: usize = 10300;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget
@@ -288,6 +308,15 @@ pub const MAX_NAME_BYTES: usize = 64;
 pub const MAX_REPO_BYTES: usize = 140;
 
 impl Role {
+    /// The prompt cache lifetime a Claude Code activation of the role runs
+    /// with: `5m` when the role sets it, else `1h` (roles.md section 1).
+    pub fn prompt_cache_setting(&self) -> &'static str {
+        match self.prompt_cache.as_deref() {
+            Some("5m") => "5m",
+            _ => "1h",
+        }
+    }
+
     /// Each part budget of a brief, by name, in brief order.
     pub fn part_budgets(&self) -> [(&'static str, usize); 13] {
         [
@@ -387,6 +416,13 @@ impl Role {
                 self.compact_window_tokens
             ));
         }
+        if let Some(value) = &self.prompt_cache
+            && !PROMPT_CACHE_VALUES.contains(&value.as_str())
+        {
+            return Err(format!(
+                "[roles.{name}] prompt_cache is {value:?}: it is \"5m\" or \"1h\""
+            ));
+        }
         if let Some(path) = &self.charter {
             let size = authority::charter_size(name, path)?;
             if size + CHARTER_WRAP_BYTES as u64 > self.charter_max_bytes as u64 {
@@ -412,7 +448,7 @@ fn default_charter_max_bytes() -> usize {
 }
 
 fn default_subject_max_bytes() -> usize {
-    28000
+    26000
 }
 
 fn default_decisions_max_bytes() -> usize {

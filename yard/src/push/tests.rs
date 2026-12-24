@@ -323,6 +323,7 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
             },
             &crate::store::Terms {
                 keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
                 title: Some("Spending"),
                 ..crate::store::Terms::default()
             },
@@ -334,13 +335,105 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
         phone.open(&got[0]),
         json!({
             "role": "surveyor",
-            "title": "Spending",
+            "title": "Needs you to confirm an answer",
             "thread": record.topic,
         })
     );
     // The owner's words are in the root post and nowhere in the notification.
     assert!(!String::from_utf8_lossy(&got[0].body).contains("Spend up"));
     assert!(!phone.open(&got[0]).to_string().contains("Spend up"));
+}
+
+/// A record that counts at once writes no post to the owner and sends
+/// nothing; its thread's event line and its row in `recorded_answers[]` are
+/// there.
+#[test]
+fn a_record_that_counts_at_once_sends_no_push_and_writes_no_post() {
+    let mut bench = bench("record-counts");
+    bench.device(1);
+    let ticket = crate::store::testing::ticket(&bench.store, "one", &[]).id;
+    let said = crate::store::OwnerSaid {
+        ticket: Some(ticket),
+        topic: None,
+        text: "Yes, install it.",
+        recorded_by: "surveyor",
+        said_at: bench.clock.now(),
+    };
+    bench.store.record_owner_said(&said).unwrap();
+    let in_thread = bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: None,
+                ..said
+            },
+            &crate::store::Terms {
+                title: Some("Install it"),
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    assert!(bench.tick().is_empty());
+    let posts = bench.store.posts_since(Timestamp(0)).unwrap();
+    assert!(posts.iter().all(|p| p.addressee != OWNER), "{posts:?}");
+    let lines: Vec<&str> = posts
+        .iter()
+        .filter(|p| p.kind == PostKind::Event && p.topic == in_thread.topic)
+        .map(|p| p.body.as_str())
+        .collect();
+    assert_eq!(
+        lines,
+        ["surveyor recorded your answer: \"Yes, install it.\""]
+    );
+    let listed = bench.store.recorded_answers(Timestamp(0)).unwrap();
+    assert_eq!(listed.len(), 2);
+}
+
+/// The owner's own "Not what I said" or End on a record that counts at once
+/// sends nothing, nor does a reply that does not tag them; a reply in its
+/// thread that tags them is sent (D-1451-1).
+#[test]
+fn a_record_that_counts_at_once_sends_only_a_later_tag() {
+    let mut bench = bench("record-tag");
+    let phone = bench.device(1);
+    // With replies on, a subscribed owner would be sent the untagged one.
+    bench.switches(|s| s.replies = true);
+    let record = |title| {
+        bench
+            .store
+            .record_owner_said_with(
+                &crate::store::OwnerSaid {
+                    ticket: None,
+                    topic: None,
+                    text: "Yes, install it.",
+                    recorded_by: "surveyor",
+                    said_at: bench.clock.now(),
+                },
+                &crate::store::Terms {
+                    title: Some(title),
+                    ..crate::store::Terms::default()
+                },
+            )
+            .unwrap()
+    };
+    let (retracted, ended) = (record("Retracted"), record("Ended"));
+    bench
+        .store
+        .retract_decision(&retracted.name(), OWNER)
+        .unwrap();
+    bench
+        .store
+        .end_decision(&ended.name(), OWNER, "done")
+        .unwrap();
+    let root = ended.topic.unwrap();
+    bench.store.subscribe_topic(root, "flywheel").unwrap();
+    bench.post("surveyor", "all", PostKind::Post, Some(root), "Noted.");
+    assert!(bench.tick().is_empty());
+
+    bench.tag(Some(root), "Which box?");
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(phone.open(&got[0])["thread"], json!(root));
 }
 
 /// Nothing is sent for a post the owner wrote, an event line, a reply that
@@ -378,6 +471,7 @@ fn the_not_sent_cases_send_nothing() {
     let left = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
     bench.tick();
     bench.store.unsubscribe_topic(left, OWNER).unwrap();
+    bench.store.subscribe_topic(left, "flywheel").unwrap();
     bench.pass(ONE_PER_THREAD);
     // Not even with every reply switched on.
     bench.switches(|s| s.replies = true);
@@ -404,34 +498,111 @@ fn the_switches_hold_back_their_kind() {
     assert_eq!(bench.tick().len(), 1, "every reply, when on");
 }
 
-/// A permission request's thread is shown nowhere (D-1184-1), so it sends
-/// nothing, even with every reply switched on.
+/// A post in a role's standing topic is titled by the role, never by
+/// yardd's root note; a post in a thread inside it by that thread's
+/// headline, and it opens that thread (t-1257).
 #[test]
-fn a_permission_request_sends_nothing() {
-    use crate::store::{Asked, PermissionAsk};
-    let mut bench = bench("permission");
-    bench.device(1);
+fn a_standing_topic_is_sent_by_its_role_and_a_thread_inside_it_by_its_headline() {
+    let mut bench = bench("standing");
+    let phone = bench.device(1);
     bench.switches(|s| s.replies = true);
-    let activation =
-        crate::store::journal_tests::running(&bench.store, "flywheel", "topic:1", None);
-    let ask = PermissionAsk {
-        activation,
-        tool: "Bash".to_string(),
-        input: "git push".to_string(),
-        removed: 0,
-        reason: "I need to push the fix".to_string(),
-        session: None,
-        input_hash: "h".to_string(),
-    };
-    let request = match bench.store.ask_permission(&ask, 600_000, 5).unwrap() {
-        Asked::Waiting(request) => *request,
-        Asked::OverLimit => panic!("over the limit"),
-    };
-    let root = request.post.unwrap();
-    assert!(bench.tick().is_empty(), "the request");
-    bench.pass(Duration::from_secs(120));
-    bench.post("flywheel", OWNER, PostKind::Post, Some(root), "Still here");
-    assert!(bench.tick().is_empty(), "a reply in its thread");
+    let roles: Vec<String> = bench
+        .config
+        .role_names()
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+    let names: Vec<&str> = roles.iter().map(String::as_str).collect();
+    bench.store.open_standing_topics(&names).unwrap();
+    // yardd's opening notes, if sent, are titled by their topics' roles too.
+    for notice in bench.tick() {
+        let opened = phone.open(&notice);
+        let title = opened["title"].as_str().unwrap_or_default();
+        assert!(roles.iter().any(|role| role == title), "{opened}");
+    }
+    // A minute on, so the one-per-thread rule holds nothing back.
+    bench.pass(Duration::from_secs(60));
+    let standing = bench.store.standing_topic("flywheel").unwrap().unwrap();
+    bench.post(
+        "flywheel",
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "Filed t-9.",
+    );
+    let got = bench.tick();
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "flywheel", "title": "flywheel", "thread": standing })
+    );
+    let message = bench.post(
+        OWNER,
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "The Inbox row",
+    );
+    bench.pass(Duration::from_secs(60));
+    bench.post("flywheel", "all", PostKind::Post, Some(message), "On it.");
+    let got = bench.tick();
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "flywheel", "title": "The Inbox row", "thread": message })
+    );
+}
+
+/// A notification is titled by the role's display name where it has one.
+#[test]
+fn a_notification_calls_a_role_by_its_display_name() {
+    let mut bench = bench("standing-named");
+    let phone = bench.device(1);
+    bench.switches(|s| s.replies = true);
+    bench.store.open_standing_topics(&["flywheel"]).unwrap();
+    bench.tick();
+    bench.pass(Duration::from_secs(60));
+    bench
+        .store
+        .set_role_name("flywheel", "Lantern", &["flywheel"])
+        .unwrap();
+    let standing = bench.store.standing_topic("flywheel").unwrap().unwrap();
+    bench.post(
+        "flywheel",
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "Filed t-9.",
+    );
+    let got = bench.tick();
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "Lantern", "title": "Lantern", "thread": standing })
+    );
+    // So is a record to confirm there.
+    bench.switches(|s| s.replies = false);
+    bench.pass(Duration::from_secs(60));
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: None,
+                topic: Some(standing),
+                text: "Spend up to the plan.",
+                recorded_by: "flywheel",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                keep_list: Some(crate::store::KeepItem::Spend),
+                for_roles: vec!["coordinator".into()],
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    let got = bench.tick();
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "Lantern", "title": "Needs you to confirm an answer", "thread": standing })
+    );
 }
 
 /// One notification per thread in 60 seconds.
@@ -795,6 +966,7 @@ fn only_a_post_that_makes_the_owner_owe_enters_needs_you() {
     let mut bench = bench("enters");
     bench.device(1);
     let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
+    bench.store.subscribe_topic(root, "flywheel").unwrap();
     assert_eq!(bench.tick().len(), 1);
     bench.pass(Duration::from_secs(120));
     bench.post("surveyor", OWNER, PostKind::Post, Some(root), "Any news?");
@@ -1089,8 +1261,7 @@ fn an_error_loses_neither_the_post_nor_the_tests() {
     assert!(bench.tick().is_empty());
 }
 
-/// A record to confirm the owner's words in the topic it opened is sent with
-/// the title it was given.
+/// A record on `ticket` that waits for the owner to confirm it.
 fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Decision {
     bench
         .store
@@ -1106,14 +1277,16 @@ fn record_on(bench: &Bench, ticket: crate::types::TicketId) -> crate::store::Dec
                 asked: Some("May I rotate the key?"),
                 covers: Some("rotating the deploy key"),
                 keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..crate::store::Terms::default()
             },
         )
         .unwrap()
 }
 
-/// A record on a ticket in no topic is sent too: with the role, a title that
-/// names the ticket and no thread; never the owner's words.
+/// A record on a ticket in no topic is sent too: with the role, that the
+/// owner is asked to confirm an answer, the question asked and no thread;
+/// never the owner's words.
 #[test]
 fn a_record_in_no_thread_is_sent_with_no_thread() {
     let mut bench = bench("record-no-topic");
@@ -1126,11 +1299,46 @@ fn a_record_in_no_thread_is_sent_with_no_thread() {
         phone.open(&got[0]),
         json!({
             "role": "surveyor",
-            "title": format!("Confirm the answer recorded on {ticket}"),
+            "title": "Needs you to confirm an answer: May I rotate the key?",
             "thread": null,
         })
     );
+    assert!(!phone.open(&got[0]).to_string().contains("Yes, rotate"));
     assert!(bench.tick().is_empty(), "once");
+}
+
+/// A long question asked is put on one line and cut to a title's bytes, at
+/// a character's edge.
+#[test]
+fn a_long_question_asked_is_cut_to_fit_the_push() {
+    let mut bench = bench("record-long");
+    let phone = bench.device(1);
+    let asked = format!("May I\n\nrotate {}?", "é".repeat(100));
+    bench
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(crate::store::testing::ticket(&bench.store, "one", &[]).id),
+                topic: None,
+                text: "Yes.",
+                recorded_by: "surveyor",
+                said_at: bench.clock.now(),
+            },
+            &crate::store::Terms {
+                asked: Some(&asked),
+                keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
+                ..crate::store::Terms::default()
+            },
+        )
+        .unwrap();
+    let got = bench.tick();
+    let sent = phone.open(&got[0]);
+    let title = sent["title"].as_str().unwrap();
+    let lead = "Needs you to confirm an answer: May I rotate é";
+    assert!(title.starts_with(lead), "{title}");
+    assert!(title.ends_with('é'), "{title}");
+    assert!(title.len() <= TITLE_MAX_BYTES && title.len() > TITLE_MAX_BYTES - 2);
 }
 
 /// Two records to confirm that come out of the order they were written in
@@ -1251,3 +1459,4 @@ fn a_question_in_a_hidden_channel_is_sent() {
 
 mod apns;
 mod h2_live;
+mod text;

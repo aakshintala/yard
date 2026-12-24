@@ -1,16 +1,21 @@
 //! Files on a post (console-api.md, Amendment 2026-12-06 (12)): what a read lists of each,
-//! `POST /api/files` to upload one, `GET /api/files/{id}` for an image's bytes, and the viewer's
+//! `POST /api/files` to upload one, `GET /api/files/{id}` for an image's bytes,
+//! `GET /api/files/{id}/text` for the text of a file the app draws itself, and the viewer's
 //! address for any other kind.
 //!
 //! An upload goes through `Fetch::upload`.
 
 use serde::Deserialize;
 
-use super::picture::WriteError;
-use super::{Fetch, NoAnswer, ReadError};
+use super::picture::{self, WriteError, Written};
+use super::{Fetch, Method, NoAnswer, ReadError};
 
 /// At most this many files go on a post.
 pub const MOST: usize = 10;
+
+/// A text file over this many bytes opens in the browser, not in the app: 1 MB, as
+/// `attach::size` counts it.
+pub const TEXT_MOST: u64 = 1_000_000;
 
 /// A file on a post, as `posts[].files[]` lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -38,6 +43,11 @@ impl File {
             _ => None,
         }
     }
+
+    /// Whether the app opens it on a screen of its own (app.md, Files on a post in the app).
+    pub fn reads_in_app(&self) -> bool {
+        matches!(self.kind.as_str(), "markdown" | "text" | "csv" | "json") && self.size <= TEXT_MOST
+    }
 }
 
 /// The viewer's address for file `id`: a page from `yardd` the system's browser opens.
@@ -54,6 +64,17 @@ pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Vec<u8>, ReadErro
         return Err(ReadError::NotYard);
     }
     Ok(answer.body)
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+/// `GET <origin>/api/files/<id>/text`: what a Markdown, plain text, CSV or JSON file says. It may
+/// be a megabyte, so it takes the slow limit.
+pub fn text(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<String, ReadError> {
+    super::read_slow::<Text>(fetch, &format!("{origin}/api/files/{id}/text")).map(|t| t.text)
 }
 
 /// `name` as `X-Yard-File-Name` carries it: UTF-8, percent-encoded.
@@ -82,16 +103,20 @@ struct Refused {
 }
 
 /// `POST <origin>/api/files` with the file's bytes: the id it is stored under, to put on a
-/// post. `sent` is told how many bytes have gone so far.
+/// post. `unnamed` says the owner gave it no name and `name` is the app's, as for a pasted image.
+/// `sent` is told how many bytes have gone so far.
 pub fn upload(
     fetch: &dyn Fetch,
     origin: &str,
     name: &str,
+    unnamed: bool,
     bytes: &[u8],
     sent: &(dyn Fn(u64) + Sync),
 ) -> Result<u64, WriteError> {
+    let query = if unnamed { "?unnamed=1" } else { "" };
+    let url = format!("{origin}/api/files{query}");
     let answer = fetch
-        .upload(&format!("{origin}/api/files"), &encode(name), bytes, sent)
+        .upload(&url, &encode(name), bytes, sent)
         .map_err(|NoAnswer| WriteError::NoAnswer)?;
     if answer.status == 401 {
         return Err(WriteError::SignIn);
@@ -111,12 +136,78 @@ pub fn upload(
     }))
 }
 
+/// Why a file was not taken off its post.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RemoveError {
+    /// The console answered 404: the file is already gone. Its reason, as the console gave it.
+    Gone(String),
+    /// Any other refusal, or no answer: the file stays.
+    Failed(WriteError),
+}
+
+/// `DELETE <origin>/api/files/<id>`: the owner removes the file from its post. The console
+/// answers `{"ok":true,"text":"<name> was removed"}`; the row stays, with `removed` set. A file
+/// removed elsewhere answers 404 `{"ok":false,"error":"missing","detail":"no file <id>"}`.
+pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Written, RemoveError> {
+    let answer = fetch
+        .send_with(
+            Method::Delete,
+            &format!("{origin}/api/files/{id}"),
+            &[],
+            &[],
+        )
+        .map_err(|NoAnswer| RemoveError::Failed(WriteError::NoAnswer))?;
+    if answer.status == 404 {
+        let body: Option<Refused> = serde_json::from_str(&answer.body).ok();
+        let why = body.and_then(|r| r.detail.or(r.error));
+        return Err(RemoveError::Gone(
+            why.unwrap_or_else(|| "Yard answered 404".into()),
+        ));
+    }
+    picture::read_reply(answer).map_err(RemoveError::Failed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::Fake;
 
     const ORIGIN: &str = "https://yard.example.ts.net";
+
+    #[test]
+    fn a_removed_file_is_deleted_by_id_and_the_console_says_so() {
+        let fake = Fake::console();
+        fake.answer_writes(200, r#"{"ok":true,"text":"chart.png was removed"}"#);
+        let done = remove(&fake, ORIGIN, 7).unwrap();
+        assert_eq!(done.text, "chart.png was removed");
+        assert_eq!(
+            fake.written(),
+            [(Method::Delete, format!("{ORIGIN}/api/files/7"), Vec::new())]
+        );
+    }
+
+    #[test]
+    fn a_file_already_gone_is_told_apart_by_its_404() {
+        let fake = Fake::console();
+        fake.answer_writes(
+            404,
+            r#"{"ok":false,"error":"missing","detail":"no file 7"}"#,
+        );
+        assert_eq!(
+            remove(&fake, ORIGIN, 7),
+            Err(RemoveError::Gone("no file 7".into()))
+        );
+        fake.answer_writes(
+            500,
+            r#"{"ok":false,"error":"nope","detail":"the console would not"}"#,
+        );
+        assert_eq!(
+            remove(&fake, ORIGIN, 7),
+            Err(RemoveError::Failed(WriteError::Refused(
+                "the console would not".into()
+            )))
+        );
+    }
 
     #[test]
     fn a_name_outside_ascii_is_percent_encoded() {
@@ -131,7 +222,7 @@ mod tests {
             200,
             r#"{"id":7,"name":"a b.png","kind":"png","size":3}"#,
         )));
-        let id = upload(&fake, ORIGIN, "a b.png", b"abc", &|_| {}).unwrap();
+        let id = upload(&fake, ORIGIN, "a b.png", false, b"abc", &|_| {}).unwrap();
         assert_eq!(id, 7);
         assert_eq!(
             fake.uploads(),
@@ -148,26 +239,26 @@ mod tests {
         let fake = Fake::console();
         fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
         assert_eq!(
-            upload(&fake, ORIGIN, "big.pdf", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "big.pdf", false, b"x", &|_| {}),
             Err(WriteError::Refused(
                 "this file is too large for Yard".into()
             ))
         );
         fake.answer_uploads(Some((400, r#"{"error":"kind"}"#)));
         assert_eq!(
-            upload(&fake, ORIGIN, "a.exe", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "a.exe", false, b"x", &|_| {}),
             Err(WriteError::Refused(
                 "Yard does not take this kind of file".into()
             ))
         );
         fake.answer_uploads(Some((401, "{}")));
         assert_eq!(
-            upload(&fake, ORIGIN, "a.png", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "a.png", false, b"x", &|_| {}),
             Err(WriteError::SignIn)
         );
         fake.lose_writes(false);
         assert_eq!(
-            upload(&fake, ORIGIN, "a.png", b"x", &|_| {}),
+            upload(&fake, ORIGIN, "a.png", false, b"x", &|_| {}),
             Err(WriteError::NoAnswer)
         );
     }

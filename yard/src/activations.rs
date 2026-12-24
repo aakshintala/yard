@@ -15,31 +15,43 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::brief::Owners;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
 use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, EndReason, Ended, Exit, Started, Store, StoreError, Subject,
-    SubjectKind, TicketKind,
+    SubjectKind, TicketKind, Wake,
 };
 use crate::types::{TicketId, Tier};
 
+pub(crate) mod edit;
 mod helpers;
+mod start_failure;
 
+pub use edit::{
+    EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
+};
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
+pub use helpers::{
+    SlotPlace, cancel_helper, helper_output, helper_read, may_run_as_caller, poll_caller_helpers,
+    run_caller_helper, run_helper, run_slot_helper, slot_checkout, sweep_slot_helpers, wait_helper,
+};
 use helpers::{cancel_helpers, poll_helpers};
-pub use helpers::{helper_output, run_helper, wait_helper};
 
-/// One pass: queue the self-improvement runs that are due, end what
+/// One pass: queue the self-improvement runs and status notes that are due, end what
 /// ended, then start what may start. Returns the ids
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+    store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
+    // Each repo's status note, when one is due (section 3).
+    store.queue_due_status(config.status.every_hours)?;
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
@@ -52,19 +64,41 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
         }
     }
+    // The chief's and the owner token's helpers, and kept helpers whose
+    // activation has ended, which no activation polls: recorded as they end,
+    // so they count in the caller's figures.
+    if let Err(error) = poll_caller_helpers(store, jobs) {
+        eprintln!("yardd: helper jobs with no running activation: {error}");
+    }
+    // A kept helper that ended while its role was reading it, when the
+    // reader is gone and its hold has run out.
+    if let Err(error) = store.wake_ended_kept() {
+        eprintln!("yardd: commitments on kept helper jobs: {error}");
+    }
+    // Ended batches release unanswered members before this boundary's sweep.
+    store.sweep_alerts()?;
+    store.sweep_reminders()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
+        // A previous launch in this same batch may have tripped the hold.
+        if store.activations_held()? {
+            break;
+        }
         match start(store, config, jobs, &row) {
-            Ok(()) => started.push(row.id),
+            Ok(true) => started.push(row.id),
+            Ok(false) => {}
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
+                if let Err(error) = start_failure::record(config, row.id, &error) {
+                    eprintln!("yardd: recording startup error of A-{}: {error}", row.id);
+                }
                 // Marked running, the job may have launched though the reply
                 // was lost: the row stays running, and a later tick finds the
                 // job by its key, or stops the key before it ends the row
                 // (contracts.md, rule 11). Before that nothing launched.
                 if store.activation(row.id)?.state == ActivationState::Queued {
                     let failed = Exit::Job { succeeded: false };
-                    store.end_activation(row.id, failed, &Ended::default())?;
+                    store.end_activation(row.id, failed, &start_failure::ended(config, row.id))?;
                 }
             }
         }
@@ -155,7 +189,7 @@ fn end_if_over(
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
-        (None, None) => (Ended::default(), None),
+        (None, None) => (start_failure::ended(config, row.id), None),
     };
     // A compaction that `restore` did not record, whatever else ended the
     // activation: the session ran on without its state put back. A `stopped`
@@ -165,8 +199,8 @@ fn end_if_over(
         Exit::Job { .. } | Exit::Timeout if unrestored(store, row.id, seen)? => Exit::Compacted,
         exit => exit,
     };
-    // Its helper jobs end with it (harness.md section 1), before its row
-    // does, so its delegated sums are whole when it ends.
+    // Its helper jobs end with it (harness.md section 1), but for kept ones
+    // unless it was stopped, before its row does, so its delegated sums are whole when it ends.
     let why = match exit {
         Exit::Stopped => "stopped",
         Exit::Timeout => "timeout",
@@ -174,7 +208,7 @@ fn end_if_over(
         Exit::Compacted => "compacted",
         Exit::Interrupted => "a restart of yardd cut it off",
     };
-    cancel_helpers(store, jobs, row.id, why)?;
+    cancel_helpers(store, jobs, row.id, why, matches!(exit, Exit::Stopped))?;
     store
         .end_activation(row.id, exit, &ended)
         .map_err(|error| error.to_string())?;
@@ -240,6 +274,16 @@ fn read_cut(
         }
     };
     let ended = Ended {
+        startup_error: result
+            .errors
+            .as_deref()
+            .or_else(|| {
+                (Path::new(&result.log)
+                    .file_name()
+                    .is_some_and(|name| name == "stderr"))
+                .then_some(result.log.as_str())
+            })
+            .and_then(start_failure::last_line),
         log: Some(result.log),
         tokens: result.tokens,
         tokens_in: result.usage.input_tokens,
@@ -250,17 +294,25 @@ fn read_cut(
         cost_usd: result.usage.cost_usd,
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
+        owner_unread: result.usage.owner_unread,
     };
     Ok(((ended, seen), result.cut))
 }
 
-/// The brief `name` gets for `subject` from the store as it is now.
+/// The brief `name` gets for `subject` from the store as it is now, with
+/// `owners` given as messages of their own and `read_at` the `shown_seq` its
+/// prompt will record. `turn` is whether it is for a stand-up's run.
+#[allow(clippy::too_many_arguments)] // what one brief is built from, each named at the call
 pub(crate) fn brief_of(
     store: &Store,
     config: &Config,
     name: &str,
     charter_path: &Path,
     subject: Subject,
+    carried: Option<i64>,
+    owners: Owners,
+    read_at: i64,
+    turn: bool,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -269,17 +321,38 @@ pub(crate) fn brief_of(
     let charter = read(charter_path)?;
     // Read each brief, so an owner's edit is in the next one.
     let authority = config.authority.read()?;
+    // Every run reads the names, its own brief or not (roles.md section 6).
+    let owned = crate::brief::role_names(store, config).map_err(|error| error.to_string())?;
+    let names: Vec<(&str, &str)> = owned
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .collect();
     match subject.kind {
         // The self-improvement run has its own brief (section 4).
         SubjectKind::Improve => {
-            let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
+            let preamble = crate::briefs::with_role_names(
+                &config.jobs.briefs,
+                &names,
+                &crate::briefs::improve_preamble(&config.jobs.briefs)?,
+            )?;
             crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
+        // The status note has its own brief, ending on the facts pack.
+        SubjectKind::Status => crate::status_note::build(
+            store,
+            &config.jobs.briefs,
+            &role,
+            subject.id.unwrap_or_default(),
+            &names,
+            &authority,
+            &charter,
+        ),
         _ => {
-            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
+            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
-            crate::brief::build(
-                store, name, &role, subject, &preamble, &authority, &charter, &triage,
+            crate::brief::build_carrying(
+                store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
+                owners, read_at, turn,
             )
             .map_err(|error| error.to_string())
         }
@@ -288,14 +361,28 @@ pub(crate) fn brief_of(
 
 /// [`brief_of`] for `row`'s activation: a stand-up activation ends on the
 /// stand-up's text and ask (section 4), at a start and after a compaction.
+#[allow(clippy::too_many_arguments)] // `brief_of`'s, with the row
 fn activation_brief(
     store: &Store,
     config: &Config,
     row: &Activation,
     charter_path: &Path,
     subject: Subject,
+    carried: Option<i64>,
+    owners: Owners,
+    read_at: i64,
 ) -> Result<crate::brief::Brief, String> {
-    let mut brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    let mut brief = brief_of(
+        store,
+        config,
+        &row.role,
+        charter_path,
+        subject,
+        carried,
+        owners,
+        read_at,
+        row.standup.is_some(),
+    )?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
     {
@@ -329,7 +416,18 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
     // Taken before the brief reads the store, as at a start.
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
-    let brief = activation_brief(store, config, &row, charter_path, subject)?;
+    // One text and no messages after it: the owner's posts are whole in it.
+    let owners = Owners::default();
+    let brief = activation_brief(
+        store,
+        config,
+        &row,
+        charter_path,
+        subject,
+        None,
+        owners,
+        shown_seq,
+    )?;
     let text = crate::brief::restore(store, &role, &brief, subject)
         .map_err(|error| error.to_string())?
         + &store
@@ -435,6 +533,7 @@ fn session_age(
     session: Option<&crate::store::RoleSession>,
     ended_at: Option<crate::types::Timestamp>,
     was: Option<&str>,
+    recorded: Option<&str>,
     name: &str,
 ) -> Result<Verdict, String> {
     let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
@@ -457,25 +556,29 @@ fn session_age(
                 .and_then(|session| session.last_ended_at)
                 .or(ended_at),
             size,
+            lifetime: crate::session_age::recorded_lifetime(recorded),
         },
         &crate::session_age::NextTurn {
             model: Some(name),
             harness: next.map(|(harness, _)| harness),
             now: store.now(),
             ttl,
-            max_tokens: config.jobs.resume_max_tokens,
+            max_tokens: config.jobs.role_resume_max_tokens,
         },
     ))
 }
 
 /// The handoff a role session started fresh for its size is sent: `before`'s
-/// final text whole, and the unsettled findings of its ticket's PR.
-fn activation_handoff(store: &Store, before: &Activation) -> Result<String, String> {
+/// final text whole, and the unsettled findings of its ticket's PR. Also the
+/// id of the activation whose final text the handoff carries whole, which the
+/// brief then leaves out (`None` when the handoff carries no final text).
+fn activation_handoff(store: &Store, before: &Activation) -> Result<(String, Option<i64>), String> {
     let final_text = before
         .log
         .as_deref()
         .and_then(|log| std::fs::read_to_string(log).ok())
         .unwrap_or_default();
+    let carried = (!final_text.trim().is_empty()).then_some(before.id);
     let findings = match before.ticket {
         Some(ticket) => store
             .open_findings(ticket)
@@ -486,10 +589,8 @@ fn activation_handoff(store: &Store, before: &Activation) -> Result<String, Stri
         None => Vec::new(),
     };
     let label = format!("A-{}", before.id);
-    Ok(crate::session_age::handoff(
-        Some((&label, &final_text)),
-        &findings,
-    ))
+    let handoff = crate::session_age::handoff(Some((&label, &final_text)), &findings);
+    Ok((handoff, carried))
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -498,7 +599,7 @@ fn start(
     config: &Config,
     jobs: &dyn JobRunner,
     row: &Activation,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let role = config.role(&row.role);
     let charter_path = role
         .charter
@@ -515,14 +616,16 @@ fn start(
     // activation runs, is after it, so the session's next prompt has it
     // and none is skipped (section 10, `shown_seq`).
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
+    let shown_action = store.action_seq().map_err(|error| error.to_string())?;
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let brief = activation_brief(store, config, row, charter_path, subject)?;
-    // The fixed part between its two lines, as after every compaction.
-    let text = brief.framed();
     let name = model.recorded();
     let key = row.job_key();
+    // A Claude Code activation records its role's prompt cache lifetime, `1h`
+    // when the role sets none; another harness records none (roles.md section 1).
+    let prompt_cache = (config.harness_for(&name).map(|(harness, _)| harness) == Some("claude"))
+        .then(|| role.prompt_cache_setting().to_string());
     // The session this one belongs to and the activation of it this one
     // follows, and whether its harness conversation is resumed: only when
     // the session has one (none after `yard session reset`), after
@@ -606,6 +709,7 @@ fn start(
             aged.as_ref(),
             before.ended_at,
             before.model.as_deref(),
+            before.prompt_cache.as_deref(),
             &name,
         )?),
         (Some(before), Some(aged), None) => Some(session_age(
@@ -614,6 +718,7 @@ fn start(
             Some(aged),
             None,
             before.model.as_deref(),
+            before.prompt_cache.as_deref(),
             &name,
         )?),
         _ => None,
@@ -640,9 +745,22 @@ fn start(
             }
             _ => None,
         });
+    // A restart sent one line gets the owner's messages the ledger marks
+    // unread beside it. When the run it would go on from is not known to
+    // have used a token, its session may hold nothing at all: the restart
+    // is a fresh one, which gives them (section 10, The owner's words).
+    let words_unread = match &unsettled {
+        Some(earlier) if earlier.tokens.unwrap_or(0) == 0 => {
+            !Owners::fresh(store, &row.role, subject)
+                .map_err(|error| error.to_string())?
+                .below
+                .is_empty()
+        }
+        _ => false,
+    };
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = match (&unsettled, &session) {
-            (Some(_), _) if earlier_reset => return None,
+            (Some(_), _) if earlier_reset || words_unread => return None,
             (Some(_), _) => None,
             (None, Some(session)) if session.job.is_some() => Some(session),
             (None, _) => return None,
@@ -679,17 +797,46 @@ fn start(
     };
     // A session the rule starts fresh for its size is sent its own final
     // text whole and the PR's unsettled findings, not the cut final text
-    // alone of the returning-subject block.
-    let text = match (&before, age) {
-        (Some(before), Some(Verdict::Handoff)) => {
-            let handoff = activation_handoff(store, before)?;
-            match handoff.is_empty() {
-                true => text,
-                false => format!("{}\n\n{handoff}", text.trim_end()),
-            }
-        }
-        _ => text,
+    // alone of the returning-subject block: the brief leaves that copy out
+    // (`carried`), so the text is not sent twice.
+    let (handoff, carried) = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
+        _ => (String::new(), None),
     };
+    // A batch's run is counted as having delivered each of its reminders, so
+    // those its brief has no room for leave the batch before it is built.
+    if let (Some(Wake::Reminders), Some(batch)) = (subject.wake, subject.id) {
+        let over =
+            crate::brief::reminders_over(store, &role, batch).map_err(|error| error.to_string())?;
+        store
+            .leave_to_next_sweep(batch, &over)
+            .map_err(|error| error.to_string())?;
+    }
+    // The fixed part between its two lines, as after every compaction.
+    let owners = Owners::fresh(store, &row.role, subject).map_err(|error| error.to_string())?;
+    let brief = activation_brief(
+        store,
+        config,
+        row,
+        charter_path,
+        subject,
+        carried,
+        owners,
+        shown_seq,
+    )?;
+    if store
+        .skip_empty_batch_activation(row.id)
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
+    let text = brief.framed();
+    let text = match handoff.is_empty() {
+        true => text,
+        false => format!("{}\n\n{handoff}", text.trim_end()),
+    };
+    let text = brief.owners.close(text);
+    let owner_messages = brief.owners.texts();
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief
@@ -705,7 +852,7 @@ fn start(
                 key: key.clone(),
                 model: Some(name.clone()),
                 family: Some(model.family.clone()),
-                brief_bytes: text.len(),
+                brief_bytes: text.len() + owner_messages.iter().map(String::len).sum::<usize>(),
                 stable_bytes: brief.stable_bytes,
                 stable_hash: brief.stable_hash(),
                 lessons_applied: applied,
@@ -714,6 +861,7 @@ fn start(
                     .as_ref()
                     .map(|before| before.id)
                     .or(adopt.as_ref().map(|(run, _)| run.id)),
+                prompt_cache: prompt_cache.clone(),
             },
         )
         .map_err(|error| error.to_string())?;
@@ -738,6 +886,7 @@ fn start(
     // launch (roles.md section 1). An activation never starts without them.
     let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -766,6 +915,7 @@ fn start(
         // lane's.
         token: None,
         activation: Some(ActivationJob {
+            outputs: None,
             id: row.id,
             model: name,
             // The engine stops it at `activation_max_minutes`; the
@@ -773,8 +923,9 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
-            permission_wait_secs: Some(config.owner.permission_wait_secs),
+            prompt_cache,
             auto_mode_settings: Some(auto_mode_settings),
+            owner_messages,
         }),
         slot: None,
         build_only: false,
@@ -785,36 +936,95 @@ fn start(
     let adopted = adopt
         .as_ref()
         .map(|(run, _)| run.stable_hash.clone().unwrap_or_default());
+    // What a resume prompt goes on from: `before` in session `held`.
+    let resuming = |before: &Activation, held: &crate::store::RoleSession| {
+        // A session from before the cursor was kept has read the store up to
+        // its last start.
+        let cursor = match held.shown_seq {
+            Some(seq) => seq,
+            None => store
+                .write_seq_at(before.started_at.unwrap_or(before.queued_at))
+                .map_err(|error| error.to_string())?,
+        };
+        Ok::<_, String>(crate::brief::Resuming {
+            id: before.id,
+            end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
+            ended_at: before.ended_at.unwrap_or(before.queued_at),
+            session: held.id,
+            shown_seq: cursor,
+            read_at: shown_seq,
+            shown_event: held.shown_event,
+            shown_action: store
+                .shown_action(held, before)
+                .map_err(|error| error.to_string())?,
+            fixed_hash: held.fixed_hash.clone().or(before.stable_hash.clone()),
+        })
+    };
     let attempt = match resume {
         Some((before, session, from)) => {
+            // A one-line prompt still carries the met commitments no cleanly
+            // ended run was told of (section 2a, D-1475-1).
+            let with_met = |line: String| -> Result<String, String> {
+                let met = crate::brief::met_part(store, &row.role, &role)
+                    .map_err(|error| error.to_string())?;
+                Ok(match met.is_empty() {
+                    true => line,
+                    false => format!("{line}\n\n{met}"),
+                })
+            };
             // Set when the session gets only the one line: it saw nothing new.
             let mut one_line = session.is_none().then(|| before.clone());
-            let (prompt, listed) = match session {
-                None => (
-                    match stopped.as_deref() {
+            let (prompt, listed, owners) = match session {
+                None => {
+                    let line = match stopped.as_deref() {
                         Some(reason) => crate::brief::stopped_prompt(subject, row.ticket, reason),
                         None => crate::brief::unsettled_prompt(subject, row.ticket),
-                    },
-                    held_event,
-                ),
+                    };
+                    if let Some(earlier) = before.session_id {
+                        store
+                            .record_sent_posts(earlier, before.id)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    // Posts for the role's information that no run was shown
+                    // are in its next run, this one: the usual resume prompt
+                    // then follows the line, and the cursor moves.
+                    let informs = !subject.kind.own_brief()
+                        && !store
+                            .unshown_fyi(&row.role, shown_seq)
+                            .map_err(|error| error.to_string())?
+                            .is_empty();
+                    // The earlier run's own session, which this restart may
+                    // not share, says what its conversation holds and what
+                    // it did not take.
+                    match before.session_id {
+                        Some(earlier) if informs => {
+                            let held = store
+                                .role_session(earlier)
+                                .map_err(|error| error.to_string())?;
+                            let last = resuming(before, &held)?;
+                            let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
+                                store, &row.role, &role, &brief, subject, &last,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            one_line = None;
+                            let prompt = format!("{line}\n\n{prompt}");
+                            (owners.close(prompt), listed, owners)
+                        }
+                        Some(earlier) => {
+                            let owners = Owners::unread(store, &row.role, earlier)
+                                .map_err(|error| error.to_string())?;
+                            (owners.close(with_met(line)?), held_event, owners)
+                        }
+                        None => (with_met(line)?, held_event, Owners::default()),
+                    }
+                }
                 Some(session) => {
-                    // A session from before the cursor was kept has read
-                    // the store up to its last start.
-                    let shown_seq = match session.shown_seq {
-                        Some(seq) => seq,
-                        None => store
-                            .write_seq_at(before.started_at.unwrap_or(before.queued_at))
-                            .map_err(|error| error.to_string())?,
-                    };
-                    let last = crate::brief::Resuming {
-                        id: before.id,
-                        end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
-                        ended_at: before.ended_at.unwrap_or(before.queued_at),
-                        session: session.id,
-                        shown_seq,
-                        shown_event: session.shown_event,
-                        fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
-                    };
+                    // What the last run was sent while it ran is in its
+                    // conversation, as what its prompts gave is.
+                    store
+                        .record_sent_posts(session.id, before.id)
+                        .map_err(|error| error.to_string())?;
+                    let last = resuming(before, session)?;
                     // The restart of a stopped run is sent one line when it
                     // missed nothing: no event on the subject while it ran
                     // or queued, no write to the store after its cursor (a
@@ -834,23 +1044,32 @@ fn start(
                                 _ => false,
                             }
                             || !store
+                                .edited_session_posts(session.id)
+                                .map_err(|error| error.to_string())?
+                                .is_empty()
+                            || !store
+                                .posts_unread(session.id)
+                                .map_err(|error| error.to_string())?
+                                .is_empty()
+                            || !store
                                 .written_after(last.shown_seq)
                                 .map_err(|error| error.to_string())?
                                 .is_empty());
                     match line {
                         Some(line) if !unseen => {
                             one_line = Some(before.clone());
-                            (line, held_event)
+                            (with_met(line)?, held_event, Owners::default())
                         }
                         line => {
-                            let (prompt, listed) = crate::brief::resume_prompt_shown(
+                            let (prompt, listed, owners) = crate::brief::resume_prompt_shown(
                                 store, &row.role, &role, &brief, subject, &last,
                             )
                             .map_err(|error| error.to_string())?;
-                            match line {
-                                Some(line) => (format!("{line}\n\n{prompt}"), listed),
-                                None => (prompt, listed),
-                            }
+                            let prompt = match line {
+                                Some(line) => format!("{line}\n\n{prompt}"),
+                                None => prompt,
+                            };
+                            (owners.close(prompt), listed, owners)
                         }
                     }
                 }
@@ -862,21 +1081,24 @@ fn start(
                 prompt,
                 listed.or(session.as_ref().and_then(|held| held.shown_event)),
                 one_line,
+                owners,
             ))
         }
         // The adopt prompt lists no events: the cursor stays where it was.
         None => adopt.map(|(run, from)| {
             let prompt = crate::standup::adopt_prompt(run.id, &brief);
+            let prompt = brief.owners.close(prompt);
             (
                 run.id,
                 from,
                 prompt,
                 session.as_ref().and_then(|s| s.shown_event),
                 None,
+                brief.owners.clone(),
             )
         }),
     };
-    let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line)| {
+    let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line, owners)| {
         // The one line shows no decision: the session has read what the
         // earlier activation had, no more. The horizon moves before the
         // resumed job can run a command, and goes back if it never runs.
@@ -893,8 +1115,13 @@ fn start(
             },
             None => None,
         };
-        match jobs.resume(&key, &from, &spec, &prompt) {
-            Ok(handle) => Some((handle, prompt, event, one_line)),
+        // Its own owner posts, not the ones a fresh start is given.
+        let mut resumed = spec.clone();
+        if let Some(activation) = &mut resumed.activation {
+            activation.owner_messages = owners.texts();
+        }
+        match jobs.resume(&key, &from, &resumed, &prompt) {
+            Ok(handle) => Some((handle, prompt, event, one_line, owners)),
             Err(error) => {
                 eprintln!(
                     "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
@@ -918,20 +1145,40 @@ fn start(
         (Some(_), Some(hash)) => hash,
         _ => brief.fixed_record(),
     };
-    let (handle, shown, shown_event, one_line) = match resumed {
-        Some((handle, prompt, event, one_line)) => {
+    let fresh = resumed.is_none();
+    let (handle, mut shown, mut revisions, shown_event, one_line, owners, given) = match resumed {
+        Some((handle, prompt, event, one_line, owners)) => {
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
-            (handle, crate::brief::shown_posts(&prompt), event, one_line)
+            (
+                handle,
+                crate::brief::shown_posts(&prompt),
+                crate::brief::delivered_post_revisions(store, &prompt)
+                    .map_err(|error| error.to_string())?,
+                event,
+                one_line,
+                owners,
+                prompt,
+            )
         }
         None => (
             jobs.start(&key, &spec).map_err(|error| error.to_string())?,
             brief.posts.clone(),
+            crate::brief::delivered_post_revisions(store, &spec.brief)
+                .map_err(|error| error.to_string())?,
             brief.shown_event,
             None,
+            brief.owners.clone(),
+            spec.brief.clone(),
         ),
     };
+    for message in &owners.below {
+        if !shown.contains(&message.post) {
+            shown.push(message.post);
+        }
+    }
+    revisions.extend(owners.revisions());
     store
         .set_activation_handle(row.id, &handle.0)
         .map_err(|error| error.to_string())?;
@@ -943,10 +1190,19 @@ fn start(
     // Every prompt stores the point it read the store at, the fixed part
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
+        store
+            .record_post_deliveries(session.id, &revisions, fresh)
+            .map_err(|error| error.to_string())?;
+        // Whether the session took the owner's messages is known when the
+        // run ends (`Store::end_activation`).
+        let given: Vec<i64> = owners.below.iter().map(|message| message.post).collect();
+        store
+            .record_owner_messages(session.id, row.id, &given)
+            .map_err(|error| error.to_string())?;
         // A one-line resume showed neither the new writes nor the brief's
         // fixed part: the cursor and hash stay where the session last
         // held them, so the next boundary carries what came since.
-        let (seq, hash) = match &one_line {
+        let (seq, action, hash) = match &one_line {
             Some(before) => (
                 match session.shown_seq {
                     Some(seq) => seq,
@@ -954,22 +1210,37 @@ fn start(
                         .write_seq_at(before.started_at.unwrap_or(before.queued_at))
                         .map_err(|error| error.to_string())?,
                 },
+                store
+                    .shown_action(session, before)
+                    .map_err(|error| error.to_string())?,
                 session
                     .fixed_hash
                     .clone()
                     .or(before.stable_hash.clone())
                     .unwrap_or_default(),
             ),
-            None => (shown_seq, fixed_hash),
+            None => (shown_seq, shown_action, fixed_hash),
         };
         store
-            .record_prompt(session.id, seq, shown_event, &hash, &handle.0)
+            .record_prompt(session.id, seq, shown_event, action, &hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
+    // The met commitments this run was told of, used up if it ends cleanly.
+    let listed: Vec<i64> = store
+        .unlisted_met(&row.role)
+        .map_err(|error| error.to_string())?
+        .iter()
+        .filter(|commitment| given.contains(&crate::brief::met_line(commitment)))
+        .map(|commitment| commitment.id)
+        .collect();
+    store
+        .record_met_listings(row.id, &listed)
+        .map_err(|error| error.to_string())?;
     // The role has the posts its brief or prompt shows once its job runs.
     store
         .pick_up(&row.role, &shown)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 /// How long the prompt cache of the harness serving `model` keeps a
@@ -1005,7 +1276,10 @@ fn improve_to_adopt(
     else {
         return Ok(None);
     };
-    let ttl = cache_ttl(config, &model.model);
+    // Five minutes when the run recorded `5m`, whatever the role sets now;
+    // else the harness's (section 1).
+    let ttl = crate::session_age::recorded_lifetime(run.prompt_cache.as_deref())
+        .unwrap_or_else(|| cache_ttl(config, &model.model));
     let past_half = match role.compaction_hooks {
         false => store
             .activation_last_context(run.id)

@@ -20,7 +20,7 @@ use crate::types::{TicketId, Timestamp};
 /// The scope forms a lesson may name, as the refusal of any other lists
 /// them.
 pub const SCOPE_FORMS: &str = "always, repo:<owner/name>, tool:<name>, \
-     kind:topic|post|park|due|improve, park:<reason>, ticket:<id>";
+     kind:topic|post|park|due|alerts|improve|status, park:<reason>, ticket:<id>";
 
 /// The reasons a `park:<reason>` scope takes: every reason a `parked` event
 /// can carry, and `spend.stopped` (parks.md, section 2).
@@ -51,7 +51,21 @@ pub enum SubjectKind {
     Post,
     Park,
     Due,
+    /// A frozen ten-minute alert sweep, keyed by batch id.
+    Alerts,
     Improve,
+    /// A repo's status note (section 3, "The status note"; t-1181): the
+    /// id is the `status_notes` row naming the repo.
+    Status,
+}
+
+impl SubjectKind {
+    /// Whether an activation of this kind has its own brief, built from
+    /// its inputs, in place of the subject brief of section 3: the
+    /// self-improvement run and the status note.
+    pub fn own_brief(self) -> bool {
+        matches!(self, SubjectKind::Improve | SubjectKind::Status)
+    }
 }
 
 /// A subject, written `<kind>:<id>`, or `improve` alone.
@@ -63,7 +77,8 @@ pub struct Subject {
     /// the record it matched, which `wake` names.
     pub id: Option<i64>,
     /// For a `due` subject: the record a `wake_on` trigger matched, written
-    /// `due:E-<seq>`, `due:P-<id>` or `due:F-<id>`. None for a commitment and for
+    /// `due:E-<seq>`, `due:P-<id>` or `due:F-<id>`, or a sweep's reminder
+    /// batch, `due:R-<id>`. None for one commitment and for
     /// every other kind.
     pub wake: Option<Wake>,
 }
@@ -79,6 +94,8 @@ pub enum Wake {
     /// each match of a repeating trigger is its own subject, so two matches
     /// before the first starts are two activations.
     Fire,
+    /// A sweep's batch of timed reminders, written `R-<id>`.
+    Reminders,
 }
 
 impl Subject {
@@ -100,6 +117,7 @@ impl Subject {
             Some(Wake::Post) => format!("P-{id}"),
             Some(Wake::Ticket) => format!("t-{id}"),
             Some(Wake::Fire) => format!("F-{id}"),
+            Some(Wake::Reminders) => format!("R-{id}"),
             None => id.to_string(),
         })
     }
@@ -119,7 +137,7 @@ impl Subject {
             (SubjectKind::Improve, None) => None,
             (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
             (_, Some(id)) => {
-                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-"]
+                let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-", "R-"]
                     .iter()
                     .find_map(|prefix| id.strip_prefix(prefix).map(|digits| (*prefix, digits)))
                     .unwrap_or(("", id));
@@ -129,6 +147,7 @@ impl Subject {
                         "P-" => Some(Wake::Post),
                         "t-" => Some(Wake::Ticket),
                         "F-" => Some(Wake::Fire),
+                        "R-" => Some(Wake::Reminders),
                         _ => None,
                     };
                 }
@@ -861,7 +880,21 @@ impl Store {
                 let text = format!("{}\n{}", commitment.trigger, commitment.text);
                 (self.commitment_ticket(&commitment)?, text)
             }
+            (SubjectKind::Alerts, Some(id)) => {
+                let text = self
+                    .current_alert_batch_members(id)?
+                    .into_iter()
+                    .map(|id| self.post(id).map(|p| p.body))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join("\n");
+                (None, text)
+            }
             (SubjectKind::Improve, _) => (None, String::new()),
+            // A status note matches its repo's lessons (t-1181).
+            (SubjectKind::Status, Some(id)) => {
+                post_repo = Some(self.status_note(id)?.repo);
+                (None, String::new())
+            }
             (_, None) => return Err(StoreError::BadSubject(subject.to_string())),
         };
         let repo = match ticket {
@@ -931,6 +964,19 @@ mod tests {
     }
 
     #[test]
+    fn the_refusal_of_a_scope_lists_every_subject_kind_the_parser_accepts() {
+        // serde names every variant it takes when it refuses one.
+        let refused = serde_json::from_value::<SubjectKind>(json!("?"))
+            .unwrap_err()
+            .to_string();
+        let (_, expected) = refused.split_once("expected one of ").unwrap();
+        let kinds: Vec<&str> = expected.split('`').skip(1).step_by(2).collect();
+        let listed = format!("kind:{},", kinds.join("|"));
+        let error = Scope::parse("kind:?").unwrap_err().to_string();
+        assert!(error.contains(&listed), "{listed} is not in: {error}");
+    }
+
+    #[test]
     fn scopes_parse_to_their_written_form_and_any_other_form_is_refused() {
         for (written, shown) in [
             ("always", "always"),
@@ -974,10 +1020,19 @@ mod tests {
             ("park:E-9", SubjectKind::Park, Some(9)),
             ("due:C-2", SubjectKind::Due, Some(2)),
             ("improve", SubjectKind::Improve, None),
+            ("status:3", SubjectKind::Status, Some(3)),
         ] {
             assert_eq!(Subject::parse(written).unwrap(), Subject::of(kind, id));
         }
-        for bad in ["topic", "topic:x", "topic:0", "improve:1", "lane:3", ""] {
+        for bad in [
+            "topic",
+            "topic:x",
+            "topic:0",
+            "improve:1",
+            "status",
+            "lane:3",
+            "",
+        ] {
             assert!(Subject::parse(bad).is_err(), "{bad}");
         }
     }
@@ -1335,7 +1390,8 @@ mod tests {
             | ParkReason::PipelineChanged
             | ParkReason::Evicted
             | ParkReason::MergeWorkflow
-            | ParkReason::TooBig => ParkReason::ALL.contains(&reason),
+            | ParkReason::TooBig
+            | ParkReason::PlanReview => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();

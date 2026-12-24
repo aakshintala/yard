@@ -6,9 +6,12 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Which answer wins",
   "state": "open",
   "owes": [],
@@ -16,7 +19,9 @@
   "last": "Good.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "identities",
+  "place": "#identities",
   "headline": null,
   "subscribers": [
     "coordinator"
@@ -31,6 +36,8 @@
     {
       "id": 75,
       "at": 1796212200000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "If I answer in two places, which counts?",
@@ -42,6 +49,8 @@
       "headline": "If I answer in two places, which counts?",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -51,11 +60,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 76,
       "at": 1796212800000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "reply",
       "text": "Merged.",
@@ -67,6 +79,8 @@
       "headline": "Merged. Your latest answer holds, wherever you gave it.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -76,11 +90,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 77,
       "at": 1796212860000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "reply",
       "text": "Good.",
@@ -92,6 +109,8 @@
       "headline": "Good.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 75,
       "repo": null,
       "quote": {
@@ -105,7 +124,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -124,6 +144,7 @@
   "reading": [],
   "root_text": "If I answer in two places, which counts?",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [
     "coordinator"
@@ -132,5 +153,7 @@
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

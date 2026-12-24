@@ -4,28 +4,25 @@ profile-warning "" 16 8 163 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 14 
 home-list "" 0 32 390 746 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 39 61 34 bg=#e0e0e0 ink=#202020
 home-health "" 85 49 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 88 50 10 12 bg=#008020 ink=#e0e0e0
 home-settings "" 330 34 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 86 390 32 bg=#e0e0e0 ink=#202020
-- "#" 16 126 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 126 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 130 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 162 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 162 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 166 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 198 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 198 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 202 5 12 bg=#e0e0e0 ink=#202020
-- "≈" 16 234 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 234 326 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 270 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 270 326 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 306 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 306 326 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 334 390 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 388 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 375 326 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 426 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 413 326 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 464 11 11 bg=#e0e0e0 ink=#008020
 - "Flywheel" 48 451 326 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 502 11 11 bg=#e0e0e0 ink=#008060
 - "Switchyard" 48 489 326 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 527 326 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 556 390 32 bg=#e0e0e0 ink=#808080
@@ -37,7 +34,6 @@ home-system "" 0 624 390 36 bg=#e0e0e0 ink=#202020 label="System"
 home-reports "" 0 660 390 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 668 358 20 bg=#e0e0e0 ink=#202020
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
-- "+" 343 734 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

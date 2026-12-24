@@ -28,6 +28,10 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
     let id = crate::store::testing::ticket(&store, "t", &[]).id;
     let run = store.start_run(id, "lane-host").unwrap();
     let job = store.new_job(run, id, JobKind::Build).unwrap().key;
+    // Ended, so the reserve calls the worker for nothing: this one answers no
+    // call, and the reserve would wait out the listener's silence limit.
+    let usage = (None, crate::ports::job_runner::Usage::default());
+    store.end_job_unfenced(&job, "done", usage).unwrap();
     let hold = |tag: &str, slot: u32, until: i64| crate::store::SlotHold {
         key: format!("{job}{}{tag}", crate::service::slot::MARK),
         host: "lane-host".to_string(),
@@ -188,6 +192,7 @@ impl Beating {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards,
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,

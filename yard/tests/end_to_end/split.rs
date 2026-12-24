@@ -10,7 +10,7 @@ use yard::types::Priority;
 fn slice(title: &str) -> Slice {
     Slice {
         title: title.to_string(),
-        body: format!("Build {title}."),
+        body: format!("## Problem\n\n{title} is missing.\n\n## After this\n\n{title} is there."),
         leaves: "main green, the widget as before".to_string(),
     }
 }
@@ -312,4 +312,70 @@ fn a_hand_split_at_the_too_big_park_files_slices_that_stay_slices_and_keeps_depe
         refused.to_string().contains("not parked too_big"),
         "{refused}"
     );
+}
+
+/// t-1250: a slice a split filed opens with its own two parts and carries
+/// the parent's problem under its own heading, the question pass on it is briefed with that text, and a
+/// pass that finds the problem raises no note.
+#[test]
+fn a_slice_of_a_split_is_briefed_with_the_parents_problem_and_raises_no_note() {
+    let world = World::new();
+    let parent = world.ticket(TicketKind::Task, &[]);
+    let problem = "The test file is 2430 lines and every ticket conflicts in it.";
+    let body = format!("## Problem\n\n{problem}\n\n## Done when\n\n- [ ] split\n");
+    let revision = world.store.ticket(parent).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            parent,
+            &yard::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(&body),
+                by: "admin",
+                running: false,
+            },
+        )
+        .unwrap();
+    let output = JobOutput::Questions {
+        questions: Vec::new(),
+        description: yard::ports::job_runner::Description::Ok,
+        warning: None,
+        estimate: Some(1_200),
+        split: vec![slice("the store"), slice("the step")],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, output);
+    world.run(parent);
+    let split = world
+        .store
+        .events(parent)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "ticket.split")
+        .unwrap();
+    let slices: Vec<TicketId> = serde_json::from_value(split.payload["slices"].clone()).unwrap();
+
+    for (id, title) in slices.iter().zip(["the store", "the step"]) {
+        let body = world.store.ticket(*id).unwrap().body;
+        let opening =
+            format!("## Problem\n\n{title} is missing.\n\n## After this\n\n{title} is there.");
+        assert!(body.starts_with(&opening), "{body}");
+    }
+    description_is(&world, yard::ports::job_runner::Description::Ok, None);
+    world.run(slices[0]);
+    let started = world.jobs.started();
+    let spec = started
+        .iter()
+        .rfind(|spec| spec.kind == JobKind::Questions && spec.ticket == slices[0])
+        .unwrap();
+    assert!(
+        spec.brief.contains(&format!(
+            "## The problem of the ticket this was split from\n\n{problem}"
+        )),
+        "{}",
+        spec.brief
+    );
+    assert_eq!(posts_on(&world, slices[0]), []);
 }

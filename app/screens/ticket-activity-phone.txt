@@ -1,0 +1,48 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-38" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Ready list skips tickets whose claim lease expired" 16 48 358 58 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 126 bg=#e0e0e0 ink=#202020
+- "Parked for Flywheel: merge conflict in 2 files." 51 130 311 20 bg=#e0e0e0 ink=#202020
+- "Merge conflict in 2 files, second time on the same step." 51 152 311 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 51 166 311 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 40 190 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 115 190 47 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 244 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 252 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 262 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 89 252 73 32 bg=#e0e0e0 ink=#202020 label="Activity 3"
+- "Activity" 99 262 40 12 bg=#e0e0e0 ink=#202020
+- "3" 145 262 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 166 252 81 32 bg=#e0e0e0 ink=#202020 label="Decisions 1"
+- "Decisions" 176 262 51 12 bg=#e0e0e0 ink=#202020
+- "1" 233 262 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 251 252 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 261 262 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 292 390 486 bg=#e0e0e0 ink=#202020
+- "Expand all" 298 314 64 20 bg=#e0e0e0 ink=#202020
+- "Parked" 37 354 243 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26" 288 358 65 12 bg=#e0e0e0 ink=#808080
+- "waits on flywheel" 37 378 316 12 bg=#e0e0e0 ink=#606060
+- "Parked: the job failed twice" 37 400 277 20 bg=#e0e0e0 ink=#202020
+- "08:26" 322 404 31 12 bg=#e0e0e0 ink=#808080
+- "Build" 37 443 198 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26 · <1 min" 243 447 110 12 bg=#e0e0e0 ink=#808080 label="2 Dec 08:26, under a minute"
+- "failed once" 37 467 316 12 bg=#e0e0e0 ink=#606060
+- "Build started" 37 489 277 20 bg=#e0e0e0 ink=#606060
+- "08:26" 322 493 31 12 bg=#e0e0e0 ink=#808080
+- "The gate failed" 37 515 277 20 bg=#e0e0e0 ink=#202020
+- "08:26" 322 519 31 12 bg=#e0e0e0 ink=#808080
+- "Plan" 37 558 198 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:26 · <1 min" 243 562 110 12 bg=#e0e0e0 ink=#808080 label="2 Dec 08:26, under a minute"
+- "planned" 37 582 316 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

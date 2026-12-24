@@ -1,0 +1,55 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+inbox-title "Inbox" 316 52 45 21 bg=#e0e0e0 ink=#202020
+inbox-counts "" 369 52 108 21 bg=#e0e0e0 ink=#808080
+- "3 need you, 1 unread" 369 56 108 12 bg=#e0e0e0 ink=#808080
+- "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
+- "Nothing needs you" 300 117 891 36 bg=#e0e0e0 ink=#606060
+inbox-unread "Unread" 300 153 891 28 bg=#e0e0e0 ink=#808080
+- "#console" 316 189 859 12 bg=#e0e0e0 ink=#808080
+- "A root." 316 203 859 20 bg=#e0e0e0 ink=#202020
+- "Surveyor: A line." 316 225 859 12 bg=#e0e0e0 ink=#202020
+- "Mark unread" 760 221 78 16 bg=#e0e0e0 ink=#202020
+- "Rename" 760 249 50 16 bg=#e0e0e0 ink=#202020
+- "Move" 760 277 34 16 bg=#e0e0e0 ink=#202020
+- "Summarise" 760 305 69 16 bg=#e0e0e0 ink=#202020
+- "Unsubscribe" 760 333 78 16 bg=#e0e0e0 ink=#202020

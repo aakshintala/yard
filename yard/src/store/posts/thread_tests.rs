@@ -419,11 +419,15 @@ fn a_post_to_all_in_no_topic_reaches_every_role() {
             body: "C-1: look\ntrigger: t".to_string(),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
         })
         .unwrap();
     for role in ["flywheel", "switchyard"] {

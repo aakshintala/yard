@@ -1,159 +1,52 @@
-system "" 0 0 390 778 bg=#202020 ink=#e0e0e0
-back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
-- "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
-- "running" 126 14 47 20 bg=#202020 ink=#a0a0a0
-system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
-- "Yard is running, with 6 things to watch." 38 -492 336 21 empty
-- "✓" 18 -454 10 12 empty
-- "yardd up 6 h 20 min" 35 -454 104 12 empty
-- "✓" 153 -454 10 12 empty
-- "main green" 170 -454 58 12 empty
-- "✓" 242 -454 10 12 empty
-- "backup 0 min ago" 259 -454 93 12 empty
-- "✓" 18 -428 10 12 empty
-- "2 machines connected" 35 -428 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -399 358 12 empty
-- "!" 33 -362 3 12 empty
-- "mac is past its disk guard" 52 -363 310 20 empty
-- "No new lane starts there until it is back under." 52 -341 310 12 empty
-- "t-49 is running longer than it should" 52 -313 310 20 empty
-- "It holds its lane until it ends." 52 -291 310 12 empty
-- "github" 52 -263 310 20 empty
-- "Switchyard has it; t-41, t-49 wait on it." 52 -241 310 12 empty
-- "Failed: test (run 7 on ubuntu-latest)." 52 -213 310 20 empty
-- "Flywheel has it; t-39 wait on it." 52 -191 310 12 empty
-- "Design has no daily budget" 52 -163 310 20 empty
-- "3 posts to it since 2 Dec 09:50 started nothing." 52 -141 310 12 empty
-- "A topic waits for Surveyor to triage it" 52 -113 310 20 empty
-- "Since 2 Dec 10:06." 52 -91 310 12 empty
-- "Machines" 16 -55 65 21 empty
-- "2 connected" 89 -51 285 12 empty
-- "box" 28 -14 334 20 cut by the top
-- "Lanes" 28 12 64 12 cut by the top
-- "+2 waiting" 282 12 54 12 cut by the top
-- "Builds" 28 30 64 12 cut by the top
-- "Jobs" 28 48 64 12 bg=#202020 ink=#808080
-- "Disk" 28 66 64 12 bg=#202020 ink=#808080
-- "not known" 100 66 174 12 bg=#202020 ink=#808080
-- "Memory" 28 84 64 12 bg=#202020 ink=#808080
-- "not known" 100 84 174 12 bg=#202020 ink=#808080
-- "Worker" 28 102 64 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 100 102 174 12 bg=#202020 ink=#a0a0a0
-- "mac" 28 150 334 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 28 176 64 12 bg=#202020 ink=#808080
-- "Builds" 28 194 64 12 bg=#202020 ink=#808080
-- "Jobs" 28 212 64 12 bg=#202020 ink=#808080
-- "Disk" 28 230 64 14 bg=#202020 ink=#808080
-- "!" 105 231 3 12 bg=#e08080 ink=#202020
-- "12 GB free" 119 231 54 12 bg=#202020 ink=#e0e0e0
-- "Memory" 28 250 64 14 bg=#202020 ink=#808080
-- "✓" 102 251 10 12 bg=#60c080 ink=#202020
-- "6 GB free" 119 251 49 12 bg=#202020 ink=#e0e0e0
-- "Worker" 28 270 64 28 bg=#202020 ink=#808080
-- "0.1.0, 2 threads" 100 270 174 12 bg=#202020 ink=#a0a0a0
-- "token expires in 3 days" 119 285 120 12 bg=#202020 ink=#e0e0e0
-- "Work" 16 326 35 21 bg=#202020 ink=#e0e0e0
-- "4 running, 2 parked, 3 waiting" 59 331 315 12 bg=#202020 ink=#a0a0a0
-- "Running 4" 28 357 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 2" 117 357 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 3" 198 357 58 20 bg=#202020 ink=#e0e0e0
-- "t-47" 16 395 44 12 bg=#202020 ink=#a0a0a0
-- "Lane cap per host" 70 391 304 20 bg=#202020 ink=#e0e0e0
-- "The builder has questions before it can go on" 70 413 235 12 bg=#202020 ink=#a0a0a0
-- "Surveyor" 315 413 47 12 bg=#202020 ink=#a0a0a0
-- "2 h 43 min" 70 435 55 12 bg=#202020 ink=#a0a0a0
-- "t-52" 16 461 44 12 bg=#202020 ink=#a0a0a0
-- "Pick the backup disk" 70 457 304 20 bg=#202020 ink=#e0e0e0
-- "Which disk takes the nightly backup" 70 479 187 12 bg=#202020 ink=#a0a0a0
-- "You" 267 479 20 12 bg=#202020 ink=#a0a0a0
-- "3 h 17 min" 297 479 52 12 bg=#202020 ink=#a0a0a0
-- "Fuel" 16 511 28 21 bg=#202020 ink=#e0e0e0
-- "0 of 4 run out before their reset" 52 516 322 12 bg=#202020 ink=#a0a0a0
-- "Claude" 16 541 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 116 545 64 12 bg=#202020 ink=#e0e0e0
-- "now" 190 550 134 12 bg=#202020 ink=#808080
-- "reset" 324 550 26 12 bg=#202020 ink=#808080
-- "lasts, 17% to spare" 16 572 97 12 bg=#202020 ink=#a0a0a0
-- "resets Mon 09:00" 123 572 92 12 bg=#202020 ink=#a0a0a0
-- "Codex" 16 592 90 20 bg=#202020 ink=#e0e0e0
-- "31% left" 116 596 64 12 bg=#202020 ink=#e0e0e0
-- "lasts, 19% to spare" 16 622 98 12 bg=#202020 ink=#a0a0a0
-- "resets Fri 00:00" 124 622 82 12 bg=#202020 ink=#a0a0a0
-- "OpenCode" 16 642 90 20 bg=#202020 ink=#e0e0e0
-- "74% left" 116 646 64 12 bg=#202020 ink=#e0e0e0
-- "lasts, 70% to spare" 16 672 99 12 bg=#202020 ink=#a0a0a0
-- "resets in 3 h" 125 672 64 12 bg=#202020 ink=#a0a0a0
-- "Muse" 16 692 90 20 bg=#202020 ink=#e0e0e0
-- "88% left" 116 696 64 12 bg=#202020 ink=#e0e0e0
-- "resets Dec 14" 190 696 70 12 bg=#202020 ink=#a0a0a0
-- "Fix rounds by cause, last 7 days" 16 728 213 21 bg=#202020 ink=#e0e0e0
-- "spec gap" 16 759 57 20 under the bar
-- "Rounds 2.0" 16 781 59 12 under the bar
-- "Share 50%" 85 781 57 12 under the bar
-- "regression" 16 803 65 20 under the bar
-- "Rounds 1.0" 16 825 56 12 under the bar
-- "Share 25%" 82 825 57 12 under the bar
-- "implementation" 16 847 94 20 empty
-- "Rounds 0.7" 16 869 58 12 empty
-- "Share 17%" 84 869 55 12 empty
-- "test gap" 16 891 50 20 empty
-- "Rounds 0.3" 16 913 58 12 empty
-- "Share 8%" 84 913 51 12 empty
-- "Over 3 tickets merged." 16 935 358 12 empty
-- "Where waiting went, last 7 days" 16 963 212 21 empty
-- "lane cap on box" 16 994 98 20 empty
-- "Tickets 1" 16 1016 45 12 empty
-- "Total 167.3 h" 71 1016 64 12 empty
-- "Median 167.3 h" 145 1016 77 12 empty
-- "90th percentile 167.3 h" 232 1016 117 12 empty
-- "Most at once 1" 16 1038 75 12 empty
-- "Holding a lane 0 min" 101 1038 106 12 empty
-- "job cap on box" 16 1060 91 20 empty
-- "Tickets 1" 16 1082 45 12 empty
-- "Total 15 min" 71 1082 61 12 empty
-- "Median 15 min" 142 1082 74 12 empty
-- "90th percentile 15 min" 227 1082 115 12 empty
-- "Most at once 1" 16 1104 75 12 empty
-- "Holding a lane 15 min" 101 1104 110 12 empty
-- "Not recorded" 16 1126 81 20 empty
-- "Total 0 min" 16 1148 57 12 empty
-- "Parked, held and blocked tickets are in the parks report." 16 1170 358 12 empty label="Parked, held and blocked tickets are in the parks report."
-- "Blocked on a ticket, last 7 days" 16 1198 206 21 empty
-- "t-5" 16 1229 15 20 empty
-- "Stuck" 39 1229 35 20 empty
-- "State open" 16 1251 56 12 empty
-- "Tickets 1" 82 1251 45 12 empty
-- "Total 30 min" 137 1251 64 12 empty
-- "Only blocker (upper bound) 30 min" 16 1273 182 12 empty
-- "Merged with no help, last 7 days: 2 of 3" 16 1303 263 21 empty
-- "No park and no hand between claim and merge." 16 1332 358 12 empty
-- "Parks, last 7 days" 16 1360 117 21 empty
-- "ci failed" 16 1391 48 20 empty
-- "Parks 1" 16 1413 37 12 empty
-- "Median 20 min" 63 1413 77 12 empty
-- "90th percentile 20 min" 150 1413 117 12 empty
-- "Repeated 0%" 277 1413 70 12 empty
-- "questions" 16 1435 60 20 empty
-- "Parks 1" 16 1457 37 12 empty
-- "Median 30 min" 63 1457 77 12 empty
-- "90th percentile 30 min" 150 1457 117 12 empty
-- "Repeated 0%" 278 1457 70 12 empty
-- "Wait conditions, last 7 days" 16 1487 182 21 empty
-- "github" 16 1518 39 20 empty
-- "Opened 1" 16 1540 49 12 empty
-- "Time open 15 min" 75 1540 91 12 empty
-- "Most tickets 1" 176 1540 71 12 empty
-- "host:box" 16 1562 53 20 empty
-- "Opened 1" 16 1584 49 12 empty
-- "Time open 15 min" 75 1584 91 12 empty
-- "Most tickets 2" 176 1584 73 12 empty
-home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
-bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
-- "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
-bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#402020 ink=#e0a020
-- "Inbox" 136 813 29 12 bg=#202020 ink=#a0a0a0
-bar-tickets "" 195 786 90 44 bg=#202020 ink=#a0a0a0 label="Tickets"
-- "Tickets" 221 813 38 12 bg=#202020 ink=#a0a0a0
-bar-search "" 285 786 90 44 bg=#202020 ink=#a0a0a0 label="Search"
-- "Search" 311 813 37 12 bg=#202020 ink=#a0a0a0
+system "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "System" 68 14 50 21 bg=#000000 ink=#e0e0e0
+- "running" 126 14 47 20 bg=#000000 ink=#e0e0e0
+system-head "" 0 48 390 81 bg=#000000 ink=#e0e0e0
+- "Yard is running, with 6 things to watch." 38 56 336 21 bg=#000000 ink=#e0e0e0
+- "yardd up 6 h 20 min" 35 86 104 12 bg=#000000 ink=#e0e0e0
+- "main green" 170 86 58 12 bg=#000000 ink=#e0e0e0
+- "backup 0 min ago" 259 86 93 12 bg=#000000 ink=#e0e0e0
+- "2 machines connected" 35 112 118 12 bg=#000000 ink=#e0e0e0
+system-tab-bar "" 0 129 390 48 bg=#000000 ink=#e0e0e0
+system-tabs "" 16 129 358 48 bg=#000000 ink=#e0e0e0 label="System"
+system-tab-overview "" 16 137 69 32 bg=#000000 ink=#e0e0e0 label="Overview"
+- "Overview" 26 147 49 12 bg=#000000 ink=#e0e0e0
+system-tab-work "" 89 137 61 32 bg=#000000 ink=#e0e0e0 label="Work 9"
+- "Work" 99 147 28 12 bg=#000000 ink=#e0e0e0
+- "9" 133 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-machines "" 154 137 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
+- "Machines" 164 147 50 12 bg=#000000 ink=#e0e0e0
+- "2" 220 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-fuel "" 241 137 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 4"
+- "Fuel" 251 147 22 12 bg=#000000 ink=#e0e0e0
+- "4" 278 147 7 12 bg=#000000 ink=#e0e0e0
+system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
+system-panel "" 0 177 390 239 bg=#000000 ink=#e0e0e0 label="Work"
+- "Work" 16 197 35 21 bg=#000000 ink=#e0e0e0
+- "4 running, 2 parked, 3 waiting" 59 202 315 12 bg=#000000 ink=#e0e0e0
+- "Running 4" 28 228 63 20 bg=#000000 ink=#e0e0e0
+- "Parked 2" 117 228 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 3" 198 228 58 20 bg=#000000 ink=#e0e0e0
+- "t-47" 16 266 44 12 bg=#000000 ink=#e0e0e0
+- "Lane cap per host" 70 262 239 20 bg=#000000 ink=#e0e0e0
+- "2 h 43 min" 319 266 55 12 bg=#000000 ink=#e0e0e0
+- "The builder has questions before it can go on" 70 284 235 12 bg=#000000 ink=#e0e0e0
+- "Surveyor" 315 284 47 12 bg=#000000 ink=#e0e0e0
+- "t-52" 16 310 44 12 bg=#000000 ink=#e0e0e0
+- "Pick the backup disk" 70 306 242 20 bg=#000000 ink=#e0e0e0
+- "3 h 17 min" 322 310 52 12 bg=#000000 ink=#e0e0e0
+- "Which disk takes the nightly backup" 70 328 187 12 bg=#000000 ink=#e0e0e0
+- "You" 267 328 20 12 bg=#000000 ink=#e0e0e0
+rounds-fold "" 16 360 358 32 bg=#000000 ink=#e0e0e0 label="Rounds and waits"
+- "Rounds and waits" 16 366 118 21 bg=#000000 ink=#e0e0e0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

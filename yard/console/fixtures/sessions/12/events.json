@@ -14,7 +14,11 @@
     "ended_at": 1765380540000,
     "removed": 1,
     "events": 6,
-    "pruned_at": null
+    "pruned_at": null,
+    "host": "box",
+    "cost_usd": 1.84,
+    "outcome": "done",
+    "repo": "example/fiber"
   },
   "events": [
     {

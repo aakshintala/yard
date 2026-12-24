@@ -175,8 +175,13 @@ impl GitHub for HoldMerges<'_> {
         self.github.open_pr(request)
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-        self.github.find_pr(repo, branch)
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
+        self.github.find_pr(repo, branch, created_since)
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
@@ -306,6 +311,14 @@ impl GitHub for HoldMerges<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<crate::ports::github::IssueComment>, PortError> {
         self.github.issue_comments(repo, issue)
+    }
+
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, crate::ports::github::IssueComment)>>, PortError> {
+        self.github.repo_comments(repo, instead_of)
     }
 
     fn issue_state(
@@ -447,6 +460,14 @@ impl GitHub for HoldMerges<'_> {
         self.github.base_commits(repo, n)
     }
 
+    fn base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        self.github.base_commits_from(repo, commit)
+    }
+
     fn commit_ci(
         &self,
         repo: &str,
@@ -462,6 +483,15 @@ impl GitHub for HoldMerges<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.github.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        self.github.commit_passed(repo, commit, counted)
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
@@ -671,7 +701,15 @@ mod tests {
         };
         let outer: &dyn GitHub = &redacting;
         let scoped = outer.for_ticket(TicketId(1));
-        assert_eq!(scoped.base_commits("r", 5).unwrap(), [sha]);
+        assert_eq!(
+            scoped.base_commits("r", 5).unwrap(),
+            std::slice::from_ref(&sha)
+        );
+        assert_eq!(
+            scoped.base_commits_from("r", "c1").unwrap(),
+            Some(vec![sha])
+        );
+        assert!(scoped.commit_passed("r", "c1", &[]).unwrap());
         assert_eq!(
             scoped.commit_ci("r", "c1").unwrap(),
             crate::ports::github::CommitCi::Green

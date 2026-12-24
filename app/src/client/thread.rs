@@ -75,9 +75,16 @@ pub fn act(
 }
 
 /// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
-/// then read, and `yardd` stops marking it unread.
-pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), WriteError> {
-    let body = serde_json::json!({ "post": post });
+/// then read. `mark` is, on opening, the opening read's `mark`, which clears the owner's unread
+/// mark made before that read; a look that is no opening sends 0, which clears none.
+pub fn seen(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    post: u64,
+    mark: u64,
+) -> Result<(), WriteError> {
+    let body = serde_json::json!({ "post": post, "mark": mark });
     let url = format!("{origin}/api/topics/{id}/seen");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
@@ -128,6 +135,23 @@ pub fn answer_card(
     signed::write_if_asked(fetch, passkey, origin, &path, body.as_bytes()).map(|_| ())
 }
 
+/// Closes question `id` to the owner with only `note`, choosing nothing (console-api.md, Writes):
+/// a session write, never a signed one.
+pub fn close(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    note: &str,
+    files: &[u64],
+) -> Result<(), WriteError> {
+    let mut body = serde_json::json!({ "text": note.trim() });
+    if !files.is_empty() {
+        body["files"] = files.into();
+    }
+    let url = format!("{origin}/api/questions/{id}/close");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Thread {
     pub id: u64,
@@ -140,6 +164,12 @@ pub struct Thread {
     #[serde(default)]
     pub owes: Vec<String>,
     pub posts: Vec<Post>,
+    /// It holds the owner's unread mark.
+    #[serde(default)]
+    pub marked: bool,
+    /// The number of its newest unread mark, which the seen write of an opening sends.
+    #[serde(default)]
+    pub mark: u64,
     /// The thread's kind: `park` for a stop's thread, whose bar offers the owner's park writes.
     #[serde(default)]
     pub kind: String,
@@ -161,9 +191,20 @@ pub struct Thread {
     /// On a standing topic or a thread inside one, its role: the `to` of a reply in it (t-1147).
     #[serde(default)]
     pub direct_role: Option<String>,
+    /// A topic split out of a Direct conversation, rather than the conversation itself.
+    #[serde(default)]
+    pub direct_split: bool,
+    /// The clearing line when a withdrawal or dismissal, not an answer, settled the thread
+    /// (console-api.md, `resolution`): the card shows it, though the event is outside the loaded
+    /// posts.
+    #[serde(default)]
+    pub resolution: Option<String>,
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
     /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
     #[serde(default)]
     pub ticket_repo: Option<String>,
@@ -189,6 +230,32 @@ pub struct Thread {
     /// first, for its rail.
     #[serde(default)]
     pub shelf: Vec<super::shelf::Item>,
+    /// On a stand-up's thread, what stands at its head (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub standup: Option<Standup>,
+}
+
+/// The `standup` of a stand-up's thread.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Standup {
+    /// The chair's summary; none until there is one.
+    #[serde(default)]
+    pub summary: Option<StandupSummary>,
+    /// How many posts go under "What the roles wrote".
+    #[serde(default)]
+    pub folded: u64,
+    /// Closed with no summary.
+    #[serde(default)]
+    pub ended_without_summary: bool,
+}
+
+/// The post that is a stand-up's summary.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct StandupSummary {
+    pub id: u64,
+    /// Newer than the thread's read mark.
+    #[serde(default)]
+    pub unread: bool,
 }
 
 /// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
@@ -209,6 +276,16 @@ pub struct Summary {
 }
 
 impl Thread {
+    /// The post a list entry's text is from: the one the entry names (`Row::text_post`), as a
+    /// stand-up's does; else the thread's first. None for a stand-up's entry that names none.
+    pub fn entry_post(self, named: Option<u64>) -> Option<Post> {
+        match named {
+            Some(id) => self.posts.into_iter().find(|p| p.id == id),
+            None if self.standup.is_none() => self.posts.into_iter().next(),
+            None => None,
+        }
+    }
+
     /// Whether the summary has text and covers the newest post.
     pub fn summary_current(&self) -> bool {
         self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
@@ -246,19 +323,14 @@ impl Ref {
 }
 
 impl Thread {
-    /// The role of a Direct thread. A thread inside a Direct conversation (`direct_in`) is that
-    /// conversation's, whatever its replies were addressed to: `direct_role`. A server without
-    /// it gives none, and no other field of the read names the standing topic's role (the
-    /// subscribers do not: any role may have joined), so there is no role, never a guess at
-    /// one. Any other thread: no channel, the owner and one
-    /// role, and not a triage note whose root tags a role (console-api.md,
+    /// The role of a Direct thread. A standing topic and a thread inside one (`direct_in`) carry
+    /// the conversation's role as `direct_role`, whatever its replies were addressed to or who
+    /// else subscribes (t-1257): that recorded role is the answer. Inside a conversation with no
+    /// `direct_role` there is no role, never a guess at one. Any other thread: no channel, the
+    /// owner and one role, and not a triage note whose root tags a role (console-api.md,
     /// `topics[].triage_note`).
     pub fn direct_role(&self) -> Option<&str> {
-        if let Some(role) = self
-            .direct_role
-            .as_deref()
-            .filter(|_| self.direct_in.is_some())
-        {
+        if let Some(role) = self.direct_role.as_deref().filter(|r| !r.is_empty()) {
             return Some(role);
         }
         if self.direct_in.is_some() {
@@ -281,7 +353,7 @@ impl Thread {
     /// itself. A Direct conversation has no root in this sense; every message keeps Reply, but a thread under one of its messages has its first post as root
     /// (console-api.md, Screens, "A post's actions", row "The root").
     pub fn is_root(&self, post: u64) -> bool {
-        (self.direct_in.is_some() || self.direct_role().is_none())
+        (self.direct_in.is_some() || self.direct_split || self.direct_role().is_none())
             && self.posts.first().is_some_and(|p| p.id == post)
     }
 }
@@ -289,6 +361,9 @@ impl Thread {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: u64,
+    /// Under a stand-up's row "What the roles wrote" (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub folded: bool,
     /// Its reactions, each emoji with who used it, in the order first used.
     #[serde(default)]
     pub reactions: Vec<super::reactions::Reaction>,
@@ -340,6 +415,18 @@ pub struct Post {
     /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
     #[serde(default)]
     pub thread: Option<u64>,
+    /// The ticket the post itself names, and that ticket's current title (app.md, The ticket a
+    /// thread is about).
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub ticket_title: Option<String>,
+    /// Which text of the post this is: 1, and one more for each edit.
+    #[serde(default)]
+    pub revision: u64,
+    /// Its text was edited: `GET /api/posts/{id}/history` holds what it said before.
+    #[serde(default)]
+    pub edited: bool,
 }
 
 impl Post {
@@ -539,6 +626,18 @@ mod tests {
     }
 
     #[test]
+    fn split_direct_topic_keeps_its_role_and_has_a_root() {
+        let t: Thread = serde_json::from_value(serde_json::json!({
+            "id": 9, "title": "T", "state": "open", "direct_split": true,
+            "direct_role": "flywheel", "members": ["owner", "flywheel", "design"],
+            "posts": [{"id": 1, "at": 1, "sender": "owner", "kind": "message", "text": "x"}]
+        }))
+        .unwrap();
+        assert_eq!(t.direct_role(), Some("flywheel"));
+        assert!(t.is_root(1));
+    }
+
+    #[test]
     fn a_thread_reads_its_refs_and_a_fixture_without_them_reads_none() {
         let fake = Fake::console();
         let older = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
@@ -643,13 +742,13 @@ mod tests {
     #[test]
     fn a_seen_mark_is_json_with_the_post() {
         let fake = Fake::console();
-        seen(&fake, ORIGIN, 10, 18).unwrap();
+        seen(&fake, ORIGIN, 10, 18, 4).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         assert_eq!(written[0].0, Method::Json);
         assert_eq!(written[0].1, format!("{ORIGIN}/api/topics/10/seen"));
         let body: serde_json::Value = serde_json::from_slice(&written[0].2).unwrap();
-        assert_eq!(body, serde_json::json!({"post": 18}));
+        assert_eq!(body, serde_json::json!({"post": 18, "mark": 4}));
     }
 
     #[test]

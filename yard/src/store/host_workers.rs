@@ -16,6 +16,13 @@ pub struct HostWorker {
 }
 
 impl Store {
+    /// The store with the hosts that run inside `yardd`, which never
+    /// register a worker.
+    pub fn with_local_hosts(mut self, hosts: std::collections::BTreeSet<String>) -> Store {
+        self.local_hosts = hosts;
+        self
+    }
+
     /// A worker registered on `host` with `version`: it is connected, so no
     /// time it went away; the threads it sent before are no longer known.
     pub fn worker_registered(&self, host: &str, version: &str) -> Result<(), StoreError> {
@@ -61,5 +68,14 @@ impl Store {
                 },
             )
             .optional()?)
+    }
+
+    /// Whether `host` can take work now: it runs inside `yardd`, or its
+    /// worker has registered and has not gone away since.
+    pub fn host_connected(&self, host: &str) -> Result<bool, StoreError> {
+        Ok(self.local_hosts.contains(host)
+            || self
+                .host_worker(host)?
+                .is_some_and(|worker| worker.down_at.is_none()))
     }
 }

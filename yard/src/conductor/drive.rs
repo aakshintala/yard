@@ -36,7 +36,8 @@ use crate::ports::github::{
 use crate::ports::job_runner::live::unusable as no_entry;
 use crate::ports::job_runner::{
     Blocked, BlockedKind, CheckEnd, CheckFailure, Description, Diagnosis, JobHandle, JobKind,
-    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView, Usage,
+    JobOutput, JobResult, JobRunner, JobSpec, JobState, LaneJob, MergeConflict, QuotaView,
+    SessionStop, Usage,
 };
 use crate::store::LaneSession;
 use crate::store::reviewer_forms;
@@ -48,8 +49,33 @@ use crate::store::{
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
 };
+use context_full::{CONTEXT_FULL, READING_LIMITS, context_filled, park_logs};
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
+
+/// The current build's baseline, bounded by a new revision, placement, a
+/// completed build, or a nothing-built park (whose release starts a new build).
+fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
+    for row in events.iter().rev() {
+        if matches!(
+            row.name.as_str(),
+            "build.done"
+                | "ticket.placed"
+                | "ticket.edited"
+                | "ticket.body_changed"
+                | "ticket.reopened"
+        ) || (row.name == "parked" && row.payload["reason"] == "nothing_built")
+        {
+            return None;
+        }
+        if row.name == "build.baseline" {
+            return row.payload["head"]
+                .as_str()
+                .map(|head| CommitSha(head.to_string()));
+        }
+    }
+    None
+}
 
 mod merge_readback;
 mod model_pin;
@@ -57,14 +83,22 @@ mod notes;
 mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
+pub(crate) use overlap::overlap_open;
 mod amend;
+mod check_repeat;
 mod checks;
+mod ci_ended;
+mod ci_excepted;
 mod ci_fix;
 mod ci_repeat;
 mod ci_verdict;
+pub use ci_ended::{check_ci_ended_add, end_unwaited_ci};
 pub(crate) use ci_verdict::{Decider, Posted};
+pub use main_green::{MainSince, check_main_green_add, main_since};
 mod close;
 mod conditions;
+mod context_full;
+mod diagnosis_test;
 mod dispatch;
 mod filing;
 mod fix_cancel;
@@ -72,23 +106,31 @@ mod fix_ci;
 mod forms;
 mod generated;
 mod host_checks;
+mod lost_hub;
 mod mac_only;
+mod main_green;
 mod merging;
 mod pick;
+mod plan_steps;
 mod pr;
+mod quarantine;
+mod questions;
 mod red_main_brief;
 mod repair;
 mod run_job;
+mod slot_wait;
 mod steps;
 mod strays;
 mod verify_resume;
+mod wait_ci;
 use amend::*;
 pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
-pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
+pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
 pub use host_checks::OtherHosts;
+use plan_steps::with_plan;
 
 /// The hosts a ticket may be marked for and the OS each reports: what the
 /// diagnose step reads when a diagnosis names a host (review-rounds.md,
@@ -263,6 +305,11 @@ pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
 
 /// The reason a close's own stop of a job records.
 pub const CLOSE_STOP: &str = "ticket closed";
+/// The `why` of a `job.stopped` for a job still open when its ticket merged.
+pub const MERGE_STOP: &str = "ticket merged";
+/// The `why` of a `job.stopped` for a check job still open when the merge
+/// call was about to be made.
+pub const MERGE_CHECK_STOP: &str = "check still running at merge";
 
 /// The whole of what yard posts to GitHub for a ticket closed with no merge:
 /// the PR-close comment and the resolution note (descriptions.md, amendment 2).
@@ -755,6 +802,10 @@ impl Conductor<'_> {
                 },
                 position => position,
             };
+            // At the merge the required checks pass: yard's verdict on them.
+            if position == Position::Run(Step::Merge) {
+                self.ci_end(ticket, &facts, pr.as_ref(), Vec::new(), Vec::new())?;
+            }
             // The merge hold wins over every other wait at merge (D-252-1):
             // a pending check, a PR read that is stale or has no checks, or
             // an exhausted run of refusals shows the hold, not itself. Work that is not the merge (a rerun, a merge of
@@ -1234,6 +1285,10 @@ fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Nod
         "repair" => Brief::Repair,
         "diagnose" => Brief::Diagnose,
         "questions" => Brief::Questions,
+        "plan" => Brief::Plan,
+        // A plan verify runs on another family than the planner's: it
+        // resumes no author's session.
+        "plan-verify" => return None,
         _ => Brief::Fix,
     };
     pipeline
@@ -1285,6 +1340,7 @@ fn why_said(why: &str) -> &'static str {
         "harness" => "this job runs in another harness",
         "reset" => "a role reset it",
         "cut" => "its last job was cut short",
+        "context" => "its last job filled its context",
         "size" => {
             "it went past its harness's cache TTL with a transcript over `[jobs] \
              resume_max_tokens`"

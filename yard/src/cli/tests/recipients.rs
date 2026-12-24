@@ -20,9 +20,9 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
         &[
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
-            "--to",
+            "--ask",
             "switchyard",
             "--kind",
             "post",
@@ -31,7 +31,10 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
         ],
     )
     .unwrap();
-    assert!(root.notes.is_empty(), "{:?}", root.notes);
+    assert_eq!(
+        root.notes,
+        ["starts: none; reads later: flywheel, switchyard"]
+    );
     let stored = world.store.post(root.text.parse().unwrap()).unwrap();
     // The first name for older readers; every name a tag.
     assert_eq!(stored.addressee, "flywheel");
@@ -45,11 +48,11 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
         &[
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
-            "--to",
+            "--ask",
             "switchyard",
-            "--to",
+            "--ask",
             "flywheel",
             "--kind",
             "post",
@@ -64,7 +67,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
     let one = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "one",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "one",
         ],
     )
     .unwrap();
@@ -79,7 +82,7 @@ fn tag_alone_and_mixed_with_to_on_a_root_act_as_to() {
     let alone = post(
         &world,
         &[
-            "--from", "surveyor", "--tag", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "owner", "--tag", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap();
@@ -92,7 +95,7 @@ fn tag_alone_and_mixed_with_to_on_a_root_act_as_to() {
         &world,
         &[
             "--from",
-            "surveyor",
+            "owner",
             "--to",
             "flywheel",
             "--tag",
@@ -122,7 +125,7 @@ fn a_single_to_of_an_unbudgeted_role_on_a_root_is_refused() {
     let refused = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap_err()
@@ -136,7 +139,7 @@ fn tag_on_an_answer_is_its_questions_writer() {
     let q = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "why?",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "why?",
         ],
     )
     .unwrap()
@@ -199,7 +202,7 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap()
@@ -207,7 +210,8 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
     let reply = |to: &[&str]| {
         let mut args = vec!["--from", "surveyor", "--kind", "post", "--reply-to", &root];
         for name in to {
-            args.extend(["--to", name]);
+            let flag = if *name == "owner" { "--to" } else { "--ask" };
+            args.extend([flag, name]);
         }
         args.extend(["--text", "more"]);
         post(&world, &args)
@@ -230,7 +234,7 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
             "post",
             "--reply-to",
             &root,
-            "--to",
+            "--ask",
             "switchyard",
             "--text",
             "x",
@@ -292,14 +296,15 @@ fn a_roles_to_of_a_role_with_no_budget_is_refused_and_the_owners_is_not() {
         .unwrap()
         .with_routing(world.config.park_routing());
     let root = |from: &str| {
+        let flag = if from == "owner" { "--to" } else { "--ask" };
         post(
             &world,
             &[
                 "--from",
                 from,
-                "--to",
+                flag,
                 "switchyard",
-                "--to",
+                flag,
                 "flywheel",
                 "--kind",
                 "post",
@@ -324,7 +329,7 @@ fn a_roles_to_of_a_role_with_no_budget_is_refused_and_the_owners_is_not() {
             "post",
             "--reply-to",
             &owners.text,
-            "--to",
+            "--ask",
             "flywheel",
             "--text",
             "more",
@@ -340,7 +345,7 @@ fn tag_is_taken_as_to_with_a_deprecation_line() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+            "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap()
@@ -404,4 +409,208 @@ fn an_alert_with_no_recipient_is_refused_not_a_panic() {
         &["--from", "owner", "--kind", "alert", "--text", "hi"],
     );
     assert!(refused.is_err());
+}
+
+#[test]
+fn fyi_subscribes_without_tagging_and_read_prints_it() {
+    let world = World::new("fyi");
+    let root = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--ask",
+            "switchyard",
+            "--fyi",
+            "flywheel",
+            "--fyi",
+            "flywheel",
+            "--kind",
+            "post",
+            "--text",
+            "hi",
+        ],
+    )
+    .unwrap()
+    .text;
+    let stored = world.store.post(root.parse().unwrap()).unwrap();
+    assert_eq!(stored.fyi, ["flywheel"]);
+    assert_eq!(stored.tags, ["switchyard"]);
+    assert!(subscribers(&world, &root).contains(&"flywheel".to_string()));
+    let shown = world.yard(&["read", "--id", &root]).unwrap().text;
+    assert!(shown.contains("fyi: flywheel"), "{shown}");
+    let value = world.yard(&["read", "--id", &root]).unwrap().value;
+    assert_eq!(value["fyi"], serde_json::json!(["flywheel"]), "{value}");
+    let delivered = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(delivered.starts_with(&root), "{delivered}");
+}
+
+#[test]
+fn fyi_takes_a_role_with_activations_and_no_budget_that_to_refuses() {
+    let mut world = World::new("fyi-budget");
+    world.activate_flywheel();
+    let roles = world.config.roles.as_mut().unwrap();
+    roles.get_mut("flywheel").unwrap().max_tokens_per_day = None;
+    let routing = world.config.park_routing();
+    assert!(routing.activating.contains_key("flywheel"));
+    assert_eq!(routing.unbudgeted, ["flywheel"]);
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let root = |names: &[&str]| {
+        let base: &[&str] = &["--from", "surveyor", "--kind", "post", "--text", "hi"];
+        post(&world, &[base, names].concat())
+    };
+    let refused = root(&["--ask", "flywheel"]).unwrap_err().to_string();
+    assert!(refused.contains("max_tokens_per_day"), "{refused}");
+    let informed = root(&["--ask", "switchyard", "--fyi", "flywheel"])
+        .unwrap()
+        .text;
+    assert!(subscribers(&world, &informed).contains(&"flywheel".to_string()));
+    let delivered = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(delivered.starts_with(&informed), "{delivered}");
+    let queued = || world.store.activations(Some("flywheel"), None).unwrap();
+    assert!(queued().is_empty(), "{:?}", queued());
+    // The owner's post does start it: the role can be started.
+    let base = ["--from", "owner", "--to", "flywheel", "--kind", "post"];
+    post(&world, &[&base[..], &["--text", "go"]].concat()).unwrap();
+    assert_eq!(queued().len(), 1, "{:?}", queued());
+}
+
+#[test]
+fn fyi_is_refused_for_a_name_in_to_the_owner_and_outside_a_thread() {
+    let world = World::new("fyi-refused");
+    let refused = |args: &[&str]| {
+        let base: &[&str] = &["--from", "surveyor", "--text", "hi"];
+        post(&world, &[base, args].concat())
+            .unwrap_err()
+            .to_string()
+    };
+    let both = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "flywheel"]);
+    assert!(both.contains("both --ask (or --to) and --fyi"), "{both}");
+    let owner = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "owner"]);
+    assert!(owner.contains("--to owner"), "{owner}");
+    let unknown = refused(&["--kind", "post", "--ask", "flywheel", "--fyi", "nobody"]);
+    assert!(unknown.contains("not a configured role"), "{unknown}");
+    assert!(
+        world
+            .yard(&["read", "--for", "flywheel"])
+            .unwrap()
+            .text
+            .is_empty()
+    );
+}
+
+/// A major decision with no `--to` goes to its default ratifier, here
+/// flywheel for surveyor: a mark on that role would leave the decision
+/// waiting for a role nothing starts.
+#[test]
+fn fyi_is_refused_for_the_default_ratifier_of_a_major_decision() {
+    let mut world = World::new("fyi-ratifier");
+    world.activate_flywheel();
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let decide = |names: &[&str]| {
+        let text = "A rule\nRead at: none.\n\nIt holds.";
+        let base: &[&str] = &["--from", "surveyor", "--kind", "decision", "--major"];
+        post(&world, &[base, &["--text", text], names].concat())
+    };
+    let queued = || world.store.activations(Some("flywheel"), None).unwrap();
+    let refused = decide(&["--fyi", "flywheel"]).unwrap_err().to_string();
+    assert!(
+        refused.contains("flywheel ratifies this decision"),
+        "{refused}"
+    );
+    let unread = world.yard(&["read", "--for", "flywheel"]).unwrap().text;
+    assert!(unread.is_empty(), "{unread}");
+    assert!(queued().is_empty(), "{:?}", queued());
+    // A mark on another role leaves the default ratifier started.
+    let id = decide(&["--fyi", "switchyard"]).unwrap().text;
+    let stored = world.store.post(id.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(stored.fyi, ["switchyard"]);
+    assert_eq!(queued().len(), 1, "{:?}", queued());
+}
+
+#[test]
+fn a_roles_post_prints_whom_it_starts_and_who_reads_it_later() {
+    let mut world = World::new("starts-reads-later");
+    world.activate_flywheel();
+    let post = |world: &World, args: &[&str]| {
+        let args = ["post"].iter().chain(args).copied().collect::<Vec<_>>();
+        world.yard_as("surveyor", &args)
+    };
+    let root = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--ask",
+            "flywheel",
+            "--ask",
+            "switchyard",
+            "--kind",
+            "post",
+            "--text",
+            "hi",
+        ],
+    )
+    .unwrap();
+    let named = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--reply-to",
+            &root.text,
+            "--ask",
+            "flywheel",
+            "--kind",
+            "post",
+            "--text",
+            "yours",
+            "--json",
+        ],
+    )
+    .unwrap();
+    assert_eq!(named.notes, ["starts: flywheel; reads later: switchyard"]);
+    assert_eq!(named.value["starts"], serde_json::json!(["flywheel"]));
+    assert_eq!(
+        named.value["reads_later"],
+        serde_json::json!(["switchyard"])
+    );
+    let nobody = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--reply-to",
+            &root.text,
+            "--kind",
+            "post",
+            "--text",
+            "ok",
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        nobody.notes,
+        ["starts: none; reads later: flywheel, switchyard"]
+    );
+    // The owner's post is not told either.
+    let owners = world
+        .yard(&[
+            "post",
+            "--from",
+            "owner",
+            "--reply-to",
+            &root.text,
+            "--kind",
+            "post",
+            "--text",
+            "go",
+        ])
+        .unwrap();
+    assert!(owners.notes.is_empty(), "{:?}", owners.notes);
 }

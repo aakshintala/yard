@@ -5,7 +5,8 @@
 //! needs a challenge issued to that session for exactly that request,
 //! consumed in the write's own transaction. With `[console] signed_writes`
 //! on, it carries a passkey assertion over that challenge; off, it carries
-//! the challenge's id and no assertion.
+//! the challenge's id and no assertion. A read under `/api/` wants a reader
+//! ([`Console::reader`]): a session, or a bearer whose scope reaches it.
 //!
 //! The routes here are under `/auth/`, outside `/api/`, so signing in and
 //! asking for a challenge are not writes. The WebAuthn checks are the
@@ -26,6 +27,7 @@ use webauthn_rs::prelude::{
 use super::writes::{Refusal, Target};
 use super::{Answer, Console};
 use crate::config;
+use crate::service::actor::{Actor, Kind};
 use crate::service::owner::{code_hash, sha256_hex};
 use crate::store::{Consumed, OwnerCredential, PostKind, QuestionBody, Store, StoreError};
 use crate::types::Timestamp;
@@ -312,7 +314,7 @@ impl Console {
             .map_or(7, |c| c.session_days)
     }
 
-    fn signed_writes(&self) -> bool {
+    pub(super) fn signed_writes(&self) -> bool {
         self.config
             .get()
             .console
@@ -324,8 +326,9 @@ impl Console {
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
     /// names no question is left to the write to refuse. Opening a channel
-    /// with a keeper is one-use; opening one without, a thread, placing, muting and
-    /// renaming are not.
+    /// with a keeper, and an edit of one that names `keeper`, are one-use;
+    /// opening one without, editing its name or scope, a thread, placing,
+    /// muting and renaming are not.
     fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
         // Notifications (Amendment (9)) change what reaches the owner's
         // devices, like a mute: a session's write.
@@ -335,10 +338,15 @@ impl Console {
         let id = match Target::of(path) {
             Some(
                 Target::Reply(_)
+                // A note that closes a question approves nothing
+                // (console-api.md, Writes).
+                | Target::Close(_)
+                | Target::Edit(_)
                 | Target::Note(_)
                 | Target::Retract(_)
                 | Target::End(_)
                 | Target::Open
+                | Target::AppReport
                 | Target::Place(_)
                 | Target::Subscribe(_)
                 | Target::Unsubscribe(_)
@@ -351,11 +359,12 @@ impl Console {
                 // The shelf: anyone may put, pin or remove (console-api.md,
                 // The channel's shelf).
                 | Target::Shelve(_)
+                | Target::ShelveDirect(_)
                 | Target::ShelfPin(_)
                 | Target::ShelfItem(_)
                 | Target::Unshelve(_)
                 | Target::Summary(_)
-                | Target::Seen(_)
+                | Target::Seen(_) | Target::Unread(_)
                 // Mark all read: many `seen` writes at once.
                 | Target::SeenIn(_)
                 | Target::Title(_)
@@ -370,6 +379,11 @@ impl Console {
                 | Target::Passkey(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
+            // An edit that names `keeper`, to whatever, is one-use.
+            Some(Target::Work(_)) => {
+                return Ok(serde_json::from_slice::<serde_json::Value>(body)
+                    .is_ok_and(|edit| edit.get("keeper").is_some()));
+            }
             Some(Target::Works) => {
                 return Ok(serde_json::from_slice::<serde_json::Value>(body)
                     .is_ok_and(|works| works["keeper"].is_string()));
@@ -409,6 +423,44 @@ impl Console {
             Some(_) => Ok(()),
             None => Err(sign_in(
                 "the bearer token is not a live session: sign in again",
+            )),
+        }
+    }
+
+    /// Whether a read under `/api/` has a reader (console-api.md, "Every
+    /// read wants a reader"): the owner's live session, as a cookie or a
+    /// bearer, or a running activation's token, reads everything. Any other
+    /// token the network API takes (a lane's, a reviewer job's, a worker's)
+    /// is 403 `forbidden`: a job reads through the CLI and its brief, and on
+    /// the console only the session log, whose routes resolve the bearer
+    /// themselves (D-1187-1). 401 `sign_in` with no credential, or with one
+    /// that is no live session or token.
+    pub(super) fn reader(&self, bearer: Option<&str>, cookie: Option<&str>) -> Result<(), Refusal> {
+        let Some(token) = bearer.or(cookie) else {
+            return Err(sign_in("sign in, or send a bearer token"));
+        };
+        let store = self.store()?;
+        if store.session(&sha256_hex(token.as_bytes()))?.is_some() {
+            return Ok(());
+        }
+        let Some(token) = bearer else {
+            return Err(sign_in("sign in with your passkey"));
+        };
+        match crate::service::actor::resolve_bearer(&store, token, "console")? {
+            None => Err(sign_in(
+                "the bearer token is not a live session or token: sign in again",
+            )),
+            // A running activation's token is its role's: `role:<name>`.
+            Some(caller)
+                if matches!(&caller.actor, Actor::Identity(identity)
+                    if Kind::of(identity) == Some(Kind::Role)) =>
+            {
+                Ok(())
+            }
+            Some(_) => Err(Refusal::coded(
+                403,
+                "forbidden",
+                "this token reads only the session log of its own ticket",
             )),
         }
     }

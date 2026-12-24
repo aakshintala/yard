@@ -50,11 +50,13 @@ When every Actions run that a PR's head started has finished, yardd reads each r
 
 1. Every run of every workflow on the head finished. A run cancelled, queued or in progress means no verdict yet; yardd posts `pending` and waits.
 2. Every job that is not a test job ended `success` or `skipped`: build, clippy, fmt, the source-scan scripts, the console check, the app job. A skip is trusted because the workflow files that decide it are held paths (below).
-3. Every test job uploaded its report, with the list of test binaries it built, and the report has a result for every binary on the list. A binary that did not build, crashed or timed out leaves tests unrun, and unrun tests fail the verdict, naming the binary. A test job that failed with no failed test in its report fails the verdict.
+3. Every test job uploaded its report, with the list of test binaries it built, and the report has a result for every binary on the list. A binary that did not build, crashed or timed out leaves tests unrun, and unrun tests fail the verdict, naming the binary. A test job that failed with no failed test in its report fails the verdict. When that job's log holds `quarantine-skips.sh --check-listed`'s line `quarantine-skips: error: scripts/quarantine/<ws>/<test> names no test`, the failure is named `stale quarantine entry scripts/quarantine/<ws>/<test>` instead, once per entry: a renamed or deleted test whose entry the branch left (t-1252). It is no test, so the failure groups count it on no ticket, and wait_ci sends it straight to the fix with no merge of main or rerun (pipeline.md, "wait_ci"). yardd reads the head's failed logs for it only when a test job failed; a log it cannot read leaves the plain failure.
 4. Every failed test is one main fails now, by its full identity: workflow, job, binary and test name. A test that passed on a nextest retry counts as the repo's `flake` setting says, and records `flake.seen` as today.
 5. On a ticket marked `fixes_main`, none of the tests it was filed for failed. Its target tests are never forgiven, so a fix that does not fix them cannot merge (D-552-1 names them).
 
 The status's description names what was forgiven: "passed; 2 tests known failing on main at <commit>", or the first new failure. The ticket's record and the PR body get the full list.
+
+After a CI rerun, only an original failure absent from the head's latest verdict failures and forgiven list is a flake sighting; a forgiven failure neither files nor reopens a flake ticket. Log-derived names are compared to verdict identities by their bare test name. With `flake = "fail"`, a rerun with a passing test still parks, but one whose named failures all remain forgiven passes without a flake park. Without a verdict, reruns keep their existing behavior.
 
 ### What "main fails now" means
 
@@ -196,7 +198,7 @@ Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in o
 - `eval/` selects the eval unit tests;
 - `app/` selects the app's own fmt, clippy and tests.
 
-Docs and the quarantine list select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
+After the build, `yard-check-listed` lists yard's compiled tests with libtest (`cargo test --all-targets -- --list --format terse`) and runs `quarantine-skips.sh yard --check-listed` over that list, the guard CI runs over nextest's; after the app's tests, `app-check-listed` does the same for the app, whenever the app is selected (t-1252). So a branch that renames or deletes a quarantined test fails its lane check with the script's message, not CI. Docs and the quarantine list select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
 
 Decisions made while building:
 
@@ -334,7 +336,7 @@ For section 1:
 - The artifact read for a run attempt is the earliest of its name made since that attempt started (GitHub keeps every attempt's upload and gives an artifact no attempt number, only its creation time and the attempt's `run_started_at`); an attempt that uploaded none reads as none, so the verdict fails closed rather than judging it by an earlier attempt's report; the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
 - main's failing list is kept on `verdict.posted` with the commit and the (run, attempt) pairs it was read from; it is reused only while both are the same, so a rerun of main's run on the same commit is read again.
 - A test that passed on nextest's retry records `flake.seen` (source `ci`) once per head. Tests the verdict forgave are written to the PR body under "Known failing on main" (descriptions.md, `{forgiven}`).
-- `verdict.posted` also carries `main_failing` (main's failing tests), `main_red` (whether main's decided head had any run that did not succeed, on any job, which `main_failing` cannot say; measure 1 reads red or green from it and, in an older record without it, from `main_failing`), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs.
+- `verdict.posted` also carries `main_failing` (main's failing tests), `main_red` (whether main's decided head had any run that did not succeed, on any job, which `main_failing` cannot say; measure 1 reads red or green from it and, in an older record without it, from `main_failing`), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs. `failed_in` is the failed tests by the run that failed them (`[run, attempt, tests]`), so a new attempt of one workflow's run is not read as a rerun of a test another failed (move.md, section 4a).
 - The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
 - contracts.md, GitHub: the port lists a repo's open PRs against its base branch (`open_prs`), for the PRs no ticket owns.
 

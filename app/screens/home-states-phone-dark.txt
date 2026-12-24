@@ -1,0 +1,44 @@
+home "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+home-list "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 7 61 34 bg=#000000 ink=#e0e0e0
+home-health "" 85 17 14 14 bg=#40e080 ink=#000000 label="Yard running"
+home-settings "" 330 2 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+- "Channels" 0 54 390 32 bg=#000000 ink=#e0e0e0
+- "General" 48 94 311 20 bg=#000000 ink=#e0e0e0
+- "1" 369 98 5 12 bg=#000000 ink=#e0e0e0
+- "Identities" 48 130 311 20 bg=#000000 ink=#e0e0e0
+- "1" 369 134 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 166 311 20 bg=#000000 ink=#e0e0e0
+- "1" 369 170 5 12 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 202 326 20 bg=#000000 ink=#e0e0e0
+- "Fiber cutover" 48 238 326 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 274 326 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 302 390 32 bg=#000000 ink=#c0c0c0
+stuck-coordinator "" 30 356 11 11 bg=#000000 ink=#e0a0a0
+- "Coordinator" 48 343 326 20 bg=#000000 ink=#e0e0e0
+working-surveyor "" 30 394 11 11 bg=#000000 ink=#80c080
+- "Surveyor" 48 381 326 20 bg=#000000 ink=#e0e0e0
+idle-flywheel "" 30 432 11 11 bg=#000000 ink=#e0e0e0
+- "Flywheel" 48 419 326 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 470 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 457 326 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 495 326 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 524 390 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 556 390 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 564 339 20 bg=#000000 ink=#e0e0e0
+- "11" 365 568 9 12 bg=#000000 ink=#e0e0e0
+home-system "" 0 592 390 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 600 358 20 bg=#000000 ink=#e0e0e0
+home-reports "" 0 628 390 36 bg=#000000 ink=#e0e0e0 label="Reports"
+- "Reports" 16 636 358 20 bg=#000000 ink=#e0e0e0
+home-new "" 322 718 52 52 bg=#000000 ink=#e0e0e0 label="New thread"
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

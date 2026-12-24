@@ -12,7 +12,7 @@ use super::*;
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
 /// writes beside itself its argv (`claude-<n>.argv`), its
 /// `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN` (`claude-<n>.env`), its first
-/// stdin line (`claude-<n>.stdin`), its `YARD_ACTIVATION`, `YARD_TOKEN`,
+/// stdin line, or as many as `claude.lines` says (`claude-<n>.stdin`), its `YARD_ACTIVATION`, `YARD_TOKEN`,
 /// `YARD_URL`, `YARD_CONFIG` and `RUST_TEST_THREADS` (`run-<n>.activation`,
 /// `.token`, `.url`, `.config`, `.threads`; `unset` when unset) and its directory (`run-<n>.cwd`). It
 /// runs `claude.pre` when there is one. While a `hold` file exists it writes
@@ -32,11 +32,12 @@ printf '%s' "${YARD_DELEGATED-unset}" > "$dir/run-$n.delegated"
 printf '%s' "${YARD_JOB-unset}" > "$dir/run-$n.job"
 printf '%s' "${YARD_TOKEN-unset}" > "$dir/run-$n.token"
 printf '%s' "${CLAUDE_CODE_AUTO_COMPACT_WINDOW-unset}" > "$dir/run-$n.window"
+printf '%s' "${FORCE_PROMPT_CACHING_5M-unset}" > "$dir/run-$n.cache5m"
 printf '%s' "${YARD_URL-unset}" > "$dir/run-$n.url"
 printf '%s' "${YARD_CONFIG-unset}" > "$dir/run-$n.config"
 printf '%s' "${RUST_TEST_THREADS-unset}" > "$dir/run-$n.threads"
 pwd > "$dir/run-$n.cwd"
-head -n 1 > "$dir/claude-$n.stdin"
+head -n "$(cat "$dir/claude.lines" 2>/dev/null || echo 1)" > "$dir/claude-$n.stdin"
 [ -f "$dir/claude.pre" ] && . "$dir/claude.pre"
 if [ -f "$dir/hold" ]; then
     echo $$ > "$dir/run-started.tmp" && mv "$dir/run-started.tmp" "$dir/run-started"
@@ -286,6 +287,7 @@ impl Setup {
             follow_up: None,
         };
         JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),

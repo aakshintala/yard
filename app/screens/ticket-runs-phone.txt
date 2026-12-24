@@ -1,0 +1,49 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-49" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Renamed panes" 16 48 358 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 89 358 146 bg=#e0e0e0 ink=#202020
+- "Parked for Surveyor: waiting on answers to its questions." 51 101 311 40 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 51 143 311 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 51 157 311 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 40 181 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 115 181 47 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 235 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 243 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 253 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 89 243 72 32 bg=#e0e0e0 ink=#202020 label="Activity 2"
+- "Activity" 99 253 39 12 bg=#e0e0e0 ink=#202020
+- "2" 144 253 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 165 243 71 32 bg=#e0e0e0 ink=#202020 label="Decisions"
+- "Decisions" 175 253 51 12 bg=#e0e0e0 ink=#202020
+ticket-tab-runs "" 240 243 59 32 bg=#e0e0e0 ink=#202020 label="Runs 4"
+- "Runs" 250 253 26 12 bg=#e0e0e0 ink=#202020
+- "4" 282 253 7 12 bg=#e0e0e0 ink=#606060
+ticket-main "" 0 283 390 495 bg=#e0e0e0 ink=#202020
+- "At least $1.84 so far" 16 303 358 22 bg=#e0e0e0 ink=#202020
+- "1 job recorded no cost" 16 327 358 12 bg=#e0e0e0 ink=#606060
+- "Review" 16 371 222 20 bg=#e0e0e0 ink=#202020
+- "Running · 12 min" 246 371 100 20 bg=#e0e0e0 ink=#202020
+- "box · claude-opus-5-5 · 2 Dec 11:48" 16 393 330 12 bg=#e0e0e0 ink=#606060
+- "Repair" 16 422 288 20 bg=#e0e0e0 ink=#202020
+- "9 min" 312 422 34 20 bg=#e0e0e0 ink=#202020
+- "Failed · box · claude-opus-5-5 · 2 Dec 11:00" 16 444 330 12 bg=#e0e0e0 ink=#606060
+- "Verify review" 16 473 288 20 bg=#e0e0e0 ink=#202020
+- "9 min" 312 473 34 20 bg=#e0e0e0 ink=#202020
+- "Stopped · $0.00 · 2 Dec 11:00" 16 495 330 12 bg=#e0e0e0 ink=#606060
+- "Build" 16 524 288 20 bg=#e0e0e0 ink=#202020
+- "9 min" 312 524 34 20 bg=#e0e0e0 ink=#202020
+- "box · claude-opus-5-5 · $1.84 · 2 Dec 11:00" 16 546 330 12 bg=#e0e0e0 ink=#606060
+- "7 checks ran without a session" 16 574 358 12 bg=#e0e0e0 ink=#606060
+- "Spend" 16 610 53 23 bg=#e0e0e0 ink=#202020
+- "3 jobs ended." 16 641 358 21 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

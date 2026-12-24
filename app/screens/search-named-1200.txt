@@ -1,0 +1,76 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 16 365 268 20 bg=#e0e0e0 ink=#606060
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+search "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "Search" 442 50 608 21 bg=#e0e0e0 ink=#202020
+search-capsule "" 442 84 608 36 bg=#e0e0e0 ink=#202020
+search-field "" 454 86 584 32 bg=#e0e0e0 ink=#202020
+- "fl" 466 92 560 21 bg=#e0e0e0 ink=#202020 label="Search"
+chip-kind "" 442 138 52 24 bg=#e0e0e0 ink=#202020 label="Kind"
+- "Kind" 454 140 28 20 bg=#e0e0e0 ink=#202020
+chip-in "" 502 138 91 24 bg=#e0e0e0 ink=#202020 label="In: General"
+- "In: General" 514 140 67 20 bg=#e0e0e0 ink=#202020
+chip-from "" 647 138 56 24 bg=#e0e0e0 ink=#202020 label="From"
+- "From" 659 140 32 20 bg=#e0e0e0 ink=#202020
+search-list "" 426 181 640 611 bg=#e0e0e0 ink=#202020
+search-named-head "Channels and roles" 426 181 640 32 bg=#e0e0e0 ink=#808080
+named-channel-flaky-tests "" 426 213 640 36 bg=#e0e0e0 ink=#202020 label="Flaky tests, Hidden"
+- "Flaky tests" 474 221 529 20 bg=#e0e0e0 ink=#202020
+- "Hidden" 1013 225 37 12 bg=#e0e0e0 ink=#606060
+named-role-flywheel "" 426 249 640 38 bg=#e0e0e0 ink=#202020 label="Flywheel"
+- "Flywheel" 474 258 576 20 bg=#e0e0e0 ink=#202020
+search-named-rule "" 426 287 640 1 bg=#e0e0e0 ink=#e0e0e0
+result-30 "" 426 288 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
+- "Moving the merge queue to the box" 442 298 539 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:52" 989 298 61 20 bg=#e0e0e0 ink=#606060
+- "Fiber cutover · 4 matches" 442 320 608 12 bg=#e0e0e0 ink=#606060
+- "You: Can the merge queue run on the box now, or is the box still too small?" 442 334 608 20 bg=#e0e0e0 ink=#606060
+result-50 "" 426 365 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Socket test fails on the box only" 442 375 538 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:00" 988 375 62 20 bg=#e0e0e0 ink=#606060
+- "Flaky tests · 2 matches" 442 397 608 12 bg=#e0e0e0 ink=#606060
+- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 442 411 608 40 bg=#e0e0e0 ink=#606060
+result-t-56 "" 426 462 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
+- "t-56 Show a version skew between the box and a Mac lane host" 442 472 536 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:00" 986 472 64 20 bg=#e0e0e0 ink=#606060
+- "Ticket · open" 442 494 608 12 bg=#e0e0e0 ink=#606060
+search-sign-in "" 426 516 640 52 bg=#e0e0e0 ink=#202020
+- "Sign in to search sessions" 442 516 608 20 bg=#e0e0e0 ink=#202020
+- "Sign in" 454 546 42 20 bg=#e0e0e0 ink=#202020

@@ -20,7 +20,7 @@ pub(super) fn issued(response: Response) -> String {
 
 pub(super) fn refusal(response: Response) -> String {
     match response {
-        Response::Error(error) => error,
+        Response::Error(error) => error.text,
         Response::Ok(output) => panic!("{output:?}"),
     }
 }
@@ -248,14 +248,7 @@ fn token_management_is_admin_only_even_with_enforcement_off() {
     assert!(error.contains("lane token"), "{error}");
     let error = refusal(ask_as(&world, &["token", "rotate"], own(), None));
     assert!(error.contains("none was sent"), "{error}");
-    for name in [
-        "lane:t-1",
-        "owner",
-        "admin",
-        "roles",
-        "surveyor",
-        "role:coordinator",
-    ] {
+    for name in ["lane:t-1", "admin", "roles", "surveyor", "role:coordinator"] {
         let error = refusal(ask_as(
             &world,
             &["token", "issue", "--identity", name],
@@ -264,6 +257,28 @@ fn token_management_is_admin_only_even_with_enforcement_off() {
         ));
         assert!(error.contains("cannot hold a token"), "{error}");
     }
+    // The owner token is held by no uid (t-1211, identities.md): it issues
+    // unbound and is refused a bound uid.
+    let error = refusal(ask_as(
+        &world,
+        &[
+            "token",
+            "issue",
+            "--identity",
+            "owner",
+            "--bind-uid",
+            "4242",
+        ],
+        own(),
+        None,
+    ));
+    assert!(error.contains("owner"), "{error}");
+    issued(ask_as(
+        &world,
+        &["token", "issue", "--identity", "owner"],
+        own(),
+        None,
+    ));
 }
 
 #[test]

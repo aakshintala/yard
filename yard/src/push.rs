@@ -17,10 +17,14 @@
 //! The payload is the role, the title and the thread's id, and nothing else,
 //! encrypted to the device's key (RFC 8291) by `web-push-native`. The Yard
 //! app is sent through Apple's push service instead, with fixed words in
-//! place of the title ([`apns`]).
+//! place of the title ([`apns`]); for a record to confirm it is also given
+//! the record's name, so a press opens its card. An app device with a key is
+//! also sealed the title, the thread's title and the start of the message
+//! ([`text`]).
 
 pub mod apns;
 mod h2;
+pub mod text;
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -36,6 +40,7 @@ use web_push_native::{WebPushBuilder, p256};
 
 use crate::config::Config;
 use crate::ports::clock::Clock;
+use crate::store::alerts::STILL_FAILING;
 use crate::store::{
     OWNER, Post, PostKind, PushDevice, PushSwitches, SessionAnswer, Store, StoreError, YARDD,
     days_from_civil,
@@ -290,6 +295,14 @@ pub struct Notice {
     pub role: String,
     pub title: String,
     pub thread: Option<i64>,
+    /// The name of the pending record this asks the owner to confirm: the
+    /// app opens a press of it on that card.
+    pub confirm: Option<String>,
+    /// The thread's title as plain words, for the app; none outside a thread.
+    pub subtitle: Option<String>,
+    /// The start of the message ([`text`]), for the app: empty when the post
+    /// holds nothing to say, none for the test. Never in the clear.
+    pub text: Option<String>,
 }
 
 impl Notice {
@@ -300,6 +313,9 @@ impl Notice {
             role: TEST_ROLE.to_string(),
             title: TEST_TITLE.to_string(),
             thread: None,
+            confirm: None,
+            subtitle: None,
+            text: None,
         }
     }
 
@@ -309,10 +325,20 @@ impl Notice {
             role: role.to_string(),
             title: cut(title, TITLE_MAX_BYTES).to_string(),
             thread,
+            confirm: None,
+            subtitle: None,
+            text: None,
         }
     }
 
-    /// The bytes encrypted to a device: the role, the title and the
+    /// The thread's title, `title`, as the app shows it under the role.
+    fn under(mut self, title: &str) -> Notice {
+        let title = text::plain(title);
+        self.subtitle = Some(cut(&title, TITLE_MAX_BYTES).to_string()).filter(|t| !t.is_empty());
+        self
+    }
+
+    /// The bytes encrypted to a browser: the role, the title and the
     /// thread's id, and nothing else.
     pub fn payload(&self) -> Vec<u8> {
         json!({ "role": self.role, "title": self.title, "thread": self.thread })
@@ -345,7 +371,40 @@ fn cut(text: &str, max: usize) -> &str {
 /// What post `post` sends, by the rules, before the switches; `None` when
 /// it sends nothing.
 pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
-    if post.sender == OWNER || post.kind == PostKind::Event {
+    let Some(mut notice) = named(store, notice_by_id(store, post)?)? else {
+        return Ok(None);
+    };
+    let files = store.post_files(&[post.id])?;
+    let files = files.get(&post.id).map_or(&[][..], Vec::as_slice);
+    notice.text = Some(text::of(post, files));
+    Ok(Some(notice))
+}
+
+/// `notice` with its sender called by its label (console-api.md, "Display
+/// names").
+fn named(store: &Store, notice: Option<Notice>) -> Result<Option<Notice>, StoreError> {
+    let Some(mut notice) = notice else {
+        return Ok(None);
+    };
+    notice.role = store.labels()?.label(&notice.role).to_string();
+    Ok(Some(notice))
+}
+
+/// `title`, of the topic of root `root`, as a notification says it: a
+/// standing topic's title is its role's id, so say the role's label.
+fn labelled_title(store: &Store, root: i64, title: String) -> Result<String, StoreError> {
+    Ok(match store.standing_role(root)? {
+        Some(role) if title == role => store.labels()?.label(&role).to_string(),
+        _ => title,
+    })
+}
+
+fn notice_by_id(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
+    // The one `event` that sends: a role still failing after an hour.
+    let reminder = post.kind == PostKind::Event
+        && post.sender == YARDD
+        && post.body.starts_with(STILL_FAILING);
+    if post.sender == OWNER || post.turn || (post.kind == PostKind::Event && !reminder) {
         return Ok(None);
     }
     let to_owner = post.addressee == OWNER || post.addressee == "all";
@@ -380,21 +439,37 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         Err(StoreError::NotInTopic(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
-    // A permission request's thread is shown nowhere (D-1184-1): a push
-    // for it, replies included, would open a thread that is not there.
-    if topic.root.kind == PostKind::Permission {
-        return Ok(None);
-    }
     let root = topic.root.id;
     // A post reaches the owner only in a thread the owner is subscribed to
     // (console-api.md, The board, Who gets a post).
     if !topic.is_subscribed(OWNER) {
         return Ok(None);
     }
-    let title = topic.title();
-    let why = if post.kind == PostKind::Alert && to_owner {
+    // A stand-up's reports and the roles' discussion send nothing; its
+    // summary does, after the close too (D-1503-1).
+    let standup = store.standup_state(root)?;
+    if standup.is_some_and(|state| !state.for_owner(&topic, post)) {
+        return Ok(None);
+    }
+    let summary = standup.is_some_and(|state| state.summary == Some(post.id));
+    // A standing topic is titled by its role (t-1257). A post in a thread
+    // inside one is sent with that thread's headline and opens it.
+    let (title, root) = match store.dm_thread(post.id)? {
+        Some(thread) if thread.root.id != post.id => {
+            (thread.shown_root().headline(), thread.root.id)
+        }
+        _ => (labelled_title(store, root, topic.shown_title())?, root),
+    };
+    let thread_title = title;
+    let title = if reminder {
+        post.body.clone()
+    } else {
+        thread_title.clone()
+    };
+    let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
         Why::Alert
-    } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
+    } else if summary
+        || topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
         || (post.tags.iter().any(|tag| tag == OWNER)
             && topic
                 .waiting_on(OWNER)
@@ -407,12 +482,9 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
     } else {
         Why::Reply
     };
-    Ok(Some(Notice::in_thread(
-        why,
-        &post.sender,
-        &title,
-        Some(root),
-    )))
+    Ok(Some(
+        Notice::in_thread(why, &post.sender, &title, Some(root)).under(&thread_title),
+    ))
 }
 
 /// Check a subscription's endpoint: `https`, on port 443, with no user
@@ -739,7 +811,7 @@ impl Pusher {
             if self.seen_records.contains(&answer.record.row) {
                 continue;
             }
-            if let Some(notice) = record_notice(store, &answer)? {
+            if let Some(notice) = named(store, record_notice(store, &answer)?)? {
                 self.notify(store, &notice)?;
             }
             self.seen_records.insert(answer.record.row);
@@ -804,8 +876,10 @@ impl Pusher {
         if !notice.switched_on(store.push_switches()?) {
             return Ok(true);
         }
+        // A thread inside a standing topic is a message of it, with no
+        // subscribers of its own: the standing topic's are its (t-1257).
         if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && !store.is_subscribed(thread, OWNER)?
+            && !store.is_subscribed(store.post(thread)?.topic.unwrap_or(thread), OWNER)?
         {
             return Ok(true);
         }
@@ -915,6 +989,7 @@ impl Pusher {
         };
         let to = apns::To {
             device: &device.endpoint,
+            id: device.id,
             environment: device.environment.as_deref().unwrap_or(""),
             key: device.device_key.as_deref(),
             origin: console.origin.as_deref(),
@@ -995,27 +1070,31 @@ impl Pusher {
     }
 }
 
-/// What a record waiting to be confirmed sends. A record in a thread is sent
-/// with that thread's title: the headline its own topic was opened with, not
-/// the owner's words that topic's root post holds. A record in no thread is
-/// sent with no thread id and a title that names its ticket.
+/// What a record waiting to be confirmed sends: that its role needs the
+/// owner to confirm an answer, with the question asked, on one line and cut
+/// to fit. The owner's own words are not sent. It names the record, and the
+/// thread when the record is in one.
 fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>, StoreError> {
     let role = answer.decision.recorded_by.as_deref().unwrap_or(YARDD);
-    let Some(thread) = answer.decision.topic else {
-        let title = match answer.decision.ticket {
-            Some(ticket) => format!("Confirm the answer recorded on {ticket}"),
-            None => "Confirm a recorded answer".to_string(),
-        };
-        return Ok(Some(Notice::in_thread(Why::NeedsYou, role, &title, None)));
+    let topic = match answer.decision.topic {
+        Some(topic) => Some(store.topic(topic)?),
+        None => None,
     };
-    let topic = store.topic(thread)?;
-    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
-    Ok(Some(Notice::in_thread(
-        Why::NeedsYou,
-        role,
-        &title,
-        Some(topic.root.id),
-    )))
+    let thread = topic.as_ref().map(|topic| topic.root.id);
+    let mut title = "Needs you to confirm an answer".to_string();
+    if let Some(asked) = &answer.record.asked {
+        let asked: Vec<&str> = asked.split_whitespace().collect();
+        title = format!("{title}: {}", asked.join(" "));
+    }
+    let mut notice = Notice::in_thread(Why::NeedsYou, role, &title, thread);
+    if let Some(topic) = &topic {
+        let title = labelled_title(store, topic.root.id, topic.title())?;
+        notice = notice.under(&title);
+    }
+    let asked = text::plain(answer.record.asked.as_deref().unwrap_or(""));
+    notice.text = Some(text::cut_words(&asked, text::TEXT_MAX_BYTES));
+    notice.confirm = Some(answer.decision.name());
+    Ok(Some(notice))
 }
 
 #[cfg(test)]

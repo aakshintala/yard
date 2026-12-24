@@ -19,6 +19,9 @@ use tokens::LaneTokens;
 
 use super::*;
 
+/// How often the local hosts' reserver asks whether the deploy has ended.
+const CONFIRM_POLL: Duration = Duration::from_secs(1);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ServiceError {
     #[error(transparent)]
@@ -219,7 +222,7 @@ pub(super) fn configured_build_cap(config: &Config) -> Result<u32, ServiceError>
 #[derive(Debug, Parser)]
 #[command(
     name = "yardd",
-    version,
+    version = env!("YARD_VERSION"),
     about = "The yard service: owns the database, serves the CLI, launches passes"
 )]
 pub(super) struct Args {
@@ -434,12 +437,44 @@ pub fn started(
     store.waiters_reset()?;
     // Every role is present for `[alerts] present_minutes` from now.
     store.service_started()?;
-    // No session from before the start can take an owner's answer
-    // (D-283-1, 1).
-    store.expire_permissions(None, crate::store::ExpiredWhy::Restart)?;
     // Each role's standing topic with the owner (roles.md section 10).
     store.open_standing_topics(&config.role_names())?;
+    // The roles may have changed while yardd was down.
+    store.free_role_ids(&config.role_names())?;
     Ok(shared)
+}
+
+/// Start the thread that reserves the local hosts' jobs once the deploy that
+/// kept [`reserve_at_start`] from it ends; none is started when no local host
+/// waits on one.
+fn start_reserver(config: &Config, yard: &Path, shared: &Arc<Shared>) {
+    let waits = config
+        .hosts
+        .keys()
+        .any(|host| !config.remote(host) && shared.lock().awaiting.contains(host));
+    if !waits {
+        return;
+    }
+    let (config, yard, shared) = (config.clone(), yard.to_path_buf(), shared.clone());
+    std::thread::spawn(move || {
+        loop {
+            let done = Store::open_configured(&config, Arc::new(SystemClock))
+                .map_err(ServiceError::from)
+                .and_then(|store| {
+                    super::pass::reserve_confirmed(&config, &store, &shared, &|| {
+                        let live = live_ports(&config, &yard, None, &TokenCache::default())?;
+                        Ok(Box::new(live.jobs))
+                    })
+                });
+            match done {
+                Ok(true) => break,
+                Ok(false) => {}
+                Err(error) => eprintln!("yardd: reserving the local jobs: {error}"),
+            }
+            std::thread::sleep(CONFIRM_POLL);
+        }
+        shared.wake.raise();
+    });
 }
 
 /// Run `yardd` until it is killed: bind the socket, start the dispatcher
@@ -470,7 +505,7 @@ pub fn main() -> Result<(), ServiceError> {
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let store = Store::open_configured(&config, clock.clone())?;
+    let store = Store::open_marking_migration(&config, clock.clone())?;
     quick_check::alert_earlier(&store, &config.database, clock.now())?;
     workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
@@ -498,6 +533,7 @@ pub fn main() -> Result<(), ServiceError> {
         Ok(Box::new(live.jobs))
     })?;
     drop(store);
+    start_reserver(&config, &yard, &shared);
     // The one config in force, which every component reads at each use and
     // `yard config reload` replaces (`docs/design/settings.md`).
     let current = crate::config::Live::loaded(config.clone(), file);
@@ -528,6 +564,7 @@ pub fn main() -> Result<(), ServiceError> {
     };
     std::thread::spawn(move || deliverer.run());
     start_pusher(&current, &clock, &shared)?;
+    start_deploys(&current, &args.config, &clock, &shared);
     let dispatcher = Dispatcher::new(&current, clock.clone(), lanes.clone(), shared.clone())?;
     std::thread::spawn(move || dispatcher.run());
     let server = server::Server {
@@ -561,6 +598,24 @@ pub(super) fn start_pusher(
     .following(current.clone());
     std::thread::spawn(move || pusher.run());
     Ok(())
+}
+
+/// Start the engine that runs a deploy of yard itself, on a thread of its
+/// own since a step waits minutes for the hosts: its own function so
+/// `main`'s frame stays small (t-470).
+pub(super) fn start_deploys(
+    current: &crate::config::Live,
+    config: &Path,
+    clock: &Arc<dyn Clock>,
+    shared: &Arc<Shared>,
+) {
+    let engine = crate::service::deploy::Engine::new(
+        current.clone(),
+        config.to_path_buf(),
+        clock.clone(),
+        shared.clone(),
+    );
+    std::thread::spawn(move || engine.run());
 }
 
 /// Start the deployer, which pins worker builds and deploys tools: its own

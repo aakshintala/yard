@@ -124,6 +124,20 @@ impl Conductor<'_> {
 
     /// A wait at merge if the ticket carries a merge hold.
     pub(super) fn check_merge_hold(&self, ticket: TicketId) -> Result<(), Halt> {
+        let blockers = self.store.open_blockers(ticket)?;
+        if !blockers.is_empty() {
+            return Err(Halt::Wait(
+                Step::Merge,
+                Wait::Blockers(format!(
+                    "waiting for {}",
+                    blockers
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )),
+            ));
+        }
         match self.store.merge_hold(ticket)? {
             Some(hold) => Err(Halt::Wait(Step::Merge, merge_held(&hold))),
             None => Ok(()),
@@ -361,6 +375,8 @@ impl Conductor<'_> {
                 | Step::Review
                 | Step::Fix
                 | Step::Verify
+                | Step::Plan
+                | Step::PlanVerify
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;
@@ -373,14 +389,35 @@ impl Conductor<'_> {
         Ok(facts.tier(set))
     }
 
-    /// What every model job is started with: the ticket, then its settled
-    /// decisions and amendments, which override the ticket text.
+    /// What every model job is started with: the ticket, its split parent's
+    /// current body and rulings, then its own settled decisions and amendments.
     pub(super) fn brief(
         &self,
         ticket: &Ticket,
         existing: Option<&str>,
     ) -> Result<String, StoreError> {
         let mut brief = ticket_text(&ticket.title, &ticket.body);
+        for row in self.store.events(ticket.id)? {
+            if row.name != crate::store::TICKET_SPLIT {
+                continue;
+            }
+            let Some(parent) = row.payload["parent"]
+                .as_str()
+                .and_then(|id| id.parse::<TicketId>().ok())
+                .filter(|parent| *parent != ticket.id)
+            else {
+                continue;
+            };
+            let parent = self.store.ticket(parent)?;
+            brief.push_str(&format!(
+                "\n\n## Parent ticket {}\n\n{}\n\n### Parent decisions ({})\n\n{}",
+                parent.id,
+                ticket_text(&parent.title, &parent.body),
+                parent.id,
+                amendments(self.store, parent.id)?,
+            ));
+            break;
+        }
         if let Some(existing) = existing {
             brief.push_str(&format!("\n\n{existing}"));
         }
@@ -452,7 +489,10 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let github = self.github.for_ticket(ticket.id);
-        let open = match github.find_pr(&ticket.repo, branch)? {
+        // This lookup is for the ticket's own moved branch, which may have
+        // existed before the ticket was filed; it must not use the lane-branch
+        // creation-time cutoff used by close.rs.
+        let open = match github.find_pr(&ticket.repo, branch, None)? {
             Some(pr) if github.fetch_pr(&ticket.repo, pr)?.state == PrState::Open => Some(pr),
             _ => None,
         };
@@ -594,7 +634,26 @@ impl Conductor<'_> {
         };
         let weakened = lines("weakened")
             .filter(|lines| !(lines.len() == 1 && lines[0].trim().eq_ignore_ascii_case("none")));
-        let (changed, check, left_out) = (lines("changed"), lines("check"), lines("left_out"));
+        let (changed, check) = (lines("changed"), lines("check"));
+        // A build's reason for no test stands after a fix's handoff
+        // replaces the rest.
+        let why_of = |line: &str| {
+            let line = line.trim_start().trim_start_matches(['-', '*', ' ']);
+            line.strip_prefix(describe::WHY_NO_TEST)
+                .map(|why| why.trim().to_string())
+        };
+        let left_out = lines("left_out")
+            .map(|lines| {
+                lines
+                    .into_iter()
+                    .filter(|line| why_of(line).is_none())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|lines| !lines.is_empty());
+        let why_no_test = self
+            .store
+            .newest_build_handoff(ticket.id)?
+            .and_then(|build| build.text("left_out").lines().find_map(why_of));
         let decisions = self.store.decisions(ticket.id)?;
         let decisions = decisions
             .iter()
@@ -620,7 +679,11 @@ impl Conductor<'_> {
                 None => None,
             },
         };
-        let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
+        let Facts {
+            evidence,
+            free_evidence,
+            ..
+        } = Facts::fold(&self.events(ticket.id)?);
         let forgiven = self.forgiven_note(ticket.id)?;
         Ok(make(
             ticket,
@@ -631,8 +694,10 @@ impl Conductor<'_> {
                 check,
                 left_out,
                 weakened,
+                why_no_test,
                 decisions,
                 evidence,
+                free_evidence,
                 repairs,
                 forgiven: forgiven.as_deref(),
                 note: None,
@@ -832,18 +897,7 @@ impl Conductor<'_> {
                 Ok(false)
             }
             Located::Rerooted { worktree, commit } => {
-                let mut events = vec![Event::WorktreeRerooted {
-                    from: recorded.path.clone(),
-                    worktree,
-                    commit: commit.clone(),
-                }];
-                if facts.head.as_ref().is_some_and(|head| *head != commit) {
-                    events.push(Event::WorktreeMoved { commit });
-                }
-                // One transaction: a pass cut between the two would find the
-                // new worktree located and never record its head.
-                let rows = events.iter().map(row).collect::<Result<Vec<_>, _>>()?;
-                self.store.append_held_all(self.held(ticket.id), &rows)?;
+                self.record_reroot(ticket.id, facts, recorded, worktree, commit)?;
                 *located = true;
                 Ok(true)
             }
@@ -859,6 +913,30 @@ impl Conductor<'_> {
         }
     }
 
+    /// Record that `recorded` was made again as `worktree`, at `commit`.
+    fn record_reroot(
+        &self,
+        ticket: TicketId,
+        facts: &Facts,
+        recorded: &Worktree,
+        worktree: Worktree,
+        commit: CommitSha,
+    ) -> Result<(), ConductorError> {
+        let mut events = vec![Event::WorktreeRerooted {
+            from: recorded.path.clone(),
+            worktree,
+            commit: commit.clone(),
+        }];
+        if facts.head.as_ref().is_some_and(|head| *head != commit) {
+            events.push(Event::WorktreeMoved { commit });
+        }
+        // One transaction: a pass cut between the two would find the
+        // new worktree located and never record its head.
+        let rows = events.iter().map(row).collect::<Result<Vec<_>, _>>()?;
+        self.store.append_held_all(self.held(ticket), &rows)?;
+        Ok(())
+    }
+
     /// The first step after an unpark: whether the worktree, clean, is at a
     /// head other than the one the record gives, as a role that committed a
     /// repair there leaves it. When it is, that head is recorded before any
@@ -867,7 +945,10 @@ impl Conductor<'_> {
     /// reviews (with `merge.resolved` when git's own merge does not give its
     /// tree), and any other commit as `worktree.moved`, which both reviews
     /// read again. A dirty worktree is
-    /// left to the step, which parks as before.
+    /// left to the step, which parks as before. A worktree this read made
+    /// again while a merge repair is pending is recorded here: made at the
+    /// recorded path, the step would find it in place and not know that the
+    /// merge is gone from it.
     pub(super) fn unparked_head(
         &self,
         ticket: &Ticket,
@@ -886,8 +967,16 @@ impl Conductor<'_> {
             return Ok(false);
         }
         // A worktree not where the record has it is re-rooted by the step.
-        if self.locate(ticket, worktree)? != Located::Here {
-            return Ok(false);
+        match self.locate(ticket, worktree)? {
+            Located::Here => {}
+            Located::Rerooted {
+                worktree: made,
+                commit,
+            } if facts.merge_repair.is_some() => {
+                self.record_reroot(ticket.id, facts, worktree, made, commit)?;
+                return Ok(true);
+            }
+            Located::Rerooted { .. } | Located::Missing => return Ok(false),
         }
         let ticket = ticket.id;
         let commit = self.git.current_head(worktree)?;
@@ -929,6 +1018,7 @@ impl Conductor<'_> {
                 let event = Event::MainMergedBeforeRerun {
                     commit: commit.clone(),
                     failed: Vec::new(),
+                    check_failed: Vec::new(),
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }

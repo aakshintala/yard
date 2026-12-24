@@ -1,4 +1,5 @@
-//! A shared cargo build directory's record of the tree last built in it
+//! A shared cargo build directory's record of the tree last built in it, and
+//! the directory it was built in
 //! (repos.md section 3, "A shared build directory knows its last tree",
 //! D-1171-1). Edited for how a build in a slot's directory is kept from
 //! linking a workspace crate another tree built.
@@ -7,11 +8,21 @@
 //! and judges them fresh by their sources' mtimes against the artifacts', so
 //! a source older than an artifact another tree built is taken as built. A
 //! build into a shared `CARGO_TARGET_DIR` therefore runs [`prepare`] first:
-//! it reads the tree id the directory records, and when it is not the tree
-//! about to build, runs `cargo clean -p` for every workspace member (third
-//! party crates stay built). The record is removed for the build and written
+//! it reads the tree id and build directory recorded there, and when either
+//! is not that of the build about to run, runs `cargo clean -p` for every
+//! workspace member (third party crates stay built), in that directory and in
+//! every cargo target directory nested under it, which a build may make for a
+//! cargo it runs itself (t-1259). The path counts because a crate may compile
+//! it in (`env!("CARGO_MANIFEST_DIR")`), which cargo does not see change
+//! (t-1526). The record is removed for the build and written
 //! again by [`built`] only after a build that passed, so a build that failed
 //! or was killed half way leaves no record, and the next build cleans.
+//! Each cargo run here is made in its manifest's directory, so rustup picks
+//! the toolchain the workspace's build uses (t-1381). A clean is run a second
+//! time under the `RUSTUP_TOOLCHAIN` this process inherited, which the build
+//! may run under. When either fails (a workspace whose dependencies cannot be
+//! resolved offline, t-1457), the members' build records are removed here
+//! ([`remove_units`]); only when that fails is the directory removed.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -22,9 +33,10 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 /// The file in the target directory naming the tree its workspace crates
-/// were last built from, by a build that passed.
+/// were last built from, by a build that passed, and on a second line the
+/// directory they were built in.
 pub const RECORD: &str = ".yard-tree";
-/// The tree the build running now builds, renamed to [`RECORD`] once it
+/// The record of the build running now, renamed to [`RECORD`] once it
 /// passes.
 const PENDING: &str = ".yard-tree.pending";
 /// The scratch index the tree id is computed with.
@@ -33,14 +45,14 @@ const INDEX: &str = ".yard-tree.index";
 /// What [`prepare`] did before a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Prepared {
-    /// The directory last built this tree: nothing cleaned.
+    /// The directory last built this tree at this path: nothing cleaned.
     Same,
     /// The directory was empty or new: nothing to clean.
     Fresh,
-    /// It last built another tree, or none it recorded: these workspace
-    /// crates were cleaned.
+    /// It last built another tree or at another path, or recorded none:
+    /// these workspace crates were cleaned.
     Cleaned(Vec<String>),
-    /// The clean failed, so the whole directory was removed: this build is
+    /// The crates could not be cleaned, so the whole directory was removed: this build is
     /// cold. The reason.
     Removed(String),
     /// `tree_dir` is not a git worktree: no tree to compare, nothing done.
@@ -53,12 +65,12 @@ impl Prepared {
         match self {
             Prepared::Same | Prepared::Fresh | Prepared::NoTree => None,
             Prepared::Cleaned(crates) => Some(format!(
-                "yard: the build directory last built another tree: cleaned {} workspace crate(s) ({})",
+                "yard: the build directory last built another tree or path: cleaned {} workspace crate(s) ({})",
                 crates.len(),
                 crates.join(", ")
             )),
             Prepared::Removed(why) => Some(format!(
-                "yard: the build directory last built another tree and its clean failed ({why}): removed it, this build is cold"
+                "yard: the build directory last built another tree or path and its clean failed ({why}): removed it, this build is cold"
             )),
         }
     }
@@ -84,12 +96,15 @@ pub fn pairs(entries: &[String]) -> Vec<(String, String)> {
 }
 
 /// Before a build into `target`: the tree of the git worktree `tree_dir` (its
-/// files as they are, untracked ones included, ignored ones not) against the
-/// one `target` records. When they differ, or `target` records none, every
+/// files as they are, untracked ones included, ignored ones not) and
+/// `build_dir`, resolved, against what `target` records. When either differs,
+/// or `target` records none (one naming no path included), every
 /// workspace member found under `build_dir` (where the build runs: the
 /// worktree itself, or a copy of it) is cleaned with `cargo clean -p`, run
-/// with `env` added. A clean that fails removes `target` whole. The record is
-/// removed, and the tree is kept as pending for [`built`].
+/// with `env` added. Crates that can be neither cleaned nor have their build
+/// records removed, or a workspace that cannot be read, remove `target` whole.
+/// The record is
+/// removed, and this build's is kept as pending for [`built`].
 pub fn prepare(
     tree_dir: &Path,
     build_dir: &Path,
@@ -112,10 +127,12 @@ pub fn prepare(
             return Ok(Prepared::Removed(why));
         }
     };
+    let built_at = build_dir.canonicalize()?;
+    let record = format!("{tree}\n{}\n", built_at.display());
     let recorded = fs::read_to_string(target.join(RECORD)).ok();
     remove_if_there(&target.join(RECORD))?;
     remove_if_there(&target.join(PENDING))?;
-    let prepared = if recorded.as_deref().map(str::trim) == Some(tree.as_str()) {
+    let prepared = if recorded.as_deref() == Some(record.as_str()) {
         Prepared::Same
     } else if !existed || only_records(target)? {
         Prepared::Fresh
@@ -129,11 +146,11 @@ pub fn prepare(
             }
         }
     };
-    fs::write(target.join(PENDING), format!("{tree}\n"))?;
+    fs::write(target.join(PENDING), record)?;
     Ok(prepared)
 }
 
-/// After a build into `target` that passed: the tree [`prepare`] kept, the one
+/// After a build into `target` that passed: what [`prepare`] kept, its tree the one
 /// taken before the build and compared against, becomes the directory's record.
 /// It is not taken again after the build: a check may edit its own sources, and
 /// the next check at the same head must still find the directory built for it.
@@ -213,55 +230,213 @@ fn tree_id(dir: &Path, scratch: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Run `cargo clean -p` into `target` for every workspace member under
-/// `build_dir`, one call per workspace; the members cleaned, or why it
-/// failed.
+/// Run `cargo clean -p` into `target`, and into every cargo target directory
+/// nested under it ([`nested_targets`]), for every workspace member under
+/// `build_dir`, one call per workspace and directory; the members cleaned, or
+/// why it failed.
 fn clean(build_dir: &Path, target: &Path, env: &[(String, String)]) -> Result<Vec<String>, String> {
+    let mut targets = vec![target.to_path_buf()];
+    targets.extend(nested_targets(target));
     let mut cleaned = Vec::new();
     for (root, members) in workspaces(build_dir, env)? {
-        let mut cargo = cargo(env);
-        cargo
-            .env("CARGO_TARGET_DIR", target)
-            .arg("clean")
-            .arg("--offline")
-            .arg("--manifest-path")
-            .arg(root.join("Cargo.toml"));
-        for member in &members {
-            cargo.arg("-p").arg(member);
-        }
-        let output = cargo
-            .output()
-            .map_err(|error| format!("running cargo clean: {error}"))?;
-        if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let last = said.lines().rev().find(|line| !line.trim().is_empty());
-            return Err(format!(
-                "cargo clean in {} exited {}: {}",
-                root.display(),
-                output.status.code().unwrap_or(-1),
-                last.unwrap_or("").trim()
-            ));
+        for target in &targets {
+            clean_one(&root, &members, target, env)?;
         }
         cleaned.extend(members);
     }
     Ok(cleaned)
 }
 
-fn cargo(env: &[(String, String)]) -> Command {
+/// How deep under a target directory [`nested_targets`] looks.
+const NESTED_DEPTH: usize = 3;
+
+/// The cargo target directories under `target` (t-1259): a build may run
+/// cargo again into a directory of its own under the one its environment
+/// names (the app's live tests build yard into `<target>/yard-live`), and
+/// that directory's workspace crates are judged fresh by mtime like the
+/// outer one's. One is a directory holding cargo's `CACHEDIR.TAG`, found up
+/// to [`NESTED_DEPTH`] levels down; a profile directory (one holding
+/// `.fingerprint`) is not looked into, nor a symlink followed.
+fn nested_targets(target: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut level = vec![target.to_path_buf()];
+    for _ in 0..NESTED_DEPTH {
+        let mut next = Vec::new();
+        for dir in level {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let path = entry.path();
+                if path.join(".fingerprint").is_dir() {
+                    continue;
+                }
+                if path.join("CACHEDIR.TAG").is_file() {
+                    found.push(path.clone());
+                }
+                next.push(path);
+            }
+        }
+        level = next;
+    }
+    found.sort();
+    found
+}
+
+/// `cargo clean -p` of `members` of the workspace at `root` into `target`.
+fn clean_one(
+    root: &Path,
+    members: &[String],
+    target: &Path,
+    env: &[(String, String)],
+) -> Result<(), String> {
+    let clean = || {
+        let mut cargo = cargo(root, env);
+        cargo
+            .env("CARGO_TARGET_DIR", target)
+            .arg("clean")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"));
+        for member in members {
+            cargo.arg("-p").arg(member);
+        }
+        cargo
+    };
+    // The build may run under the toolchain this process was given, and one
+    // cargo version's clean can leave another's artifacts behind while
+    // exiting 0, so that toolchain cleans too.
+    let mut inherited_failed = false;
+    if !env.iter().any(|(name, _)| name == "RUSTUP_TOOLCHAIN")
+        && let Some(inherited) = std::env::var_os("RUSTUP_TOOLCHAIN")
+    {
+        let output = clean().env("RUSTUP_TOOLCHAIN", inherited).output();
+        inherited_failed = !output.is_ok_and(|output| output.status.success());
+    }
+    let output = clean()
+        .output()
+        .map_err(|error| format!("running cargo clean: {error}"))?;
+    // A clean has to resolve the workspace's dependencies, which the host's
+    // offline cache may not hold, and an inherited toolchain may be too old to
+    // read them. Either may still have built an earlier tree here, so what it
+    // would have cleaned is removed without cargo.
+    if inherited_failed || !output.status.success() {
+        remove_units(target, members).map_err(|error| {
+            let mut why = format!("removing the crates' build records: {error}");
+            if !output.status.success() {
+                why += &format!(
+                    ", after cargo clean in {} exited {}: {}",
+                    root.display(),
+                    output.status.code().unwrap_or(-1),
+                    error_line(&output.stderr)
+                );
+            }
+            why
+        })?;
+    }
+    Ok(())
+}
+
+/// Remove cargo's record of every build of `members` (`name@version`) in the
+/// target directory `target`, whichever cargo version made it: without its
+/// fingerprint a crate is built again. A profile directory (`<target>/debug`
+/// or `<target>/<triple>/debug`) holds them as `.fingerprint/<name>-<hash>`
+/// up to cargo 1.99 and as `build/<name>` in 1.100. A directory that cannot
+/// be read or removed is an error.
+fn remove_units(target: &Path, members: &[String]) -> io::Result<()> {
+    let names: Vec<&str> = members
+        .iter()
+        .map(|member| member.split('@').next().unwrap_or(member))
+        .collect();
+    let is_members = |entry: &str| {
+        names.iter().any(|name| match entry.strip_prefix(name) {
+            Some("") => true,
+            Some(rest) => rest.strip_prefix('-').is_some_and(|hash| {
+                hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            None => false,
+        })
+    };
+    let mut profiles = Vec::new();
+    for dir in dirs_in(target)? {
+        profiles.extend(dirs_in(&dir)?);
+        profiles.push(dir);
+    }
+    for profile in profiles {
+        for units in [".fingerprint", "build"] {
+            for unit in dirs_in(&profile.join(units))? {
+                if unit
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_members)
+                {
+                    fs::remove_dir_all(&unit)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The directories in `dir`, symlinks left out; none when `dir` is not there.
+fn dirs_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
+}
+
+/// cargo run in `dir`, the directory of the manifest it is about, with `env`
+/// added. rustup picks the toolchain from where cargo runs, not from
+/// `--manifest-path`, so the inherited `RUSTUP_TOOLCHAIN`, which would
+/// override the directory's pin, is dropped; one `env` sets is the build's
+/// own and is kept. Uncoloured, for [`error_line`] to read what it says.
+fn cargo(dir: &Path, env: &[(String, String)]) -> Command {
     let mut cargo = Command::new("cargo");
+    cargo.current_dir(dir).env_remove("RUSTUP_TOOLCHAIN");
     for (name, value) in env {
         cargo.env(name, value);
     }
     cargo
+        .env("CARGO_TERM_COLOR", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     cargo
 }
 
+/// What a failed cargo said went wrong: its first `error` line, not the hint
+/// it ends on, or its last line when it printed none.
+fn error_line(stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    let mut lines = said.lines().map(str::trim);
+    lines
+        .clone()
+        .find(|line| line.starts_with("error"))
+        .or_else(|| lines.rfind(|line| !line.is_empty()))
+        .unwrap_or("")
+        .to_string()
+}
+
+/// What cargo's `error:` line says of a package under a workspace's directory
+/// that is neither a member of it nor excluded from it (t-1438).
+const STRAY: &str = "current package believes it's in a workspace when it's not";
+
 /// Each cargo workspace among the `Cargo.toml` files git sees under
 /// `build_dir`, tracked or new but not ignored: its root and its members as
-/// `name@version`. A manifest cargo cannot read is an error.
+/// `name@version`. A manifest cargo cannot read is an error, except one it
+/// refuses as under a workspace that does not have it ([`STRAY`]).
 fn workspaces(
     build_dir: &Path,
     env: &[(String, String)],
@@ -298,7 +473,8 @@ fn workspaces(
         if seen.contains(&manifest) {
             continue;
         }
-        let output = cargo(env)
+        let dir = manifest.parent().unwrap_or(build_dir);
+        let output = cargo(dir, env)
             .stdout(Stdio::piped())
             .args([
                 "metadata",
@@ -311,16 +487,20 @@ fn workspaces(
             .arg(&manifest)
             .output()
             .map_err(|error| format!("running cargo metadata: {error}"))?;
-        // A manifest that cannot be read leaves its crates unknown, so none
-        // can be cleaned: fail, and the caller starts the build cold.
         if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let last = said.lines().rev().find(|line| !line.trim().is_empty());
+            // Cargo cannot build a stray package either, so the directory
+            // holds none of its crates.
+            if error_line(&output.stderr).contains(STRAY) {
+                continue;
+            }
+            // Any other manifest that cannot be read leaves its crates
+            // unknown, so none can be cleaned: fail, and the caller starts
+            // the build cold.
             return Err(format!(
                 "cargo metadata of {} exited {}: {}",
                 manifest.display(),
                 output.status.code().unwrap_or(-1),
-                last.unwrap_or("").trim()
+                error_line(&output.stderr)
             ));
         }
         let metadata = serde_json::from_slice::<Value>(&output.stdout)

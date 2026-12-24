@@ -16,7 +16,9 @@
 //! The wait before the command starts is capped (D-646-1): past
 //! `--max-wait`, else `CARGO_SLOT_MAX_WAIT`, else [`MAX_WAIT_SECS`], it gives
 //! up its place, says to run it again and exits [`EXIT_NO_SLOT`], so a
-//! harness's tool timeout never kills a build that only waited.
+//! harness's tool timeout never kills a build that only waited. A yardd that
+//! gives no answer to the take or the claim, as when it restarts, is asked
+//! again until the cap; an error yardd answers ends the run at once.
 
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -83,6 +85,10 @@ pub fn run(
 /// stops waiting on yardd for it.
 const ANSWER_GRACE: Duration = Duration::from_millis(300);
 
+/// How long `yard slot run` waits before it takes again from a yardd that
+/// gave no answer.
+const UNREACHABLE_PAUSE: Duration = Duration::from_secs(2);
+
 /// [`run`] with the clock it reads the cap by.
 fn run_with(
     job: &str,
@@ -119,7 +125,36 @@ fn run_with(
         });
         ask(command, String::new(), None).map(|_| ())
     };
+    let record_wait = |cause: &str,
+                       ask: &mut dyn FnMut(
+        Command,
+        String,
+        Option<Duration>,
+    ) -> Result<Output, CliError>| {
+        let record = Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Waited {
+                job: job.to_string(),
+                cause: cause.to_string(),
+            },
+        });
+        match ask(record, String::new(), Some(ANSWER_GRACE)) {
+            Err(error) => eprintln!("yard: could not record slot wait: {error}"),
+            Ok(answer) if answer.code != 0 => {
+                eprintln!("yard: could not record slot wait: {}", answer.text)
+            }
+            Ok(_) => {}
+        }
+    };
+    // Every take of this run names it, so it keeps one place in the order.
+    let run = format!(
+        "{}-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis()),
+        std::process::id()
+    );
     let mut said = None;
+    let mut last_held = None;
     let mut taken = loop {
         // Each take waits no longer than what is left of the cap, at least a
         // millisecond: one ask always goes.
@@ -128,6 +163,7 @@ fn run_with(
             command: SlotCommand::Take {
                 job: job.to_string(),
                 wait_ms,
+                run: Some(run.clone()),
             },
         });
         // The ask itself is bounded: yardd that accepts it and never answers
@@ -136,10 +172,26 @@ fn run_with(
         let within = left().map(|left| left + ANSWER_GRACE);
         let answer = match ask(take, String::new(), within) {
             Ok(output) => output.value,
-            Err(_) if left() == Some(Duration::ZERO) => {
+            Err(CliError::Unreachable(_) | CliError::TimedOut(_))
+                if left() == Some(Duration::ZERO) =>
+            {
                 let why = "yardd did not answer in time";
                 eprintln!("{}", no_slot_line(max_wait, why));
                 return Ok(no_slot("yardd"));
+            }
+            // No answer of yardd's, as when it restarts: taken again. A slot
+            // granted in an answer that was lost is never claimed, and goes
+            // back at its claim deadline.
+            Err(CliError::Unreachable(why)) => {
+                if said.as_ref() != Some(&why) {
+                    eprintln!("yard: waiting for yardd to answer: {why}");
+                    said = Some(why);
+                }
+                // Never past the cap: the next ask is the one that ends it.
+                std::thread::sleep(
+                    left().map_or(UNREACHABLE_PAUSE, |left| UNREACHABLE_PAUSE.min(left)),
+                );
+                continue;
             }
             Err(error) => return Err(error),
         };
@@ -154,14 +206,21 @@ fn run_with(
                     }
                     let why = "a slot came after the cap";
                     eprintln!("{}", no_slot_line(max_wait, why));
-                    return Ok(no_slot("slots"));
+                    // A grant in the answer grace was never claimed. Keep
+                    // the actual preceding cause, not a synthetic `slots`.
+                    if let Some(held) = last_held.as_deref() {
+                        record_wait(held, ask);
+                    }
+                    return Ok(no_slot(last_held.as_deref().unwrap_or("slots")));
                 }
                 break answer;
             }
             Some(held) => {
+                last_held = Some(held.to_string());
                 let why = answer["why"].as_str().unwrap_or_default().to_string();
                 if left() == Some(Duration::ZERO) {
                     eprintln!("{}", no_slot_line(max_wait, &why));
+                    record_wait(held, ask);
                     return Ok(no_slot(held));
                 }
                 if said.as_ref() != Some(&why) {
@@ -297,7 +356,7 @@ fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
 
 /// Before the command, when `env` names a cargo target directory in the
 /// slot's: clean the workspace's crates there if it last built another tree
-/// than the worktree `top` holds (repos.md section 3, D-1171-1). `build_dir`
+/// than the worktree `top` holds, or at another path than `build_dir` (repos.md section 3, D-1171-1). `build_dir`
 /// is where the command builds: the worktree, or the slot's copy of it.
 fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliError> {
     let Some(target) = build_tree::target_of(&build_tree::pairs(env)) else {
@@ -579,10 +638,102 @@ fn slot_call(
     }
     argv.extend(["slot".into(), verb.into(), key.into()]);
     argv.extend(extra.iter().map(std::ffi::OsString::from));
-    <super::Cli as clap::Parser>::try_parse_from(&argv)
-        .map_err(|error| CliError::Usage(error.to_string()))
-        .and_then(|cli| super::run(&cli))
-        .map(|_| ())
+    let cli = <super::Cli as clap::Parser>::try_parse_from(&argv)
+        .map_err(|error| CliError::Usage(error.to_string()))?;
+    // Unit tests must never send a slot request to the lane's inherited URL.
+    #[cfg(test)]
+    let result = super::run_in(&cli, &|_| None).map(|_| ());
+    #[cfg(not(test))]
+    let result = super::run(&cli).map(|_| ());
+    if verb == "free" && matches!(result, Err(CliError::Unreachable(_))) && owner_gone() {
+        return Err(CliError::Usage(OWNER_GONE.to_string()));
+    }
+    // Only a local socket has a directory the client can check. A URL can
+    // name a remote yardd, so its local paths say nothing about the server.
+    if verb == "free"
+        && matches!(result, Err(CliError::Unreachable(_)))
+        && std::env::var_os("YARD_URL").is_none_or(|url| url.is_empty())
+        && let Some(path) = cli.config.as_deref()
+        && let Ok(config) = crate::config::Config::load(path)
+        && config.client.url.as_deref().is_none_or(str::is_empty)
+        && let Some(dir) = config.service.socket.parent()
+        && path_missing(dir)
+    {
+        return Err(CliError::Usage(format!(
+            "slot freer: directory missing: {}",
+            dir.display()
+        )));
+    }
+    result
+}
+
+/// Tests set this to the pid of the run a freer is for. A run killed part
+/// way leaves its yardd root and config behind, so a freer whose run is gone
+/// ends here; a real job's freer has no such variable and keeps retrying.
+const OWNER_PID_ENV: &str = "YARD_TEST_OWNER_PID";
+
+/// The message of a freer whose run is gone: permanent, as its yardd is not
+/// coming back for it.
+const OWNER_GONE: &str = "slot freer: the run that started it is gone";
+
+/// Whether the run named by `OWNER_PID_ENV` has exited. Unset, or a pid that
+/// is not one, is not a gone run.
+fn owner_gone() -> bool {
+    let Some(pid) = std::env::var(OWNER_PID_ENV)
+        .ok()
+        .and_then(|pid| pid.parse::<i32>().ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return false;
+    };
+    // SAFETY: signal zero only asks whether this pid exists.
+    let signalled = unsafe { libc::kill(pid, 0) };
+    signalled == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+/// Missing, including a path below a file, but not a transient read error.
+fn path_missing(path: &Path) -> bool {
+    match path.try_exists() {
+        Ok(exists) => !exists,
+        Err(error) => matches!(
+            error.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+        ),
+    }
+}
+
+/// Errors which make a free impossible rather than merely delayed.
+fn permanent_free_error(error: &CliError) -> bool {
+    match error {
+        CliError::Config(crate::config::ConfigError::Read { source, .. }) => {
+            matches!(
+                source.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        }
+        CliError::Usage(message) => {
+            message.starts_with("slot freer: directory missing:")
+                || message == OWNER_GONE
+                || message
+                    == "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
+                || message.starts_with("token file ")
+                    && (message.contains("No such file") || message.contains("Not a directory"))
+        }
+        CliError::Service(message) => {
+            let text = message.to_ascii_lowercase();
+            text == "unauthorized"
+                || text.contains("may not take a build slot")
+                || text.contains("only its own slot")
+                || text.contains("only") && text.contains("own job's builds")
+                || text.contains("already freed")
+                || (text.contains("slot") || text.contains("key"))
+                    && (text.contains("unknown")
+                        || text.contains("not found")
+                        || text.contains("not a slot run's key")
+                        || text.contains("was given back before its guard claimed it"))
+        }
+        _ => false,
+    }
 }
 
 /// Run `attempt` up to `tries` times, `pause` apart, until it goes through;
@@ -591,7 +742,10 @@ fn retried(tries: u32, pause: Duration, mut attempt: impl FnMut() -> Result<(), 
     for left in (0..tries).rev() {
         match attempt() {
             Ok(()) => return true,
-            Err(error) if left == 0 => eprintln!("yard slot-guard: {error}"),
+            Err(error) if left == 0 || permanent_free_error(&error) => {
+                eprintln!("yard slot-guard: {error}");
+                return false;
+            }
             Err(_) => std::thread::sleep(pause),
         }
     }
@@ -655,11 +809,11 @@ enum Claimed {
 /// host's CPU pressure.
 const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 
-/// The guard's claim: up to three tries, one second apart, as [`retried`]
-/// does, except that an answer saying the host is past its CPU ceiling
-/// ([`CPU_HELD`]) keeps the slot held and is asked again every `pause`
-/// until the host is back within it, `gone` says the caller left, or
-/// `out_of_time`, given the reason, says the caller's cap has passed.
+/// The guard's claim: an answer saying the host is past its CPU ceiling
+/// ([`CPU_HELD`]), and no answer at all ([`CliError::Unreachable`]), are
+/// asked again every `pause` until yardd takes the claim, `gone` says the
+/// caller left, or `out_of_time`, given the reason, says the caller's cap has
+/// passed. Any other error, such as a refused token, ends it at once.
 fn claim_waiting(
     pause: Duration,
     gone: &dyn Fn() -> bool,
@@ -667,39 +821,127 @@ fn claim_waiting(
     remaining: &dyn Fn() -> Option<Duration>,
     mut attempt: impl FnMut() -> Result<(), CliError>,
 ) -> Claimed {
-    let mut failed = 0;
     loop {
         match attempt() {
             // A claim that goes through after the cap is given back, not run.
             Ok(()) if out_of_time("the claim came after the cap") => return Claimed::OutOfTime,
             Ok(()) => return Claimed::Taken,
-            Err(error) if error.to_string().contains(CPU_HELD) => {
+            Err(error)
+                if matches!(error, CliError::Unreachable(_))
+                    || error.to_string().contains(CPU_HELD) =>
+            {
                 if gone() {
                     return Claimed::Refused;
                 }
                 let text = error.to_string();
-                if out_of_time(text.find(CPU_HELD).map_or(&text[..], |at| &text[at..])) {
+                let why = match error {
+                    CliError::Unreachable(_) => "yardd did not answer the claim",
+                    _ => text.find(CPU_HELD).map_or(&text[..], |at| &text[at..]),
+                };
+                if out_of_time(why) {
                     return Claimed::OutOfTime;
                 }
                 // Never past the cap: the next ask is the one that ends it.
                 std::thread::sleep(remaining().map_or(pause, |left| pause.min(left)));
             }
             Err(error) => {
-                failed += 1;
-                if failed == 3 {
-                    eprintln!("yard slot-guard: {error}");
-                    return Claimed::Refused;
-                }
-                std::thread::sleep(Duration::from_secs(1));
+                eprintln!("yard slot-guard: {error}");
+                return Claimed::Refused;
             }
         }
     }
 }
 
-/// How often the freer a guard hands off to asks yardd. It goes on until
-/// yardd answers: a slot is never left held for want of a deadline.
+/// A detached freer tries for at most a day. A slot's own deadline and the
+/// gate's `reap_ended` release a hold even if yardd is down longer.
 const FREER_PAUSE: Duration = Duration::from_secs(10);
-const FREER_TRIES: u32 = u32::MAX;
+const FREER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Append the last error to a private, persistent per-user log. The log is
+/// outside a job's temporary directory, which may disappear with the job.
+fn record_freer_error(key: &str, error: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let Some(home) = std::env::var_os("HOME") else {
+        let _ = writeln!(
+            std::io::stderr(),
+            "yard slot-guard: cannot record {key}: HOME is unset: {error}"
+        );
+        return;
+    };
+    let dir = PathBuf::from(home).join(".yard");
+    let result = std::fs::create_dir_all(&dir).and_then(|()| {
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(dir.join("slot-freer.log"))?;
+        writeln!(
+            file,
+            "{}",
+            serde_json::json!({"key": key, "error": error, "at_ms": wall_ms()})
+        )
+    });
+    if let Err(problem) = result {
+        let _ = writeln!(
+            std::io::stderr(),
+            "yard slot-guard: cannot record {key}: {problem}; last error: {error}"
+        );
+    } else {
+        let _ = writeln!(std::io::stderr(), "yard slot-guard: freer {key}: {error}");
+    }
+}
+
+/// Retry until success, a permanent error, or `age`; the clock and pause are
+/// supplied separately so the deadline can be tested without waiting a day.
+fn freer_retry(
+    age: Duration,
+    pause: Duration,
+    now: impl Fn() -> Duration,
+    mut sleep: impl FnMut(Duration),
+    mut attempt: impl FnMut() -> Result<(), CliError>,
+) -> Result<(), String> {
+    let start = now();
+    loop {
+        let left = age.saturating_sub(now().saturating_sub(start));
+        if left.is_zero() {
+            return Err("freer age limit reached before a request".to_string());
+        }
+        match attempt() {
+            Ok(()) => return Ok(()),
+            Err(error) => {
+                let message = error.to_string();
+                if permanent_free_error(&error) {
+                    return Err(message);
+                }
+                let left = age.saturating_sub(now().saturating_sub(start));
+                if left.is_zero() {
+                    return Err(format!("freer age limit reached; last error: {message}"));
+                }
+                sleep(pause.min(left));
+                if now().saturating_sub(start) >= age {
+                    return Err(format!("freer age limit reached; last error: {message}"));
+                }
+            }
+        }
+    }
+}
+
+/// Wait at most `age` even when the worker is blocked in a request.
+fn wait_for_freer(
+    rx: &Receiver<Result<(), String>>,
+    age: Duration,
+    last: &std::sync::Mutex<Option<String>>,
+) -> Result<(), String> {
+    rx.recv_timeout(age).unwrap_or_else(|_| {
+        let last = last
+            .lock()
+            .ok()
+            .and_then(|last| last.clone())
+            .unwrap_or_else(|| "yardd did not answer the free".to_string());
+        Err(format!("freer age limit reached; last error: {last}"))
+    })
+}
 
 /// The arguments `yard slot free` takes after the key for a build whose peak
 /// memory was measured.
@@ -746,14 +988,21 @@ fn freer_of(args: &[std::ffi::OsString]) -> Option<(String, &std::ffi::OsStr, Op
 /// outage keeps its figure.
 fn free_slot(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
     let peak = peak_args(peak_mem_mb);
-    free_or_hand_off(
-        || {
-            retried(3, Duration::from_secs(1), || {
-                slot_call(config, "free", key, &peak)
-            })
-        },
-        || start_freer(key, config, peak_mem_mb),
-    );
+    let mut permanent = None;
+    let freed = retried(3, Duration::from_secs(1), || {
+        let result = slot_call(config, "free", key, &peak);
+        if let Err(error) = &result
+            && permanent_free_error(error)
+        {
+            permanent = Some(error.to_string());
+        }
+        result
+    });
+    if let Some(error) = permanent {
+        record_freer_error(key, &error);
+    } else {
+        free_or_hand_off(|| freed, || start_freer(key, config, peak_mem_mb));
+    }
 }
 
 /// Free through `try_free`; when it fails, `hand_off` to the freer.
@@ -762,6 +1011,9 @@ fn free_or_hand_off(try_free: impl FnOnce() -> bool, hand_off: impl FnOnce()) {
         hand_off();
     }
 }
+
+/// Tests set this to a file where a guard records each detached freer pid.
+const FREER_PID_ENV: &str = "YARD_TEST_FREER_PID";
 
 /// Start the detached freer of `key`.
 fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
@@ -783,8 +1035,67 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
             _ => Ok(()),
         });
     }
-    if let Err(error) = freer.spawn() {
-        eprintln!("yard slot-guard: starting the freer of {key}: {error}");
+    match freer.spawn() {
+        Ok(child) => {
+            if let Some(path) = std::env::var_os(FREER_PID_ENV) {
+                use std::io::Write;
+                let result = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| writeln!(file, "{}", child.id()));
+                if let Err(error) = result {
+                    eprintln!("yard slot-guard: recording the freer pid: {error}");
+                }
+            }
+        }
+        Err(error) => eprintln!("yard slot-guard: starting the freer of {key}: {error}"),
+    }
+}
+
+/// Run the freer's request worker and enforce its deadline even if it blocks.
+fn run_freer(
+    key: String,
+    config: &std::ffi::OsStr,
+    peak: Option<u32>,
+    age: Duration,
+    record: impl Fn(&str, &str),
+) -> i32 {
+    let peak = peak_args(peak);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let last = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let last_ask = last.clone();
+    let (asked_key, asked_config) = (key.clone(), config.to_os_string());
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let freed = freer_retry(
+            age,
+            FREER_PAUSE,
+            || start.elapsed(),
+            std::thread::sleep,
+            || {
+                let result = slot_call(&asked_config, "free", &asked_key, &peak);
+                if let Err(error) = &result
+                    && let Ok(mut last) = last_ask.lock()
+                {
+                    *last = Some(error.to_string());
+                }
+                result
+            },
+        );
+        let _ = tx.send(freed);
+    });
+    match wait_for_freer(&rx, age, &last) {
+        Ok(()) => {
+            if let Some(error) = last.lock().ok().and_then(|last| last.clone()) {
+                record(&key, &format!("freed after earlier error: {error}"));
+            }
+            0
+        }
+        Err(error) => {
+            record(&key, &error);
+            1
+        }
     }
 }
 
@@ -795,11 +1106,7 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
 /// `yard slot-guard --free <key> <config>` is the freer it hands off to.
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     if let Some((key, config, peak)) = freer_of(args) {
-        let peak = peak_args(peak);
-        let freed = retried(FREER_TRIES, FREER_PAUSE, || {
-            slot_call(config, "free", &key, &peak)
-        });
-        return if freed { 0 } else { 1 };
+        return run_freer(key, config, peak, FREER_AGE, record_freer_error);
     }
     let [key, timeout, config, taken, command @ ..] = args else {
         eprintln!("yard slot-guard: started without its arguments");
@@ -885,9 +1192,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                             answer
                                 .recv_timeout(left + ANSWER_GRACE)
                                 .unwrap_or_else(|_| {
-                                    Err(CliError::Service(format!(
-                                        "{CPU_HELD}: yardd did not answer the claim in time"
-                                    )))
+                                    Err(CliError::Unreachable(
+                                        "yardd did not answer the claim in time".to_string(),
+                                    ))
                                 })
                         }
                     },
@@ -1150,6 +1457,8 @@ fn watch_caller(gone: mpsc::Sender<()>) {
 mod bound;
 pub(super) use bound::run as run_bounded;
 mod copy;
+#[cfg(test)]
+mod unreachable_tests;
 use copy::SlotCopy;
 
 #[cfg(test)]
@@ -1158,8 +1467,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     /// A claim the host's CPU pressure holds is asked again until it goes
-    /// through, or the caller leaves; any other refusal ends after three
-    /// tries (repos.md section 5).
+    /// through, or the caller leaves; any other refusal ends it at once
+    /// (repos.md section 3).
     #[test]
     fn a_claim_held_for_cpu_pressure_is_asked_again_until_it_is_taken() {
         let held = || {
@@ -1194,7 +1503,7 @@ mod tests {
             Err(CliError::Service("given back".to_string()))
         });
         assert_eq!(claimed, Claimed::Refused);
-        assert_eq!(asks, 3);
+        assert_eq!(asks, 1);
     }
 
     /// D-646-1: a claim still held for CPU pressure past the caller's cap
@@ -1256,18 +1565,36 @@ mod tests {
         let base = Instant::now();
         let at = std::cell::Cell::new(Duration::ZERO);
         let clock = || base + at.get();
+        let mut runs = Vec::new();
         let mut waits = Vec::new();
+        let mut recorded = false;
         let mut ask = |command: Command, _: String, _: Option<Duration>| {
+            if let Command::Build(BuildCommand::Slot {
+                command: SlotCommand::Waited { job, cause },
+            }) = &command
+            {
+                assert_eq!(job, "job");
+                assert_eq!(cause, "full");
+                recorded = true;
+                return Ok(Output {
+                    value: serde_json::json!({ "recorded": true }),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                });
+            }
             let Command::Build(BuildCommand::Slot {
-                command: SlotCommand::Take { wait_ms, .. },
+                command: SlotCommand::Take { wait_ms, run, .. },
             }) = command
             else {
                 panic!("asked {command:?}");
             };
+            runs.push(run.unwrap());
             waits.push(wait_ms.unwrap());
             at.set(at.get() + Duration::from_millis(wait_ms.unwrap().min(400)));
             Ok(Output {
-                value: serde_json::json!({ "held": "slots", "why": "both slots are held" }),
+                value: serde_json::json!({ "held": "full", "why": "both slots are held" }),
                 text: String::new(),
                 code: 0,
                 raw: false,
@@ -1285,12 +1612,188 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output.code, 75);
-        assert_eq!(output.value["held"], "slots");
+        assert_eq!(output.value["held"], "full");
+        assert!(recorded);
         assert_eq!(waits, [1000, 600, 200]);
+        // Every ask of one run names it alike, so it keeps one place.
+        assert!(runs.windows(2).all(|pair| pair[0] == pair[1]), "{runs:?}");
         assert_eq!(
             no_slot_line(1, "both slots are held"),
             "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"
         );
+    }
+
+    /// t-1350: a proxy's 502 page while yardd restarts is no answer of
+    /// yardd's, so the take is asked again until the cap ends it with 75.
+    #[test]
+    fn a_proxy_502_page_is_asked_again_until_the_cap() {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = std::io::BufReader::new(stream.unwrap());
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                    let lower = line.to_ascii_lowercase();
+                    if let Some(value) = lower.strip_prefix("content-length:") {
+                        length = value.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                reader.read_exact(&mut vec![0; length]).unwrap();
+                let page = "<html>502 Bad Gateway</html>";
+                let answer = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Length: {}\r\n\
+                     Connection: close\r\n\r\n{page}",
+                    page.len()
+                );
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let mut ask = |command: Command, stdin: String, within: Option<Duration>| {
+            let request = crate::service::server::Request {
+                command,
+                stdin,
+                token: Some("t".to_string()),
+            };
+            crate::service::server::ask_url_within(&url, &request, within)
+        };
+        let output = run("job", &["true".to_string()], 1, None, &mut ask)
+            .expect("the run ends at its cap, not at the first 502");
+        assert_eq!(output.code, 75);
+    }
+
+    /// A timeout on full slots must be recorded with yardd for this job,
+    /// rather than being visible only in the CLI's exit status.
+    #[test]
+    fn a_full_slot_timeout_is_reported_to_yardd() {
+        let base = Instant::now();
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let clock = || base + at.get();
+        let mut calls = 0;
+        let mut ask = |command: Command, _: String, _: Option<Duration>| {
+            calls += 1;
+            if calls == 2 {
+                assert!(matches!(command, Command::Build(BuildCommand::Slot {
+                    command: SlotCommand::Waited { job, cause },
+                }) if job == "job" && cause == "full"));
+            }
+            at.set(Duration::from_secs(1));
+            Ok(Output {
+                value: serde_json::json!({ "held": "full", "why": "both slots are held" }),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(calls > 1, "the full-slot timeout was not reported to yardd");
+    }
+
+    #[test]
+    fn a_failed_timeout_record_still_exits_75() {
+        for transport_error in [false, true] {
+            let base = Instant::now();
+            let at = std::cell::Cell::new(Duration::ZERO);
+            let mut calls = 0;
+            let mut ask = |_: Command, _: String, _: Option<Duration>| {
+                calls += 1;
+                at.set(Duration::from_secs(1));
+                if calls == 2 && transport_error {
+                    return Err(CliError::Service("record refused".to_string()));
+                }
+                Ok(Output {
+                    value: serde_json::json!({ "held": "full", "why": "both slots are held" }),
+                    text: "record refused".to_string(),
+                    code: if calls == 2 { 1 } else { 0 },
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            };
+            let output = run_with(
+                "job",
+                &["true".to_string()],
+                1,
+                None,
+                &mut ask,
+                &|| base + at.get(),
+                &|_| {},
+            )
+            .unwrap();
+            assert_eq!(output.code, 75);
+            assert_eq!(calls, 2);
+        }
+    }
+
+    /// A final take can be granted in the answer grace after the cap.
+    /// Giving that slot back must not lose the preceding structured cause.
+    #[test]
+    fn a_late_grant_records_the_last_held_cause_before_exiting_75() {
+        for causes in [vec!["full"], vec!["full", "disk"]] {
+            let base = Instant::now();
+            let at = std::cell::Cell::new(Duration::ZERO);
+            let mut takes = 0;
+            let mut recorded = Vec::new();
+            let given = std::cell::RefCell::new(Vec::new());
+            let mut ask = |command: Command, _: String, _: Option<Duration>| {
+                let value = match command {
+                    Command::Build(BuildCommand::Slot {
+                        command: SlotCommand::Take { .. },
+                    }) => {
+                        takes += 1;
+                        if takes <= causes.len() {
+                            at.set(Duration::from_millis(100 * takes as u64));
+                            serde_json::json!({"held": causes[takes - 1], "why": "still held"})
+                        } else {
+                            at.set(Duration::from_secs(1) + ANSWER_GRACE);
+                            serde_json::json!({"key": "late-slot", "slot": 1})
+                        }
+                    }
+                    Command::Build(BuildCommand::Slot {
+                        command: SlotCommand::Waited { job, cause },
+                    }) => {
+                        assert_eq!(job, "job");
+                        recorded.push(cause);
+                        serde_json::json!({"recorded": true})
+                    }
+                    other => panic!("unexpected command: {other:?}"),
+                };
+                Ok(Output {
+                    value,
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            };
+            let output = run_with(
+                "job",
+                &["true".to_string()],
+                1,
+                None,
+                &mut ask,
+                &|| base + at.get(),
+                &|key| given.borrow_mut().push(key.to_string()),
+            )
+            .unwrap();
+            assert_eq!(output.code, 75);
+            assert_eq!(*given.borrow(), ["late-slot"]);
+            assert_eq!(takes, causes.len() + 1);
+            assert_eq!(output.value["held"], *causes.last().unwrap());
+            assert_eq!(recorded, [causes.last().unwrap().to_string()]);
+        }
     }
 
     /// A take answered with a slot after the cap is given back, not run:
@@ -1337,7 +1840,7 @@ mod tests {
         let mut ask = |_: Command, _: String, within: Option<Duration>| {
             bound.set(within);
             at.set(Duration::from_secs(5));
-            Err(CliError::Service("timed out".to_string()))
+            Err(CliError::TimedOut("timed out".to_string()))
         };
         let output = run_with(
             "job",
@@ -1552,19 +2055,267 @@ mod tests {
     }
 
     #[test]
-    fn the_detached_freer_outlasts_any_outage_of_yardd() {
-        // At its ten-second pause the old day's worth of tries (8640) ended
-        // after a day; the freer's tries must go on far past that.
-        let mut calls = 0u32;
-        let freed = retried(FREER_TRIES, Duration::ZERO, || {
-            calls += 1;
-            match calls > 100_000 {
-                true => Ok(()),
-                false => Err(CliError::Usage("yardd is out of reach".to_string())),
-            }
+    fn a_freer_stops_when_its_config_is_missing() {
+        let dir = crate::testing::TempDir::new("freer", "missing-config");
+        for config in [
+            std::path::Path::new(file!()).join("missing.toml"),
+            dir.join("missing.toml"),
+        ] {
+            let mut calls = 0;
+            let error = freer_retry(
+                Duration::from_secs(30),
+                Duration::ZERO,
+                || Duration::ZERO,
+                |_| {},
+                || {
+                    calls += 1;
+                    slot_call(config.as_os_str(), "free", "missing-key", &[])
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1, "{config:?} was retried");
+            assert!(
+                error.contains("No such file") || error.contains("Not a directory"),
+                "{error}"
+            );
+        }
+        assert!(permanent_free_error(&CliError::Usage(
+            "name the config with --config or YARD_CONFIG, or the network API with YARD_URL".into()
+        )));
+    }
+
+    #[test]
+    fn a_freer_stops_on_real_permanent_slot_refusals() {
+        for message in [
+            "key is not a slot run's key",
+            "key is not lane:build's: a lane frees only its own slot",
+            "key is not helper:build's: a helper job frees only its own slot",
+            "reviewer:build may not take a build slot for another job: a reviewer's or a helper job's token runs its own job's builds only",
+            "unauthorized",
+        ] {
+            let mut calls = 0;
+            let error = freer_retry(
+                Duration::from_secs(30),
+                Duration::ZERO,
+                || Duration::ZERO,
+                |_| {},
+                || {
+                    calls += 1;
+                    Err(CliError::Service(message.into()))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1, "{message}");
+            assert_eq!(error, message);
+        }
+    }
+
+    #[test]
+    fn the_detached_freer_outlasts_an_outage_but_not_its_age_limit() {
+        let elapsed = std::cell::Cell::new(Duration::ZERO);
+        let mut calls = 0;
+        let freed = freer_retry(
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            || elapsed.get(),
+            |pause| elapsed.set(elapsed.get() + pause),
+            || {
+                calls += 1;
+                if calls == 3 {
+                    Ok(())
+                } else {
+                    Err(CliError::Unreachable("yardd is out of reach".into()))
+                }
+            },
+        );
+        assert!(freed.is_ok());
+        assert_eq!(calls, 3);
+        elapsed.set(Duration::ZERO);
+        calls = 0;
+        let error = freer_retry(
+            Duration::from_secs(30),
+            Duration::from_secs(10),
+            || elapsed.get(),
+            |pause| elapsed.set(elapsed.get() + pause),
+            || {
+                calls += 1;
+                Err(CliError::Unreachable("yardd is out of reach".into()))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, 3);
+        assert_eq!(elapsed.get(), Duration::from_secs(30));
+        assert!(error.contains("yardd is out of reach"));
+    }
+
+    #[test]
+    fn a_freer_gives_up_even_if_yardd_never_answers() {
+        let root = crate::testing::TempDir::new("freer", "silent-yardd");
+        let socket = root.join("yardd.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let config = root.join("yard.toml");
+        let text = crate::config::testing::text("yard.db")
+            .replace("socket = \"yardd.sock\"", &format!("socket = {:?}", socket));
+        std::fs::write(&config, text).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        let thread = std::thread::spawn(move || {
+            run_freer(
+                "test.slot.1".into(),
+                config.as_os_str(),
+                None,
+                Duration::from_secs(2),
+                |key, error| {
+                    tx.send((key.to_string(), error.to_string())).unwrap();
+                },
+            )
         });
-        assert!(freed);
-        assert!(calls > 8640);
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "freer never reached the socket: {:?}",
+                        rx.try_recv()
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        let (key, error) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("freer exceeded its bound");
+        assert_eq!(key, "test.slot.1");
+        assert!(
+            error.contains("age limit") && error.contains("did not answer"),
+            "{error}"
+        );
+        assert_eq!(thread.join().unwrap(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(stream);
+    }
+
+    #[test]
+    fn a_freer_stops_when_yardd_says_the_key_is_unknown_or_freed() {
+        let root = crate::testing::TempDir::new("freer", "real-free");
+        let config =
+            crate::config::Config::parse(&crate::config::testing::text("yard.db"), root.path())
+                .unwrap();
+        let (store, _) = crate::store::testing::store();
+        let shared = crate::service::Shared::new(1);
+        let holder = crate::service::slot::Holder::Helper("job".into());
+        let mut calls = 0;
+        let error = freer_retry(
+            Duration::from_secs(30),
+            Duration::ZERO,
+            || Duration::ZERO,
+            |_| {},
+            || {
+                calls += 1;
+                crate::service::slot::free(
+                    &config,
+                    &store,
+                    &shared,
+                    holder.clone(),
+                    "bad-key",
+                    None,
+                )
+                .map(|_| ())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(error, "bad-key is not a slot run's key");
+        calls = 0;
+        let result = freer_retry(
+            Duration::from_secs(30),
+            Duration::ZERO,
+            || Duration::ZERO,
+            |_| {},
+            || {
+                calls += 1;
+                crate::service::slot::free(
+                    &config,
+                    &store,
+                    &shared,
+                    holder.clone(),
+                    "job.slot.1",
+                    None,
+                )
+                .map(|_| ())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn a_freer_does_not_outlive_yardds_directory() {
+        use std::os::unix::net::UnixListener;
+        struct Child(std::process::Child);
+        impl Drop for Child {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let root = crate::testing::TempDir::new("freer", "yardd-dir");
+        let server = root.join("server");
+        std::fs::create_dir(&server).unwrap();
+        let socket = server.join("yardd.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let config = root.join("yard.toml");
+        let text = crate::config::testing::text("yard.db")
+            .replace("socket = \"yardd.sock\"", &format!("socket = {:?}", socket));
+        std::fs::write(&config, text).unwrap();
+        let mut child = Child(
+            crate::testing::command(crate::testing::yard_binary())
+                .env("HOME", root.path())
+                .args(["slot-guard", "--free", "test.slot.1"])
+                .arg(&config)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        crate::testing::wait::wait_until("freer reaches yardd", || match listener.accept() {
+            Ok((stream, _)) => {
+                drop(stream);
+                true
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => false,
+            Err(error) => panic!("accept: {error}"),
+        });
+        assert!(
+            child.0.try_wait().unwrap().is_none(),
+            "the freer did not retry an outage"
+        );
+        drop(listener);
+        std::fs::remove_dir_all(&server).unwrap();
+        crate::testing::wait::wait_until("freer exits after yardd's directory is removed", || {
+            child.0.try_wait().unwrap().is_some()
+        });
+        let log = std::fs::read_to_string(root.join(".yard/slot-freer.log")).unwrap();
+        assert!(log.contains("test.slot.1"), "{log}");
+        assert!(log.contains("directory missing"), "{log}");
+        let mut stderr = String::new();
+        child
+            .0
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut stderr)
+            .unwrap();
+        assert!(
+            stderr.contains("test.slot.1") && stderr.contains("directory missing"),
+            "{stderr}"
+        );
     }
 
     #[test]
@@ -1937,18 +2688,44 @@ mod tests {
     #[test]
     fn two_lanes_built_in_turn_through_the_guard_each_link_their_own_source() {
         use crate::ports::job_runner::build_tree::tests as trees;
-        for mode in ["slot", "slot_copy"] {
+        for (mode, shared) in [
+            ("slot", false),
+            ("slot_copy", false),
+            ("slot", true),
+            ("slot_copy", true),
+        ] {
+            let mode = if shared {
+                format!("{mode} shared")
+            } else {
+                mode.to_string()
+            };
+            let job_dir = mode.trim_end_matches(" shared").to_string();
             let root = crate::testing::TempDir::new("slot", "cross-tree");
             let (one, two) = (
                 root.join("worktrees/o/r/t-1"),
                 root.join("worktrees/o/r/t-2"),
             );
-            trees::tree(&one, "A", None);
-            trees::tree(&two, "B", None);
-            trees::age(&two.join("src/main.rs"));
+            // `shared`: the binary prints what its workspace library crate
+            // `shared`, one name and version in both trees, says.
+            let make = |dir: &Path, says: &str| {
+                if shared {
+                    trees::shared_tree(dir, says);
+                } else {
+                    trees::tree(dir, says, None);
+                }
+            };
+            let age = |dir: &Path| {
+                trees::age(&dir.join("src/main.rs"));
+                if shared {
+                    trees::age(&dir.join("shared/src/lib.rs"));
+                }
+            };
+            make(&one, "A");
+            make(&two, "B");
+            age(&two);
             let run = |lane: &Path, said: &Path| {
                 let taken = serde_json::json!({
-                    "repo": "o/r", "slot": 1, "job_build_dir": mode,
+                    "repo": "o/r", "slot": 1, "job_build_dir": job_dir,
                     "check_env": ["CARGO_TARGET_DIR={slot_dir}/target"], "copy_back": false,
                 });
                 let script = format!(
@@ -1992,7 +2769,7 @@ mod tests {
                 "B",
                 "{mode}: linked the other tree's crate"
             );
-            trees::age(&one.join("src/main.rs"));
+            age(&one);
             assert_eq!(
                 run(&one, &root.join("said-3")),
                 "A",

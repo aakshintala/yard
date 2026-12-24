@@ -1,10 +1,13 @@
 use std::sync::Mutex;
 
+mod activations;
 mod backup_files;
+mod backup_runs;
 mod bad_events;
 mod builds;
 mod check_sweep;
 mod cpu;
+mod deploy;
 mod error_counts;
 mod fix_first;
 mod hand_ci;
@@ -16,10 +19,13 @@ mod limits;
 mod main_fix;
 mod main_read;
 mod main_red;
+mod main_waits;
 mod mark_refusals;
 mod open_prs;
+mod output_retention;
 mod outside_main;
 mod panics;
+mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod reserve;
@@ -119,7 +125,7 @@ fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
                 path: PathBuf::from("backups"),
                 source: std::io::Error::other("never released"),
             })?;
-        Ok(PathBuf::from("backups/first.db.gz"))
+        Ok(PathBuf::from("backups/first.db.zst"))
     }));
 
     // The copy is blocked until released, so this returning shows the tick

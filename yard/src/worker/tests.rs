@@ -106,6 +106,11 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         runner: runner_socket_for(dir),
         lease: None,
         lease_check: crate::ports::job_runner::supervise::LEASE_CHECK,
+        // Never the test machine's own.
+        helper: crate::update_helper::Helper {
+            dir: dir.join("yard-update"),
+            ..Default::default()
+        },
         tools: None,
         skills: Default::default(),
         refuse_harness: Vec::new(),
@@ -272,6 +277,8 @@ impl FakeYardd {
 /// A check order that marks its lane with `ran` and then sleeps.
 fn check_order(lane: &Path) -> Order {
     Order {
+        outputs: None,
+        edit: false,
         kind: JobKind::Check,
         ticket: Some(TicketId(1)),
         worktree: lane.to_path_buf(),
@@ -302,7 +309,6 @@ fn check_order(lane: &Path) -> Order {
         thread_env: Vec::new(),
         start_within_secs: Some(60),
         harness: None,
-        permission: None,
         format: None,
         token: None,
         tools: None,
@@ -316,6 +322,7 @@ fn check_order(lane: &Path) -> Order {
         every_job: None,
         system: None,
         auto_mode_settings: None,
+        owner_messages: Vec::new(),
         token_limit: None,
         measure_build: false,
         head: None,
@@ -1049,6 +1056,7 @@ fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
         clones: config.clones,
         worktrees: config.worktrees,
         guards: Some(Vec::new()),
+        update: None,
         jobs: Vec::new(),
         pinned: false,
         tools: None,
@@ -1228,7 +1236,9 @@ fn said(n: u64) -> String {
 mod confined;
 mod connect;
 mod cpu;
+mod deploys;
 mod drops;
+mod edit_jobs;
 mod events;
 mod fit_pick;
 mod git_calls;
@@ -1239,6 +1249,7 @@ mod job_dirs;
 mod lane_runs;
 mod leases;
 mod lost_jobs;
+mod outputs;
 mod park_bundle;
 mod pinned_tools;
 mod refused_host;
@@ -1251,6 +1262,7 @@ mod serving;
 mod start_notes;
 mod test_hand_off;
 mod tool_versions;
+mod update_helper;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {

@@ -1,0 +1,64 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
+channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
+channel-about "" 317 40 130 44 bg=#e0e0e0 ink=#202020 label="About Design, 0 threads"
+- "Design" 325 52 56 21 bg=#e0e0e0 ink=#202020
+channel-counts "0 threads" 389 56 49 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 563 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#606060
+- "No threads yet" 301 567 322 20 bg=#e0e0e0 ink=#606060
+compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
+compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
+compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
+shelf "" 632 36 560 756 bg=#e0e0e0 ink=#202020
+- "Shelf" 648 52 42 21 bg=#e0e0e0 ink=#202020
+- "Design" 698 56 36 12 bg=#e0e0e0 ink=#808080
+shelf-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
+shelf-body "" 632 89 560 703 bg=#e0e0e0 ink=#202020
+- "Pinned" 632 89 560 26 bg=#e0e0e0 ink=#606060
+- "Design tokens" 676 123 437 20 bg=#e0e0e0 ink=#202020
+- "Link" 1119 123 21 20 bg=#e0e0e0 ink=#808080
+- "You · 2 Dec 08:26 · Pinned by You" 676 143 464 12 bg=#e0e0e0 ink=#606060
+- "From threads, newest first" 632 163 560 26 bg=#e0e0e0 ink=#606060
+- "front-door.png" 676 197 440 20 bg=#e0e0e0 ink=#202020
+- "File" 1122 197 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 676 217 464 12 bg=#e0e0e0 ink=#606060

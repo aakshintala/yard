@@ -1,0 +1,47 @@
+thread "" 0 0 390 778 bg=#c0c0c0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#c0c0c0 ink=#202020
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
+thread-place "Design" 124 14 43 20 bg=#c0c0c0 ink=#404040 label="Design"
+thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
+thread-top "" 16 433 358 16 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 489 28 28 bg=#e0e0e0 ink=#202020
+- "The first wording\u{a0}\u{e000}" 54 511 320 22 bg=#a0a0a0 ink=#202020
+tick-10 "" 171 519 8 8 bg=#a0a0a0 ink=#404040 label="Sent"
+- "Reply" 39 556 29 12 bg=#c0c0c0 ink=#202020
+- "Design" 54 545 43 20 bg=#c0c0c0 ink=#202020
+- "11:11" 103 549 21 12 bg=#c0c0c0 ink=#606060
+- "A role's answer" 54 567 320 22 bg=#c0c0c0 ink=#202020
+- "Reply" 39 637 29 12 bg=#c0c0c0 ink=#202020
+mark-owner "" 16 602 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 26 610 8 12 bg=#a0a0a0 ink=#202020
+- "You" 54 602 24 20 bg=#c0c0c0 ink=#202020
+- "11:12" 84 606 23 12 bg=#c0c0c0 ink=#606060
+- "The second wording\u{a0}\u{e000}" 54 624 320 22 bg=#c0c0c0 ink=#202020
+edited-12 "" 54 650 44 44 bg=#c0c0c0 ink=#404040 label="Edited, show history"
+- "edited" 54 650 32 12 bg=#c0c0c0 ink=#404040
+phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
+reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
+- "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
+- "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
+- "History" 32 348 308 16 bg=#e0e0e0 ink=#202020
+history-list "" 16 382 358 131 bg=#e0e0e0 ink=#202020
+version-0 "" 32 382 326 30 bg=#e0e0e0 ink=#202020
+- "Current · 2 Dec 11:20" 32 382 326 12 bg=#e0e0e0 ink=#606060
+- "The second wording" 32 396 326 16 bg=#e0e0e0 ink=#202020
+version-1 "" 32 424 326 30 bg=#e0e0e0 ink=#202020
+- "2 Dec 11:15" 32 424 326 12 bg=#e0e0e0 ink=#606060
+- "The second wordng" 32 438 326 16 bg=#e0e0e0 ink=#202020
+version-2 "" 32 466 326 30 bg=#e0e0e0 ink=#202020
+- "2 Dec 11:12" 32 466 326 12 bg=#e0e0e0 ink=#606060
+- "The frist wording" 32 480 326 16 bg=#e0e0e0 ink=#202020

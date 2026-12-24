@@ -36,3 +36,12 @@ fn the_inbox_route_answers_needs_and_unread() {
     assert_eq!(ids("needs"), vec![asked]);
     assert_eq!(ids("unread"), vec![note]);
 }
+
+#[test]
+fn an_inbox_read_with_no_credential_is_401_sign_in() {
+    let world = world("inbox-no-reader", Duration::from_secs(2));
+    post(&world, "flywheel", "owner", PostKind::Question);
+    let answer = get(world.addr, "/api/inbox");
+    assert_eq!(status(&answer), "401", "{answer}");
+    assert!(answer.contains("sign_in"), "{answer}");
+}

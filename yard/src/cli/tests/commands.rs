@@ -15,6 +15,7 @@ fn a_repos_check_timeout_reaches_its_check() {
     let repo = &config.repos["example/widgets"];
     assert_eq!(repo.check_timeout_secs, Some(5400));
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -93,6 +94,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("build.md"), "# OWN-1 {{ticket}}\n").unwrap();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -158,7 +160,9 @@ fn live_ports_built_twice_share_one_token() {
     let tokens = TokenCache::default();
     for _ in 0..2 {
         let live = live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens).unwrap();
-        live.github.find_pr("example/widgets", "yard/t-1").unwrap();
+        live.github
+            .find_pr("example/widgets", "yard/t-1", None)
+            .unwrap();
     }
     let posts = |prefix: &str| {
         stub.lines()
@@ -337,6 +341,8 @@ fn by_is_optional_and_still_parses() {
         &["ticket", "close", "t-1", "--note", "x"],
         &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
+        &["ticket", "reopen", "t-1"],
+        &["card", "withdraw", "1", "--why", "Moot"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
         let mut bare = Cli::try_parse_from(base.iter().chain(args)).unwrap();
@@ -410,6 +416,20 @@ fn no_help_in_the_cli_says_stream() {
 }
 
 #[test]
+fn the_help_of_pause_does_not_say_the_pause_is_in_memory() {
+    let mut root = Cli::command();
+    let pause = root.find_subcommand_mut("pause").unwrap();
+    let help = pause.render_long_help().to_string();
+    let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!words.contains("in memory"), "{help}");
+    assert!(words.contains("stores it with the pause"), "{help}");
+    assert!(
+        words.contains("a restart keeps both, until a resume"),
+        "{help}"
+    );
+}
+
+#[test]
 fn ticket_ids_parse_with_or_without_the_prefix() {
     assert_eq!(parse_ticket("t-7"), Ok(TicketId(7)));
     assert_eq!(parse_ticket("7"), Ok(TicketId(7)));
@@ -421,6 +441,11 @@ fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back()
     let mut world = World::new("activation-restore");
     world.activate_flywheel();
     world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    // A named role's list is part of the fixed part a compaction puts back.
+    world
+        .store
+        .set_role_name("flywheel", "Wheel", &["surveyor", "flywheel", "switchyard"])
+        .unwrap();
     let note = world.yard(&["activation", "compact-note"]).unwrap();
     assert!(note.text.contains("<yard-fixed>"), "{}", note.text);
     assert!(
@@ -440,6 +465,11 @@ fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back()
         restored
             .text
             .contains("### The newest posts on the subject\n")
+    );
+    assert!(
+        restored.text.contains("## Role names\n") && restored.text.contains("- flywheel: Wheel\n"),
+        "{}",
+        restored.text
     );
     // The text alone records nothing: the caller records the compaction
     // once the text is out, with what the answer carried.
@@ -571,7 +601,7 @@ fn activation_and_topic_attach_commands_act_on_the_store() {
         .unwrap()
         .with_routing(world.config.park_routing());
     let note = world.value(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "n",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "n",
     ]);
     let subject = format!("topic:{}", note["id"]);
     let listed = world.value(&["activation", "list", "--role", "flywheel"]);
@@ -668,7 +698,7 @@ fn post_takes_a_decisions_reach_and_a_refused_one_files_nothing() {
     .unwrap();
     assert_eq!(replacing.value["replaces"], posted.value["id"]);
     let note = world.yard(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "n",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "n",
         "--reach", "ticket",
     ]);
     assert!(note.is_err());
@@ -689,10 +719,14 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         topic: Some(3),
         decision: None,
         tags: Vec::new(),
+        fyi: Vec::new(),
         detail: None,
         card: None,
         card_text: None,
         card_answer: None,
+        turn: false,
+        revision: 1,
+        edited: false,
     };
     let line = post_line(&post);
     let fields: Vec<&str> = line.split('\t').collect();
@@ -821,6 +855,7 @@ fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
                 crate::types::Timestamp(2),
                 1,
                 "switchyard",
+                &Default::default(),
             ),
             ticket: None,
             subject: None,
@@ -976,6 +1011,21 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
         output.value["changed"]
             .as_array()
             .is_some_and(|each| !each.is_empty())
+    );
+    assert!(
+        output
+            .text
+            .contains("\naakshintala/fiber stall alerts: flywheel"),
+        "{}",
+        output.text
+    );
+    assert!(
+        output.value["alerts"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"repo": "aakshintala/yard", "key": "churn", "role": "coordinator"})),
+        "{}",
+        output.value
     );
     assert!(!database.exists(), "the check opened no store");
 }

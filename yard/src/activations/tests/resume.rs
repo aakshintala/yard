@@ -4,6 +4,29 @@
 use super::*;
 
 #[test]
+fn a_ticket_notice_resumes_the_ticket_session_on_its_first_activation() {
+    let h = harness("");
+    h.jobs.resumable();
+    let ticket = ticket(&h.store, "one", &[]).id;
+    h.settled_park(ticket);
+    let notice = h
+        .store
+        .yardd_notice(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Post,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: "Three conflicts repaired".to_string(),
+        })
+        .unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(id).subject, format!("post:{}", notice.id));
+    let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert!(prompt.contains("Three conflicts repaired"), "{prompt}");
+}
+
+#[test]
 fn a_returning_park_carries_the_earlier_activations_and_keeps_the_stable_part() {
     let h = harness("");
     let t1 = ticket(&h.store, "one", &[]).id;
@@ -100,6 +123,8 @@ fn a_ticketless_every_fire_is_its_own_session_and_resumes_nothing() {
     for _ in 0..2 {
         h.clock.advance(Duration::from_secs(3_600));
         h.store.fire_due().unwrap();
+        // It waits for the next sweep.
+        h.clock.advance(Duration::from_secs(600));
         let [id] = h.tick().try_into().unwrap();
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
@@ -246,8 +271,13 @@ fn a_reply_in_a_park_topic_delivered_mid_run_is_not_in_the_resume_prompt() {
     h.jobs.hold(true);
     h.tick();
     let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
-    assert!(prompt.contains("NEW-AFTER"), "{prompt}");
-    assert!(!prompt.contains("DELIVERED-MID-RUN"), "{prompt}");
+    let spec = h.jobs.resumed_specs().pop().unwrap();
+    let [message] = spec.activation.unwrap().owner_messages.try_into().unwrap();
+    assert!(message.ends_with("\nNEW-AFTER"), "{message}");
+    assert!(!prompt.contains("NEW-AFTER"), "{prompt}");
+    for text in [&prompt, &message] {
+        assert!(!text.contains("DELIVERED-MID-RUN"), "{text}");
+    }
 }
 
 /// With a post delivered in its subject and nothing new in it, the
@@ -470,12 +500,21 @@ fn a_park_activation_after_an_earlier_one_carries_the_new_posts_in_its_topic() {
     };
     h.store.new_post(&new).unwrap();
     let [second] = h.tick().try_into().unwrap();
-    let brief = &h.jobs.started()[1].brief;
+    let spec = &h.jobs.started()[1];
+    let brief = &spec.brief;
     assert!(brief.contains(&format!("Thread P-{topic}")), "{brief}");
     let line = brief
         .lines()
-        .position(|line| line.contains("from owner") && line.ends_with("(new)"))
+        .position(|line| line.contains("from owner") && line.ends_with("(new) [revision 1]"))
         .unwrap_or_else(|| panic!("{brief}"));
-    assert!(brief.lines().nth(line + 1).unwrap().contains("narrow fix"));
+    assert_eq!(
+        brief.lines().nth(line + 1).unwrap(),
+        "Given below, in the owner's own message."
+    );
+    assert!(!brief.contains("narrow fix"), "{brief}");
+    let [message] = &spec.activation.as_ref().unwrap().owner_messages[..] else {
+        panic!("one owner message");
+    };
+    assert!(message.ends_with("\nResume it with the narrow fix."));
     assert_eq!(h.row(second).subject, h.row(first).subject);
 }

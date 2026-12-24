@@ -1,7 +1,8 @@
 //! The widths of the Mac's columns and the boundaries that drag them (console-api.md, Resizing;
-//! Amendment D-735-1): the left column, 180 to 340 points, and the boundary between the channel
-//! and the thread, the channel at least 320 and the thread at least 460, each the width of its
-//! card, with the room around the cards (`CARD_GAP`, twice) on top. Each width is kept on
+//! Amendment D-735-1): the left column, 180 to 340 points, the boundary between the channel
+//! and the thread, the channel at least 320 and the thread at least 460, and the one between the
+//! Tickets list and the ticket beside it, with the same two limits (t-1492). Each is the width of
+//! its card, with the room around the cards (`CARD_GAP`, twice) on top. Each width is kept on
 //! the device. A kept width that no longer fits the window is clamped where it is drawn and kept
 //! as it was, so a wider window brings it back.
 //!
@@ -19,9 +20,10 @@ use super::State;
 pub const LEFT: f32 = 300.0;
 const LEFT_MIN: f32 = 180.0;
 const LEFT_MAX: f32 = 340.0;
-/// The least the channel narrows to beside a thread.
+/// The least the channel narrows to beside a thread, and the Tickets list beside a ticket.
 const CHANNEL_MIN: f32 = 320.0;
-/// The thread card's width at first, and its least (console-api.md, "Two cards").
+/// The second card's width at first, and its least, a thread's or a ticket's (console-api.md,
+/// "Two cards").
 pub const THREAD: f32 = 560.0;
 const THREAD_MIN: f32 = 460.0;
 /// The handle is the boundary itself, this wide, centred on it; the panes draw its line.
@@ -37,12 +39,14 @@ const STEP: f32 = 16.0;
 /// Where the kept widths live in the app's settings.
 const LEFT_KEY: &str = "width:left";
 const THREAD_KEY: &str = "width:thread";
+const TICKET_KEY: &str = "width:ticket";
 
 /// The widths kept on the device, as stored: what a drag last left.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Widths {
     pub left: f32,
     pub thread: f32,
+    pub ticket: f32,
     /// The boundary being dragged, and the width kept when its press began, so a press that
     /// moves nothing, or a drag that is cancelled, leaves the kept width as it was.
     held: Option<(Edge, f32)>,
@@ -59,6 +63,9 @@ impl Widths {
             thread: crate::prefs::get::<f32>(prefs, THREAD_KEY)
                 .filter(|w| w.is_finite())
                 .unwrap_or(THREAD),
+            ticket: crate::prefs::get::<f32>(prefs, TICKET_KEY)
+                .filter(|w| w.is_finite())
+                .unwrap_or(THREAD),
         }
     }
 
@@ -68,41 +75,50 @@ impl Widths {
     }
 
     /// Whether a thread sits beside the channel in a window `width` points wide; when not, it
-    /// covers the channel and the left column stays.
+    /// covers the channel and the left column stays. A ticket never covers its list, but its
+    /// boundary drags only while this holds.
     pub fn beside(&self, width: f32) -> bool {
         self.left() + CHANNEL_MIN + THREAD_MIN + GAPS <= width
     }
 
-    /// The greatest the thread may be in a window `width` points wide: the channel keeps 320.
-    fn thread_max(&self, width: f32) -> f32 {
+    /// The greatest the second card may be in a window `width` points wide: the channel, or the
+    /// Tickets list, keeps 320.
+    fn second_max(&self, width: f32) -> f32 {
         (width - self.left() - CHANNEL_MIN - GAPS).max(THREAD_MIN)
     }
 
     /// The thread card's width as drawn beside the channel in a window `width` points wide: the
     /// width kept, 560 at first, within the thread's least, 460, and the window's room.
     pub fn thread(&self, width: f32) -> f32 {
-        self.thread.clamp(THREAD_MIN, self.thread_max(width))
+        self.thread.clamp(THREAD_MIN, self.second_max(width))
+    }
+
+    /// The ticket card's width as drawn beside the Tickets list, by the thread's rule. Where
+    /// the list cannot keep 320 it holds at 460 and the list takes what is left.
+    pub fn ticket(&self, width: f32) -> f32 {
+        self.ticket.clamp(THREAD_MIN, self.second_max(width))
+    }
+
+    /// A role's sheet's card width as drawn beside its Direct page: the thread's, narrowed
+    /// below the thread's least where the window has less room, so the conversation stays beside
+    /// it from 900 points (console-api.md, "A role's sheet").
+    pub fn sheet(&self, width: f32) -> f32 {
+        self.thread(width)
+            .min(width - self.left() - CHANNEL_MIN - GAPS)
     }
 }
 
-thread_local! { static FITS: Cell<(bool, bool)> = const { Cell::new((false, false)) }; }
+thread_local! { static SOLO: Cell<bool> = const { Cell::new(false) }; }
 
-/// Sets, as the wide window is drawn, whether a thread fits beside its channel there, and
-/// whether the thread on top was expanded over it.
-pub fn set_fits(fits: bool, solo: bool) {
-    FITS.with(|f| f.set((fits, solo)));
-}
-
-/// Whether a thread fitted beside its channel as the window was last drawn: the thread's
-/// Expand shows only then (console-api.md, Expand).
-pub fn fits() -> bool {
-    FITS.with(Cell::get).0
+/// Sets, as the wide window is drawn, whether the thread on top was expanded over its channel.
+pub fn set_solo(solo: bool) {
+    SOLO.with(|s| s.set(solo));
 }
 
 /// Whether the thread on top was drawn expanded over its channel; it then reads "Collapse
 /// thread".
 pub fn solo() -> bool {
-    FITS.with(Cell::get).1
+    SOLO.with(Cell::get)
 }
 
 /// Which boundary a handle moves.
@@ -110,6 +126,7 @@ pub fn solo() -> bool {
 enum Edge {
     Left,
     Thread,
+    Ticket,
 }
 
 /// The handle on the left column's edge, `x` points from the row's leading edge, in a window
@@ -123,13 +140,28 @@ pub fn thread_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
     handle(k, Edge::Thread, w, width, x, "Resize the thread")
 }
 
+/// The handle between the Tickets list and the ticket beside it.
+pub fn ticket_handle(k: &Kit, w: &Widths, width: f32, x: f32) -> El {
+    handle(k, Edge::Ticket, w, width, x, "Resize the ticket")
+}
+
 impl Widths {
+    /// The width kept for `edge`, and where it is kept on the device.
+    fn slot(&mut self, edge: Edge) -> (&mut f32, &'static str) {
+        match edge {
+            Edge::Left => (&mut self.left, LEFT_KEY),
+            Edge::Thread => (&mut self.thread, THREAD_KEY),
+            Edge::Ticket => (&mut self.ticket, TICKET_KEY),
+        }
+    }
+
     /// What `edge` is drawn at in a window `width` points wide, and the least and greatest it
     /// may be.
     fn span(&self, edge: Edge, width: f32) -> (f32, f32, f32) {
         match edge {
             Edge::Left => (self.left(), LEFT_MIN, LEFT_MAX),
-            Edge::Thread => (self.thread(width), THREAD_MIN, self.thread_max(width)),
+            Edge::Thread => (self.thread(width), THREAD_MIN, self.second_max(width)),
+            Edge::Ticket => (self.ticket(width), THREAD_MIN, self.second_max(width)),
         }
     }
 }
@@ -138,6 +170,7 @@ fn handle(k: &Kit, edge: Edge, w: &Widths, width: f32, x: f32, label: &str) -> E
     let (key, name) = match edge {
         Edge::Left => ("left-handle", "left-line"),
         Edge::Thread => ("thread-handle", "thread-line"),
+        Edge::Ticket => ("ticket-handle", "ticket-line"),
     };
     let (now, least, most) = w.span(edge, width);
     let accent = k.c.border_focus;
@@ -171,10 +204,7 @@ fn handle(k: &Kit, edge: Edge, w: &Widths, width: f32, x: f32, label: &str) -> E
 
 /// Keeps `edge` at `to`, as the user's own width, unless it already is.
 fn keep(st: &mut State, edge: Edge, to: f32) {
-    let (slot, key) = match edge {
-        Edge::Left => (&mut st.widths.left, LEFT_KEY),
-        Edge::Thread => (&mut st.widths.thread, THREAD_KEY),
-    };
+    let (slot, key) = st.widths.slot(edge);
     if *slot != to {
         *slot = to;
         st.put(key, &to);
@@ -189,10 +219,11 @@ fn step(st: &mut State, edge: Edge, ev: &KeyEvent) -> bool {
     }
     let width = st.width.get();
     let (now, least, most) = st.widths.span(edge, width);
-    // The thread is on the trailing side: moving its boundary toward the leading edge widens it.
+    // The second card is on the trailing side: moving its boundary toward the leading edge
+    // widens it.
     let toward = match edge {
         Edge::Left => 1.0,
-        Edge::Thread => -1.0,
+        Edge::Thread | Edge::Ticket => -1.0,
     };
     let to = match ev.key {
         Key::Left => now - toward * STEP,
@@ -211,10 +242,7 @@ fn step(st: &mut State, edge: Edge, ev: &KeyEvent) -> bool {
 fn drag(st: &mut State, edge: Edge, d: &mut Drag) {
     let width = st.width.get();
     if d.phase == Phase::Down {
-        let kept = match edge {
-            Edge::Left => st.widths.left,
-            Edge::Thread => st.widths.thread,
-        };
+        let kept = *st.widths.slot(edge).0;
         st.widths.held = Some((edge, kept));
         d.data = st.widths.span(edge, width).0;
         return;
@@ -227,8 +255,8 @@ fn drag(st: &mut State, edge: Edge, d: &mut Drag) {
     } else {
         match edge {
             Edge::Left => d.data + d.dx,
-            // The thread is on the trailing side: a drag toward the leading edge widens it.
-            Edge::Thread => d.data - d.dx,
+            // The second card is on the trailing side: a drag toward the leading edge widens it.
+            Edge::Thread | Edge::Ticket => d.data - d.dx,
         }
     };
     let (_, least, most) = st.widths.span(edge, width);
@@ -596,6 +624,7 @@ mod tests {
         Widths {
             left,
             thread,
+            ticket: THREAD,
             held: None,
         }
     }
@@ -622,6 +651,97 @@ mod tests {
         assert_eq!(widths(LEFT, 450.0).thread(1200.0), THREAD_MIN);
         assert_eq!(widths(900.0, THREAD).left(), LEFT_MAX);
         assert_eq!(widths(0.0, THREAD).left(), LEFT_MIN);
+    }
+
+    /// The app on the Tickets list with ticket t-55 open beside it.
+    fn ticket_beside(prefs: Prefs, size: (f32, f32)) -> rune::Runtime<State> {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, prefs, size);
+        rt.update(|st, _| crate::ui::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| crate::ui::tickets::open(st));
+        open_row(&mut rt);
+        rt
+    }
+
+    fn open_row(rt: &mut rune::Runtime<State>) {
+        until(rt, crate::ui::tickets::settled);
+        crate::ui_tests::click(rt, "tickets-row-t-55");
+        until(rt, |st| {
+            matches!(st.top(), Screen::Ticket(t)
+                if !matches!(t.read, crate::ui::ticket::Read::Loading))
+        });
+        settle(rt);
+    }
+
+    fn stored_ticket(rt: &mut rune::Runtime<State>) -> Option<f32> {
+        read(rt, |st| crate::prefs::get::<f32>(&st.prefs, TICKET_KEY))
+    }
+
+    #[test]
+    fn the_tickets_boundary_drags_within_both_limits_and_leaves_the_threads() {
+        let mut rt = ticket_beside(with_widths(300.0, 500.0), (1400.0, 800.0));
+        assert_eq!(rect(&rt, "card")[2], THREAD + GAP);
+        drag_by(&mut rt, "ticket-handle", -100.0);
+        assert_eq!(rect(&rt, "card")[2], THREAD + 100.0 + GAP);
+        drag_by(&mut rt, "ticket-handle", -1000.0);
+        let most = 1400.0 - 300.0 - CHANNEL_MIN - GAPS;
+        assert_eq!(rect(&rt, "card")[2], most + GAP);
+        assert_eq!(rect(&rt, "main")[2], CHANNEL_MIN + GAP);
+        drag_by(&mut rt, "ticket-handle", 1000.0);
+        assert_eq!(rect(&rt, "card")[2], THREAD_MIN + GAP);
+        assert_eq!(stored_ticket(&mut rt), Some(THREAD_MIN));
+        assert_eq!(stored(&mut rt), (Some(300.0), Some(500.0)));
+        assert_eq!(read(&mut rt, |st| st.widths.thread), 500.0);
+    }
+
+    #[test]
+    fn the_tickets_boundary_takes_the_keyboard_and_tells_its_value() {
+        let mut rt = ticket_beside(kept(KEPT), (1400.0, 800.0));
+        let most = 1400.0 - LEFT - CHANNEL_MIN - GAPS;
+        assert_eq!(
+            value_of(&rt, "Resize the ticket"),
+            (560.0, 460.0, f64::from(most))
+        );
+        drag_by(&mut rt, "ticket-handle", 0.0);
+        assert_eq!(focused(&rt).as_deref(), Some("ticket-handle"));
+        assert_eq!(stored_ticket(&mut rt), None);
+        key(&mut rt, Key::Left);
+        assert_eq!(rect(&rt, "card")[2], THREAD + STEP + GAP);
+        key(&mut rt, Key::Right);
+        assert_eq!(rect(&rt, "card")[2], THREAD + GAP);
+        key(&mut rt, Key::Home);
+        assert_eq!(rect(&rt, "card")[2], THREAD_MIN + GAP);
+        key(&mut rt, Key::End);
+        assert_eq!(rect(&rt, "card")[2], most + GAP);
+        assert_eq!(stored_ticket(&mut rt), Some(most));
+    }
+
+    #[test]
+    fn the_tickets_width_returns_after_a_relaunch_and_a_narrow_window_keeps_it() {
+        let dir = std::env::temp_dir().join(format!("yard-app-ticket-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = Prefs::at(file.clone());
+        prefs.set("origin", KEPT).unwrap();
+        let mut first = ticket_beside(prefs, (1400.0, 800.0));
+        drag_by(&mut first, "ticket-handle", -100.0);
+        drop(first);
+        let mut rt = ticket_beside(Prefs::at(file), (1400.0, 800.0));
+        assert_eq!(rect(&rt, "card")[2], 660.0 + GAP);
+        // 1200 leaves the list 320 beside a card of 564; 1000 leaves no room to drag.
+        rt.set_viewport((1200.0, 800.0), 2.0);
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "card")[2], 564.0 + GAP);
+        rt.set_viewport((1000.0, 800.0), 2.0);
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "card")[2], THREAD_MIN + GAP);
+        assert!(!has(&rt, "ticket-handle"));
+        assert_eq!(stored_ticket(&mut rt), Some(660.0));
+        rt.set_viewport((1400.0, 800.0), 2.0);
+        settle(&mut rt);
+        assert_eq!(rect(&rt, "card")[2], 660.0 + GAP);
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]

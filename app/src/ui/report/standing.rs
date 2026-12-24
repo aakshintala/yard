@@ -88,13 +88,14 @@ pub(super) fn figure(f: &Figure) -> String {
 }
 
 fn markdown(words: &str, repo: &str, k: &Kit) -> El {
-    Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
+    let md = Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(links::press)
-        .build(k)
+        .build(k);
+    crate::ui::theme::select_tree(md, k)
 }
 
 /// A figure's history, a small bar per value, highest the full height.
@@ -173,7 +174,7 @@ fn detail(d: &reports::Detail, i: usize, s: &Standing, k: &Kit) -> El {
     let head = home::press_row(key.clone(), d.name.clone(), move |st| {
         toggle(st, &repo, &pressed)
     })
-    .child(text(if open { "▾" } else { "▸" }).font(k.ty.small).color(k.c.text_muted))
+    .child(crate::ui::icons::fold(open, k.ty.small.size, k.c.text_muted))
     .child(
         col()
             .grow(1.0)

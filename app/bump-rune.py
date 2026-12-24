@@ -7,7 +7,8 @@ bump (yard/docs/design/app.md, The toolkit; ticket 18).
 COMMIT is any commit of Rune's repository, the tip of `dev` when left out. The script:
 
 1. rewrites every Rune `rev` in Cargo.toml, the `[patch.crates-io]` entries to the list in
-   Rune's own Cargo.toml at that commit, and rust-toolchain.toml's channel to Rune's;
+   Rune's own Cargo.toml at that commit, and rust-toolchain.toml's channel to Rune's, in the
+   app and in yard/ beside it (yard/docs/design/app.md, The toolkit);
 2. builds for each platform: this host, and on a Mac the iPhone and its simulator, and runs
    `cargo clippy --all-targets -- -D warnings`;
 3. runs the tests with UPDATE_SCREENS=1, so a rendered screen that moved is rewritten in
@@ -349,8 +350,11 @@ def main(argv: list[str]) -> int:
     app: Path = args.app.resolve()
     out: Path = args.out or app / "target" / "rune-bump.md"
     manifest_path, toolchain_path = app / "Cargo.toml", app / "rust-toolchain.toml"
+    yard_toolchain_path = app.parent / "yard" / "rust-toolchain.toml"
 
     try:
+        if not yard_toolchain_path.is_file():
+            raise Refused(f"{yard_toolchain_path} is missing; yard pins the app's Rust version")
         manifest = manifest_path.read_text()
         url, pinned = rune_pin(manifest)
         clone = rune_clone(app, url)
@@ -383,10 +387,10 @@ def main(argv: list[str]) -> int:
     # The app's order is kept, so an unchanged list leaves an unchanged table.
     patches = [n for n in before_patches if n in patches] + [n for n in patches if n not in before_patches]
     manifest_path.write_text(rewrite_manifest(manifest, url, new, patches))
-    if channel and channel != toolchain(toolchain_path.read_text()):
-        toolchain_path.write_text(
-            re.sub(r'^(\s*channel\s*=\s*")[^"]+(")', r"\g<1>" + channel + r"\2", toolchain_path.read_text(), flags=re.M)
-        )
+    for path in (toolchain_path, yard_toolchain_path):
+        text = path.read_text()
+        if channel and channel != toolchain(text):
+            path.write_text(re.sub(r'^(\s*channel\s*=\s*")[^"]+(")', r"\g<1>" + channel + r"\2", text, flags=re.M))
 
     app_lines = ["## What the bump changed in the app", ""]
     app_lines.append(f"- Every Rune `rev` in Cargo.toml: {old[:12]} to {new[:12]}.")

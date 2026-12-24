@@ -78,10 +78,16 @@ pub enum Event {
     /// first seen, then the growth of each repeat of its message. The events
     /// sum to the run's usage.
     Usage(Usage),
+    /// Usage attached to the first model response, when the harness exposes it.
+    Call1Usage {
+        input: Option<u64>,
+        cache_read: Option<u64>,
+        cache_write: Option<u64>,
+    },
     /// The harness compacted the session's context.
     Compacted { before: u64, after: u64 },
     /// What the session was given, whole: an attempt's prompt, the status
-    /// instruction included.
+    /// instruction and the owner's messages included.
     Told(String),
     /// The model's text, whole. Its private reasoning is never an event.
     Said(String),
@@ -158,6 +164,11 @@ pub struct Outcome {
     /// The tail of the harness's stderr.
     pub stderr: String,
     pub ended: Ended,
+    /// How many of [`Spec::owner_messages`], counted from the last, the
+    /// session was not seen to take. A further attempt gives them again.
+    /// Always 0 on a harness that takes one message: a turn that ran had it
+    /// whole.
+    pub owner_unread: usize,
 }
 
 /// The harnesses this crate can drive.
@@ -270,6 +281,12 @@ pub struct Spec {
     /// The brief. The status instruction is added to it when `status` is
     /// set.
     pub prompt: String,
+    /// The owner's messages, given after `prompt` in this order, each whole
+    /// and unchanged. Claude Code gets each as a user message of its own; a
+    /// harness that takes one message gets [`Spec::one_message`]
+    /// (`docs/design/harness.md`, section 1). Empty when the job carries
+    /// none.
+    pub owner_messages: Vec<String>,
     /// Whether the run reports through a final `STATUS:` line: the status
     /// instruction is added to each prompt and the line is read. A job that
     /// ends through `yard job end` has its form as its result, so it gets no
@@ -286,9 +303,6 @@ pub struct Spec {
     pub deadline: Option<Instant>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
-    /// The MCP tool Claude Code puts a permission prompt to; None for a
-    /// run that gets none (a lane job), and for Fiber.
-    pub prompt_tool: Option<PromptTool>,
     /// Days the harness keeps this session's file, where it has a setting
     /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
     /// its hub and take none. None leaves the harness's own.
@@ -314,6 +328,20 @@ pub struct Spec {
     pub resume_same_level: bool,
 }
 
+impl Spec {
+    /// The prompt and the owner's messages as one text, a blank line between
+    /// them and the owner's last: what a harness that takes one message is
+    /// given.
+    pub fn one_message(&self) -> String {
+        let mut text = self.prompt.clone();
+        for message in &self.owner_messages {
+            text.push_str("\n\n");
+            text.push_str(message);
+        }
+        text
+    }
+}
+
 /// How Claude Code starts an activation ([`Spec::startup`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Startup {
@@ -327,38 +355,6 @@ pub struct Startup {
     /// last `--settings` it is given. A run with this set gets no
     /// [`Spec::keep_days`] argument of its own. None passes none.
     pub settings_file: Option<PathBuf>,
-}
-
-/// A permission prompt tool (harness.md, H12): Claude Code is started with
-/// `--mcp-config <config> --permission-prompt-tool <name>`, and with
-/// `MCP_TOOL_TIMEOUT` at `timeout`, so a call waiting on the owner ends by
-/// the tool's answer and never by the client's own timeout.
-#[derive(Debug, Clone)]
-pub struct PromptTool {
-    /// The MCP config, JSON, that holds the tool's server.
-    pub mcp_config: String,
-    /// `mcp__<server>__<tool>`.
-    pub name: String,
-    pub timeout: Duration,
-}
-
-impl PromptTool {
-    /// The arguments and environment it adds to a Claude Code run.
-    pub fn args(&self) -> [String; 4] {
-        [
-            "--mcp-config".into(),
-            self.mcp_config.clone(),
-            "--permission-prompt-tool".into(),
-            self.name.clone(),
-        ]
-    }
-
-    pub fn env(&self) -> (String, String) {
-        (
-            "MCP_TOOL_TIMEOUT".into(),
-            self.timeout.as_millis().to_string(),
-        )
-    }
 }
 
 /// Steers a run from another thread: stop it, or give it a message.
@@ -525,13 +521,17 @@ pub fn run_with_clock(
     let mut retried_401 = false;
     let mut session = None;
     let last = loop {
-        on(&Event::Told(attempt.prompt.clone()));
+        on(&Event::Told(attempt.one_message()));
         let out = process::attempt(&attempt, handle, clock, on);
         handle.inbox.detach();
         usage.add(&out.usage);
         reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
         estimated |= out.cost_estimated;
         session = out.session_id.clone().or(session);
+        // A further attempt resumes a session that holds the owner's
+        // messages it was seen to take: only the others are given again.
+        let read = (attempt.owner_messages.len()).saturating_sub(out.owner_unread);
+        attempt.owner_messages.drain(..read);
         if retries < MAX_RETRIES && !handle.stopping() && retryable(&out, retried_401) {
             retried_401 |= out.api_error_status == Some(401);
             retries += 1;

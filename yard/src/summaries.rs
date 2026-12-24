@@ -109,7 +109,7 @@ pub fn brief(store: &Store, topic: i64, upto: i64) -> Result<Brief, StoreError> 
         topic
             .replies
             .iter()
-            .filter(|post| post.kind != PostKind::Event && post.id <= upto)
+            .filter(|post| post.kind != PostKind::Event && !post.turn && post.id <= upto)
     };
     for post in posts().collect::<Vec<_>>().into_iter().rev() {
         let entry = entry(post);
@@ -196,6 +196,7 @@ fn start(
         .mark_summary_running(job.id, &key)
         .map_err(|error| error.to_string())?;
     let spec = JobSpec {
+        edit: false,
         // No ticket: the key and order name ticket 0 (`SummaryJob::job_key`).
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,

@@ -6,9 +6,12 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Touch ID on every answer",
   "state": "open",
   "owes": [
@@ -18,7 +21,9 @@
   "last": "Keep the touch off, given the browser gap?",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "identities",
+  "place": "#identities",
   "headline": "Keep the touch off, given the browser gap?",
   "subscribers": [
     "owner",
@@ -38,6 +43,8 @@
     {
       "id": 10,
       "at": 1796209800000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
@@ -49,6 +56,8 @@
       "headline": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -63,11 +72,14 @@
       ],
       "picked_up_by_all": true,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 11,
       "at": 1796209920000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Surveyor put this in Identities and added design.",
@@ -79,6 +91,8 @@
       "headline": "Surveyor put this in Identities and added design.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -88,11 +102,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 12,
       "at": 1796210040000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "reply",
       "text": "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all.\n\nSign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do ![a diagram](https://example.invalid/d.png), [run it](javascript:alert(1)) or [open it](data:text/html,hi).",
@@ -104,6 +121,8 @@
       "headline": "The touch only stops an agent on your Mac from approving its own request, and those agents could write the record directly anyway. I'd drop it.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -144,11 +163,14 @@
           "missing": false
         }
       ],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 13,
       "at": 1796210460000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "reply",
       "text": "Yes, drop the per-answer touch.",
@@ -163,6 +185,8 @@
         "switchyard"
       ],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 12,
       "repo": null,
       "quote": {
@@ -196,11 +220,14 @@
           "missing": false
         }
       ],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 14,
       "at": 1796211600000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "reply",
       "text": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.\n\n| Role | Asked | Why it matters to the change |\n|---|---|---|\n| switchyard | Can an agent drive a browser that is signed in to the console? | It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day |\n| flywheel | Should Resume ask again after a paused reason? | It runs the pause and resume buttons every day |\n| coordinator | Can the merge wait for your answer? | It holds the merge |\n\n- Changed\n  - identities.md, section 4\n  - the console's answer path\n- Unchanged: sign-in by passkey\n\n```\nyard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"\n```\n\nThe change: https://example.com/pull/118",
@@ -216,6 +243,8 @@
         "coordinator"
       ],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -225,11 +254,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 15,
       "at": 1796212320000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "reply",
       "text": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
@@ -241,6 +273,8 @@
       "headline": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -250,11 +284,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 16,
       "at": 1796212680000,
+      "revision": 1,
+      "edited": false,
       "sender": "switchyard",
       "kind": "reply",
       "text": "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12.",
@@ -266,6 +303,8 @@
       "headline": "That misses one case. An agent that drives a browser you're signed in to can click \"approve\", and nothing would stop it.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 12,
       "repo": null,
       "quote": null,
@@ -275,11 +314,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 17,
       "at": 1796212920000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Coordinator reviewed the change and is holding the merge for your answer.",
@@ -291,6 +333,8 @@
       "headline": "Coordinator reviewed the change and is holding the merge for your answer.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -300,11 +344,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 18,
       "at": 1796213160000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "question",
       "text": "Keep the touch off, given the browser gap?",
@@ -316,6 +363,8 @@
       "headline": "Keep the touch off, given the browser gap?",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 10,
       "repo": null,
       "quote": null,
@@ -354,7 +403,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -378,7 +428,16 @@
       "at": 1796210040000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "queue-depth.png",
+        "kind": "png",
+        "size": 3710,
+        "width": 1200,
+        "height": 640,
+        "removed": false,
+        "missing": false
+      }
     },
     {
       "id": 2,
@@ -389,7 +448,16 @@
       "at": 1796210040000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "front-door.png",
+        "kind": "png",
+        "size": 3059,
+        "width": 600,
+        "height": 800,
+        "removed": false,
+        "missing": false
+      }
     },
     {
       "id": 3,
@@ -400,7 +468,16 @@
       "at": 1796210040000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "rollout-plan.pdf",
+        "kind": "pdf",
+        "size": 182044,
+        "width": null,
+        "height": null,
+        "removed": false,
+        "missing": false
+      }
     },
     {
       "id": 4,
@@ -411,13 +488,23 @@
       "at": 1796210460000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "timeline.html",
+        "kind": "html",
+        "size": 6120,
+        "width": null,
+        "height": null,
+        "removed": false,
+        "missing": false
+      }
     }
   ],
   "refs": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [
     "design",
@@ -428,5 +515,7 @@
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

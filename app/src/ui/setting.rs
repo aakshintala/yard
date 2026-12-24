@@ -13,7 +13,7 @@ use rune_kit::{
 use serde_json::{Value, json};
 
 use super::settings::{self, note};
-use super::{Device, Fit, Screen, State};
+use super::{Device, Fit, Screen, State, icons};
 use crate::client::picture::WriteError;
 use crate::client::settings::{self as client, Choice, Input, Operating, Settings as Read};
 
@@ -319,7 +319,7 @@ fn menu_trigger(label: String, key: &str, disabled: bool, k: &Kit) -> El {
 /// The control the setting's `input` names.
 fn control(s: &Setting, k: &Kit) -> El {
     let number = |mode: InputMode| {
-        TextInput::new(&s.value)
+        TextInput::new(&s.value).selection_color(crate::ui::theme::selection(k))
             .label("Value")
             .width(None)
             .invalid(s.refused.is_some())
@@ -342,15 +342,15 @@ fn control(s: &Setting, k: &Kit) -> El {
                 let unit = if unit == "percent" { "%" } else { unit.as_str() };
                 out = out.child(text(unit).font(k.ty.ui).color(k.c.text_muted).key("setting-unit"));
             }
-            let stepper = |label: &str, key: &str, by: i64| {
-                Button::new(label)
+            let stepper = |svg, name: &str, key: &str, by: i64| {
+                icons::glyph(svg, name)
                     .disabled(s.busy)
                     .on_press(move |st: &mut State| step(st, by))
                     .build(k)
                     .key(key)
-                    .label(if by < 0 { "Less" } else { "More" })
             };
-            out.child(stepper("−", "setting-less", -1)).child(stepper("+", "setting-more", 1))
+            out.child(stepper(&icons::MINUS, "Less", "setting-less", -1))
+                .child(stepper(&icons::PLUS, "More", "setting-more", 1))
         }
         Some(Input::Bytes { .. }) => held(number(InputMode::Decimal))
             .child(menu_trigger(UNITS[s.unit].0.to_owned(), "setting-unit", s.busy, k)),
@@ -374,7 +374,10 @@ fn control(s: &Setting, k: &Kit) -> El {
                     .build(k)
                     .key(format!("setting-remove-{name}"))
                     .label(format!("Remove {shown}"));
-                let grip = text("≡").font(k.ty.ui).color(k.c.text_muted).px(8.0).py(8.0);
+                let grip = row()
+                    .px(8.0)
+                    .py(8.0)
+                    .child(super::icons::mark(&super::icons::GRIP, k.ty.ui.size, k.c.text_muted));
                 let words = text(shown.clone()).font(k.ty.ui).color(k.c.text_base).fit(k).min_w(0.0).grow(1.0);
                 SortableItem::with_handle(name.clone(), shown.clone(), move |handle| {
                     row()
@@ -596,7 +599,7 @@ pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
     if let Some(r) = &s.refused {
         body = body.child(text(r.clone()).font(k.ty.ui).color(k.c.danger.fg).wrap().key("setting-refused"));
     }
-    let why = TextInput::new(&s.why)
+    let why = TextInput::new(&s.why).selection_color(crate::ui::theme::selection(k))
         .label("Why")
         .placeholder("Why are you changing it?")
         .width(None)
@@ -686,6 +689,31 @@ mod tests {
             Screen::Setting(s) => s.value.text.clone(),
             _ => String::new(),
         })
+    }
+
+    #[test]
+    fn the_thread_menu_and_the_steppers_are_44_point_glyphs() {
+        let want = [("setting-less", "Less"), ("setting-more", "More"), ("thread-more", "Thread actions")];
+        let fake = Arc::new(Fake::console());
+        let setting = open(&fake, "settings-limits", "jobs.job_timeout_secs");
+        let fake = Arc::new(Fake::console());
+        let thread = crate::ui::thread::tests::opened(&fake, crate::ui_tests::PHONE, 10);
+        let screens = [&setting, &setting, &thread];
+        let sizes: Vec<_> = want
+            .iter()
+            .zip(screens)
+            .map(|((key, _), rt)| {
+                let e = crate::ui_tests::on_screen(rt)
+                    .into_iter()
+                    .find(|e| e.key.as_deref() == Some(*key))
+                    .unwrap_or_else(|| panic!("no {key}"));
+                (*key, e.rect[2], e.rect[3])
+            })
+            .collect();
+        assert!(sizes.iter().all(|(_, w, h)| *w >= 44.0 && *h >= 44.0), "under 44: {sizes:?}");
+        for ((key, name), rt) in want.iter().zip(screens) {
+            crate::ui::icons::assert_glyph(rt, key, name);
+        }
     }
 
     #[test]

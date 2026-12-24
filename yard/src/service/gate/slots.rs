@@ -15,9 +15,7 @@ pub struct BuildSlots {
 /// to keep what was seen.
 pub type Mark = Option<(bool, crate::types::Priority)>;
 
-/// How long a take's first wait is kept for its retry.
-const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
-
+mod order;
 mod test_slots;
 
 #[derive(Default)]
@@ -71,11 +69,17 @@ pub(super) struct Taken {
     /// Every take waiting for a slot, by key, with its need: read again
     /// when a slot is free, to see which are a red main's fix as of then.
     pub(super) waiting: HashMap<String, Need>,
-    /// When each key's take first began to wait for a slot, kept across the
+    /// Each take's place in the order (`slots/order.rs`), kept across the
     /// takes that ran out of their bound, until the key gets its slot: the
     /// wait recorded for a build is all of it (repos.md section 6). In memory
-    /// only; one older than [`WAIT_KEPT`] is a key that never came back.
-    wait_began: HashMap<String, Instant>,
+    /// only.
+    places: HashMap<String, order::Place>,
+    /// The keys `yard job stop` took out of the queue: none waits or is given
+    /// a slot again. A key names one job, so none is used twice. In memory
+    /// only; after a restart the gate reads the stop from the record.
+    withdrawn: HashSet<String>,
+    /// How many takes have arrived, to number each new place.
+    arrivals: u64,
     /// How many reads of who is a fix have begun, and the newest of them
     /// whose result was applied: a read that began before an applied one is
     /// stale and is dropped (t-686).
@@ -109,6 +113,8 @@ pub(super) struct Taken {
     /// [`START_SPACING`] after it. A check starts as it takes its slot; a
     /// `yard slot run` when its guard claims the slot.
     last_start: Option<i128>,
+    /// A shorter [`START_SPACING`], for the restart suite ([`test_spacing`]).
+    spacing: Option<Duration>,
     /// The clock the start spacing is read on; the system's when none is
     /// set. A test sets a fake one.
     clock: Option<Arc<dyn Clock>>,
@@ -120,6 +126,17 @@ pub(super) struct Taken {
     /// The build slot each ticket's last build took, which its next prefers
     /// (ci-throughput.md section 5). In memory only.
     last_slot: HashMap<TicketId, u32>,
+}
+
+/// The restart suite's spacing (t-1530): `YARD_TEST_START_SPACING_MS`, so
+/// its real yardd does not wait out [`START_SPACING`] in real time. Debug
+/// builds only.
+fn test_spacing() -> Option<Duration> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let ms = std::env::var_os("YARD_TEST_START_SPACING_MS")?;
+    Some(Duration::from_millis(ms.to_str()?.parse().ok()?))
 }
 
 /// How often a waiting build asks again who is a red main's fix, when no
@@ -154,11 +171,12 @@ impl Taken {
         if !gauges.spaces_starts() {
             return None;
         }
+        let spacing = self.spacing.unwrap_or(START_SPACING);
         if !self.unclaimed.is_empty() {
-            return Some(START_SPACING);
+            return Some(spacing);
         }
         let since = self.monotonic().as_nanos() as i128 - self.last_start?;
-        let left = START_SPACING.as_nanos() as i128 - since;
+        let left = spacing.as_nanos() as i128 - since;
         u64::try_from(left)
             .ok()
             .filter(|left| *left > 0)
@@ -187,6 +205,8 @@ impl Taken {
 
     /// Give back the slot `key` holds.
     fn give_back(&mut self, key: &str) {
+        let now = self.monotonic();
+        self.ended(key, now);
         self.unclaimed.remove(key);
         self.keys.remove(key);
         self.numbers.remove(key);
@@ -202,13 +222,15 @@ impl Taken {
 
     /// Whether a job asking `ask` fits the job slots now, waiters aside:
     /// under the cap, or, for a red main's fix with no other of its repo
-    /// holding a slot, under the host's ceiling.
+    /// holding a slot, under the host's ceiling. A cap of 0 is a drain: it
+    /// starts nothing, a red main's fix included (P-9481).
     fn job_room(&self, ask: &JobAsk) -> bool {
         let used = self.jobs.len();
         if self.job_cap.is_none_or(|cap| used < cap as usize) {
             return true;
         }
         ask.fix
+            && self.job_cap != Some(0)
             && self
                 .job_ceiling
                 .is_none_or(|ceiling| used < ceiling as usize)
@@ -255,6 +277,12 @@ impl Taken {
 
     /// What holds a build asking `need` on the host alone, waiters aside.
     fn fits(&self, cap: u32, need: &Need) -> Option<HeldBack> {
+        self.fits_beside(cap, need, &[])
+    }
+
+    /// [`Taken::fits`] as if the builds in `beside` held slots too.
+    fn fits_beside(&self, cap: u32, need: &Need, beside: &[&Need]) -> Option<HeldBack> {
+        let running = || self.keys.values().chain(beside.iter().copied());
         // A merge check's reserved slot is kept from every build but the
         // checks and a red main's fix, which goes ahead of them too.
         let kept = if need.first || need.fix {
@@ -272,7 +300,7 @@ impl Taken {
         if self.restoring {
             return Some(HeldBack::Restoring);
         }
-        if self.keys.len() + kept >= cap as usize {
+        if self.keys.len() + beside.len() + kept >= cap as usize {
             return Some(HeldBack::Full);
         }
         if self.clearing.contains_key(&need.repo) {
@@ -281,12 +309,8 @@ impl Taken {
             });
         }
         if let Some(builds) = need.builds {
-            let running = self
-                .keys
-                .values()
-                .filter(|held| held.repo == need.repo)
-                .count();
-            if running >= builds as usize {
+            let of_repo = running().filter(|held| held.repo == need.repo).count();
+            if of_repo >= builds as usize {
                 return Some(HeldBack::RepoFull {
                     repo: need.repo.clone(),
                     builds,
@@ -314,7 +338,7 @@ impl Taken {
             && let Some(memory) = gauges.memory
         {
             let promised: u64 =
-                self.keys.values().map(|held| held.mem_mb).sum::<u64>() + self.tests.promised().0;
+                running().map(|held| held.mem_mb).sum::<u64>() + self.tests.promised().0;
             let have_mb = memory.avail_mb.saturating_sub(promised);
             let need_mb = need.mem_mb + gauges.floor_mb();
             if have_mb < need_mb {
@@ -328,7 +352,7 @@ impl Taken {
             && let Some(disk) = gauges.lanes_disk()
         {
             let promised: u64 =
-                self.keys.values().map(|held| held.disk_gb).sum::<u64>() + self.tests.promised().1;
+                running().map(|held| held.disk_gb).sum::<u64>() + self.tests.promised().1;
             let have_gb = disk.free_gb.saturating_sub(promised);
             let need_gb = need.disk_gb + disk.min_free_gb;
             if have_gb < need_gb {
@@ -343,7 +367,10 @@ impl BuildSlots {
     pub fn new(cap: u32) -> BuildSlots {
         BuildSlots {
             cap: AtomicU32::new(cap),
-            taken: Mutex::new(Taken::default()),
+            taken: Mutex::new(Taken {
+                spacing: test_spacing(),
+                ..Taken::default()
+            }),
             changed: Condvar::new(),
             ledger: std::sync::OnceLock::new(),
         }
@@ -489,9 +516,23 @@ impl BuildSlots {
         taken.job_ceiling = ceiling;
     }
 
+    /// Whether the job cap in effect is 0: a drain, which starts nothing
+    /// (P-9481).
+    pub fn job_cap_is_zero(&self) -> bool {
+        self.lock().job_cap == Some(0)
+    }
+
     /// How many job slots are taken.
     pub fn jobs_in_use(&self) -> usize {
         self.lock().jobs.len()
+    }
+
+    /// Whether `key` holds a job slot or a build slot. A job takes its slot
+    /// before its runner is asked to start it, and one still queued holds
+    /// none.
+    pub fn holds(&self, key: &str) -> bool {
+        let taken = self.lock();
+        taken.jobs.contains_key(key) || taken.keys.contains_key(key)
     }
 
     /// The tickets with a model job holding a job slot.
@@ -915,17 +956,20 @@ impl BuildSlots {
         let mut asked = Instant::now();
         let mut synced = false;
         let mut taken = self.lock();
-        if let Some(number) = taken.numbers.get(key) {
-            return Ok(*number);
+        if taken.withdrawn.contains(key) {
+            return Err(HeldBack::Stopped);
+        }
+        if let Some(number) = taken.numbers.get(key).copied() {
+            // A run asking again never heard of its grant: its time to claim
+            // the slot starts over.
+            if let (Some(until), Some(within)) = (taken.unclaimed.get_mut(key), need.claim_within) {
+                *until = Instant::now() + within;
+            }
+            return Ok(number);
         }
         taken.queued += 1;
-        taken
-            .wait_began
-            .retain(|_, began| began.elapsed() < WAIT_KEPT);
-        let began = *taken
-            .wait_began
-            .entry(key.to_string())
-            .or_insert_with(Instant::now);
+        let now = taken.monotonic();
+        taken.arrive(key, now);
         taken.waiting.insert(key.to_string(), need.clone());
         if need.fix {
             taken.fixes.insert(key.to_string(), need.clone());
@@ -945,6 +989,8 @@ impl BuildSlots {
                 let others: Vec<(String, Need)> = taken
                     .waiting
                     .iter()
+                    // An absent check's rank follows the state too (t-1509).
+                    .chain(taken.absent(taken.monotonic()))
                     .map(|(other, waits)| (other.clone(), waits.clone()))
                     .collect();
                 taken.reads_begun += 1;
@@ -977,6 +1023,7 @@ impl BuildSlots {
                         break;
                     }
                     let Some(waits) = taken.waiting.get_mut(&other) else {
+                        changed |= taken.refresh_absent(&other, fix, mark);
                         continue;
                     };
                     if other == key {
@@ -1025,7 +1072,12 @@ impl BuildSlots {
                 need.marked = waits.marked;
                 need.level = waits.level;
             }
-            let why = match taken.held(self.cap(), &need) {
+            // Stopped while it waited: it leaves the queue with no slot.
+            if taken.withdrawn.contains(key) {
+                break Err(HeldBack::Stopped);
+            }
+            let now = taken.monotonic();
+            let why = match taken.held_in_turn(self.cap(), key, &need, now) {
                 Some(_) if self.reap_ended(&mut taken) => continue,
                 Some(why) => why,
                 None => {
@@ -1034,8 +1086,9 @@ impl BuildSlots {
                     let number = taken.preferred_free(&need);
                     match self.keep(key, number, &need) {
                         Ok(()) => {
-                            taken.wait_began.remove(key);
-                            self.waited(key, began.elapsed());
+                            let began = taken.turn(key).unwrap_or(now);
+                            taken.served(key, now);
+                            self.waited(key, now.saturating_sub(began));
                             break Ok(number);
                         }
                         Err(why) => HeldBack::Unkept { why },
@@ -1070,6 +1123,10 @@ impl BuildSlots {
         taken.fixes.remove(key);
         if need.first {
             taken.first_queued -= 1;
+        }
+        if granted.is_err() {
+            let now = taken.monotonic();
+            taken.unserved(key, &need, now);
         }
         if let Ok(number) = granted {
             if need.claim_within.is_none() {
@@ -1139,6 +1196,7 @@ impl BuildSlots {
             // group's pid, its running): the next build waits from the
             // latest, also for a hold a restart found already claimed.
             taken.unclaimed.remove(key);
+            taken.claimed(key);
             taken.started();
         }
         Ok(true)
@@ -1229,6 +1287,8 @@ impl BuildSlots {
         let mut taken = self.lock();
         taken.handles.retain(|_, held| held != key);
         taken.ambiguous.remove(key);
+        let now = taken.monotonic();
+        taken.ended(key, now);
         let job = taken.jobs.remove(key).is_some();
         taken.numbers.remove(key);
         taken.unclaimed.remove(key);

@@ -31,10 +31,11 @@ pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
 pub use drive::{
-    Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, OtherHosts, Report,
-    checks_queued, ends_by_form, ends_only_through_tool, is_reviewer, run_outcome,
+    Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, MainSince, OtherHosts,
+    Report, check_ci_ended_add, check_main_green_add, checks_queued, end_unwaited_ci, ends_by_form,
+    ends_only_through_tool, is_reviewer, main_since, run_outcome,
 };
-pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};
+pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, overlap_open, parked_job};
 pub use event::{
     CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED, default_review_node,
     is_fix_first_note, names_decision,
@@ -46,5 +47,7 @@ pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position
 pub use rounds::{ALERT_AT, Limit, Rounds, STOP_AT};
 pub use step::{Outcome, ParkReason, ParkReport, Step, Wait};
 pub use supersede::LastReview;
-pub use verdict::{identity as test_identity, is_target as is_main_fix_target};
+pub use verdict::{
+    identity as test_identity, is_stale_quarantine, is_target as is_main_fix_target,
+};
 pub use workflow_edit::{WorkflowChange, WorkflowEdits, refused_for_workflows, workflow_edits};

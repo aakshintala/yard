@@ -11,6 +11,39 @@ fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
 }
 
 #[test]
+fn pr_observations_leave_the_last_park_answerable() {
+    let (store, _) = store();
+    let id = ticket(&store, "parked PR", &[]).id;
+    park(&store, id, "head_moved", "head changed");
+    for name in ["pr.observed_closed", "pr.observed_open"] {
+        store.append_event(id, name, &json!({"pr": 1})).unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(last_record(&events).unwrap().name, "parked", "{name}");
+    }
+}
+
+#[test]
+fn open_ticket_and_park_reads_ignore_closed_park_history() {
+    fn work(closed: usize) -> (usize, usize) {
+        let (mut store, _) = store();
+        for n in 0..closed {
+            let id = ticket(&store, &format!("old {n}"), &[]).id;
+            park(&store, id, "ci_failed", "old");
+            store.close_ticket(id).unwrap();
+        }
+        let open = ticket(&store, "open", &[]).id;
+        park(&store, open, "ci_failed", "current");
+        let counted = crate::store::testing::count_work(&mut store);
+        assert_eq!(store.open_tickets().unwrap().len(), 1);
+        assert_eq!(store.parks().unwrap().len(), 1);
+        counted.taken()
+    }
+    let (small, big) = (work(20), work(200));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
 fn a_park_moved_to_an_activating_role_wakes_it_with_no_thread() {
     let (store, _) = store();
     let mut routing = ParkRouting::default();
@@ -87,6 +120,36 @@ fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
         "{detail}"
     );
     assert!(!root.body.contains("ci red"), "seen stays in the detail");
+}
+
+#[test]
+fn a_park_calls_its_mover_by_name_for_the_owner_and_by_id_for_a_role() {
+    let (store, _) = store();
+    store
+        .set_role_name("flywheel", "Lantern", &["flywheel"])
+        .unwrap();
+    for (to, mover, noted) in [
+        (OWNER, "Lantern handed it to you", "moved by Lantern"),
+        (
+            "switchyard",
+            "Flywheel handed it to role at",
+            "moved by flywheel",
+        ),
+    ] {
+        let id = ticket(&store, "Fix the socket path", &[]).id;
+        park(&store, id, "ci_failed", "ci red");
+        store
+            .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
+            .unwrap();
+        let root = store.open_park(id).unwrap().unwrap();
+        let detail = root.detail.clone().unwrap_or_default();
+        assert!(detail.contains(noted), "{detail}");
+        if to == OWNER {
+            assert!(root.body.contains(mover), "{}", root.body);
+        } else {
+            assert!(!root.body.contains("Lantern"), "{}", root.body);
+        }
+    }
 }
 
 #[test]
@@ -543,7 +606,7 @@ fn a_ticket_that_closes_while_parked_ends_its_park() {
     assert!(store.open_park(id).unwrap().is_some());
     store.claim(id, "lane-a", lease).unwrap();
     store
-        .finish_ticket(held(id), |_| {
+        .finish_ticket(held(id), None, |_| {
             Ok(("after_merge.done".to_string(), json!({})))
         })
         .unwrap();

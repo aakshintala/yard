@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
-use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
+use crate::types::{CommitSha, FindingId, JobId, RunId, TicketId, Tier, Timestamp};
 
 /// The log of a job ended because its host registered again without it.
 pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
@@ -62,8 +62,8 @@ pub struct Job {
     /// recorded with the model. Empty for a check, and for a job recorded
     /// before the tier was kept.
     pub tier: Option<Tier>,
-    /// The commit a check was started on, recorded before it starts. Empty
-    /// for other jobs.
+    /// The commit a check or build was started on, recorded before it starts.
+    /// Empty for other jobs and older builds.
     pub commit: Option<CommitSha>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
@@ -103,6 +103,9 @@ pub struct Spent {
     pub cost_usd: f64,
     /// How many of `jobs` gave a cost.
     pub cost_jobs: usize,
+    /// How many of `jobs` ran and ended with no cost given. One that still
+    /// runs, or never started, is not missing its cost.
+    pub no_cost_jobs: usize,
     /// How much of `cost_usd` is the runner's estimate; a cost whose record
     /// lacks the flag counts as estimated.
     pub estimated_usd: f64,
@@ -141,6 +144,11 @@ impl Spent {
             jobs: ended.len(),
             cost_usd: costs.clone().fold(0.0, |sum, (cost, _)| sum + cost),
             cost_jobs: costs.clone().count(),
+            no_cost_jobs: jobs
+                .iter()
+                .filter(|job| job.kind != JobKind::Check)
+                .filter(|job| job.started() && job.usage.cost_usd.is_none())
+                .count(),
             estimated_usd: costs
                 .filter(|(_, estimated)| *estimated != Some(false))
                 .fold(0.0, |sum, (cost, _)| sum + cost),
@@ -240,6 +248,7 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             duration_ms: None,
             compactions: None,
             last_context: None,
+            owner_unread: None,
             build: Default::default(),
             // Read for the System table alone, by its own query.
             worktree_build_mb: None,
@@ -441,14 +450,79 @@ impl Store {
         Ok(families)
     }
 
-    /// Record the commit a check is started on, before the runner is asked
-    /// to start it.
+    /// The families recorded on the ticket's plan jobs: a plan verify may
+    /// not run on one of them but at its list's last entry (models.md
+    /// section 3). Sorted, each once.
+    pub fn planner_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT family FROM jobs JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.ticket_id = ?1 AND kind = ?2 AND family IS NOT NULL
+             ORDER BY family",
+        )?;
+        let plan = text(&JobKind::Plan)?;
+        let families = statement
+            .query_map(params![ticket.0, plan], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(families)
+    }
+
+    /// Record the commit a check or build is started on, before the runner
+    /// is asked to start it.
     pub fn set_job_commit(&self, job: JobId, commit: &CommitSha) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET commit_sha = ?2 WHERE id = ?1",
             params![job.0, commit.0],
         )?;
         Ok(())
+    }
+
+    /// Record the host a job is started on, before the runner is asked to
+    /// start it (t-1221).
+    pub fn set_job_host(&self, job: JobId, host: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET host = ?2 WHERE id = ?1",
+            params![job.0, host],
+        )?;
+        Ok(())
+    }
+
+    /// Record the findings a verify job is started with, before the runner
+    /// is asked to start it (t-1529).
+    pub fn set_job_sent(&self, job: JobId, findings: &[FindingId]) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET sent_findings = ?2 WHERE id = ?1",
+            params![job.0, serde_json::to_string(findings)?],
+        )?;
+        Ok(())
+    }
+
+    /// The findings recorded by [`Store::set_job_sent`]; none for a job that
+    /// is no verify, or from before they were recorded.
+    pub fn job_sent(&self, job: JobId) -> Result<Option<Vec<FindingId>>, StoreError> {
+        let sent: Option<String> = self.conn.query_row(
+            "SELECT sent_findings FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?;
+        Ok(sent.map(|ids| serde_json::from_str(&ids)).transpose()?)
+    }
+
+    /// Take no verdict from `job` from now on: [`Store::end_job_with_form`]
+    /// refuses one, across a restart too. One it already recorded stands
+    /// (t-1537).
+    pub fn close_verdict(&self, job: JobId) -> Result<(), StoreError> {
+        self.conn
+            .execute("UPDATE jobs SET verdict_closed = 1 WHERE id = ?1", [job.0])?;
+        Ok(())
+    }
+
+    /// Whether [`Store::close_verdict`] was called for `job`.
+    pub(super) fn verdict_closed(&self, job: JobId) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT verdict_closed FROM jobs WHERE id = ?1",
+            [job.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Record the runner's name for a job it has started.
@@ -523,13 +597,14 @@ impl Store {
         Ok(job)
     }
 
-    /// Job `id`, its ticket and the host its run is on.
+    /// Job `id`, its ticket and the host it runs on: the host recorded when
+    /// it was started, else its run's (a host check keeps its lane's run).
     pub fn job_placed(&self, id: JobId) -> Result<Option<(Job, TicketId, String)>, StoreError> {
         let placed = self
             .conn
             .query_row(
                 &format!(
-                    "SELECT {JOB_COLUMNS}, runs.ticket_id, runs.host FROM jobs
+                    "SELECT {JOB_COLUMNS}, runs.ticket_id, COALESCE(jobs.host, runs.host) FROM jobs
                      JOIN runs ON runs.id = jobs.run_id WHERE jobs.id = ?1"
                 ),
                 [id.0],
@@ -563,6 +638,19 @@ impl Store {
         Ok(self.conn.query_row(
             "SELECT COUNT(*) FROM jobs WHERE state IS NULL AND started_at < ?1",
             [before.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// How many started jobs a deploy's drain waits for (worker.md section
+    /// 9a): checks and the review worker's jobs too, on every host. A row with
+    /// no handle is queued, and a helper belongs to a role's activation, which
+    /// goes on; the drain waits for neither.
+    pub fn jobs_a_drain_waits_for(&self) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM jobs
+             WHERE state IS NULL AND handle IS NOT NULL AND kind != ?1",
+            [text(&JobKind::Helper)?],
             |row| row.get(0),
         )?)
     }
@@ -619,63 +707,67 @@ impl Store {
         tokens: Option<u64>,
         usage: &Usage,
     ) -> Result<(), StoreError> {
-        let reason = match state {
-            JobState::Succeeded => None,
-            JobState::Failed => Some(self.failure_reason(job, log, usage)?),
-        };
-        self.conn.execute(
-            "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
-                 input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
-                 cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
-                 session_id = ?12,
-                 harness = COALESCE(?13, harness,
-                     CASE WHEN model IS NOT NULL THEN 'unknown' END),
-                 harness_version = ?14,
-                 model_reported = ?15, retries = ?16, sends_refused = ?17,
-                 cost_source = ?18, worktree_build_mb = ?19, reason = ?20
-             WHERE id = ?1",
-            params![
-                job.0,
-                text(&state)?,
-                log,
-                stored(tokens),
-                self.now().0,
-                stored(usage.input_tokens),
-                stored(usage.output_tokens),
-                stored(usage.cache_read_tokens),
-                stored(usage.cache_write_tokens),
-                usage.cost_usd,
-                usage.cost_estimated,
-                usage.session_id,
-                usage.harness,
-                usage.harness_version,
-                usage.model_reported,
-                usage.retries,
-                usage.sends_refused,
-                usage.cost_source(),
-                usage.worktree_build_mb,
-                reason,
-            ],
-        )?;
-        // A check's measures go on the build that held its slot, under the
-        // job's key (repos.md section 6).
-        if usage.build != Default::default() {
-            let key: String =
-                self.conn
-                    .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
-                        row.get(0)
-                    })?;
-            self.note_build_measure(&key, &usage.build)?;
-        }
-        // A run stored while the job ran holds what the job row knew then:
-        // the session and harness are known only now.
-        self.conn.execute(
-            "UPDATE session_runs
-             SET session_id = COALESCE(session_id, ?2), harness = COALESCE(harness, ?3)
-             WHERE job = (SELECT key FROM jobs WHERE id = ?1)",
-            params![job.0, usage.session_id, usage.harness],
-        )?;
-        Ok(())
+        self.joined(|| {
+            let reason = match state {
+                JobState::Succeeded => None,
+                JobState::Failed => Some(self.failure_reason(job, log, usage)?),
+            };
+            self.conn.execute(
+                "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
+                     input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
+                     cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
+                     session_id = ?12,
+                     harness = COALESCE(?13, harness,
+                         CASE WHEN model IS NOT NULL THEN 'unknown' END),
+                     harness_version = ?14,
+                     model_reported = ?15, retries = ?16, sends_refused = ?17,
+                     cost_source = ?18, worktree_build_mb = ?19, reason = ?20
+                 WHERE id = ?1",
+                params![
+                    job.0,
+                    text(&state)?,
+                    log,
+                    stored(tokens),
+                    self.now().0,
+                    stored(usage.input_tokens),
+                    stored(usage.output_tokens),
+                    stored(usage.cache_read_tokens),
+                    stored(usage.cache_write_tokens),
+                    usage.cost_usd,
+                    usage.cost_estimated,
+                    usage.session_id,
+                    usage.harness,
+                    usage.harness_version,
+                    usage.model_reported,
+                    usage.retries,
+                    usage.sends_refused,
+                    usage.cost_source(),
+                    usage.worktree_build_mb,
+                    reason,
+                ],
+            )?;
+            // A check's measures go on the build that held its slot, under the
+            // job's key (repos.md section 6).
+            if usage.build != Default::default() {
+                let key: String =
+                    self.conn
+                        .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
+                            row.get(0)
+                        })?;
+                self.note_build_measure(&key, &usage.build)?;
+            }
+            // A run stored while the job ran holds what the job row knew then:
+            // the session and harness are known only now.
+            self.conn.execute(
+                "UPDATE session_runs
+                 SET session_id = COALESCE(session_id, ?2), harness = COALESCE(harness, ?3)
+                 WHERE job = (SELECT key FROM jobs WHERE id = ?1)",
+                params![job.0, usage.session_id, usage.harness],
+            )?;
+            // `job:<id>:ended` and `ticket:<id>:job_ended` fire here
+            // (roles.md section 2a).
+            self.fire_on_job_end(job)
+        })
     }
 
     /// Why `job`, ending failed with `log` and `usage`, failed: the short
@@ -854,6 +946,23 @@ impl Store {
             .collect::<Result<_, _>>()?;
         Ok(jobs)
     }
+
+    /// `ticket`'s jobs that ran and ended with no session run stored: its
+    /// checks, and a model job from before the session log. One that never
+    /// started ran nothing and is left out.
+    pub fn jobs_without_session(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT job FROM session_runs WHERE ticket = ?1")?;
+        let logged = statement
+            .query_map([ticket.0], |row| row.get(0))?
+            .collect::<Result<std::collections::HashSet<String>, _>>()?;
+        Ok(self
+            .jobs(ticket)?
+            .into_iter()
+            .filter(|job| job.started() && !logged.contains(&job.key))
+            .collect())
+    }
 }
 
 #[cfg(test)]
@@ -911,6 +1020,34 @@ mod tests {
         drop((store, conductor));
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+    }
+
+    #[test]
+    fn a_drain_waits_for_started_checks_and_reviews_but_no_queued_job_or_helper() {
+        let (store, _) = store();
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let waits = || store.jobs_a_drain_waits_for().unwrap();
+        let mut started = Vec::new();
+        for (n, kind) in [JobKind::Build, JobKind::Check, JobKind::Review]
+            .into_iter()
+            .enumerate()
+        {
+            let job = store.new_job(run, id, kind).unwrap();
+            assert_eq!(waits(), n as i64, "a queued {kind} job");
+            store.set_job_handle(job.id, &job.key).unwrap();
+            assert_eq!(waits(), n as i64 + 1, "a started {kind} job");
+            started.push(job.id);
+        }
+        let helper = store.new_caller_helper("chief", "a-model").unwrap();
+        store.set_job_handle(helper.id, "helper-1").unwrap();
+        assert_eq!(waits(), 3, "a role's helper");
+        for (n, job) in started.into_iter().enumerate() {
+            store
+                .finish_job(job, JobState::Succeeded, "logs/job.log", None)
+                .unwrap();
+            assert_eq!(waits(), 2 - n as i64);
         }
     }
 
@@ -1093,6 +1230,8 @@ mod tests {
 
         let spent = Spent::of(&store.jobs(id).unwrap());
         assert_eq!(spent.jobs, 3);
+        // The review with no cost is missing it; the running fix is not.
+        assert_eq!(spent.no_cost_jobs, 1);
         assert_eq!((spent.cost_usd, spent.cost_jobs), (4.0, 1));
         assert_eq!(spent.estimated_usd, 4.0);
         let sums: Vec<_> = spent

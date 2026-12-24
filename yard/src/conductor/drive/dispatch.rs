@@ -31,12 +31,6 @@ impl Conductor<'_> {
             pr,
             authors: &authors,
         };
-        let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
-            self.step_job(at, kind, worktree, brief, findings, on)
-        };
-        let job = |kind, worktree: &Worktree, brief, findings| {
-            job_on(kind, worktree, brief, findings, None)
-        };
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
         // conflicting merge of main included, which run as a build or fix job.
@@ -116,71 +110,10 @@ impl Conductor<'_> {
                     worktree,
                 }
             }
-            Step::Questions => {
-                let worktree = need(&facts.worktree, "a worktree")?;
-                let (job, result) = job(JobKind::Questions, worktree, brief, Vec::new())?;
-                let JobOutput::Questions {
-                    questions,
-                    description,
-                    warning,
-                    estimate,
-                    split,
-                } = result.output
-                else {
-                    return Err(unusable(step, JobKind::Questions, result));
-                };
-                let note = missing_parts_note(ticket, description, self.settings().title_max());
-                let asked = Event::QuestionsAsked {
-                    job,
-                    questions,
-                    description,
-                    warning,
-                    node: self.job_node(ticket, facts, step, Brief::Questions),
-                };
-                // A split files its slices and closes the ticket, all in
-                // one write: the close request moves the position to the
-                // close (pipeline.md, "Splitting a big ticket").
-                if !split.is_empty() {
-                    let rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                    self.store.file_split(
-                        self.held(ticket.id),
-                        &rows,
-                        &split,
-                        estimate.unwrap_or_default(),
-                        |slices| {
-                            let named: Vec<String> =
-                                slices.iter().map(ToString::to_string).collect();
-                            let close = Event::CloseRequested {
-                                reason: format!("split into {}", named.join(", ")),
-                                by: crate::store::YARDD.to_string(),
-                            };
-                            close.to_record().into_iter().collect()
-                        },
-                    )?;
-                    return Ok(());
-                }
-                // Questions park the ticket. `questions.done` and the park go
-                // in together, so an answer cannot land between them and be
-                // parked over. A missing part of the body parks nothing: the
-                // filer's note goes in with them.
-                let mut events = self.events(ticket.id)?;
-                events.push(asked.clone());
-                let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match self.placed_park(ticket, &events) {
-                    Some(mut report) => {
-                        rows.push(self.parked_row(&mut report)?);
-                        Some(report)
-                    }
-                    None => None,
-                };
-                self.store
-                    .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
-                return match parked {
-                    Some(report) => Err(Halt::Parked(report)),
-                    None => Ok(()),
-                };
-            }
+            Step::Questions => return self.questions_step(at, brief),
             Step::Diagnose => return self.diagnose_step(at, brief),
+            Step::Plan => return self.plan_step(at, brief),
+            Step::PlanVerify => return self.plan_verify_step(at, brief),
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
             Step::Command => return self.command(ticket, run, facts, brief),
@@ -240,7 +173,7 @@ impl Conductor<'_> {
                 // never touched merges main first (`merge_behind`).
                 if remote.is_none()
                     && !read.behind.is_empty()
-                    && self.merge_behind(step, ticket, worktree, head, &read.behind)?
+                    && self.merge_behind(step, ticket, worktree, head)?
                 {
                     return Ok(());
                 }
@@ -281,7 +214,7 @@ impl Conductor<'_> {
                 if let Err(PortError::Failed { message, .. }) = &pushed
                     && let Some(paths) = super::super::refused_for_workflows(message)
                 {
-                    return Err(self.hold_refused(step, ticket, worktree, head, &read, paths));
+                    return self.hold_refused(step, ticket, worktree, head, &read, paths);
                 }
                 let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
@@ -350,55 +283,7 @@ impl Conductor<'_> {
                 self.post_earlier_notes(ticket, pr)?;
                 Event::PrOpened { pr }
             }
-            // The position is "run wait-CI" only once the PR read shows every
-            // check green on the pushed commit, so all that is left is to say so.
-            Step::WaitCi => {
-                // A merge of main that a pass made and died before recording
-                // is not in the commit CI ran on: it is recorded first, and
-                // the check, push and CI wait run on it.
-                let worktree = need(&facts.worktree, "a worktree")?;
-                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
-                    return Ok(());
-                }
-                let commit = need(&facts.pushed, "a pushed commit")?.clone();
-                // A pass that died after GitHub accepted a rerun and before
-                // `wait_ci.rerun` left green checks and no rerun in the
-                // record. `GitHub::past_reruns` only reads: any run already past
-                // its first attempt is the rerun of a pass that died, so it
-                // is recorded now and the pass after it takes the
-                // passed-on-rerun path. A failed run nobody reran is not one.
-                if facts.rerun.as_ref() != Some(&commit) {
-                    let github = self.github.for_ticket(ticket.id);
-                    let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
-                    if !runs.is_empty() {
-                        let event = Event::RerunRequested {
-                            commit,
-                            tests,
-                            checks: Vec::new(),
-                            runs,
-                        };
-                        self.append(ticket.id, &event)?;
-                        return Ok(());
-                    }
-                }
-                // The repo's `flake = fail`: CI green only after its rerun
-                // is a failed CI, which parks as a failure after a rerun
-                // does. Its tests are still sighted, once per commit.
-                if facts.rerun.as_ref() == Some(&commit)
-                    && self.settings().flake() == FlakePolicy::Fail
-                {
-                    return self.rerun_pass_parks(ticket, facts, commit);
-                }
-                if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
-                    let passed = Event::CiPassed {
-                        commit: commit.clone(),
-                    };
-                    let tests = &facts.rerun_tests;
-                    self.flakes_seen(ticket, &commit, tests, Seen::Ci, Some(passed))?;
-                    return Ok(());
-                }
-                Event::CiPassed { commit }
-            }
+            Step::WaitCi => return self.wait_ci_step(ticket, facts, pr),
             // CI builds the merge with main. When main moved, a rerun cannot
             // help: merge main and let the check, push and CI wait run on the
             // merged head, with its own check repair. Only a branch that has
@@ -531,9 +416,10 @@ impl Conductor<'_> {
                 // is under way are one transaction, and a hold set after it
                 // is refused until the call ends (however long it takes), so
                 // no hold that was set is passed by the merge.
-                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
-                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
-                }
+                self.begin_merge(ticket, facts)?;
+                // Stopping a host check may take time; a blocker added while
+                // it stopped must be seen before sending the merge.
+                self.check_merge_hold(ticket.id)?;
                 // The keeper marks the lock lost when it cannot keep it, and
                 // the call, which can sleep and retry, does not send then,
                 // nor with no more than a request's timeout left on the lease:
@@ -614,7 +500,7 @@ impl Conductor<'_> {
     /// The park `events` place the ticket at, if any. Its own frame, so the
     /// folded `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]
-    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+    pub(super) fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
         match place(self.shape(ticket), &Facts::fold(events), None).position {
             Position::Park(report) => Some(report),
             _ => None,
@@ -678,6 +564,7 @@ impl Conductor<'_> {
             ..
         } = at;
         Ok(JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -747,12 +634,12 @@ impl Conductor<'_> {
     /// A first push of a branch behind main on a workflow it never touched:
     /// GitHub refuses to create the branch without `workflows`, so main is
     /// merged first, and the next pass pushes the merge. A clean merge
-    /// keeps the reviews (conductor-holes.md section 1); a conflict is
-    /// dropped and parks as a held push, saying the branch does not edit
-    /// `behind` (pipeline.md, "What stays the engine's", DECISION-t-1170-1).
-    /// Whether the pass ends here; `false` when main is in the branch
-    /// already, and the push goes on. Its own frame, so the merge is not on
-    /// [`Self::step`]'s stack.
+    /// keeps the reviews (conductor-holes.md section 1); a conflict starts
+    /// the merge repair any other conflict with main gets, and no push is
+    /// held (t-1456, pipeline.md, "What stays the engine's",
+    /// DECISION-t-1456-1). Whether the pass ends here; `false` when main is
+    /// in the branch already, and the push goes on. Its own frame, so the
+    /// merge is not on [`Self::step`]'s stack.
     #[inline(never)]
     fn merge_behind(
         &self,
@@ -760,37 +647,33 @@ impl Conductor<'_> {
         ticket: &Ticket,
         worktree: &Worktree,
         head: &CommitSha,
-        behind: &[String],
     ) -> Result<bool, Halt> {
         self.settle_overlap(ticket.id)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
-                    commit,
+                self.append_new_merge(ticket.id, worktree, head, &commit, |commit| {
+                    Event::MainMerged { commit }
                 })?;
                 Ok(true)
             }
-            MergeMain::Conflict { .. } => {
-                self.git.abort_merge(worktree)?;
-                let edits = super::super::WorkflowEdits {
-                    paths: behind.to_vec(),
-                    ..Default::default()
-                };
-                let branch = pr_branch(ticket, worktree);
-                self.store
-                    .hold_push(self.held(ticket.id), head, &branch, None, &edits)?;
-                Err(self.park_held(step, ticket, head, &edits, HeldFor::Behind, &branch))
+            MergeMain::Conflict { main, paths } => {
+                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
+                Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
         }
     }
 
-    /// Hold a push GitHub refused for want of `workflows` on `paths`, and
-    /// park it with no question. On a first push GitHub compares with
-    /// main's tip, and the blob compare found no edit of the branch's own:
-    /// the branch is behind main on the file, after a merge of main too,
-    /// and the park says so (t-1170). Its own frame, so the held edits are
-    /// not on [`Self::step`]'s stack.
+    /// A push GitHub refused for want of `workflows` on `paths`. On a first
+    /// push of a branch that edits no workflow, GitHub compares with main's
+    /// tip, so the refusal may be the behind-main case even when the read
+    /// before the push saw nothing behind (main moved in between): main is
+    /// merged first, as [`Self::merge_behind`] does (t-1456). Otherwise the
+    /// push is held and parked with no question. A branch already holding
+    /// main has nothing left to merge, so the park says the branch is
+    /// behind main on the file when the refusal follows the behind-main
+    /// case (t-1170). Its own frame, so the held edits are not on
+    /// [`Self::step`]'s stack.
     #[inline(never)]
     fn hold_refused(
         &self,
@@ -800,7 +683,10 @@ impl Conductor<'_> {
         head: &CommitSha,
         read: &crate::ports::git::WorkflowFiles,
         paths: Vec<String>,
-    ) -> Halt {
+    ) -> Result<(), Halt> {
+        if read.remote.is_none() && self.merge_behind(step, ticket, worktree, head)? {
+            return Ok(());
+        }
         let remote = read.remote.as_ref();
         let behind_now = !read.behind.is_empty();
         let edits = super::super::WorkflowEdits {
@@ -808,30 +694,23 @@ impl Conductor<'_> {
             ..Default::default()
         };
         let branch = pr_branch(ticket, worktree);
-        if let Err(error) =
-            self.store
-                .hold_push(self.held(ticket.id), head, &branch, remote, &edits)
-        {
-            return error.into();
-        }
+        self.store
+            .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
         // Behind only when the refusal follows the behind-main case: the
         // branch was read behind main on a workflow this pass, or its head
         // is the merge of main the push step made for it. A branch that
         // edited a workflow and put it back is refused for its history,
         // and parks as an ordinary refusal.
-        let merged_for_behind = match self.store.events(ticket.id) {
-            Ok(events) => events.iter().any(|row| {
-                row.name == "wait_ci.merged_main"
-                    && row.payload["commit"].as_str() == Some(head.0.as_str())
-            }),
-            Err(error) => return error.into(),
-        };
+        let merged_for_behind = self.store.events(ticket.id)?.iter().any(|row| {
+            row.name == "wait_ci.merged_main"
+                && row.payload["commit"].as_str() == Some(head.0.as_str())
+        });
         let held = if remote.is_none() && (behind_now || merged_for_behind) {
             HeldFor::Behind
         } else {
             HeldFor::Edit(None)
         };
-        self.park_held(step, ticket, head, &edits, held, &branch)
+        Err(self.park_held(step, ticket, head, &edits, held, &branch))
     }
 
     /// The `workflow_edit` park of a held push, after keeping its `head` in

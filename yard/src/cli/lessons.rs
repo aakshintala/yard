@@ -134,11 +134,12 @@ pub enum SessionCommand {
         since: Option<i64>,
     },
     /// One run of the session log and its events, in order. A job sees a
-    /// tool's name and input and never its result.
+    /// tool's name and input and never its result. Takes a run's id, or a
+    /// job's key (`t-<n>-...`) for the run of that job.
     Show {
-        /// The run's id, as `session list` prints it.
-        #[arg(value_parser = parse_run)]
-        run: i64,
+        /// The run's id, as `session list` prints it, or a job's key.
+        #[arg(value_parser = parse_run_or_key)]
+        run: String,
         /// The first event's number.
         #[arg(long, default_value_t = 0)]
         from: i64,
@@ -222,14 +223,28 @@ fn lane_session_to_reset(store: &Store, ticket: TicketId) -> Result<i64, CliErro
     }
 }
 
-/// A run id: `<n>`.
-fn parse_run(text: &str) -> Result<i64, String> {
-    text.parse::<i64>()
-        .ok()
-        .filter(|id| *id > 0)
-        .ok_or_else(|| {
-            format!("`{text}` is not a run: write its number, as `session list` prints it")
-        })
+/// A run id `<n>`, or a job key `t-<n>-...`.
+fn parse_run_or_key(text: &str) -> Result<String, String> {
+    let run = text.parse::<i64>().is_ok_and(|id| id > 0);
+    match run || crate::worker::key_ticket(text).is_some() {
+        true => Ok(text.to_string()),
+        false => Err(format!(
+            "`{text}` is not a run or a job: write a run's number, as `session list` prints \
+             it, or a job's key (`t-<n>-...`)"
+        )),
+    }
+}
+
+/// The run a `show` names: a run's number as it is, or the run of the job
+/// keyed so (`session_runs.job` is unique, so a job has at most one).
+fn run_id(run: &str, store: &Store) -> Result<i64, CliError> {
+    if let Ok(id) = run.parse::<i64>() {
+        return Ok(id);
+    }
+    match store.session_run(run)? {
+        Some(row) => Ok(row.id),
+        None => Err(CliError::Usage(format!("job {run} has no session log"))),
+    }
 }
 
 /// One line of `yard session list`: id, session_id, ticket, role, kind,
@@ -305,7 +320,8 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
             Output::new(runs, text)
         }
         SessionCommand::Show { run, from, kind } => {
-            let Some((row, events)) = store.show_session_run(*run, *from, kind.as_deref())? else {
+            let id = run_id(run, store)?;
+            let Some((row, events)) = store.show_session_run(id, *from, kind.as_deref())? else {
                 return Err(CliError::Usage(format!("run {run} does not exist")));
             };
             let mut lines = vec![run_line(&row)];
@@ -377,11 +393,20 @@ fn parse_lesson(text: &str) -> Result<i64, String> {
 
 /// A post id, written `P-<n>` or `<n>`.
 pub(super) fn parse_post(text: &str) -> Result<i64, String> {
+    parse_post_cursor(text)
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| format!("`{text}` is not a post id (expected P-<n>)"))
+}
+
+/// A post id or a position in the posts, `P-<n>` or `<n>`: `--after 0` is
+/// the start of a thread, so 0 is taken here.
+pub(super) fn parse_post_cursor(text: &str) -> Result<i64, String> {
     text.strip_prefix("P-")
         .unwrap_or(text)
         .parse()
         .ok()
-        .filter(|id| *id > 0)
+        .filter(|id| *id >= 0)
         .ok_or_else(|| format!("`{text}` is not a post id (expected P-<n>)"))
 }
 

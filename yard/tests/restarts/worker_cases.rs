@@ -182,9 +182,14 @@ fn a_job_lost_with_its_files_while_yardd_is_down_is_not_run_again() {
     job.kill_supervisor();
     rig.yard.start();
     rig.wait_registered();
-    // Its dir says it was lost: no pass runs it again here, and its wait is
-    // what ends it.
-    assert_eq!(job.exit(), None);
+    // Restart recovery stops and ends the lost job without running it again.
+    let ended = rig.yard.wait_for(
+        Duration::from_secs(60),
+        || rig.jobs_of(job.ticket)[0].state.is_some(),
+        || {},
+    );
+    assert!(ended, "the lost job was never ended\n{}", rig.yard.log());
+    assert_eq!(job.exit().as_deref(), Some("stopped"));
     assert_eq!(job.runs(), 1);
     let jobs = rig.jobs_of(job.ticket);
     assert_eq!(jobs.len(), 1, "a second job started: {jobs:?}");
@@ -208,4 +213,47 @@ fn a_job_lost_with_no_files_while_yardd_is_down_ends_once_and_is_not_run_again()
     assert!(ended, "the lost job was never ended\n{}", rig.yard.log());
     assert_eq!(job.runs(), 1);
     assert_no_repeating_error(&rig.yard);
+}
+
+/// The yardd address `worker.toml` names.
+fn worker_address(rig: &Rig) -> String {
+    let config = std::fs::read_to_string(rig.dir().join("worker.toml")).unwrap();
+    config
+        .lines()
+        .find_map(|line| line.strip_prefix("yardd = "))
+        .expect("worker.toml names yardd")
+        .trim_matches('"')
+        .to_string()
+}
+
+#[test]
+fn a_taken_worker_port_at_the_first_start_still_brings_yardd_and_the_worker_up() {
+    let mut rig = Rig::new("w-taken");
+    // Another process takes the worker's port before yardd binds it.
+    let _held = std::net::TcpListener::bind(worker_address(&rig)).unwrap();
+    rig.yard.start();
+    rig.start_runner();
+    rig.start_worker();
+    rig.wait_registered();
+}
+
+#[test]
+fn a_restart_of_yardd_that_tries_again_keeps_the_address_its_running_worker_knows() {
+    let (mut rig, mut job) = running("retry-up", JobKind::Fix);
+    let address = worker_address(&rig);
+    rig.yard.kill();
+    rig.mark_unregistered();
+    // Another process takes the console's port, so the first try of the
+    // restart fails.
+    let _held = std::net::TcpListener::bind(rig.yard.listen()).unwrap();
+    let tries = rig.yard.tried.len();
+    rig.yard.start();
+    assert!(
+        rig.yard.tried.len() > tries,
+        "yardd came up on its first try"
+    );
+    assert_eq!(worker_address(&rig), address, "the worker's address moved");
+    rig.wait_registered();
+    assert_running(&mut rig, &mut job);
+    assert_ends_done(&mut job);
 }

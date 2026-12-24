@@ -53,9 +53,11 @@ pub(super) fn unpark_command(
     check_unpark_flags(command)?;
     // A bare unpark's `--why` is its reason (identities.md section 5). A
     // `workflow_edit` park's bare unpark records the push the role made,
-    // and needs none (parks.md section 3b, t-1061).
+    // and needs none (parks.md section 3b, t-1061), nor does a
+    // `plan_review` park's, which accepts the plan (t-1260).
     let reason = ruling.is_some() || ruling_file.is_some() || why.is_some();
     let reason = reason || store.parked_workflow_edit(*ticket)?;
+    let reason = reason || store.parked_plan_review(*ticket)?;
     ruling_given(config, by, "unpark", reason)?;
     if let Some(doc) = doc {
         doc_path(doc)?;
@@ -206,12 +208,15 @@ pub(super) fn decision_record(
         },
     )?;
     let answer = store.session_answer(decision)?;
-    let text = format!(
+    let mut text = format!(
         "{} recorded as the owner's answer: {}, {}",
         answer.decision.name(),
         answer.record.life_line(),
         answer.state.word()
     );
+    if answer.record.recorder_only {
+        text.push_str(&format!("; {}", crate::store::recorder_only_note(by)));
+    }
     Output::new(answer, text)
 }
 

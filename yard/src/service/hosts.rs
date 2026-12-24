@@ -2,6 +2,8 @@
 //! has been down `[service] host_alert_secs`, and `yard host forget`.
 //! See `docs/design/worker.md`, section 5.
 
+use std::collections::BTreeSet;
+
 use crate::conductor::{ConductorError, ParkReason};
 use crate::config::Config;
 use crate::dispatcher;
@@ -9,7 +11,7 @@ use crate::ports::PortError;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
-use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
+use crate::store::{EventRow, REVIEW_WORKER, Reason, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
 use super::{Shared, holder};
@@ -35,6 +37,25 @@ fn open_where(
 /// The open tickets placed on `host`.
 pub fn placed_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     open_where(store, |events| dispatcher::placed(events) == Some(host))
+}
+
+/// Every ticket that waits on `host`, placed there or not, as `ticket_waits`
+/// has it: a host check's ticket is placed elsewhere.
+pub fn waiting_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
+    let reason = Reason::Host.name();
+    let waits = store.open_waits()?.into_iter();
+    Ok(waits
+        .filter(|wait| wait.reason == reason && wait.host.as_deref() == Some(host))
+        .map(|wait| wait.ticket)
+        .collect())
+}
+
+/// The tickets an outage of `host` holds: those placed on it and those
+/// [`waiting_on`] it, each once.
+fn held_up_by(store: &Store, host: &str) -> Result<BTreeSet<TicketId>, StoreError> {
+    let mut held: BTreeSet<TicketId> = placed_on(store, host)?.into_iter().collect();
+    held.extend(waiting_on(store, host)?);
+    Ok(held)
 }
 
 /// Every ticket, open or closed, that `yard host forget` took from `host`.
@@ -167,8 +188,9 @@ pub fn check_worktree_removed(
 
 /// When `host` went down, in ms since the epoch. `None` for a connected or
 /// in-process host. A host whose worker has not connected since `yardd`
-/// started counts as down from that start when a ticket is placed on it,
-/// and shows `None` when none is (D-59-1).
+/// started counts as down from that start when its worker was refused or a
+/// ticket is placed on it or waits on it, and shows `None` otherwise
+/// (D-59-1, D-1471-1).
 pub fn down_since(
     store: &Store,
     config: &Config,
@@ -181,7 +203,12 @@ pub fn down_since(
     if let Some(at) = shared.workers.down_since(host) {
         return Ok(Some(at));
     }
-    Ok((!placed_on(store, host)?.is_empty()).then(|| shared.workers.started()))
+    let refused = shared
+        .workers
+        .sent(host)
+        .is_some_and(|sent| sent.refused.is_some());
+    let down = refused || !held_up_by(store, host)?.is_empty();
+    Ok(down.then(|| shared.workers.started()))
 }
 
 /// When the review worker went down, as [`down_since`] for a host: `None`
@@ -214,9 +241,11 @@ pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
 /// connected (D-857-1): `Ok` with why the job has stopped once the host's
 /// lease has ended, as every supervisor there stops its job then; `Err` with
 /// the refusal before that, naming when the lease ends. A host whose jobs can
-/// outlive the lease, one taking only marked tickets (the Mac, worker.md
-/// section 6) or one not heard from in this run, is refused until it
-/// registers, which ends a job it lost.
+/// outlive the lease is refused until it registers, which ends a job it
+/// lost: one whose worker's `capacity` said its jobs run as the worker's own
+/// user (`split` false, D-1254-1), sent none with the field, or sent none in
+/// this run. There a job is the worker's user and can write the lease file
+/// its supervisor reads (worker.md section 7), so it may outlive the lease.
 pub fn stop_while_down(
     config: &Config,
     shared: &Shared,
@@ -224,7 +253,7 @@ pub fn stop_while_down(
     now: i64,
 ) -> Result<String, String> {
     let down = format!("the worker for {host} is not connected");
-    if shared.workers.marked(host).unwrap_or(true) {
+    if !shared.workers.split(host).unwrap_or(false) {
         return Err(format!(
             "{down}, and its jobs can outlive its lease: the job is stopped when it registers"
         ));
@@ -280,7 +309,7 @@ fn down_key(host: &str) -> String {
 /// per time it went down, and close the card of each host whose worker
 /// has registered since (console-api.md Amendment 14).
 pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
-    store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
+    store.set_runner_up(true); // Activations do not depend on the lane worker.
     let review = REVIEW_WORKER.to_string();
     let hosts = config.hosts.keys().chain(std::iter::once(&review));
     for host in hosts {
@@ -325,7 +354,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         }
         let waiting = match is_review {
             true => 0,
-            false => placed_on(store, host)
+            false => held_up_by(store, host)
                 .map(|tickets| tickets.len())
                 .unwrap_or(0),
         };
@@ -337,6 +366,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             Timestamp(now),
             waiting,
             &forgetter,
+            &crate::store::Labels::marks(),
         );
         // A worker yardd refused (another version) is down for that reason.
         let card = match &refused {

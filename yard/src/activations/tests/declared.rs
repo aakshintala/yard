@@ -129,10 +129,11 @@ fn a_post_to_all_no_one_else_follows_or_on_another_ticket_does_not_end_waiting()
     let t1 = ticket(&h.store, "one", &[]).id;
     let t2 = ticket(&h.store, "two", &[]).id;
     h.jobs.hold(true);
+    // `yardd`'s thread: a lone role may reply to it (t-1466).
+    let root = h.post_on("yardd", "all", t1);
     h.park(t1);
     let [id] = h.tick().try_into().unwrap();
     h.writing(Some(id));
-    let root = h.post_on(ROLE, ROLE, t1);
     h.to_all_in(t1, &[], Some(root));
     h.to_all(t2, &["surveyor"]);
     h.writing(None);
@@ -160,6 +161,171 @@ fn a_post_to_all_counts_by_its_recipients_not_by_later_subscriptions() {
     assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
 }
 
+#[test]
+fn answered_open_churn_alert_accepts_settled_declaration() {
+    let h = harness(&format!("[alerts]\nchurn = \"{ROLE}\"\n"));
+    let t = ticket(&h.store, "one", &[]).id;
+    let name = format!("churn:{t}");
+    h.store.condition_open(&name, None).unwrap();
+    assert!(h.store.condition_alert(&name, 0, None).unwrap());
+    let alert = h.alerts_to(ROLE).pop().unwrap().id;
+    assert!(h.store.track_alert_delivery(alert, ROLE).unwrap());
+    h.jobs.hold(true);
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    assert!(h.declare(id, Declare::Settled, "done").is_err());
+    h.post(ROLE, "", PostKind::Post, Some(alert));
+    assert!(h.store.alert_delivery_answered(alert).unwrap());
+    assert!(h.store.topic(alert).unwrap().open);
+    h.declare(id, Declare::Settled, "replied").unwrap();
+}
+
+#[test]
+fn churn_and_stall_refusals_name_reply_and_accept_it_without_closing() {
+    for kind in ["churn", "stall"] {
+        let h = harness(&format!("[alerts]\n{kind} = \"{ROLE}\"\n"));
+        let t = ticket(&h.store, "one", &[]).id;
+        let name = format!("{kind}:{t}");
+        h.store.condition_open(&name, None).unwrap();
+        assert!(h.store.condition_alert(&name, 0, None).unwrap());
+        let alert = h.alerts_to(ROLE).pop().unwrap().id;
+        assert!(h.store.track_alert_delivery(alert, ROLE).unwrap());
+        h.jobs.hold(true);
+        h.store
+            .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+            .unwrap();
+        let [id] = h.tick().try_into().unwrap();
+        let refused = h
+            .declare(id, Declare::Settled, "done")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!("yard post --reply-to {alert}")),
+            "{refused}"
+        );
+        assert!(
+            !refused.contains("yard resolve") && !refused.contains("yard alert hand"),
+            "{refused}"
+        );
+        h.post("surveyor", "", PostKind::Post, Some(alert));
+        assert!(h.declare(id, Declare::Settled, "done").is_err());
+        h.post(ROLE, "", PostKind::Post, Some(alert));
+        h.declare(id, Declare::Settled, "replied").unwrap();
+        assert!(h.store.topic(alert).unwrap().open);
+    }
+}
+
+#[test]
+fn role_resolved_alert_refusal_names_only_available_commands() {
+    use crate::store::alerts::{AlertKind, Raise};
+    use crate::store::cards::Card;
+
+    let mut h = harness(&format!("[alerts]\nactivation_failed = \"{ROLE}\"\n"));
+    h.store.waiter_opened(ROLE, None).unwrap();
+    let alert = h
+        .store
+        .raise_alert(Raise {
+            kind: AlertKind::ActivationFailed,
+            key: "failure".into(),
+            card: Card {
+                first: "An activation failed".into(),
+                means: "It needs attention".into(),
+                act: vec![],
+                controls: vec![],
+                evidence: vec![],
+                detail: None,
+                key: None,
+            },
+            ticket: None,
+            subject: None,
+            away: None,
+        })
+        .unwrap()
+        .unwrap()
+        .id;
+    h.jobs.hold(true);
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    let refused = h
+        .declare(id, Declare::Settled, "done")
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refused.contains(&format!("yard resolve {alert} --by {ROLE}")),
+        "{refused}"
+    );
+    assert!(
+        refused.contains(&format!("yard alert hand {alert}")),
+        "{refused}"
+    );
+    h.store.hand_alert(alert, ROLE, "needs owner").unwrap();
+    let refused = h
+        .declare(id, Declare::Settled, "done")
+        .unwrap_err()
+        .to_string();
+    assert!(!refused.contains("yard alert hand"), "{refused}");
+    assert!(
+        refused.contains(&format!("yard resolve {alert} --by {ROLE}")),
+        "{refused}"
+    );
+    cli(&mut h, None, &["resolve", &alert.to_string(), "--by", ROLE]).unwrap();
+    h.declare(id, Declare::Settled, "done").unwrap();
+}
+
+#[test]
+fn nonrecipients_are_not_offered_commands_that_cannot_settle_the_alert() {
+    for recipient in ["surveyor", "owner"] {
+        let h = harness("");
+        h.jobs.hold(true);
+        let alert = h.post("yardd", recipient, PostKind::Alert, None);
+        h.store
+            .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+            .unwrap();
+        let [id] = h.tick().try_into().unwrap();
+        let refused = h
+            .declare(id, Declare::Settled, "done")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refused.contains(&format!("addressed to {recipient}")),
+            "{refused}"
+        );
+        assert!(
+            !refused.contains("yard resolve") && !refused.contains("yard post --reply-to"),
+            "{refused}"
+        );
+        assert!(h.store.resolve_topic(alert, ROLE, None).is_err());
+    }
+    let h = harness("[alerts]\nchurn = \"surveyor\"\n");
+    let t = ticket(&h.store, "one", &[]).id;
+    let name = format!("churn:{t}");
+    h.store.condition_open(&name, None).unwrap();
+    assert!(h.store.condition_alert(&name, 0, None).unwrap());
+    let alert = h.alerts_to("surveyor").pop().unwrap().id;
+    assert!(h.store.track_alert_delivery(alert, "surveyor").unwrap());
+    h.jobs.hold(true);
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    let refused = h
+        .declare(id, Declare::Settled, "done")
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("addressed to surveyor"), "{refused}");
+    assert!(
+        !refused.contains("yard post --reply-to") && !refused.contains("yard resolve"),
+        "{refused}"
+    );
+    h.post(ROLE, "", PostKind::Post, Some(alert));
+    assert!(!h.store.alert_delivery_answered(alert).unwrap());
+    assert!(h.declare(id, Declare::Settled, "done").is_err());
+}
+
 /// `yard topic pass` is refused on an open alert, as `--settled` is, and
 /// stores nothing.
 #[test]
@@ -167,6 +333,10 @@ fn a_pass_on_an_open_alert_is_refused_and_stores_nothing() {
     let mut h = harness("");
     h.jobs.hold(true);
     let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    // Exercise a manually requested post activation, not sweep delivery.
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
     let [id] = h.tick().try_into().unwrap();
     h.writing(Some(id));
     let refused = h.store.pass_post(alert, "dealt").unwrap_err().to_string();
@@ -436,6 +606,9 @@ fn settled_is_refused_while_an_alert_is_open_and_allowed_once_it_is_closed() {
     let h = harness("");
     h.jobs.hold(true);
     let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
     let reply = h.post("surveyor", ROLE, PostKind::Post, Some(alert));
     h.tick();
     // One activation is on the alert's post, another on a reply in its

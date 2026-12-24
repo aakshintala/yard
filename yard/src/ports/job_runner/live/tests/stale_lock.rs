@@ -2,6 +2,36 @@
 
 use super::*;
 
+#[test]
+fn restart_reaps_a_dead_supervisor_with_its_lock_present() {
+    use crate::service::{Shared, reserve_unfinished};
+    let setup = Setup::new("restart-stale-lock");
+    setup.record("DONE", "Done.");
+    fs::write(setup.bin("hold"), "").unwrap();
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &setup.root)
+            .unwrap();
+    let (store, _) = crate::store::testing::store();
+    let id = crate::store::testing::ticket(&store, "restart", &[]).id;
+    let host = &config.service.host;
+    let run = store.start_run(id, host).unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    let runner = setup.runner();
+    runner.start(&job.key, &setup.spec(JobKind::Build)).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    wait_for_file(&setup.bin("run-started"));
+    kill_supervisor(&setup, &job.key);
+    wait_until("supervisor gone", || runner.supervisor_gone(&job.key));
+    assert!(runner.find(&job.key).unwrap().is_some());
+    let shared = Shared::new(1);
+    reserve_unfinished(&store, &config, host, &shared, &runner, None, Some(&[])).unwrap();
+    assert_eq!(
+        store.jobs(id).unwrap()[0].log.as_deref(),
+        Some(crate::store::LOST_UNREAD)
+    );
+    assert_eq!(shared.slots(host).in_use(), 0);
+}
+
 /// t-888: a first stop finds a job whose supervisor died with no `exit` (its
 /// lock kept) gone, so it ends lost; a live supervisor, or one that wrote
 /// `exit`, is not.
@@ -89,7 +119,7 @@ fn a_recorded_stopped_job_whose_dir_was_removed_ends_lost_through_the_live_runne
     };
     let stopped = |why: &str| {
         let by = Some("role".to_string());
-        stop_jobs_cli(&store, ticket, &by, why, None, &stop).unwrap()
+        stop_jobs_cli(&store, ticket, &by, why, Default::default(), None, &stop).unwrap()
     };
 
     stopped("lost in the restart");

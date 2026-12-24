@@ -6,7 +6,7 @@
 //! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
 //! hand, no lane`.
 //!
-//! Edit it for: A new subcommand.
+//! Edit it for: A new subcommand or a change to the command's global options.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -34,7 +34,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, Trigger, UNKNOWN_FILER, format_at,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -50,7 +50,6 @@ mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
-mod permission;
 mod search;
 mod shelf;
 pub mod slot_run;
@@ -59,11 +58,16 @@ pub use entry::{EntryCommand, repo_role as entry_repo_role};
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
+pub use report::ReportCommand;
 pub use shelf::ShelfCommand;
 
 mod activation;
 mod args;
 mod board;
+mod post_edits;
+mod post_refs;
+mod report;
+pub use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
 mod live;
@@ -76,6 +80,7 @@ mod ticket_args;
 mod tickets;
 mod topic_list;
 pub mod variant_args;
+mod works;
 pub use activation::*;
 pub use args::*;
 pub use board::*;
@@ -103,11 +108,15 @@ pub const EXIT_WAIT: u8 = 10;
 pub const EXIT_PARK: u8 = 20;
 /// `yard wait` whose `--timeout` ran out while `yardd` could not be reached.
 pub const EXIT_UNREACHABLE: u8 = 3;
+/// A command `yardd` refused because a deploy is not confirmed: nothing was
+/// done, and it can be sent again once the deploy ends
+/// (docs/design/worker.md, section 9a).
+pub const EXIT_DEPLOYING: u8 = 30;
 
 #[derive(Debug, Parser)]
 #[command(
     name = "yard",
-    version,
+    version = env!("YARD_VERSION"),
     about = "Tickets and the conductor that runs them"
 )]
 pub struct Cli {
@@ -124,8 +133,8 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
-    /// `journal show`) against a backup copy of the store, opened read-only,
-    /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
+    /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
+    /// with yardd up or down: a `.db`, `.db.gz` or `.db.zst` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
     #[arg(long, global = true, value_name = "PATH")]
@@ -207,7 +216,22 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        let mut args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        // `post edit` is a spelling of the existing edit command, not a post
+        // creation request. Skip only root options, never another command's text.
+        let mut i = 1;
+        while let Some(arg) = args.get(i).and_then(|arg| arg.to_str()) {
+            match arg {
+                "--config" | "--backup" => i += 2,
+                "--json" | "--direct" => i += 1,
+                _ if arg.starts_with("--config=") || arg.starts_with("--backup=") => i += 1,
+                "post" if args.get(i + 1).is_some_and(|arg| arg == "edit") => {
+                    args.remove(i);
+                    break;
+                }
+                _ => break,
+            }
+        }
         on_parser_stack(move || <Self as Parser>::try_parse_from(args))
     }
 
@@ -301,7 +325,19 @@ pub enum Command {
         command: FindingCommand,
     },
     /// Write a post to a name, or to `all`. Prints the post's id.
+    ///
+    /// From a configured role it also prints `starts:` and `reads later:`
+    /// (`starts` and `reads_later` with `--json`). `starts` is the roles the
+    /// rule makes the post start, whatever they are doing now: a running,
+    /// queued, capped or attached role is in it. The thread's other
+    /// subscribed roles read the post on a later run. A role's thread post
+    /// starts a subscriber when it names it with `--ask`, replies with
+    /// `--reply-to` to its question or decision or to its post naming the
+    /// writer, or answers its declared wait on the writer.
+    /// Use `yard post edit` to edit an existing post.
     Post(PostArgs),
+    /// Edit your post's text at the revision you read. Keeps its history.
+    Edit(PostEditArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
@@ -315,7 +351,7 @@ pub enum Command {
     /// the reactions of 5 seconds. Reacting twice with one emoji does
     /// nothing.
     React(ReactArgs),
-    /// Open, list, hide and show channels.
+    /// Open, edit, list, hide and show channels.
     Work {
         #[command(subcommand)]
         command: WorkCommand,
@@ -418,11 +454,16 @@ pub enum Command {
         #[command(subcommand)]
         command: EntryCommand,
     },
-    /// Read a channel's shelf, and put, pin, unpin or remove its items
+    /// Read a channel's or a role's Direct shelf, and put, pin, unpin or remove its items
     /// (console-api.md, The channel's shelf).
     Shelf {
         #[command(subcommand)]
         command: ShelfCommand,
+    },
+    /// Write a repo's standing report (console-api.md, Standing reports).
+    Report {
+        #[command(subcommand)]
+        command: ReportCommand,
     },
     /// Full-text search over the text of posts, decisions, journal lines,
     /// lessons and commitments, newest first (roles.md, section 10). A
@@ -461,14 +502,19 @@ pub enum Command {
     /// stack has little room left for.
     #[command(flatten)]
     Build(BuildCommand),
+    /// Back the store up now and push the copy off the host. yardd only.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
     /// Deploy the tools repo to every worker. yardd only.
     Tools {
         #[command(subcommand)]
         command: ToolsCommand,
     },
-    /// Name the commit of main to deploy yardd and its workers from: the
-    /// newest one whose full run passed (worker.md, section 9a). Read-only.
-    /// yardd only.
+    /// Deploy yardd and its workers from a commit of main whose full run
+    /// passed: start, watch, stop or roll back a deploy, or name the commit
+    /// to use (worker.md, section 9a). yardd only.
     Deploy {
         #[command(subcommand)]
         command: DeployCommand,
@@ -639,6 +685,10 @@ pub enum CliError {
     NoHost(String),
     #[error("{0}")]
     Service(String),
+    /// Refused because a deploy is not confirmed: the command changed
+    /// nothing. The text names the deploy.
+    #[error("{0}")]
+    Deploying(String),
     /// `yardd` gave no answer: the connection was refused, broke, or closed
     /// with nothing said, as when it restarts.
     #[error("{0}")]
@@ -662,10 +712,12 @@ pub enum CliError {
 
 impl CliError {
     /// The exit code: 1, but [`EXIT_UNREACHABLE`] for a wait that never
-    /// reached `yardd` by its timeout.
+    /// reached `yardd` by its timeout, and [`EXIT_DEPLOYING`] for a command
+    /// refused only until a deploy ends.
     pub fn code(&self) -> u8 {
         match self {
             CliError::WaitUnreachable(_) => EXIT_UNREACHABLE,
+            CliError::Deploying(_) => EXIT_DEPLOYING,
             _ => 1,
         }
     }
@@ -732,8 +784,12 @@ pub struct Env<'a> {
 fn delegated_refuses_writes(
     command: &Command,
     delegated: Option<&std::ffi::OsStr>,
+    slot_helper: Option<&std::ffi::OsStr>,
 ) -> Result<(), CliError> {
-    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+    // Only a placed helper may use the slot command before token lookup.
+    let builds = matches!(command, Command::Build(BuildCommand::Slot { .. }))
+        && slot_helper.is_some_and(|value| !value.is_empty());
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) || builds {
         return Ok(());
     }
     Err(CliError::Usage(
@@ -744,7 +800,7 @@ fn delegated_refuses_writes(
 }
 
 /// Whether `command` only reads. A command not listed is a write.
-fn reads_only(command: &Command) -> bool {
+pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
@@ -754,20 +810,45 @@ fn reads_only(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Search { .. }
         | Command::Pipeline { .. }
-        | Command::Stats { .. } => true,
-        Command::Status(StatusArgs { role, .. }) => role.is_none(),
+        | Command::Stats { .. }
+        | Command::Flake { .. }
+        | Command::Card(CardArgs {
+            command: CardCommand::Check { .. },
+        }) => true,
+        Command::Status(StatusArgs { role, note, .. }) => role.is_none() && note.is_none(),
+        Command::Deploy { command } => {
+            matches!(command, DeployCommand::Pick { .. } | DeployCommand::Status)
+        }
         Command::Ticket { command } => {
-            matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
+            matches!(
+                command,
+                TicketCommand::Show(_)
+                    | TicketCommand::List(_)
+                    | TicketCommand::Template(_)
+                    | TicketCommand::Ready
+            )
         }
-        Command::Activation { command } => !matches!(
+        Command::Activation { command } => matches!(
             command,
-            ActivationCommand::Start { .. }
-                | ActivationCommand::Stop { .. }
-                | ActivationCommand::End { .. }
+            ActivationCommand::Brief { .. }
+                | ActivationCommand::List { .. }
+                | ActivationCommand::Show { .. }
+                | ActivationCommand::Cost { .. }
         ),
-        Command::Job { command } => {
-            matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
+        Command::File { command } => {
+            matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
+        Command::Job { command } => {
+            matches!(
+                command,
+                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+            )
+        }
+        Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::Mark { glyph, colour, .. },
+        } => glyph.is_none() && colour.is_none(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Topic { command } => matches!(command, TopicCommand::List { .. }),
         Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
@@ -791,7 +872,9 @@ fn reads_only(command: &Command) -> bool {
 }
 
 /// `yard config check`: where each park reason goes under the config file,
-/// set beside where it went before the repo's role. Exit code 1 when any moved.
+/// set beside where it went before the repo's role, and who takes each repo's
+/// stall and churn alerts while their key is unset. Exit code 1 when any park
+/// route moved.
 ///
 /// Reads the file `--config` names and nothing else, kept out of [`run_in`],
 /// whose frame it would grow past clippy's stack limit.
@@ -800,8 +883,13 @@ fn config_check(cli: &Cli) -> Result<Output, CliError> {
     let path = cli.config.as_deref().ok_or_else(|| {
         CliError::Usage("give --config <yard.toml>: the file to check".to_string())
     })?;
-    let (text, found) = crate::config::route_check::report(&Config::load(path)?);
-    let mut output = Output::new(json!({ "changed": found }), text)?;
+    let config = Config::load(path)?;
+    let (mut text, found) = crate::config::route_check::report(&config);
+    let alerts = crate::config::route_check::ticket_alerts(&config);
+    for alert in &alerts {
+        text.push_str(&format!("\n{alert}"));
+    }
+    let mut output = Output::new(json!({ "changed": found, "alerts": alerts }), text)?;
     output.code = u8::from(!found.is_empty());
     Ok(output)
 }
@@ -817,7 +905,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 /// own and never the one a lane's check runs under.
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
-    delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
+    delegated_refuses_writes(
+        &cli.command,
+        std::env::var_os("YARD_DELEGATED").as_deref(),
+        std::env::var_os("YARD_JOB").as_deref(),
+    )?;
     // A read over a backup copy never reaches yardd or the live store; a
     // write is refused before anything is opened.
     if let Some(path) = &cli.backup {
@@ -870,7 +962,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let config = cli.config.as_deref().map(Config::load).transpose()?;
             return pipeline_command(command, None, config.as_ref());
         }
-        Command::Card(CardArgs { command }) => return card_command(command),
+        Command::Card(CardArgs {
+            command: command @ CardCommand::Check { .. },
+        }) => return card_command(command),
         // Reads the file `--config` names and nothing else: the check runs
         // before a deploy, with no yardd, token or store, on a candidate
         // config (parks.md section 2, D-1064-3).
@@ -919,18 +1013,6 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
-        Command::Activation {
-            command:
-                ActivationCommand::Permission {
-                    command: permission::PermissionCommand::Ask,
-                },
-        } => {
-            let mut stdin = String::new();
-            std::io::stdin()
-                .read_to_string(&mut stdin)
-                .map_err(CliError::Body)?;
-            return permission::ask(stdin, &mut ask);
-        }
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -1111,7 +1193,9 @@ fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliErro
 /// `yard card check`: the verdict `yard post --card` gives the file, and
 /// its text form.
 fn card_command(command: &CardCommand) -> Result<Output, CliError> {
-    let CardCommand::Check { file } = command;
+    let CardCommand::Check { file } = command else {
+        return Err(CliError::NeedsService("card withdraw"));
+    };
     let text = std::fs::read_to_string(file)
         .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
     let card = crate::store::QuestionCard::parse_file(&text)
@@ -1373,9 +1457,13 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
                 | TicketCommand::Capture(TicketCaptureArgs { body_file, .. }),
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
+        | Command::Edit(PostEditArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
         Command::Entry {
             command: EntryCommand::Set { file, .. },
+        } => Some(file),
+        Command::Report {
+            command: ReportCommand::Write { file, .. },
         } => Some(file),
         Command::Job {
             command: JobCommand::End { form, .. },
@@ -1461,13 +1549,55 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
             command: ParkCommand::Bundle { ticket, .. },
         }
         | Command::Unpark(UnparkArgs { ticket, .. }) => Some(store.ticket(*ticket)?.repo),
-        _ => None,
+        // `ci_ended` is refused on what the ticket's PR shows, `main:` on
+        // what main's history does.
+        command => match awaited_trigger(command).map(Trigger::parse) {
+            Some(Ok(Trigger::CiEnded(ticket))) => Some(store.ticket(ticket)?.repo),
+            Some(Ok(Trigger::MainGreen { repo, .. })) => Some(repo),
+            _ => None,
+        },
     })
+}
+
+/// The trigger a command is about to wait for, which may need GitHub to say
+/// whether it has happened: a commitment's, or a merge hold's `--until`.
+pub(crate) fn awaited_trigger(command: &Command) -> Option<&str> {
+    match command {
+        Command::Commitment {
+            command: CommitmentCommand::Add { when, .. },
+        } => Some(when),
+        Command::Ticket {
+            command:
+                TicketCommand::Hold(HoldArgs {
+                    merge_only: true,
+                    clear: false,
+                    until,
+                    ..
+                }),
+        } => until.as_deref(),
+        _ => None,
+    }
 }
 
 /// Run a command and return what it prints. `stdin` is read only for a body
 /// given as `-`.
 pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
+    if let Some(when) = awaited_trigger(command) {
+        let config = Arc::new(env.config.clone());
+        conductor::check_ci_ended_add(env.store, &config, when, |repo, pr| {
+            Ok::<_, CliError>(Some(
+                env.github
+                    .fetch_pr(repo, pr)
+                    .map_err(ConductorError::from)?,
+            ))
+        })?;
+        conductor::check_main_green_add(&config, when, |repo, shas, counted| {
+            Ok::<_, CliError>(
+                conductor::main_since(env.github, repo, shas, counted)
+                    .map_err(ConductorError::from)?,
+            )
+        })?;
+    }
     match command {
         Command::Run(RunArgs {
             ticket,
@@ -1688,7 +1818,8 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
-        Command::Shelf { command } => shelf::shelf_command(command, store),
+        Command::Shelf { command } => shelf::shelf_command(command, store, config),
+        Command::Report { command } => report::report_command(command, store, config, stdin),
         Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {
@@ -1714,7 +1845,7 @@ pub fn execute_store_on(
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
-        Command::Activation { command } => activation_command(command, store, config, stdin),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {
@@ -1730,8 +1861,9 @@ pub fn execute_store_on(
         Command::Job { .. } => Err(CliError::NeedsService("job")),
         Command::Build(BuildCommand::Slot { .. }) => Err(CliError::NeedsService("slot")),
         Command::Build(BuildCommand::Cache { .. }) => Err(CliError::NeedsService("cache clear")),
+        Command::Backup { .. } => Err(CliError::NeedsService("backup now")),
         Command::Tools { .. } => Err(CliError::NeedsService("tools deploy")),
-        Command::Deploy { .. } => Err(CliError::NeedsService("deploy pick")),
+        Command::Deploy { .. } => Err(CliError::NeedsService("deploy")),
         Command::Host {
             command: HostCommand::Resume { host, step, by },
         } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),
@@ -1772,9 +1904,18 @@ pub fn execute_store_on(
             settings_command(command, store, config, crate::store::ADMIN)
         }
         Command::Status(StatusArgs {
+            note: Some(repo),
+            by,
+            ..
+        }) => {
+            let id = store.note_status(repo, named(by)?)?;
+            Output::new(json!({ "activation": id, "repo": repo }), format!("A-{id}"))
+        }
+        Command::Status(StatusArgs {
             role: Some(role),
             doing,
             waiting,
+            ..
         }) => {
             let status = store.set_role_status(
                 &config.role_names(),
@@ -1794,6 +1935,13 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
+        Command::Card(CardArgs {
+            command: CardCommand::Withdraw { id, by, why },
+        }) => {
+            let post = store.withdraw_question(*id, named(by)?, why)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
         Command::Stats { command } => stats::stats_command(command, store, config),
@@ -1810,6 +1958,7 @@ pub fn execute_store_on(
                 text,
             )
         }
+        Command::Edit(args) => post_edits::edit(store, config, args, stdin),
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {
@@ -1870,6 +2019,9 @@ pub fn execute_store_on(
             let text = work.slug.clone();
             Output::new(work, text)
         }
+        Command::Work {
+            command: command @ WorkCommand::Edit { .. },
+        } => works::edit(command, store),
         Command::Role {
             command:
                 RoleCommand::Mark {
@@ -1891,6 +2043,9 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Picture { file, clear, by },
         } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
+        Command::Role {
+            command: RoleCommand::Name { text, clear, by },
+        } => roles::role_name(store, config, text.as_deref(), *clear, by.as_deref()),
         Command::Role { command } => roles::role_rest(command, store, config),
         Command::Work {
             command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
@@ -2063,7 +2218,11 @@ pub fn execute_store_on(
             let by = named(by)?;
             ruling_given(config, by, "park move", ruling.is_some())?;
             let row = store.move_park(*ticket, to, by, ruling.as_deref(), guard)?;
-            let text = event_line(&row);
+            let mut text = event_line(&row);
+            if let Some(trigger) = row.payload["dropped_until"].as_str() {
+                text +=
+                    &format!("\nthe stop's `--until {trigger}` is dropped: the new taker decides");
+            }
             Output::new(row, text)
         }
         // The bundle is written by the runner on the ticket's host, which

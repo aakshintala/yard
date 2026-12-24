@@ -1,7 +1,7 @@
 //! The role reads of the console API: `GET /api/roles`,
 //! `GET /api/roles/{name}` and `GET /api/roles/{name}/activations`
-//! (`docs/design/console-api.md`). A role's open
-//! topics with the owner are `GET /api/topics?state=open&role=<name>`, so
+//! (`docs/design/console-api.md`). A role's
+//! threads with the owner are `GET /api/topics?state=any&role=<name>`, so
 //! the sheet does not repeat them.
 
 use serde_json::{Value, json};
@@ -21,17 +21,36 @@ fn head(name: &str, status: Option<&RoleStatus>) -> Value {
     })
 }
 
-/// `GET /api/roles`: `roles` are the config's role names.
+/// `GET /api/roles`: `roles` are the config's role names; `callers` are the
+/// identities that run `yard job run` and are no role (`owner`, t-1211), whose
+/// jobs are read at `/api/roles/owner/activations`.
 pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     let roles = roles
         .iter()
         .map(|name| Ok(head(name, store.role_status(name)?.as_ref())))
         .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(json!({ "roles": roles }))
+    let owner = crate::service::actor::OWNER_IDENTITY;
+    Ok(json!({ "roles": roles, "callers": [head(owner, None)] }))
 }
 
-/// `GET /api/roles/{name}`; `None` for a name not in `roles`.
-pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, StoreError> {
+/// `GET /api/roles/{name}`; `None` for a name not in `roles`. `jobs` are
+/// the roles yard runs as jobs: any other has no state.
+pub fn one(
+    store: &Store,
+    roles: &[&str],
+    jobs: &[&str],
+    name: &str,
+) -> Result<Option<Value>, StoreError> {
+    // One snapshot, so the state agrees with the running jobs and the count.
+    store.reading(|| snapshot(store, roles, jobs, name))
+}
+
+fn snapshot(
+    store: &Store,
+    roles: &[&str],
+    jobs: &[&str],
+    name: &str,
+) -> Result<Option<Value>, StoreError> {
     if !roles.contains(&name) {
         return Ok(None);
     }
@@ -46,6 +65,14 @@ pub fn one(store: &Store, roles: &[&str], name: &str) -> Result<Option<Value>, S
     if let Value::Object(map) = &mut value {
         let waiting = status.map(|status| status.waiting).unwrap_or_default();
         map.insert("waiting".to_string(), json!(waiting));
+        let now = jobs.contains(&name).then(|| store.role_jobs(name));
+        let now = now.transpose()?;
+        map.insert("state".to_string(), json!(now.map(|now| now.state)));
+        map.insert("cause".to_string(), json!(now.and_then(|now| now.cause)));
+        let idle_since = now.and_then(|now| now.idle_since).map(|at| at.0);
+        map.insert("idle_since".to_string(), json!(idle_since));
+        map.insert("running".to_string(), json!(store.running_jobs(name)?));
+        map.insert("queued".to_string(), json!(store.queued_jobs(name)?));
         map.insert("posts".to_string(), json!(posts));
         map.insert("lessons".to_string(), lessons(store, name)?);
         let week = Timestamp(store.now().0 - WEEK_MS);
@@ -63,14 +90,15 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// `GET /api/roles/{name}/activations?days=<n>` (`docs/design/roles.md`,
 /// section 6): per UTC day, newest first, the role's activations and their
 /// usage beside the long session's recorded day, then each activation
-/// queued or ended in those days, newest first. `None` for a name not in `roles`.
+/// queued or ended in those days, newest first. `None` for a name not in `roles` and
+/// not the `owner` identity, whose jobs run outside any role (t-1211).
 pub fn activations(
     store: &Store,
     roles: &[&str],
     name: &str,
     days: i64,
 ) -> Result<Option<Value>, StoreError> {
-    if !roles.contains(&name) {
+    if !roles.contains(&name) && name != crate::service::actor::OWNER_IDENTITY {
         return Ok(None);
     }
     let days = u32::try_from(days).unwrap_or(1);
@@ -86,6 +114,9 @@ pub fn activations(
                 "cache_write": day.cache_write,
                 "tokens_out": day.tokens_out,
                 "wall_ms": day.wall_ms,
+                "delegated_jobs": day.delegated_jobs,
+                "delegated_tokens": day.delegated_tokens,
+                "delegated_missing": day.delegated_missing,
                 "misses_by_role": day.misses_by_role,
                 "misses_by_others": day.misses_by_others,
                 "session": day.session.as_ref().map(|session| json!({
@@ -172,9 +203,8 @@ fn commitments(store: &Store, name: &str) -> Result<Value, StoreError> {
 /// merged, oldest first.
 fn repo_decisions(store: &Store, name: &str) -> Result<Value, StoreError> {
     let decisions: Vec<Value> = store
-        .repo_decisions(None, Some(name))?
+        .live_role_repo_decisions(name)?
         .iter()
-        .filter(|decision| decision.state.live())
         .map(|decision| {
             let reach = decision.post.decision.as_ref();
             json!({

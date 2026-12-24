@@ -262,6 +262,34 @@ fn a_red_run_after_the_fix_closed_files_a_new_ticket() {
     assert!(notes(&store, first).is_empty());
 }
 
+/// A red main leaves a failing test's closed flake ticket closed and names
+/// it in the fix it files (D-1520-1).
+#[test]
+fn a_red_main_names_the_closed_flake_ticket_and_leaves_it_closed() {
+    let lanes = Arc::new(RedRun::new());
+    lanes.red("ccc333", &[], "aaa111", &["net::a"]);
+    let (mut dispatcher, store, _dir) = red_main("fix-flake", lanes.clone());
+    let flake = store
+        .new_ticket(&crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Flaky test: net::a".to_string(),
+            body: "Fails now and then.".to_string(),
+            kind: crate::store::TicketKind::Bug,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: crate::types::Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    store.close_ticket(flake).unwrap();
+    dispatcher.tick().unwrap();
+    let fix = &fixes(&store)[0];
+    let line = format!("{flake}, now closed, tracked `net::a`.");
+    assert!(fix.body.ends_with(&line), "{}", fix.body);
+    assert_eq!(store.ticket(flake).unwrap().state, TicketState::Closed);
+}
+
 /// A rerun of the head that fails more tests is a new run: it is noted on
 /// the open ticket with its new names, and one rerun is filed once however
 /// many ticks read it; after the fix closed, a red rerun files a successor.

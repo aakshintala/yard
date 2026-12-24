@@ -836,7 +836,7 @@ fn state_any_pages_open_and_closed_together_by_the_last_post() {
     let mut seen: Vec<i64> = page.into_iter().chain(ids(&rest)).collect();
     seen.sort_unstable();
     assert_eq!(seen, made);
-    assert_eq!(status(&get(world.addr, "/api/topics?state=some")), "400");
+    assert_eq!(status(&owner_get(&world, "/api/topics?state=some")), "400");
 }
 
 #[test]
@@ -895,9 +895,9 @@ fn direct_reads_the_owners_threads_with_a_role_as_rows_30_to_a_page_in_started_o
         json_of(&world, "/api/direct/switchyard")["topics"],
         json!([])
     );
-    assert_eq!(status(&get(world.addr, "/api/direct/nobody")), "404");
+    assert_eq!(status(&owner_get(&world, "/api/direct/nobody")), "404");
     assert_eq!(
-        status(&get(world.addr, "/api/direct/flywheel?before=x")),
+        status(&owner_get(&world, "/api/direct/flywheel?before=x")),
         "400"
     );
 }
@@ -958,7 +958,21 @@ fn rows_carry_the_root_text_and_repliers_and_order_started_pages_by_before() {
         (&short["root_text"], &short["root_more"], &short["repliers"]),
         (&json!("Short 3."), &json!(false), &json!([]))
     );
-    assert_eq!(status(&get(world.addr, "/api/topics?order=newest")), "400");
+    assert_eq!(short["root_edited"], false);
+    world
+        .store
+        .edit_post(ids_made[3], 1, "owner", "Short, edited.")
+        .unwrap();
+    let edited = json_of(&world, "/api/topics?work=eval&state=any&order=started");
+    let row = &edited["topics"][0];
+    assert_eq!(
+        (&row["root_text"], &row["root_edited"]),
+        (&json!("Short, edited."), &json!(true))
+    );
+    assert_eq!(
+        status(&owner_get(&world, "/api/topics?order=newest")),
+        "400"
+    );
 }
 
 /// Started order is the order roots were made, by root id, the same as the
@@ -1131,7 +1145,7 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
         .find(|row| row["role"] == "flywheel")
         .unwrap();
     assert_eq!(&direct["mark"], flywheel);
-    assert_eq!(direct["activity"], Value::Null);
+    assert_eq!(direct["state"], Value::Null);
     world
         .store
         .set_mark(
@@ -1209,25 +1223,6 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
         .collect();
     assert!(by.contains(&(asked, "surveyor".to_string())), "{by:?}");
     assert!(by.iter().any(|(_, who)| who == "yardd"), "{by:?}");
-
-    // A role that picked up the owner's post in a Direct thread has it.
-    let flywheel_row = |world: &World| {
-        json_of(world, "/api/nav")["direct"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["role"] == "flywheel")
-            .unwrap()["activity"]
-            .clone()
-    };
-    assert_eq!(flywheel_row(&world), Value::Null);
-    let ask = world
-        .store
-        .new_post(&post("owner", "flywheel", PostKind::Post, None, "Look."))
-        .unwrap()
-        .id;
-    world.store.pick_up("flywheel", &[ask]).unwrap();
-    assert_eq!(flywheel_row(&world), json!("has_it"));
 }
 
 /// A tag puts nothing in Needs you, through a close and a reopen too; a
@@ -2074,6 +2069,7 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
     assert!(listed(alert));
     let alerts = json_of(&world, "/api/needs-you")["alerts"].clone();
     assert!(!alerts.to_string().contains("Main broke."), "{alerts}");
+    world.store.subscribe_topic(alert, "surveyor").unwrap();
     reply(&world, "flywheel", alert, "Looking.");
     assert_eq!(needs_you(), 1);
     ok(
@@ -2482,6 +2478,24 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
     assert_eq!(work_of(in_work), "eval");
     assert_eq!(work_of(in_stream), "flaky-tests");
     assert_eq!(work_of(in_general), Value::Null);
+    // Each row carries its thread's place (D-1485-1): with no work, the role
+    // of a Direct thread, and "General" only for a thread in General.
+    let shared = asked(None, None, "With two roles?");
+    reply(&world, "flywheel", shared, "I am in this too.");
+    let needs = json_of(&world, "/api/needs-you");
+    let place_of = |id: i64| {
+        needs["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is owed: {needs}"))["place"]
+            .clone()
+    };
+    assert_eq!(place_of(in_work), "#eval");
+    assert_eq!(place_of(in_stream), "#flaky-tests");
+    assert_eq!(place_of(in_general), "surveyor");
+    assert_eq!(place_of(shared), "General");
 
     // The surveyor's questions to the owner outside any work are Direct
     // threads; the flywheel has none.
@@ -2694,23 +2708,6 @@ fn a_ticket_read_lists_the_threads_that_name_it() {
         ))
         .unwrap()
         .id;
-    // A permission request's thread is shown nowhere (D-1184-1), even when
-    // its reason names the ticket.
-    let activation =
-        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
-    let ask = crate::store::PermissionAsk {
-        activation,
-        tool: "Bash".to_string(),
-        input: "git push".to_string(),
-        removed: 0,
-        reason: "t-45 needs the push".to_string(),
-        session: None,
-        input_hash: "h".to_string(),
-    };
-    assert!(matches!(
-        world.store.ask_permission(&ask, 600_000, 5).unwrap(),
-        crate::store::Asked::Waiting(_)
-    ));
     let read = json_of(&world, &format!("/api/tickets/{ticket}"));
     assert_eq!(
         read["threads"],
@@ -2887,7 +2884,7 @@ fn general_leaves_out_ended_yardd_notices_until_someone_else_posts() {
     let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
     // A notice that needs nothing is left out from the start.
     assert_eq!(list(), [open, dismissed]);
-    world.store.dismiss_alerts(&[dismissed]).unwrap();
+    world.store.dismiss_waiting(&[dismissed]).unwrap();
     assert_eq!(list(), [open], "an ended notice is still listed");
     let general = json_of(&world, "/api/topics?general=1&state=any");
     assert_eq!(general["unread"]["count"], 1, "{general}");

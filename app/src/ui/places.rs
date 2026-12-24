@@ -7,14 +7,14 @@
 //! was. Search and Settings open over the place and keep the thread. A thread opened by a route
 //! (a link, search, Next thread that needs you) moves to its home with the thread beside it. On
 //! iPhone, one screen at a time, a move closes the thread and nothing is opened again: Back
-//! walks the stack.
+//! walks the stack. A role's page keeps its open sheet the same way, under the thread.
 
 use std::collections::HashMap;
 
 use rune::Tx;
 
 use super::channel::{self, Place};
-use super::{Screen, State, WIDE, home, thread};
+use super::{Screen, State, WIDE, answers, home, thread};
 use crate::client::topics;
 
 /// A place the main column can show, as it is opened again.
@@ -70,6 +70,8 @@ pub(super) struct Places {
     here: Option<Spot>,
     /// The thread each place had open when it was left, by [`Spot::key`]; for the session.
     kept: HashMap<String, Screen>,
+    /// The sheet each role's page had open when it was left, by the role; for the session.
+    sheets: HashMap<String, Screen>,
     /// The places left on a wide window, the last one left last: Back returns to it.
     left: Vec<Spot>,
     /// Back is opening the place it returns to: the place left is not added to `left`.
@@ -84,6 +86,17 @@ pub(super) struct Places {
     /// A thread opened again for the place gone back to, by its uid, and where its posts were
     /// scrolled.
     scroll: Option<(u64, f32)>,
+    /// The thread or shelf an image was opened over on a wide window, by its id on the stack.
+    under: Option<Under>,
+}
+
+/// Where the pane under a full-size image was scrolled. The image takes the whole window, so on
+/// a wide one the pane is not drawn beside it and Rune forgets its scroll.
+struct Under {
+    id: u64,
+    y: f32,
+    /// The image has closed: the pane is scrolled to `y` once it is laid out again.
+    closed: bool,
 }
 
 fn wide(st: &State) -> bool {
@@ -122,6 +135,7 @@ pub(super) fn stash(st: &mut State) {
     if pending {
         st.places.homing = None;
     }
+    keep_sheet(st);
     drop(st.nav.pop_to_root());
     st.nav.settle();
     // With no thread open, what the place kept stays: a page over it (a ticket's) held it.
@@ -132,6 +146,49 @@ pub(super) fn stash(st: &mut State) {
         drop(st.places.kept.insert(here.key(), screen));
     }
     st.prune();
+}
+
+/// On a wide window, takes an open role's sheet for its page, before the stack is cleared. A
+/// stub that the clearing drops stands in its place on the stack.
+fn keep_sheet(st: &mut State) {
+    if !wide(st) {
+        return;
+    }
+    let open = st.nav.entries().to_vec();
+    let kept = st.screens.iter_mut().find_map(|(id, screen)| match screen {
+        Screen::Sheet(s) if open.contains(id) => {
+            let role = s.role.clone();
+            let gone = Screen::Stub(super::stub::Stub::new(""));
+            Some((role, std::mem::replace(screen, gone)))
+        }
+        _ => None,
+    });
+    if let Some((role, screen)) = kept {
+        drop(st.places.sheets.insert(role, screen));
+    }
+}
+
+/// Opens a kept sheet of `role` again, under the thread on top if one is.
+fn restore_sheet(st: &mut State, role: &str) {
+    let Some(screen) = st.places.sheets.remove(role) else {
+        return;
+    };
+    if st.open().any(|s| matches!(s, Screen::Sheet(_))) {
+        return;
+    }
+    let thread = open_thread(st).filter(|id| id == st.nav.top());
+    if thread.is_some() {
+        let _ = st.nav.pop();
+    }
+    let id = st.next;
+    st.next += 1;
+    st.screens.push((id, screen));
+    drop(st.nav.push_at(id, st.clock));
+    if let Some(thread) = thread {
+        drop(st.nav.push_at(thread, st.clock));
+    }
+    st.nav.settle();
+    super::sheet::revive(st, role);
 }
 
 /// The screen `id`, taken out of the screens once the stack no longer holds it.
@@ -145,10 +202,16 @@ fn take(st: &mut State, id: u64) -> Option<Screen> {
 /// to. Choosing the place already there, or a screen that opens over it, is no move.
 pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
     let Some(to) = Spot::of(screen) else {
+        keep_sheet(st);
         return false;
     };
     let here = st.places.here.clone();
+    keep_sheet(st);
     if here.as_ref().is_some_and(|h| h.key() == to.key()) {
+        // A notification's card is shown with no thread over it: the thread is kept.
+        if to == Spot::Needs && answers::wanted(st) {
+            stash(st);
+        }
         return false;
     }
     if st.places.carry.is_none() {
@@ -176,20 +239,31 @@ pub(super) fn carried(st: &State) -> Option<u64> {
 }
 
 /// After a screen opened as place `to`: it is the place here, and on a wide window with no
-/// thread beside it, the thread it had open when left opens beside it again.
+/// thread beside it, the thread it had open when left opens beside it again, unless a press on a
+/// notification opened it on a confirm card.
 pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
     st.places.carry = None;
     let Some(to) = to else {
         return;
     };
     let key = to.key();
+    let role = match &to {
+        Spot::Channel(Place::Role(role)) => Some(role.clone()),
+        _ => None,
+    };
     st.places.here = Some(to);
+    if let Some(role) = role
+        && wide(st)
+    {
+        restore_sheet(st, &role);
+    }
     if open_thread(st).is_some() {
         // A thread carried here, or kept on choosing the place again, is now its thread.
         drop(st.places.kept.remove(&key));
         return;
     }
-    if !wide(st) {
+    // A notification asked for a card here: the thread stays kept until the place is next chosen.
+    if !wide(st) || (key == Spot::Needs.key() && answers::wanted(st)) {
         return;
     }
     let Some(screen) = st.places.kept.remove(&key) else {
@@ -233,7 +307,9 @@ pub(super) fn hold(st: &mut State) {
 
 /// After Back: the place on top opens the thread it kept, if it has one.
 pub(super) fn returned(st: &mut State) {
-    let to = Spot::of(st.top());
+    // A role's sheet on top is beside its page: the page is the place.
+    let top = st.open().filter(|s| !matches!(s, Screen::Sheet(_))).last();
+    let to = top.and_then(Spot::of);
     if to.is_some() {
         arrive(st, to);
     }
@@ -261,6 +337,23 @@ pub(super) fn back(st: &mut State) -> bool {
     true
 }
 
+/// The thread bar's Close: the thread on top closes as by Back, and where its place is under
+/// it, with at most a role's sheet between, a thread a route kept for that place does not open in its stead.
+pub(super) fn close_thread(st: &mut State) {
+    // A role's sheet is beside its page, as in `returned`: the page is what is under.
+    let under = st.nav.entries().iter().rev().skip(1);
+    let under = under
+        .map(|id| st.screen(*id))
+        .find(|s| !matches!(s, Screen::Sheet(_)))
+        .and_then(Spot::of);
+    if let (Some(under), Some(here)) = (under, &st.places.here)
+        && under.key() == here.key()
+    {
+        st.places.kept.remove(&here.key());
+    }
+    super::back(st);
+}
+
 /// Opens a thread by a route that goes to its home (a link, a search result, Next thread that
 /// needs you): `open` opens thread `id`. The thread open before is kept for the place, and the
 /// new one goes to its home once read ([`tick`]).
@@ -283,6 +376,64 @@ pub(super) fn route(st: &mut State, id: u64, open: impl FnOnce(&mut State)) {
     }
 }
 
+/// Before an image or a text file opens over the screen on top: on a wide window, keeps where a thread the owner
+/// had scrolled up, or a shelf, was scrolled, for [`uncover`].
+pub(super) fn cover(st: &mut State) {
+    let y = match st.top() {
+        _ if !wide(st) => None,
+        Screen::Thread(t) => thread::keep::offset(t),
+        Screen::Shelf(s) => s.scroll.get(),
+        _ => None,
+    };
+    let id = *st.nav.top();
+    st.places.under = y.map(|y| Under {
+        id,
+        y,
+        closed: false,
+    });
+}
+
+/// Once the image or text file has closed, however it did, scrolls the pane it was opened over to where it
+/// was. Returns whether anything changed.
+fn uncover(st: &mut State, tx: &mut Tx) -> bool {
+    // A link in a text file opens over it: what is under stays covered until the file closes.
+    if st
+        .open()
+        .any(|s| matches!(s, Screen::Image(_) | Screen::TextFile(_)))
+    {
+        return false;
+    }
+    let Some(under) = st.places.under.take() else {
+        return false;
+    };
+    if *st.nav.top() != under.id {
+        return false;
+    }
+    match st.top() {
+        Screen::Thread(t) => {
+            let _ = thread::keep::rewind(t);
+            st.places.scroll = Some((t.uid(), under.y));
+        }
+        Screen::Shelf(s) if !under.closed => {
+            // Forgotten, so the next place reported is of the shelf laid out again.
+            s.scroll.set(None);
+            st.places.under = Some(Under {
+                closed: true,
+                ..under
+            });
+        }
+        Screen::Shelf(s) if s.scroll.get().is_some() => {
+            tx.scroll_to_instant("shelf-body", 0.0, under.y);
+        }
+        Screen::Shelf(_) => {
+            st.places.under = Some(under);
+            return false;
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Runs each frame: moves a routed thread to its home once it is read, and scrolls a thread
 /// opened again to where it was. Returns whether anything changed.
 pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
@@ -302,6 +453,7 @@ pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
             }
         }
     }
+    changed |= uncover(st, tx);
     if let Some((uid, y)) = st.places.scroll
         && let Screen::Thread(t) = st.top()
     {
@@ -339,6 +491,18 @@ pub(super) fn go(st: &mut State, place: Place) -> bool {
     channel::open(st, place);
     st.places.carry = None;
     true
+}
+
+/// The channel `slug` is now shown by `name`: Back and the place kept open it under that name.
+pub(super) fn renamed(st: &mut State, slug: &str, name: &str) {
+    let places = &mut st.places;
+    for spot in places.here.iter_mut().chain(places.left.iter_mut()) {
+        if let Spot::Channel(Place::Channel(topics::Channel::Work(of), shown)) = spot
+            && of == slug
+        {
+            name.clone_into(shown);
+        }
+    }
 }
 
 /// The search a picked result left, to show again.

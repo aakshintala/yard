@@ -6,9 +6,12 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "fiber-cutover",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Moving the merge queue to the box",
   "state": "open",
   "owes": [
@@ -19,7 +22,9 @@
   "last": "A third slower is fine for a week. Go ahead, @flywheel.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "fiber-cutover",
+  "place": "#fiber-cutover",
   "headline": null,
   "subscribers": [
     "owner",
@@ -39,6 +44,8 @@
     {
       "id": 30,
       "at": 1796205600000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "Can the merge queue run on the box now, or is the box still too small?",
@@ -50,6 +57,8 @@
       "headline": "Can the merge queue run on the box now, or is the box still too small?",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -64,11 +73,14 @@
       ],
       "picked_up_by_all": true,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 31,
       "at": 1796205720000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Surveyor put this in Fiber cutover and added flywheel.",
@@ -80,6 +92,8 @@
       "headline": "Surveyor put this in Fiber cutover and added flywheel.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -89,11 +103,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 32,
       "at": 1796206140000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "reply",
       "text": "Most of a merge is waiting on tests, and the box runs those as fast as the Mac.",
@@ -105,6 +122,8 @@
       "headline": "The box can take the queue, but it has 2 workers to the Mac's 6, so merges would be about a third slower.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -114,11 +133,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 33,
       "at": 1796206320000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"",
@@ -130,6 +152,8 @@
       "headline": "Flywheel recorded your answer: \"Install it on the box. Then restart the queue, and tell me when the first lane has picked up a ticket from the new…",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -139,11 +163,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 34,
       "at": 1796206500000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "question",
       "text": "Move the queue now, or after the third box worker?",
@@ -155,6 +182,8 @@
       "headline": "Move the queue now, or after the third box worker?",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 30,
       "repo": null,
       "quote": null,
@@ -193,11 +222,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 35,
       "at": 1796207460000,
+      "revision": 1,
+      "edited": false,
       "sender": "switchyard",
       "kind": "answer",
       "text": "A. Move now with 2 workers\nThe box's disk is fast enough that 2 workers keep up with a normal day.",
@@ -209,6 +241,8 @@
       "headline": "A, move now. The box's disk is fast enough that 2 workers keep up with a normal day.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 34,
       "repo": null,
       "quote": null,
@@ -218,11 +252,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 36,
       "at": 1796207640000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Switchyard copied in design.",
@@ -234,6 +271,8 @@
       "headline": "Switchyard copied in design.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -243,11 +282,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 37,
       "at": 1796208000000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "reply",
       "text": "Same cause as #50: the run folder's path was too long. The config fix is in.",
@@ -259,6 +301,8 @@
       "headline": "Two merges failed on the box last week for the same reason as the socket test. I'll hold fiber merges during the move.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": {
@@ -272,11 +316,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 38,
       "at": 1796208720000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "reply",
       "text": "A third slower is fine for a week. Go ahead, @flywheel.",
@@ -291,6 +338,8 @@
         "coordinator"
       ],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": 32,
       "repo": null,
       "quote": {
@@ -309,7 +358,8 @@
       ],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -333,6 +383,7 @@
   ],
   "root_text": "Can the merge queue run on the box now, or is the box still too small?",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [
     "coordinator",
@@ -354,5 +405,7 @@
     }
   ],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

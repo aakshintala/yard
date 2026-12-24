@@ -25,11 +25,14 @@
 //! environment through `start`'s `env` ([`session_env`]); the reading of `compaction_completed` and
 //! `fiber_started`; the job's effort as Fiber's thinking level; the usage
 //! a lost hub leaves; `cost: null` read as an unknown cost; the window a
-//! lane's session compacts at as `compaction.tokens`; and [`forget`], which
-//! deletes a removed worktree's sessions through the hub.
+//! lane's session compacts at as `compaction.tokens`; [`answers`], which says
+//! whether the hub answers; and [`forget`], which deletes a removed
+//! worktree's sessions through the hub.
 
+pub mod answers;
 pub mod forget;
 pub mod hub;
+pub mod stop;
 
 use crate::{Clock, Ended, Event, Handle, Outcome, Spec, Usage};
 use serde_json::Value;
@@ -159,8 +162,12 @@ fn start_overrides(spec: &Spec) -> Vec<String> {
 /// The hub's socket for a job: `FIBER_HOME` from the job's environment when
 /// it sets one, else the process's, else `~/.fiber`.
 pub fn socket(spec: &Spec) -> Result<PathBuf, String> {
-    let given = spec
-        .env
+    socket_in(&spec.env)
+}
+
+/// [`socket`] for a job whose environment is `env`.
+fn socket_in(env: &[(String, String)]) -> Result<PathBuf, String> {
+    let given = env
         .iter()
         .rev()
         .find(|(k, _)| k == "FIBER_HOME")
@@ -243,7 +250,7 @@ pub(crate) fn attempt(
     let request = hub::HubRequest {
         cwd: spec.cwd.display().to_string(),
         model: spec.model.clone(),
-        prompt: spec.prompt.clone(),
+        prompt: spec.one_message(),
         bounds: hub::Bounds::default(),
         overrides: start_overrides(spec),
         env: session_env(spec),
@@ -600,6 +607,11 @@ struct FiberState {
     last_assistant: Option<String>,
     phase: Option<String>,
     usage_by_generation: HashMap<String, Tokens>,
+    /// First response action and generation; usage is held until the generation ends.
+    call1_action: Option<String>,
+    call1_generation: Option<String>,
+    call1_pending: Option<Event>,
+    call1_seen: bool,
     /// Fiber's version: `fiber_started`'s, else the hub's hello.
     version: Option<String>,
     /// The first model id a `usage_recorded` gave.
@@ -624,6 +636,18 @@ struct FiberState {
 }
 
 impl FiberState {
+    fn flush_call1(&mut self) {
+        if !self.call1_seen && (self.call1_action.is_some() || self.call1_pending.is_some()) {
+            self.call1_seen = true;
+            self.log
+                .push(self.call1_pending.take().unwrap_or(Event::Call1Usage {
+                    input: None,
+                    cache_read: None,
+                    cache_write: None,
+                }));
+        }
+    }
+
     fn tokens_so_far(&self) -> f64 {
         self.usage_by_generation
             .values()
@@ -878,6 +902,12 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
     let payload = ev.get("payload");
     match kind {
         "tool_call_requested" => {
+            if state.call1_action.is_none() && !state.call1_seen {
+                state.call1_action = ev
+                    .get("action_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
             record_request(&ev, state);
             if let Some(name) = payload.and_then(|p| p.get("name")).and_then(|n| n.as_str())
                 && !name.is_empty()
@@ -895,6 +925,12 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             true
         }
         "text_completed" => {
+            if state.call1_action.is_none() && !state.call1_seen {
+                state.call1_action = ev
+                    .get("action_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
             if let Some(text) = payload.and_then(|p| p.get("text")).and_then(|t| t.as_str()) {
                 let truncated: String = text.chars().take(200).collect();
                 let id = ev.get("action_id").and_then(|a| a.as_str()).unwrap_or("");
@@ -920,6 +956,48 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                 state.model = non_empty(payload, "model");
             }
             let tokens = payload.and_then(|p| p.get("tokens"));
+            let action = ev.get("action_id").and_then(Value::as_str);
+            if !state.call1_seen
+                && state
+                    .call1_generation
+                    .as_deref()
+                    .is_some_and(|g| g != generation)
+            {
+                state.flush_call1();
+            }
+            if !state.call1_seen
+                && (state.call1_action.is_none() || action == state.call1_action.as_deref())
+            {
+                state.call1_generation = Some(generation.to_string());
+                let count = |key: &str| {
+                    tokens
+                        .and_then(|t| t.get(key))
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .map(|n| n as u64)
+                };
+                let cache_write = tokens.and_then(|t| t.get("cache_write")).and_then(|v| {
+                    let valid = |n: f64| n.is_finite() && n >= 0.0;
+                    if let Some(n) = v.as_f64().filter(|n| valid(*n)) {
+                        Some(n as u64)
+                    } else {
+                        let values = v.as_object()?;
+                        if values.is_empty() {
+                            return None;
+                        }
+                        let mut sum = 0.0;
+                        for value in values.values() {
+                            sum += value.as_f64().filter(|n| valid(*n))?;
+                        }
+                        valid(sum).then_some(sum as u64)
+                    }
+                });
+                state.call1_pending = Some(Event::Call1Usage {
+                    input: count("input"),
+                    cache_read: count("cache_read"),
+                    cache_write,
+                });
+            }
             let seen = Tokens {
                 input_tokens: finite(tokens.and_then(|t| t.get("input"))),
                 output_tokens: finite(tokens.and_then(|t| t.get("output"))),
@@ -955,7 +1033,10 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             }
             changed
         }
-        "turn_completed" => changed,
+        "turn_completed" => {
+            state.flush_call1();
+            changed
+        }
         // Added here: Fiber's docs/events.md, "compaction_completed".
         "compaction_completed" => {
             if payload
@@ -985,6 +1066,7 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             changed
         }
         "fiber_exited" => {
+            state.flush_call1();
             state.exited = Some(ev.clone());
             state.exited_session = ev
                 .get("session_id")
@@ -1340,6 +1422,81 @@ mod tests {
         );
         assert_eq!(sub.cost_usd, Some(0.75));
         assert!(sub.cost_estimated);
+    }
+
+    #[test]
+    fn first_generation_usage_is_reported_once() {
+        let state = fold(&[
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g1","tokens":{"input":10,"cache_read":4,"cache_write":{"x":3}}}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g1","tokens":{"input":11,"cache_read":4,"cache_write":{"x":3}}}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":50,"cache_read":5,"cache_write":{"x":7}}}}),
+        ]);
+        assert_eq!(
+            state.log,
+            [Event::Call1Usage {
+                input: Some(11),
+                cache_read: Some(4),
+                cache_write: Some(3)
+            }]
+        );
+        let missing = fold(&[
+            json!({"kind":"text_completed","payload":{"text":"first"}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":50,"cache_read":5,"cache_write":7}}}),
+            json!({"kind":"turn_completed"}),
+        ]);
+        assert_eq!(
+            missing
+                .log
+                .iter()
+                .filter(|e| matches!(e, Event::Call1Usage { .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            missing
+                .log
+                .iter()
+                .find(|e| matches!(e, Event::Call1Usage { .. }))
+                .unwrap(),
+            Event::Call1Usage {
+                input: Some(50),
+                cache_read: Some(5),
+                cache_write: Some(7)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_later_response_does_not_replace_missing_first_usage() {
+        let state = fold(&[
+            json!({"kind":"text_completed","action_id":"first","payload":{"text":"first"}}),
+            json!({"kind":"usage_recorded","action_id":"later","payload":{"generation_id":"g2","tokens":{"input":50}}}),
+            json!({"kind":"turn_completed"}),
+        ]);
+        assert!(state.log.iter().any(|event| matches!(
+            event,
+            Event::Call1Usage {
+                input: None,
+                cache_read: None,
+                cache_write: None
+            }
+        )));
+    }
+
+    #[test]
+    fn recorded_fiber_first_response_usage() {
+        let mut state = FiberState::default();
+        for line in include_str!("../../tests/streams/fiber-clean-end.jsonl").lines() {
+            handle_line(line.as_bytes(), &mut state);
+        }
+        assert!(state.log.iter().any(|e| matches!(
+            e,
+            Event::Call1Usage {
+                input: Some(5542),
+                cache_read: Some(0),
+                cache_write: None
+            }
+        )));
     }
 
     #[test]

@@ -1,0 +1,25 @@
+search "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Search" 68 14 306 21 bg=#e0e0e0 ink=#202020
+search-capsule "" 16 48 358 36 bg=#e0e0e0 ink=#202020
+search-field "" 28 50 334 32 bg=#e0e0e0 ink=#202020
+- "fl" 40 56 310 21 bg=#e0e0e0 ink=#202020 label="Search"
+chip-kind "" 16 102 179 24 bg=#e0e0e0 ink=#202020 label="Kind: Channels and roles"
+- "Kind: Channels and roles" 28 104 155 20 bg=#e0e0e0 ink=#202020
+search-list "" 0 145 390 633 bg=#e0e0e0 ink=#202020
+search-named-head "Channels and roles" 0 145 390 32 bg=#e0e0e0 ink=#808080
+named-channel-flaky-tests "" 0 177 390 36 bg=#e0e0e0 ink=#202020 label="Flaky tests, Hidden"
+- "Flaky tests" 48 185 279 20 bg=#e0e0e0 ink=#202020
+- "Hidden" 337 189 37 12 bg=#e0e0e0 ink=#606060
+named-role-flywheel "" 0 213 390 38 bg=#e0e0e0 ink=#202020 label="Flywheel"
+- "Flywheel" 48 222 326 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#2080e0

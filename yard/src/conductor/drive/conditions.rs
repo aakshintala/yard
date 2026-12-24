@@ -55,7 +55,12 @@ impl Conductor<'_> {
             }
             // A pass that did not reach GitHub says nothing of an outage.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::NoTools(_) | Wait::PassRunning | Wait::Held(..),
+                on:
+                    Wait::HostDown(_)
+                    | Wait::NoTools(_)
+                    | Wait::BuildSlot(_)
+                    | Wait::PassRunning
+                    | Wait::Held(..),
                 ..
             } => {}
             // A pass that waited on an outage and gets past it saw GitHub
@@ -82,6 +87,7 @@ impl Conductor<'_> {
                 on: Wait::RateLimited(_)
                     | Wait::HostDown(_)
                     | Wait::NoTools(_)
+                    | Wait::BuildSlot(_)
                     | Wait::PassRunning
                     | Wait::PrNotRead
                     | Wait::Pr(_),
@@ -253,7 +259,12 @@ impl Conductor<'_> {
             }
             // A pass that never reached a job says nothing of quota.
             Outcome::Wait {
-                on: Wait::HostDown(_) | Wait::PassRunning | Wait::Held(..) | Wait::RateLimited(_),
+                on:
+                    Wait::HostDown(_)
+                    | Wait::BuildSlot(_)
+                    | Wait::PassRunning
+                    | Wait::Held(..)
+                    | Wait::RateLimited(_),
                 ..
             } => return Ok(()),
             _ => None,
@@ -454,7 +465,7 @@ impl Conductor<'_> {
             return Ok(());
         }
         let role = self.store.park_taker("spec_gap", ticket.id)?;
-        self.store.new_post(&NewPost {
+        let post = self.store.new_post(&NewPost {
             sender: "yardd".to_string(),
             addressee: Some(role),
             kind: PostKind::Alert,
@@ -466,6 +477,11 @@ impl Conductor<'_> {
                 ticket.id, ticket.id, report.seen
             ),
         })?;
+        for finding in self.store.open_findings(ticket.id)? {
+            if finding.cause == crate::store::Cause::SpecGap {
+                self.store.alert_record(post.id, "finding", finding.id.0)?;
+            }
+        }
         Ok(())
     }
 

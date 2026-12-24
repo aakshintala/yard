@@ -1,0 +1,28 @@
+new-channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Settings" 68 14 306 21 bg=#e0e0e0 ink=#202020
+new-channel-name "" 16 64 358 28 bg=#e0e0e0 ink=#202020
+- "Eval" 24 70 342 16 bg=#e0e0e0 ink=#202020 label="Name"
+new-channel-scope "" 16 100 358 28 bg=#e0e0e0 ink=#202020
+- "One thread for each flaky test, by its test id." 24 106 342 16 bg=#e0e0e0 ink=#202020 label="Scope: one line saying what belongs in it"
+- "Keeper" 0 128 390 32 bg=#e0e0e0 ink=#808080
+- "The role that looks after its threads, and moves one out when it stops being routine. A channel with a keeper keeps its threads out of your lists unless one needs you." 0 160 390 76 bg=#e0e0e0 ink=#606060
+- "No keeper" 16 246 330 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 16 286 330 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 16 326 330 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 37 366 309 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 16 406 330 20 bg=#e0e0e0 ink=#202020
+- "Design" 16 446 330 20 bg=#e0e0e0 ink=#202020
+channel-save "" 16 488 54 24 bg=#e0e0e0 ink=#404040 label="Save"
+- "Save" 28 490 30 20 bg=#e0e0e0 ink=#404040
+new-channel-line "Not sent: Eval is already a channel" 0 512 390 36 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

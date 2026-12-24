@@ -1,34 +1,31 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
 - "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
 - "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
@@ -39,8 +36,7 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
-side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
 inbox-title "Inbox" 316 52 45 21 bg=#e0e0e0 ink=#202020
@@ -49,35 +45,50 @@ inbox-counts "" 369 52 111 21 bg=#e0e0e0 ink=#808080
 needs-done "" 1119 50 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 1131 52 33 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
-needs-recorded "" 300 117 891 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 125 859 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 161 751 20 bg=#e0e0e0 ink=#606060
-- "Switchyard in General" 350 183 751 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1111 172 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 211 754 20 bg=#e0e0e0 ink=#606060
-- "Surveyor in General" 350 233 754 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1114 222 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 300 253 891 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 269 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 382 313 722 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 335 722 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1114 324 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 300 355 891 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 371 63 20 bg=#e0e0e0 ink=#606060
-inbox-unread "Unread" 300 407 891 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 300 435 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 443 859 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 457 859 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 499 859 12 bg=#e0e0e0 ink=#606060
-- "General" 316 527 859 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 316 541 859 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 316 563 859 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 316 591 859 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 316 605 859 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 316 627 859 12 bg=#e0e0e0 ink=#606060
-- "Direct" 316 655 859 12 bg=#e0e0e0 ink=#808080
-- "Design" 316 669 859 20 bg=#e0e0e0 ink=#202020
-- "Design: Filed t-1166: the Inbox row." 316 691 859 12 bg=#e0e0e0 ink=#606060
+confirm-D-131-1 "" 316 125 859 190 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 328 137 835 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 328 165 835 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 195 96 20 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 436 195 727 20 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 223 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 223 727 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 251 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 251 727 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 279 74 24 bg=#e0e0e0 ink=#808080 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 340 281 50 20 bg=#e0e0e0 ink=#808080
+confirm-D-131-1-no "" 410 279 116 24 bg=#e0e0e0 ink=#808080 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 422 281 92 20 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 382 331 719 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in Direct" 382 353 719 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1111 342 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 382 381 722 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in Direct" 382 403 722 12 bg=#e0e0e0 ink=#606060
+owed-about-1 "About t-49: Renamed panes" 382 417 722 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1114 399 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 300 437 891 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 453 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 382 497 722 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 382 519 722 12 bg=#e0e0e0 ink=#606060
+- "About t-38: Split the panes" 382 533 722 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1114 515 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 300 553 891 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 569 63 20 bg=#e0e0e0 ink=#606060
+inbox-unread "Unread" 300 619 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 1078 613 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 1090 615 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 637 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 645 859 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 659 859 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 701 859 12 bg=#e0e0e0 ink=#606060
+- "General" 316 729 859 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 316 743 859 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 316 765 859 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 316 793 859 12 bg=#e0e0e0 ink=#e0e0e0
+- "Should every answer ask for Touch ID?" 316 807 859 20 empty
+- "You: Only for the signed writes." 316 829 859 12 empty
+- "Direct" 316 857 859 12 empty
+- "Design" 316 871 859 20 empty
+- "Design: Filed t-1166: the Inbox row." 316 893 859 12 empty
 select-bar "" 300 751 892 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 762 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1104 760 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

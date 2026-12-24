@@ -1,5 +1,9 @@
 //! Merge holds (`docs/design/move.md`, section 3, Merge holds): a ticket's
 //! work goes on and its merge waits until the hold is cleared.
+//!
+//! Holds: the hold itself; `until.rs` has the trigger that clears one.
+//!
+//! Edit it for: what sets, clears or replaces a merge hold.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -8,14 +12,31 @@ use super::tickets::bad_why;
 use super::{EventRow, Held, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
+mod until;
+
 /// The event that sets or clears a merge hold: `{by, set, why}`, `set` true to
-/// set and false to clear, `why` null on a clear. `yard ticket
+/// set and false to clear, `why` null on a clear, and `until` the trigger that
+/// clears the hold when it was set with one, or that fired when `by` is
+/// `yardd`. `yard ticket
 /// hold --merge-only` wrote it to `merge_holds` in the same transaction
 /// (`docs/design/move.md`, section 3, Merge holds). Not a conductor event; like
 /// `ticket.fixes_main`, it annotates the record and is never its last record. A
 /// merge-held ticket at its merge waits with reason `merge` and cause
 /// `merge_hold`.
 pub const TICKET_MERGE_HOLD: &str = "ticket.merge_hold";
+
+/// The ticket actions a [`TICKET_MERGE_HOLD`] event is noted as: the hold
+/// and its release, which its name alone does not tell apart.
+pub(super) const MERGE_HOLD_SET: &str = "merge hold set";
+pub(super) const MERGE_HOLD_CLEARED: &str = "merge hold cleared";
+
+/// The action a [`TICKET_MERGE_HOLD`] event with `payload` is noted as.
+pub(super) fn hold_action(payload: &serde_json::Value) -> &'static str {
+    match payload["set"].as_bool() {
+        Some(false) => MERGE_HOLD_CLEARED,
+        _ => MERGE_HOLD_SET,
+    }
+}
 
 /// A ticket's merge hold: who set it, why, and when.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,6 +57,18 @@ impl Store {
         set: bool,
         by: &str,
         why: Option<&str>,
+    ) -> Result<EventRow, StoreError> {
+        self.write_merge_hold(id, set, by, why, None)
+    }
+
+    /// [`Store::set_merge_hold`], naming `until` on the event.
+    fn write_merge_hold(
+        &self,
+        id: TicketId,
+        set: bool,
+        by: &str,
+        why: Option<&str>,
+        until: Option<&str>,
     ) -> Result<EventRow, StoreError> {
         let refuse = |reason: String| StoreError::Refused { ticket: id, reason };
         if by.starts_with("lane:") {
@@ -64,7 +97,9 @@ impl Store {
                 self.conn.execute(
                     "INSERT INTO merge_holds (ticket_id, by, why, since) VALUES (?1, ?2, ?3, ?4)
                      ON CONFLICT (ticket_id) DO UPDATE SET by = excluded.by,
-                         why = excluded.why, since = excluded.since",
+                         why = excluded.why, since = excluded.since, until_trigger = NULL,
+                         until_seq = NULL, until_post = NULL, until_met_at = NULL,
+                         until_never_at = NULL",
                     params![id.0, by, why, self.now().0],
                 )?;
             }
@@ -73,11 +108,11 @@ impl Store {
                     .execute("DELETE FROM merge_holds WHERE ticket_id = ?1", [id.0])?;
             }
         }
-        let row = self.append_event(
-            id,
-            TICKET_MERGE_HOLD,
-            &serde_json::json!({ "by": by, "set": set, "why": why.filter(|_| set) }),
-        )?;
+        let mut payload = serde_json::json!({ "by": by, "set": set, "why": why.filter(|_| set) });
+        if let Some(until) = until {
+            payload["until"] = until.into();
+        }
+        let row = self.append_event(id, TICKET_MERGE_HOLD, &payload)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -94,6 +129,13 @@ impl Store {
     /// pass left running.
     pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
         self.while_held(held, || {
+            let by = self.open_blockers(held.ticket)?;
+            if !by.is_empty() {
+                return Err(StoreError::Blocked {
+                    ticket: held.ticket,
+                    by,
+                });
+            }
             if let Some(hold) = self.merge_hold(held.ticket)? {
                 return Ok(Some(hold));
             }
@@ -244,6 +286,28 @@ mod tests {
         store.close_ticket(id).unwrap();
         assert_eq!(store.merge_hold(id).unwrap(), None);
         assert!(store.merge_holds().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_blocker_added_before_the_merge_call_stops_the_call() {
+        let (store, _) = store();
+        let id = ticket(&store, "merging", &[]).id;
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let lease = std::time::Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        store.block(id, blocker).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        assert!(matches!(
+            store.begin_merge(held),
+            Err(StoreError::Blocked { .. })
+        ));
+        store.unblock(id, blocker).unwrap();
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        store.end_merge(id).unwrap();
     }
 
     #[test]

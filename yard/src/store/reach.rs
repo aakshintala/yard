@@ -118,8 +118,8 @@ pub struct RepoDecision {
     pub state: RepoDecisionState,
 }
 
-/// Where `major` sits in [`COLUMNS`]: last, after the reach columns.
-const MAJOR_COLUMN: usize = super::posts::COLUMN_COUNT - 1;
+/// Where `major` sits in [`COLUMNS`]: after the reach and card columns.
+const MAJOR_COLUMN: usize = 21;
 
 /// The reach columns from `start` on. A decision from before reach, with
 /// `reach` NULL, reads as `ticket`; a post of another kind has none.
@@ -268,10 +268,12 @@ impl Store {
         if let Some(id) = asked.replaces {
             // A decision awaiting its ratifier, or objected to, may be
             // replaced too: an objected one goes forward only so.
-            let live = self
-                .repo_decisions(Some(&repo), None)?
-                .into_iter()
-                .any(|decision| decision.post.id == id && decision.state.replaceable());
+            let state: Option<RepoDecisionState> = self.conn.query_row(
+                &format!("SELECT {} FROM posts p WHERE p.id = ?1 AND p.repo = ?2 AND p.kind = 'decision' AND p.reach = 'repo'", state_sql()),
+                params![id, repo],
+                |row| parsed(row, 0),
+            ).optional()?;
+            let live = state.is_some_and(RepoDecisionState::replaceable);
             if !live {
                 return Err(refused(format!(
                     "--replaces P-{id}: not a live repo decision in {repo}"
@@ -383,24 +385,53 @@ impl Store {
         repo: Option<&str>,
         sender: Option<&str>,
     ) -> Result<Vec<RepoDecision>, StoreError> {
+        self.repo_decisions_matching(repo, sender, None, None, false)
+    }
+
+    /// Scope decision payloads in SQL, before any post is decoded. `shown`
+    /// excludes historical decisions from briefs; `ticket` and `after` keep
+    /// a conductor pass or an activation read independent of other tickets.
+    pub(super) fn repo_decisions_matching(
+        &self,
+        repo: Option<&str>,
+        sender: Option<&str>,
+        ticket: Option<TicketId>,
+        after: Option<i64>,
+        shown: bool,
+    ) -> Result<Vec<RepoDecision>, StoreError> {
         let columns = COLUMNS
             .split(", ")
             .map(|column| format!("p.{column}"))
             .collect::<Vec<_>>()
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {columns}, {state} FROM posts p
+            "SELECT * FROM (SELECT {columns}, {state} AS state FROM posts p
              WHERE p.kind = 'decision' AND p.reach = 'repo'
                AND (?1 IS NULL OR p.repo = ?1) AND (?2 IS NULL OR p.sender = ?2)
-             ORDER BY p.id",
-            state = state_sql()
+               AND {ticket_filter} AND {after_filter})
+             WHERE NOT ?5 OR state IN ('pending', 'lapsed', 'awaiting')
+             ORDER BY id",
+            state = state_sql(),
+            ticket_filter = if ticket.is_some() {
+                "p.ticket = ?3"
+            } else {
+                "?3 IS NULL"
+            },
+            after_filter = if after.is_some() {
+                "p.at > ?4"
+            } else {
+                "?4 IS NULL"
+            },
         ))?;
-        let rows = statement.query_map(params![repo, sender], |row| {
-            Ok(RepoDecision {
-                post: row_post(row)?,
-                state: parsed(row, super::posts::COLUMN_COUNT)?,
-            })
-        })?;
+        let rows = statement.query_map(
+            params![repo, sender, ticket.map(|t| t.0), after, shown],
+            |row| {
+                Ok(RepoDecision {
+                    post: row_post(row)?,
+                    state: parsed(row, super::posts::COLUMN_COUNT)?,
+                })
+            },
+        )?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -408,12 +439,21 @@ impl Store {
     /// ratifier, newest first: what brief part 7 shows.
     pub fn live_repo_decisions(&self, repo: &str) -> Result<Vec<RepoDecision>, StoreError> {
         let mut live: Vec<RepoDecision> = self
-            .repo_decisions(Some(repo), None)?
+            .repo_decisions_matching(Some(repo), None, None, None, true)?
             .into_iter()
-            .filter(|decision| decision.state.shown())
             .collect();
         live.reverse();
         Ok(live)
+    }
+
+    /// The live decisions by one role, without decoding its historical
+    /// recorded or replaced decisions.
+    pub fn live_role_repo_decisions(&self, role: &str) -> Result<Vec<RepoDecision>, StoreError> {
+        Ok(self
+            .repo_decisions_matching(None, Some(role), None, None, true)?
+            .into_iter()
+            .filter(|decision| decision.state.live())
+            .collect())
     }
 
     /// The decision posts on `ticket` in force now, oldest first: what a
@@ -429,9 +469,9 @@ impl Store {
             }
         }
         posts.extend(
-            self.repo_decisions(None, None)?
+            self.repo_decisions_matching(None, None, Some(ticket), None, true)?
                 .into_iter()
-                .filter(|decision| decision.post.ticket == Some(ticket) && decision.state.live())
+                .filter(|decision| decision.state.live())
                 .map(|decision| decision.post),
         );
         posts.sort_by_key(|post| post.id);

@@ -1,0 +1,35 @@
+back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Flywheel" 116 11 258 21 bg=#e0e0e0 ink=#202020
+- "Working for 1 h" 116 34 258 12 bg=#e0e0e0 ink=#606060 label="Working for 1 hour"
+- "Now" 0 56 390 32 bg=#e0e0e0 ink=#808080
+- "t-38 Split the panes" 16 94 358 20 bg=#e0e0e0 ink=#202020
+- "1 queued" 0 120 390 20 bg=#e0e0e0 ink=#606060
+- "Waiting on" 0 140 390 32 bg=#e0e0e0 ink=#808080
+- "CI on t-41" 16 178 358 20 bg=#e0e0e0 ink=#202020
+- "t-38's lane agent to clear the conflict" 16 210 358 20 bg=#e0e0e0 ink=#202020
+- "t-58's plan" 16 242 358 20 bg=#e0e0e0 ink=#202020
+- "Today" 22 290 32 12 bg=#e0e0e0 ink=#202020
+- "4" 60 290 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 91 290 43 12 bg=#e0e0e0 ink=#202020
+- "3" 140 290 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 170 290 29 12 bg=#e0e0e0 ink=#202020
+- "5" 206 290 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 236 290 44 12 bg=#e0e0e0 ink=#202020
+- "3" 286 290 7 12 bg=#e0e0e0 ink=#606060
+- "4 changed this week" 0 316 390 36 bg=#e0e0e0 ink=#606060
+- "a merge-conflict park on a pane split clears after main is merged by hand" 16 360 328 20 bg=#e0e0e0 ink=#202020
+- "fact" 354 364 20 12 bg=#e0e0e0 ink=#606060
+- "`gh pr checks` lists a check twice while its rerun runs; read the newest" 16 396 322 20 bg=#e0e0e0 ink=#202020
+- "quirk" 348 400 26 12 bg=#e0e0e0 ink=#606060
+- "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`" 16 432 296 20 bg=#e0e0e0 ink=#202020
+- "command" 322 436 52 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

@@ -8,6 +8,17 @@ use crate::config::HostCheck;
 /// The lines of a failed host check's output its park's `seen` carries.
 const HOST_CHECK_SEEN_LINES: usize = 20;
 
+/// How a check's host was not there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    /// Its worker was not connected, or was refused, when the check was due.
+    BeforeStart,
+    /// Its worker went away after the check started.
+    Host,
+    /// Its worker is there and the check's job is not.
+    Job,
+}
+
 /// The hosts a pass reaches besides its own, for a host check.
 pub trait OtherHosts {
     /// Call `run` once with `host`'s git and job runner. A check job the
@@ -21,6 +32,11 @@ pub trait OtherHosts {
         check: &str,
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError>;
+
+    /// Whether `host` is in the fleet, connected or not.
+    fn in_fleet(&self, _host: &str) -> bool {
+        true
+    }
 }
 
 impl Conductor<'_> {
@@ -30,9 +46,11 @@ impl Conductor<'_> {
     /// failed local check: `check.failed` is recorded and the ticket is
     /// marked for the check's host as a diagnosis marks it (t-823), so the
     /// fix round runs where the failure reproduces; a host that cannot be
-    /// marked parks `ci_failed`. A host out of the fleet or whose worker
-    /// does not answer parks `environment`; a wait for its build slot is a
-    /// wait.
+    /// marked parks `ci_failed`. A host whose worker is not connected, or
+    /// was refused, is a wait on the host, as is a wait for its build slot
+    /// (parks.md section 1, t-1471). A host lost while the check ran waits
+    /// too, and parks `environment` the second time in a row on one head;
+    /// a host out of the fleet parks `environment` at once.
     pub(super) fn host_checks(
         &self,
         ticket: &Ticket,
@@ -94,12 +112,17 @@ impl Conductor<'_> {
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, pushed));
             });
+            // `run` is called only for a host that is connected and
+            // accepted, so this says how the host was at the start.
+            let started = ran.is_some();
             let ran = match reached {
                 Ok(()) => ran.unwrap_or(Ok(None)),
                 Err(error) => Err(Halt::Error(error.into())),
             };
             match ran {
-                Ok(Some(Ran::Passed(job))) => self.store.write_receipt(&key, job)?,
+                Ok(Some(Ran::Passed(job))) => {
+                    self.store.write_receipt(&key, job)?;
+                }
                 Ok(Some(Ran::Failed { job, result })) => {
                     return Err(self.host_check_failed(ticket, step, check, pushed, job, result)?);
                 }
@@ -110,12 +133,21 @@ impl Conductor<'_> {
                         "it gave no checkout of the head".into(),
                     ));
                 }
-                Err(Halt::Error(ConductorError::Port(PortError::HostDown { .. }))) => {
-                    return Err(unreachable(
-                        step,
-                        check,
-                        "its worker does not answer, or it is not in the fleet".into(),
-                    ));
+                // The host went away, or it is there and no longer has the
+                // check's job (`run_job`'s wait on a lost job).
+                Err(
+                    halt @ (Halt::Error(ConductorError::Port(PortError::HostDown { .. }))
+                    | Halt::Wait(_, Wait::HostDown(_))),
+                ) => {
+                    if !others.in_fleet(&check.host) {
+                        return Err(unreachable(step, check, "it is not in the fleet".into()));
+                    }
+                    let lost = match (started, halt) {
+                        (false, _) => Lost::BeforeStart,
+                        (true, Halt::Wait(..)) => Lost::Job,
+                        (true, _) => Lost::Host,
+                    };
+                    return Err(self.host_lost(ticket.id, step, check, pushed, lost)?);
                 }
                 Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
                     message, ..
@@ -131,6 +163,89 @@ impl Conductor<'_> {
                 }
                 Err(halt) => return Err(halt),
             }
+        }
+        Ok(())
+    }
+
+    /// What a pass halts with when the check's host is not there. A host
+    /// gone before the check started is a wait and is never counted, so a
+    /// deploy parks nothing. One lost after it started is recorded, and
+    /// parks on the second in a row for this step, head and host. A job
+    /// found gone after the loss of its host was counted is that same loss,
+    /// so one reboot counts once.
+    fn host_lost(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        check: &HostCheck,
+        pushed: &CommitSha,
+        lost: Lost,
+    ) -> Result<Halt, Halt> {
+        let wait = Halt::Wait(step, Wait::HostDown(check.host.clone()));
+        if lost == Lost::BeforeStart {
+            return Ok(wait);
+        }
+        let jobs = self.store.jobs(ticket)?;
+        let job = jobs.iter().rfind(|job| job.kind == JobKind::Check);
+        let job = job.map(|job| job.id);
+        match self.lost_check(ticket, step, &check.host)? {
+            Some((commit, counted)) if commit == *pushed => {
+                if lost == Lost::Job && counted == job {
+                    return Ok(wait);
+                }
+                Ok(unreachable(
+                    step,
+                    check,
+                    "its worker or the check's job was lost twice in a row while the check ran"
+                        .into(),
+                ))
+            }
+            _ => {
+                let lost = Event::HostCheckLost {
+                    step,
+                    commit: pushed.clone(),
+                    host: check.host.clone(),
+                    job,
+                };
+                self.append(ticket, &lost)?;
+                Ok(wait)
+            }
+        }
+    }
+
+    /// The head and job of the last check of `step` that lost `host`, with
+    /// no check of the step completed on that host and no unpark since.
+    fn lost_check(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        host: &str,
+    ) -> Result<Option<(CommitSha, Option<JobId>)>, Halt> {
+        let mut lost = None;
+        for event in self.events(ticket)? {
+            match event {
+                Event::HostCheckLost {
+                    step: at,
+                    commit,
+                    host: on,
+                    job,
+                } if at == step && on == host => lost = Some((commit, job)),
+                Event::HostCheckCompleted { step: at, host: on } if at == step && on == host => {
+                    lost = None;
+                }
+                Event::Unparked { .. } => lost = None,
+                _ => {}
+            }
+        }
+        Ok(lost)
+    }
+
+    /// A check of `step` ran to its end on this conductor's host: a loss of
+    /// the host recorded before it no longer counts.
+    fn host_check_completed(&self, ticket: TicketId, step: Step) -> Result<(), Halt> {
+        if self.lost_check(ticket, step, &self.host)?.is_some() {
+            let host = self.host.clone();
+            self.append(ticket, &Event::HostCheckCompleted { step, host })?;
         }
         Ok(())
     }
@@ -230,6 +345,7 @@ impl Conductor<'_> {
             }
         };
         let spec = JobSpec {
+            edit: false,
             models: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -259,6 +375,11 @@ impl Conductor<'_> {
             failed_first: Vec::new(),
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(pushed), false)?;
+        // Before the job's end and its receipt: a pass stopped after either
+        // is not run again for this check, so a loss still counted then
+        // would stay counted. Stopped before this, the job is unfinished
+        // and the next pass adopts it.
+        self.host_check_completed(ticket.id, step)?;
         // The job's end is written with the pass's next fenced write, and a
         // pass that waits on CI writes none: left open, the next pass would
         // adopt this job for a new base. A check is judged on its result.
@@ -328,6 +449,7 @@ impl Conductor<'_> {
         let failed = Event::CheckFailed {
             job,
             commit: pushed.clone(),
+            named: !tests.is_empty(),
             tests,
             running,
             log: result.log.clone(),

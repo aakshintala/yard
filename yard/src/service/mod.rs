@@ -16,6 +16,7 @@ pub mod backup_push;
 pub mod console;
 mod daemon;
 pub mod dead_holds;
+pub mod deploy;
 pub mod deploy_pick;
 pub mod drops;
 pub mod gate;
@@ -41,7 +42,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::conductor::{ConductorError, Report};
+use crate::conductor::{ConductorError, MainSince, Report};
 use crate::config::Config;
 use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
@@ -104,9 +105,13 @@ pub struct Shared {
     pub sizes: slot::SlotSizes,
     /// `yard wait` requests being answered now.
     pub waits: AtomicUsize,
+    /// The console's heavy reads being answered now.
+    heavy: console::heavy::Reads,
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub tokens: TokenCache,
+    /// What yardd asks of the hosts' update helpers.
+    pub helpers: deploy::Helpers,
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
@@ -120,6 +125,8 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub wake: dispatcher::Wake,
+    /// The store backups and pushes running now.
+    pub backups: dispatcher::BackupRuns,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -329,7 +336,7 @@ impl State {
 
     /// Store a pause of `repo` for `by`, holding `reason`, in one
     /// transaction with `post` (`None` for a repeat that changes nothing),
-    /// then hold it in memory. A second pause replaces who and why and keeps
+    /// then update this process's copy of it. A second pause replaces who and why and keeps
     /// the first one's time.
     pub fn pause_repo_stored(
         &mut self,
@@ -418,11 +425,14 @@ impl Shared {
             workers: Arc::new(Workers::default()),
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
+            heavy: console::heavy::Reads::default(),
             tokens: TokenCache::default(),
+            helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: dispatcher::Wake::default(),
+            backups: dispatcher::BackupRuns::default(),
         }
     }
 
@@ -478,6 +488,16 @@ impl Shared {
     #[cfg(test)]
     pub fn try_lock(&self) -> Option<MutexGuard<'_, State>> {
         self.state.try_lock().ok()
+    }
+
+    /// Take `key` out of every host's build queue for good
+    /// ([`gate::BuildSlots::withdraw`]); whether a slot is held under it.
+    pub fn withdraw_build(&self, key: &str) -> bool {
+        let slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.values().fold(false, |held, slots| {
+            slots.withdraw(key);
+            held || slots.number(key).is_some()
+        })
     }
 
     /// The build slots of `host`.
@@ -544,6 +564,39 @@ pub trait Lanes: Send + Sync {
     /// Run one conductor pass over the ticket on this host, through
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
+
+    /// Read a ticket PR's current GitHub state, when this lane has GitHub.
+    fn ticket_pr_state(
+        &self,
+        _repo: &str,
+        _pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
+        Ok(None)
+    }
+
+    /// A ticket PR's head and checks as GitHub shows them, when this lane
+    /// has GitHub.
+    fn ticket_pr_snapshot(
+        &self,
+        _repo: &str,
+        _pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrSnapshot>, ConductorError> {
+        Ok(None)
+    }
+
+    /// Where main has passed since each of `shas`
+    /// ([`crate::conductor::main_since`]).
+    fn main_since(
+        &self,
+        _repo: &str,
+        _shas: &[&str],
+        _counted: &[String],
+    ) -> Result<Vec<MainSince>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "main_since",
+        }))
+    }
 
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
@@ -680,6 +733,12 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The service host's git for edit jobs, including their finish and
+    /// cleanup retries. Live adapters use the same host as activation jobs.
+    fn edit_git(&self, repo: &str) -> Result<Box<dyn crate::ports::git::Git>, ConductorError> {
+        self.move_ports(repo).map(|(git, _)| git)
+    }
+
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
     /// way a pick reads it. Lanes with no job runner refuse no harness, so
@@ -748,6 +807,32 @@ pub trait Lanes: Send + Sync {
             port: "job_runner",
             message: "this yardd runs no jobs, so starts no activation".to_string(),
         })
+    }
+
+    /// A `yard job run --slot` helper's place on `host`
+    /// (`docs/design/harness.md`, section 1): a fresh detached checkout of
+    /// `commit` of `repo` named by `ticket` ([`crate::activations::slot_checkout`]),
+    /// removed by [`Lanes::remove_scratch_checkout`], and `host`'s job
+    /// runner. Lanes that start no job have none.
+    fn slot_helper_place(
+        &self,
+        host: &str,
+        repo: &str,
+        ticket: TicketId,
+        commit: &crate::types::CommitSha,
+    ) -> Result<(std::path::PathBuf, Box<dyn JobRunner>), PortError> {
+        let _ = (host, repo, ticket, commit);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd runs no jobs, so places no helper job".to_string(),
+        })
+    }
+
+    /// The head of `repo`'s base branch on GitHub, which a `--slot` helper's
+    /// worktree checks out. `None` for lanes with no GitHub.
+    fn base_head(&self, repo: &str) -> Result<Option<crate::types::CommitSha>, PortError> {
+        let _ = repo;
+        Ok(None)
     }
 
     /// The ticket's worktree's head and uncommitted paths on its host, read
@@ -821,6 +906,20 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The files directly in `dir` on `repo`'s base branch, read in this
+    /// box's own clone after a fetch (the quarantine read, t-1228).
+    fn base_dir(
+        &self,
+        repo: &str,
+        dir: &str,
+    ) -> Result<Vec<crate::ports::git::DirFile>, ConductorError> {
+        let _ = (repo, dir);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
     /// Whether `commit` is on `repo`'s base branch, read in this box's own
     /// clone after a fetch (`yard tools deploy`).
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, ConductorError> {
@@ -828,6 +927,23 @@ pub trait Lanes: Send + Sync {
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
+    /// Which of `paths` differ between the commits `from` and `to` of
+    /// `repo`, read in this box's own clone after a fetch
+    /// (`yard deploy start`).
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        let _ = (repo, from, to, paths);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot compare two commits".to_string(),
         }))
     }
 

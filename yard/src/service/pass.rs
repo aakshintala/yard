@@ -12,7 +12,7 @@ use crate::ports::git::Git;
 use crate::ports::github::GitHub;
 use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, SessionStop, Usage,
 };
 use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
@@ -212,6 +212,10 @@ struct Others<'a> {
 }
 
 impl crate::conductor::OtherHosts for Others<'_> {
+    fn in_fleet(&self, host: &str) -> bool {
+        self.config.hosts.contains_key(host)
+    }
+
     fn on_host(
         &self,
         host: &str,
@@ -417,9 +421,32 @@ pub fn reserve_unfinished(
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
-        } else if lost(&job.key) {
-            // Its supervisor died with no `exit`: nothing runs to hold a
-            // slot for. The wait on it ends it as `lost`.
+        } else if lost(&job.key)
+            || (listed.is_none()
+                && (jobs.supervisor_gone(&job.key)
+                    || jobs.recorded_lost(&JobHandle(job.key.clone()))))
+        {
+            // The worker confirmed that its supervisor is gone. Stop under
+            // the key to clean up its descendants before releasing the slot.
+            match slots.stop(jobs, &job.key) {
+                Ok(()) => {
+                    store.end_job_unfenced(
+                        &job.key,
+                        crate::store::LOST_UNREAD,
+                        (None, Usage::default()),
+                    )?;
+                    shared.stopped(&job.key);
+                }
+                Err(error) => {
+                    if gate::takes_a_slot(job.kind) {
+                        slots.reserve_numbered(&job.key, None, need(&job)?, slot(&job));
+                    }
+                    if gate::takes_a_job(job.kind) {
+                        slots.reserve_job(&job.key, None, ask(&job)?);
+                    }
+                    shared.stop_failed(job.key, job.ticket, host, &error, store.now());
+                }
+            }
             continue;
         } else if let Some(handle) = find(&job.key)? {
             if job.kind == JobKind::Check
@@ -438,13 +465,18 @@ pub fn reserve_unfinished(
                 slots.reserve_job(&job.key, Some(&handle), ask(&job)?);
             }
             continue;
+        } else if job.handle.is_some() {
+            crate::store::LOST_UNREAD
         } else {
             &restarted
         };
-        match slots
-            .stop(jobs, &job.key)
-            .and_then(|()| spent_by(jobs, &job))
-        {
+        match slots.stop(jobs, &job.key).and_then(|()| {
+            if ended == crate::store::LOST_UNREAD {
+                Ok((None, Usage::default()))
+            } else {
+                spent_by(jobs, &job)
+            }
+        }) {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, ended, spent)?;
                 shared.stopped(&job.key);
@@ -664,7 +696,9 @@ pub(super) fn hold_review_jobs(
 /// What yardd does for each host before it serves: a host whose jobs run in a
 /// worker is awaited until its worker registers; any other host has its
 /// unfinished jobs reserved or ended by [`reserve_unfinished`]. `local_jobs`
-/// gives the runner for the local hosts, and is called only for one.
+/// gives the runner for the local hosts, and is called only for one. While a
+/// deploy is not confirmed a local host is awaited too, until
+/// [`reserve_confirmed`].
 pub fn reserve_at_start<J>(
     config: &Config,
     store: &Store,
@@ -675,31 +709,61 @@ where
     J: std::ops::Deref,
     J::Target: JobRunner + Sized,
 {
+    let deferred = store.unconfirmed_deploy()?.is_some();
     for host in config.hosts.keys() {
-        match config.remote(host) {
+        match config.remote(host) || deferred {
             true => {
                 shared.lock().awaiting.insert(host.clone());
                 // Slots made before this hold every take too, until the
                 // worker registers and its holds are restored (t-1230).
                 shared.slots(host).set_restoring(true);
             }
-            false => {
-                let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees)
-                    .inspect_err(|error| eprintln!("yardd: listing the slot guards: {error}"))
-                    .ok();
-                reserve_unfinished(
-                    store,
-                    config,
-                    host,
-                    shared,
-                    &*local_jobs()?,
-                    None,
-                    guards.as_deref(),
-                )?
-            }
+            false => reserve_local(config, store, shared, host, &*local_jobs()?)?,
         }
     }
     Ok(())
+}
+
+/// Reserve or end the unfinished jobs of `host`, which runs them as yardd's
+/// own children.
+fn reserve_local(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    jobs: &dyn JobRunner,
+) -> Result<(), ServiceError> {
+    let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees)
+        .inspect_err(|error| eprintln!("yardd: listing the slot guards: {error}"))
+        .ok();
+    reserve_unfinished(store, config, host, shared, jobs, None, guards.as_deref())
+}
+
+/// Do for each local host still awaited what [`reserve_at_start`] left while
+/// a deploy was not confirmed, and let passes launch there. `false`, with
+/// nothing done, while the deploy still is not (docs/design/worker.md,
+/// section 9a).
+pub(super) fn reserve_confirmed<J>(
+    config: &Config,
+    store: &Store,
+    shared: &Shared,
+    local_jobs: &dyn Fn() -> Result<J, ServiceError>,
+) -> Result<bool, ServiceError>
+where
+    J: std::ops::Deref,
+    J::Target: JobRunner + Sized,
+{
+    if store.unconfirmed_deploy()?.is_some() {
+        return Ok(false);
+    }
+    for host in config.hosts.keys().filter(|host| !config.remote(host)) {
+        if !shared.lock().awaiting.contains(host) {
+            continue;
+        }
+        reserve_local(config, store, shared, host, &*local_jobs()?)?;
+        shared.lock().awaiting.remove(host);
+    }
+    Ok(true)
 }
 
 /// What a job's record gave once yardd stopped it: nothing known when the
@@ -716,16 +780,50 @@ pub(super) fn spent_by(
         None => jobs.find(&job.key)?,
     };
     match handle {
-        Some(handle) => {
-            let result = jobs.result(&handle)?;
-            Ok((result.tokens, result.usage))
-        }
+        Some(handle) => match jobs.result(&handle) {
+            Ok(result) => Ok((result.tokens, result.usage)),
+            Err(error) => match jobs.find(&job.key)? {
+                None => Ok((None, Usage::default())),
+                Some(_) => Err(error),
+            },
+        },
         None => Ok((None, Usage::default())),
     }
 }
 
 /// The log of a job yardd stopped because its ticket was stopped.
 pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark lets it run";
+
+/// The log of a check `yard job stop` ended while it waited for a slot.
+const STOPPED_QUEUED: &str = "stopped: `yard job stop` stopped it before it had a build slot";
+
+/// Take each of `ticket`'s jobs `yard job stop` recorded stopped out of the
+/// build queue, and end a check that never started: it has no handle and no
+/// slot, so no runner will end it. Called under the ticket's stop fence
+/// ([`gate::Starts::stop`]), so no start of one is under way.
+pub(super) fn dequeue_stopped(
+    store: &Store,
+    shared: &Shared,
+    ticket: TicketId,
+) -> Result<(), StoreError> {
+    let stopped = store.stopped_job_ids(ticket)?;
+    for job in store.unfinished_jobs(ticket)? {
+        if !stopped.contains(&job.id) {
+            continue;
+        }
+        let held = shared.withdraw_build(&job.key);
+        if job.kind == JobKind::Check && job.handle.is_none() && !held {
+            let none = (None, crate::ports::job_runner::Usage::default());
+            store.end_job_unfenced(&job.key, STOPPED_QUEUED, none)?;
+        }
+    }
+    Ok(())
+}
+
+/// The line logged when a job's stop fails.
+pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
+    format!("yardd: stopping {ticket}'s job {key}: {error}")
+}
 
 /// Stop and end every unfinished job of `ticket` on `host`, or only those
 /// under `keys`, freeing each one's build slot. yardd calls this once it has
@@ -741,11 +839,6 @@ pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark
 /// `unstopped` and its slot freed. A job a `job.stopped` already names was
 /// stopped by `yard job stop`: one whose stop fails now ends lost at once
 /// and leaves `unstopped`, and is never tried again (t-888).
-/// The line logged when a job's stop fails.
-pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
-    format!("yardd: stopping {ticket}'s job {key}: {error}")
-}
-
 pub fn stop_jobs(
     store: &Store,
     host: &str,
@@ -931,6 +1024,18 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         self.held().reported_tokens(job)
+    }
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.held().hub_answers(job, within)
+    }
+
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.held().stop_session(job, session, within)
     }
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held().send(job, text)

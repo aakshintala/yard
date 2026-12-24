@@ -10,7 +10,7 @@ const HOUR: i64 = 60 * 60 * 1000;
 fn pushed(world: &World, destination: &str, ok: bool, at: i64) {
     let row = BackupPushed {
         destination: destination.to_string(),
-        file: format!("yard-{at}.db.gz"),
+        file: format!("yard-{at}.db.zst"),
         ok,
         error: (!ok).then(|| "refused".to_string()),
         at: Timestamp(at),
@@ -19,7 +19,7 @@ fn pushed(world: &World, destination: &str, ok: bool, at: i64) {
 }
 
 fn system(world: &World) -> Value {
-    serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap()
+    serde_json::from_str(body(&owner_get(world, "/api/system"))).unwrap()
 }
 
 fn pushes(value: &Value) -> Vec<(String, Value, Value)> {
@@ -92,14 +92,22 @@ fn api_system_reads_the_nightly_push_and_its_trouble_from_the_events() {
 }
 
 #[test]
-fn api_system_reads_a_gzipped_hourly_copy_as_the_last_backup() {
-    let world = world("backup-gz", Duration::from_secs(5));
+fn api_system_reads_the_newest_hourly_copy_of_any_ending_as_the_last_backup() {
+    let world = world("backup-endings", Duration::from_secs(5));
     let backups = world.dir.join("backups");
     std::fs::create_dir_all(&backups).unwrap();
-    for name in ["yard-500.db", "yard-900.db.gz", "yard-950.db.gz.partial"] {
+    // Each newest in turn, beside the `.partial` of a newer one.
+    for (name, at) in [
+        ("yard-500.db", 500),
+        ("yard-900.db.gz", 900),
+        ("yard-950.db.gz.partial", 900),
+        ("yard-960.db.zst", 960),
+        ("yard-970.db.zst.partial", 960),
+        ("yard-980.db.gz", 980),
+    ] {
         std::fs::write(backups.join(name), "").unwrap();
+        assert_eq!(system(&world)["backup"]["last_at"], at, "after {name}");
     }
-    assert_eq!(system(&world)["backup"]["last_at"], 900);
 }
 
 /// The nightly push is read from `backup_pushed` events, so a yardd that

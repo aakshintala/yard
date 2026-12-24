@@ -1,4 +1,5 @@
 {
+  "cause": null,
   "commitments": [
     {
       "fired_at": null,
@@ -32,6 +33,7 @@
     }
   ],
   "doing": "holding t-56 until t-38 lands",
+  "idle_since": null,
   "lessons": [
     {
       "created_at": 1796220400000,
@@ -127,6 +129,7 @@
       "ticket": null
     }
   ],
+  "queued": 1,
   "repo_decisions": [
     {
       "at": 1796130000000,
@@ -147,7 +150,16 @@
       "text": "The store crate does not depend on the conductor."
     }
   ],
+  "running": [
+    {
+      "post": null,
+      "started_at": 1796220800000,
+      "subject": "t-38 Split the panes",
+      "ticket": "t-38"
+    }
+  ],
   "since": 1796219760000,
+  "state": "working",
   "waiting": [
     "CI on t-41",
     "t-38's lane agent to clear the conflict",

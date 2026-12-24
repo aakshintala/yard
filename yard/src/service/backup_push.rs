@@ -93,10 +93,11 @@ pub fn sunday(at: Timestamp) -> bool {
     (at.0.div_euclid(24 * HOUR_MS) + 4).rem_euclid(7) == 0
 }
 
-/// Push `copy` (a `yard-<ms>.db.gz`) and the post files in `files` to each
+/// Push `copy` (a `yard-<ms>.db.zst`) and the post files in `files` to each
 /// of `destinations`, recording one `backup_pushed` per destination, `at`
-/// as its time. A destination that errs or runs past `limits.each` counts
-/// as failed and does not stop the others.
+/// as its time, and return those rows. A destination that errs or runs past
+/// `limits.each` counts as failed and does not stop the others; so does one
+/// whose push cannot be recorded, since it will not count for the day.
 pub fn push(
     store: &Store,
     destinations: &[String],
@@ -104,11 +105,9 @@ pub fn push(
     files: &Path,
     at: Timestamp,
     limits: Limits,
-) {
-    let file = copy
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
+) -> Vec<BackupPushed> {
+    let mut rows = Vec::new();
+    let file = file_name(copy);
     for destination in destinations {
         let deadline = Instant::now() + limits.each;
         let to = Remote {
@@ -117,20 +116,61 @@ pub fn push(
             seconds: limits.each.as_secs(),
         };
         let pushed = to.push(copy, &file, files, at, limits);
-        if let Err(error) = &pushed {
-            eprintln!("yardd: pushing the backup to {destination}: {error}");
-        }
-        let row = BackupPushed {
-            destination: destination.clone(),
-            file: file.clone(),
-            ok: pushed.is_ok(),
-            error: pushed.err(),
-            at,
-        };
-        if let Err(error) = store.record_backup_pushed(&row) {
-            eprintln!("yardd: recording the backup push to {destination}: {error}");
-        }
+        rows.push(recorded(store, destination, &file, at, pushed));
     }
+    rows
+}
+
+/// Record a failed push of `copy` to each of `destinations`, none of which
+/// was sent anything, for the reason `why`; the rows, as [`push`] returns them.
+pub fn not_sent(
+    store: &Store,
+    destinations: &[String],
+    copy: &Path,
+    at: Timestamp,
+    why: &str,
+) -> Vec<BackupPushed> {
+    let file = file_name(copy);
+    destinations
+        .iter()
+        .map(|destination| recorded(store, destination, &file, at, Err(why.to_string())))
+        .collect()
+}
+
+fn file_name(copy: &Path) -> String {
+    copy.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Record how one destination's push ended; its row, which says it failed
+/// when the record could not be written.
+fn recorded(
+    store: &Store,
+    destination: &str,
+    file: &str,
+    at: Timestamp,
+    pushed: Result<(), String>,
+) -> BackupPushed {
+    if let Err(error) = &pushed {
+        eprintln!("yardd: pushing the backup to {destination}: {error}");
+    }
+    let mut row = BackupPushed {
+        destination: destination.to_string(),
+        file: file.to_string(),
+        ok: pushed.is_ok(),
+        error: pushed.err(),
+        at,
+    };
+    if let Err(error) = store.record_backup_pushed(&row) {
+        eprintln!("yardd: recording the backup push to {destination}: {error}");
+        row.ok = false;
+        row.error = Some(match row.error {
+            None => format!("the copy was sent, but the push could not be recorded: {error}"),
+            Some(why) => format!("{why} (and this could not be recorded: {error})"),
+        });
+    }
+    row
 }
 
 /// One destination, for the length of one push.

@@ -5,10 +5,13 @@
   "decisions": [],
   "threads": [],
   "done_when": [],
+  "has_done_when": false,
   "group": null,
   "host": null,
   "id": "t-57",
   "intro": "Pane titles drift after a rename; the tab bar should match the pane.",
+  "sections": [],
+  "filed_by": "surveyor",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -27,6 +30,7 @@
     "jobs": 0,
     "cost_usd": 0.0,
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -51,6 +55,8 @@
       }
     ]
   },
+  "jobs_without_session": 0,
+  "checks_without_session": 0,
   "phases": [],
   "closed_at": null,
   "title": "Tab titles follow the shell's working directory",

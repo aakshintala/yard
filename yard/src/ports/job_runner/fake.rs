@@ -6,10 +6,12 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
+use std::time::Duration;
 
 use super::live;
 use super::{
-    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
+    JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+    SessionStop, Usage,
 };
 use crate::ports::PortError;
 use crate::types::Tier;
@@ -48,6 +50,10 @@ pub struct FakeJobRunner {
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
     fail_stop: std::cell::Cell<bool>,
+    /// The session id of every `stop_session`, oldest first, and what each
+    /// answers when set.
+    session_stops: RefCell<Vec<String>>,
+    session_stop: RefCell<Option<SessionStop>>,
     fail_result: std::cell::Cell<bool>,
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
@@ -62,6 +68,8 @@ pub struct FakeJobRunner {
     lost: RefCell<std::collections::HashSet<String>>,
     /// Whether the next `start` fails, and whether its job launched first.
     fail_start: std::cell::Cell<Option<bool>>,
+    /// How many more waits answer before one finds the host gone.
+    host_drop: std::cell::Cell<Option<u32>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
     lists: RefCell<HashMap<(JobKind, Tier), Vec<live::Model>>>,
     /// The harnesses this runner's host refuses, read off each list entry's
@@ -91,8 +99,20 @@ pub struct FakeJobRunner {
     /// What the jobs report once a stop is confirmed, when set.
     tokens_after_stop: std::cell::Cell<Option<Option<u64>>>,
     confirmed: std::cell::Cell<Option<u32>>,
+    /// How many more asks of the hub say it does not answer.
+    hub_down: std::cell::Cell<u32>,
+    /// How long each ask of the hub gave it to answer, in order.
+    hub_bounds: RefCell<Vec<Duration>>,
+    /// What each ask of the hub takes, and the clock it passes on.
+    hub_ask_takes: RefCell<Option<(std::sync::Arc<dyn crate::ports::clock::Clock>, Duration)>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
+    /// The jobs held whatever `held` says, by handle.
+    held_jobs: RefCell<std::collections::HashSet<String>>,
+    /// Holds each job to its spec's own limit by this clock, once set.
+    limits: RefCell<Option<std::sync::Arc<dyn crate::ports::clock::Clock>>>,
+    /// When each job started while `limits` was set, by handle.
+    began: RefCell<HashMap<String, crate::types::Timestamp>>,
     /// How many more waits give "not finished" before the job's end shows.
     slow_waits: std::cell::Cell<u32>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
@@ -146,6 +166,8 @@ impl FakeJobRunner {
         FakeJobRunner {
             test_halves: RefCell::new(HashMap::new()),
             awaiting_tests: RefCell::new(std::collections::HashSet::new()),
+            limits: RefCell::new(None),
+            began: RefCell::new(HashMap::new()),
             through_tool: std::cell::Cell::new(false),
             tool_kinds: RefCell::new(None),
             unread: RefCell::new(Vec::new()),
@@ -161,6 +183,8 @@ impl FakeJobRunner {
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
+            session_stops: RefCell::default(),
+            session_stop: RefCell::default(),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
@@ -169,6 +193,7 @@ impl FakeJobRunner {
             lose_wait: RefCell::new(None),
             lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
+            host_drop: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
             refused: RefCell::new(Vec::new()),
@@ -185,8 +210,12 @@ impl FakeJobRunner {
             tokens: std::cell::Cell::new(Some(100)),
             tokens_after_stop: std::cell::Cell::new(None),
             confirmed: std::cell::Cell::new(None),
+            hub_down: std::cell::Cell::new(0),
+            hub_bounds: RefCell::default(),
+            hub_ask_takes: RefCell::default(),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
+            held_jobs: RefCell::default(),
             slow_waits: std::cell::Cell::new(0),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
@@ -230,6 +259,50 @@ impl FakeJobRunner {
         self.held.set(held);
     }
 
+    /// Hold the job `handle` running, or let it end, apart from the others.
+    pub fn hold_job(&self, handle: &str, held: bool) {
+        let mut jobs = self.held_jobs.borrow_mut();
+        match held {
+            true => jobs.insert(handle.to_string()),
+            false => jobs.remove(handle),
+        };
+    }
+
+    /// Hold each job started from now on to the `timeout_ms` of its spec by
+    /// `clock`, as the live supervisor does: one held past it has failed.
+    pub fn hold_to_limits(&self, clock: std::sync::Arc<dyn crate::ports::clock::Clock>) {
+        *self.limits.borrow_mut() = Some(clock);
+    }
+
+    /// Whether the job `handle` is past its limit; it is then failed, with
+    /// a text that says so.
+    fn past_limit(&self, handle: &str) -> Result<bool, PortError> {
+        let (Some(clock), Some(began)) = (
+            self.limits.borrow().clone(),
+            self.began.borrow().get(handle).copied(),
+        ) else {
+            return Ok(false);
+        };
+        let ran = clock.now().0 - began.0;
+        let Some(index) = handle
+            .strip_prefix("job-")
+            .and_then(|number| number.parse::<usize>().ok()?.checked_sub(1))
+        else {
+            return Ok(false);
+        };
+        let limit = self.jobs.borrow()[index]
+            .0
+            .activation
+            .as_ref()
+            .map(|job| job.timeout_ms);
+        let Some(limit) = limit.filter(|limit| ran >= *limit as i64) else {
+            return Ok(false);
+        };
+        let text = self.write_text(&format!("ran past its timeout of {} s", limit / 1000))?;
+        self.jobs.borrow_mut()[index].1 = (JobState::Failed, JobOutput::None, Some(text));
+        Ok(true)
+    }
+
     /// Say how many compactions every job's transcript shows a later turn
     /// after, running or ended, from now on; `None`, the default, for a
     /// runner that cannot tell.
@@ -241,6 +314,32 @@ impl FakeJobRunner {
     /// followed: counted once the job has ended, not while it runs.
     pub fn use_compactions_pending(&self, count: u32) {
         self.pending.set(count);
+    }
+
+    /// Say the hub does not answer the next `asks` times it is asked;
+    /// `u32::MAX` for one that stays down. It answers by default.
+    pub fn use_hub_down(&self, asks: u32) {
+        self.hub_down.set(asks);
+    }
+
+    /// Let each ask of the hub take `takes` on `clock`, whatever bound it is
+    /// given, as a worker slow to reply does. An ask takes no time by default.
+    pub fn use_hub_ask_takes(
+        &self,
+        clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
+        takes: Duration,
+    ) {
+        *self.hub_ask_takes.borrow_mut() = Some((clock, takes));
+    }
+
+    /// How long each ask of the hub gave it to answer, in order.
+    pub fn hub_bounds(&self) -> Vec<Duration> {
+        self.hub_bounds.borrow().clone()
+    }
+
+    /// How many times the hub was asked whether it answers.
+    pub fn hub_asked(&self) -> usize {
+        self.hub_bounds.borrow().len()
     }
 
     /// Say what every job's record gives for its usage from now on.
@@ -372,6 +471,17 @@ impl FakeJobRunner {
         self.stopped.borrow().clone()
     }
 
+    /// The session id of every session asked to stop, oldest first.
+    pub fn stopped_sessions(&self) -> Vec<String> {
+        self.session_stops.borrow().clone()
+    }
+
+    /// Say what every stop of a session answers from now on; by default it
+    /// stops and reports no tokens.
+    pub fn use_session_stop(&self, stop: SessionStop) {
+        *self.session_stop.borrow_mut() = Some(stop);
+    }
+
     /// Say that every ended job can be resumed from now on.
     pub fn resumable(&self) {
         self.resumable.set(true);
@@ -447,6 +557,12 @@ impl FakeJobRunner {
         *self.lose_wait.borrow_mut() = Some(error.to_string());
     }
 
+    /// Make one `wait_for`, after `skip` more, fail as a worker that
+    /// dropped while its job ran.
+    pub fn drop_host_after_waits(&self, skip: u32) {
+        self.host_drop.set(Some(skip));
+    }
+
     /// Make the next `result` fail, as a worker that dropped would.
     pub fn fail_next_result(&self) {
         self.fail_result.set(true);
@@ -506,6 +622,9 @@ impl FakeJobRunner {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push((spec.clone(), (state, output, log)));
         let handle = format!("job-{}", jobs.len());
+        if let Some(clock) = self.limits.borrow().as_ref() {
+            self.began.borrow_mut().insert(handle.clone(), clock.now());
+        }
         if cut {
             self.cut.borrow_mut().insert(handle.clone());
             if self.lost_kinds.borrow().contains(&spec.kind) {
@@ -660,6 +779,12 @@ fn default_output(kind: JobKind) -> JobOutput {
             written: false,
             test_patch: None,
         }),
+        JobKind::Plan => JobOutput::Plan {
+            plan: "Change src/lib.rs; test it in tests/lib.rs.".to_string(),
+        },
+        JobKind::PlanVerify => JobOutput::PlanVerify {
+            findings: Vec::new(),
+        },
         _ => JobOutput::None,
     }
 }
@@ -797,15 +922,39 @@ impl JobRunner for FakeJobRunner {
         Ok(())
     }
 
+    /// The job's key is kept with those `stop` stopped, and
+    /// the hook of a `stop` runs.
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        _: Duration,
+    ) -> Result<SessionStop, PortError> {
+        if let Some(hook) = self.on_stop.borrow().as_ref() {
+            hook();
+        }
+        self.stopped.borrow_mut().push(job.0.clone());
+        self.session_stops.borrow_mut().push(session.to_string());
+        Ok(self.session_stop.borrow().clone().unwrap_or(SessionStop {
+            stopped: true,
+            ..SessionStop::default()
+        }))
+    }
+
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         Ok(self.job(job)?.0)
     }
 
-    fn wait_for(
-        &self,
-        job: &JobHandle,
-        _: std::time::Duration,
-    ) -> Result<Option<JobState>, PortError> {
+    fn wait_for(&self, job: &JobHandle, _: Duration) -> Result<Option<JobState>, PortError> {
+        match self.host_drop.take() {
+            Some(0) => {
+                return Err(PortError::HostDown {
+                    host: "mac".to_string(),
+                });
+            }
+            Some(skip) => self.host_drop.set(Some(skip - 1)),
+            None => {}
+        }
         if let Some(ended) = self.fail_wait.borrow_mut().take() {
             ended();
             return Err(PortError::Failed {
@@ -824,7 +973,8 @@ impl JobRunner for FakeJobRunner {
             self.slow_waits.set(self.slow_waits.get() - 1);
             return Ok(None);
         }
-        match self.held.get() {
+        match self.held.get() || self.held_jobs.borrow().contains(&job.0) {
+            true if self.past_limit(&job.0)? => Ok(Some(JobState::Failed)),
             true => Ok(None),
             false => self.wait(job).map(Some),
         }
@@ -835,6 +985,17 @@ impl JobRunner for FakeJobRunner {
     fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
         let _ = job;
         Ok(self.tokens.get())
+    }
+
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let _ = job;
+        self.hub_bounds.borrow_mut().push(within);
+        if let Some((clock, takes)) = self.hub_ask_takes.borrow().as_ref() {
+            clock.sleep(*takes);
+        }
+        let down = self.hub_down.get();
+        self.hub_down.set(down.saturating_sub(1));
+        Ok(down == 0)
     }
 
     fn compactions_confirmed(

@@ -12,7 +12,7 @@
 team = "TEAMID0000"
 # The app's identifier, registered with Push Notifications and Associated Domains.
 bundle_id = "com.example.yard"
-# The console's host, the tailnet service name, needed only without --yard-config. With
+# The console's host, the `ts.net` name of yardd's machine, needed only without --yard-config. With
 # it, the two must be the same.
 # console_host = "yard.example.ts.net"
 # The signing certificate's name, needed only when the keychain holds more than one

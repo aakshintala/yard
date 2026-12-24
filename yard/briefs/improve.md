@@ -59,9 +59,9 @@ A question to the owner may add `--card <file>`: fields the owner fills and butt
 
 End with exactly one report to your own role:
 
-`yard post --from <role> --to <role> --kind post --text-file -`
+`yard post --from <role> --ask <role> --kind post --text-file -`
 
-Its first line is the headline.
+Open it with the point in a normal sentence, with no title or heading line above it.
 
 The report lists every write of this run, each with its id and why, and what you looked at and left alone. It is the next run's input, so say what to check next time. Without it the run ends `unsettled` and is resumed once to write it.
 

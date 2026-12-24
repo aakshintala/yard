@@ -11,6 +11,9 @@ use crate::types::{FindingId, JobId};
 /// The most lines a `CHANGED:` or `CHECK:` block shows.
 pub const BLOCK_LINES: usize = 5;
 
+/// How a build's `left_out` line that says why it wrote no test starts.
+pub const WHY_NO_TEST: &str = "Why no test:";
+
 /// What a PR body is made of.
 #[derive(Debug, Default)]
 pub struct Parts<'a> {
@@ -25,11 +28,17 @@ pub struct Parts<'a> {
     /// it left nothing out or weakened no test (`none`).
     pub left_out: Option<Vec<String>>,
     pub weakened: Option<Vec<String>>,
+    /// Why a bug's build made no failing test, from its handoff's
+    /// `Why no test:` line.
+    pub why_no_test: Option<String>,
     /// Each role decision as its list line.
     pub decisions: Vec<String>,
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
     /// that gave it and its text.
     pub evidence: Vec<(FindingId, JobId, String)>,
+    /// The latest free evidence a fix gave, keyed by no finding (t-1237):
+    /// the fix job that gave it and its text.
+    pub free_evidence: Option<(JobId, String)>,
     /// Each merge of main that conflicted and a fix job repaired: the main
     /// commit, the files, the repair commit and its review.
     pub repairs: Option<&'a str>,
@@ -52,7 +61,7 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     };
     let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
     let evidence = || {
-        if parts.evidence.is_empty() {
+        if parts.evidence.is_empty() && parts.free_evidence.is_none() {
             return String::new();
         }
         let entries: Vec<String> = parts
@@ -64,6 +73,12 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
                     quoted(text, "  ")
                 )
             })
+            .chain(parts.free_evidence.iter().map(|(job, text)| {
+                format!(
+                    "- For the fix, from fix job {job}:\n\n{}",
+                    quoted(text, "  ")
+                )
+            }))
             .collect();
         format!(
             "What a fix job measured or found for a finding that asked for it, \
@@ -74,6 +89,16 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     let text = |text: String| Part {
         text,
         headless: false,
+    };
+    // A repo's own `pr.md` with no place for the reason keeps it under
+    // what was left out.
+    let placed = template.holds("why_no_test");
+    let left_out = || {
+        let mut lines = parts.left_out.clone().unwrap_or_default();
+        if !placed && let Some(why) = &parts.why_no_test {
+            lines.push(format!("{WHY_NO_TEST} {why}"));
+        }
+        block(&Some(lines))
     };
     template.fill(
         |name| match name {
@@ -89,7 +114,8 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             "after" => headed_part("After this"),
             "changed" => text(block(&parts.changed)),
             "check" => text(block(&parts.check)),
-            "left_out" => text(block(&parts.left_out)),
+            "left_out" => text(left_out()),
+            "why_no_test" => text(parts.why_no_test.clone().unwrap_or_default()),
             "weakened" => text(block(&parts.weakened)),
             "done_when" => headed_part("Done when"),
             "decisions" => text(parts.decisions.join("\n")),
@@ -324,12 +350,14 @@ mod tests {
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
+            why_no_test: Some("No test can reach the clock.".to_string()),
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),
                 JobId(812),
                 "200 of 200 runs passed".to_string(),
             )],
+            free_evidence: None,
             repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
             forgiven: None,
             note: Some("A note."),
@@ -352,6 +380,7 @@ mod tests {
             "## What changed\n\n- The widget holds three.",
             "## How to check\n\n- `cargo test widget`: 3 pass",
             "## Left out\n\n- The four-item case.",
+            "## Why no test\n\nNo test can reach the clock.",
             "## Weakened tests\n\n- `widget_full` asserts less.",
             "## Done when\n\n- [ ] a test",
             "## Decisions\n\n- D-1-1 (surveyor): keep it",
@@ -366,6 +395,23 @@ mod tests {
         assert!(!body.contains("Not in scope"), "{body}");
     }
 
+    #[test]
+    fn a_template_with_no_place_for_why_no_test_keeps_it_under_left_out() {
+        let parts = Parts {
+            why_no_test: Some("No test can reach the clock.".to_string()),
+            ..Parts::default()
+        };
+        let template = PrTemplate::parse("{link}\n\n## Left out\n\n{left_out}\n").unwrap();
+        assert_eq!(
+            render(&template, &parts),
+            "## Left out\n\n- Why no test: No test can reach the clock."
+        );
+        assert_eq!(
+            render(&PrTemplate::default(), &parts),
+            "## Why no test\n\nNo test can reach the clock."
+        );
+    }
+
     fn full_parts() -> Parts<'static> {
         Parts {
             link: Some("Closes #4".to_string()),
@@ -377,12 +423,14 @@ mod tests {
             check: Some(vec!["`cargo test widget`: 3 pass".to_string()]),
             left_out: Some(vec!["The four-item case.".to_string()]),
             weakened: Some(vec!["`widget_full` asserts less.".to_string()]),
+            why_no_test: None,
             decisions: vec!["- D-1-1 (surveyor): keep it".to_string()],
             evidence: vec![(
                 FindingId(454),
                 JobId(812),
                 "200 of 200 runs passed".to_string(),
             )],
+            free_evidence: None,
             repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
             forgiven: None,
             note: Some("A note."),
@@ -414,6 +462,23 @@ mod tests {
         assert_eq!(
             render(&shipped, &headless),
             "It breaks when full.\n\n## Done when\n\n- [ ] a test"
+        );
+    }
+
+    /// t-1237: a fix sent no finding gives its evidence as one text, and
+    /// the body lists it under `## Evidence`.
+    #[test]
+    fn free_evidence_from_a_fix_reaches_the_evidence_section() {
+        let parts = Parts {
+            ticket_body: TICKET,
+            free_evidence: Some((JobId(25415), "20 runs: 20 passed".to_string())),
+            ..Parts::default()
+        };
+        let body = render(&PrTemplate::default(), &parts);
+        assert!(
+            body.contains("## Evidence\n\n")
+                && body.contains("- For the fix, from fix job 25415:\n\n  > 20 runs: 20 passed"),
+            "{body}"
         );
     }
 

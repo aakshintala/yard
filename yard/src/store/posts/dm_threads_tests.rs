@@ -113,6 +113,251 @@ fn a_post_is_stale_only_against_where_it_lands() {
 }
 
 #[test]
+fn a_read_closed_thread_stays_out_of_live_roots_after_an_event() {
+    let (store, _) = store();
+    let root = store.outside_standing(|| say(&store, OWNER, None));
+    store.resolve_topic(root.id, YARDD, None).unwrap();
+    let reply = say(&store, "flywheel", Some(root.id));
+    let present = || {
+        store
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM live_roots WHERE root = ?1)",
+                [root.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(present());
+    store.mark_read(root.id, reply.id).unwrap();
+    assert!(!present());
+    store
+        .topic_event(&root, None, "A later event".into())
+        .unwrap();
+    assert!(!present());
+}
+
+#[test]
+fn moving_newest_direct_thread_updates_both_places_last_activity() {
+    use crate::store::NewWork;
+    use std::time::Duration;
+    let (store, clock) = store();
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    let channel = store
+        .open_work(&NewWork {
+            slug: "work".into(),
+            name: "Work".into(),
+            scope: "A channel".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    clock.advance(Duration::from_secs(1));
+    let remaining = say(&store, "flywheel", Some(standing));
+    clock.advance(Duration::from_secs(1));
+    let moved = say(&store, OWNER, None);
+    clock.advance(Duration::from_secs(1));
+    let reply = say(&store, "flywheel", Some(moved.id));
+    assert_eq!(store.direct_last("flywheel").unwrap(), Some(reply.at.0));
+    store.place_topic(reply.id, Some("work"), OWNER).unwrap();
+    assert_eq!(store.direct_last("flywheel").unwrap(), Some(remaining.at.0));
+    assert_eq!(store.work_last(channel.id).unwrap(), Some(reply.at.0));
+}
+
+#[test]
+fn placing_a_standing_root_in_general_is_refused() {
+    let (store, _) = store();
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    let result = store.place_topic(standing, None, OWNER);
+    assert!(
+        result.is_err(),
+        "placing a standing conversation must be refused: {result:?}"
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("this is flywheel's Direct conversation; place one of its messages instead")
+    );
+    assert!(store.topic(standing).unwrap().replies.is_empty());
+    use crate::store::NewWork;
+    store
+        .open_work(&NewWork {
+            slug: "work".into(),
+            name: "Work".into(),
+            scope: "A channel".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    let result = store.place_topic(standing, Some("work"), OWNER);
+    assert!(result.is_err());
+    assert!(store.work_of(standing).unwrap().is_none());
+    assert!(store.topic(standing).unwrap().replies.is_empty());
+}
+
+#[test]
+fn split_identity_survives_subscriber_changes_and_channel_placement() {
+    use crate::store::NewWork;
+    let (store, _) = store();
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    let message = say(&store, OWNER, None);
+    let reply = say(&store, "flywheel", Some(message.id));
+    say(&store, "surveyor", Some(reply.id));
+    assert_eq!(store.topic(standing).unwrap().subscribers.len(), 3);
+    store.place_topic(message.id, None, OWNER).unwrap();
+    assert!(
+        !store
+            .topic(message.id)
+            .unwrap()
+            .replies
+            .iter()
+            .any(|p| p.body.contains("Placed in General"))
+    );
+    let before = store.topic(message.id).unwrap().replies.len();
+    store.place_topic(message.id, None, OWNER).unwrap();
+    assert_eq!(store.topic(message.id).unwrap().replies.len(), before);
+    let addressed = store
+        .new_post(&NewPost {
+            sender: OWNER.into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(message.id),
+            body: "addressed reply".into(),
+        })
+        .unwrap();
+    assert_eq!(addressed.topic, Some(message.id));
+    store
+        .conn
+        .execute(
+            "DELETE FROM subscriptions WHERE topic = ?1 AND name = 'surveyor'",
+            [message.id],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO subscriptions (topic, name, since) VALUES (?1, 'surveyor', 0)",
+            [message.id],
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT direct_role FROM topic_last WHERE root = ?1",
+                [message.id],
+                |r| r.get::<_, Option<String>>(0)
+            )
+            .unwrap()
+            .as_deref(),
+        Some("flywheel")
+    );
+    assert_eq!(
+        store.split_direct_role(message.id).unwrap().as_deref(),
+        Some("flywheel")
+    );
+    let last: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT direct_role FROM topic_last WHERE root = ?1",
+            [message.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(last.as_deref(), Some("flywheel"));
+    store
+        .open_work(&NewWork {
+            slug: "work".into(),
+            name: "Work".into(),
+            scope: "A channel".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    store.place_topic(message.id, Some("work"), OWNER).unwrap();
+    assert_eq!(store.split_direct_role(message.id).unwrap(), None);
+    let last: Option<String> = store
+        .conn
+        .query_row(
+            "SELECT direct_role FROM topic_last WHERE root = ?1",
+            [message.id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(last, None);
+    store.place_topic(message.id, None, OWNER).unwrap();
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT direct_role FROM topic_last WHERE root = ?1",
+                [message.id],
+                |r| r.get::<_, Option<String>>(0)
+            )
+            .unwrap()
+            .as_deref(),
+        Some("flywheel")
+    );
+    assert_eq!(
+        store.split_direct_role(message.id).unwrap().as_deref(),
+        Some("flywheel")
+    );
+}
+
+#[test]
+fn migration_backfills_old_direct_splits() {
+    let (store, _) = store();
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    let message = say(&store, "flywheel", Some(standing));
+    say(&store, "surveyor", Some(message.id));
+    store.place_topic(message.id, None, OWNER).unwrap();
+    let old_message = say(&store, OWNER, None);
+    store
+        .conn
+        .execute(
+            "UPDATE posts SET reply_to = NULL WHERE id = ?1",
+            [old_message.id],
+        )
+        .unwrap();
+    store.place_topic(old_message.id, None, OWNER).unwrap();
+    store.conn.execute_batch("DROP TRIGGER direct_split_last; DROP TRIGGER direct_split_made; DROP TABLE direct_splits;").unwrap();
+    store
+        .conn
+        .execute(
+            "UPDATE topic_last SET direct_role = NULL WHERE root = ?1",
+            [message.id],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch(include_str!("../migrations/202612221330_direct_splits.sql"))
+        .unwrap();
+    assert_eq!(
+        store.split_direct_role(message.id).unwrap().as_deref(),
+        Some("flywheel")
+    );
+    assert_eq!(
+        store
+            .conn
+            .query_row(
+                "SELECT direct_role FROM topic_last WHERE root = ?1",
+                [message.id],
+                |r| r.get::<_, Option<String>>(0)
+            )
+            .unwrap()
+            .as_deref(),
+        Some("flywheel")
+    );
+    assert_eq!(
+        store.split_direct_role(old_message.id).unwrap().as_deref(),
+        Some("flywheel")
+    );
+    assert_eq!(store.general_last(&[]).unwrap(), None);
+}
+
+#[test]
 fn placing_a_thread_splits_it_out_of_the_conversation() {
     let (store, _) = store();
     let standing = store.open_standing_topic("flywheel").unwrap();

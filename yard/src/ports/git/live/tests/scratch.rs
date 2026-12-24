@@ -69,6 +69,35 @@ fn a_scratch_checkout_leaves_the_ticket_worktree_and_its_unpublished_work_alone(
 /// A returned ticket's scratch checkout goes alone: its own worktree, with
 /// its unpublished work, stays (t-1065).
 #[test]
+fn scratch_checkout_refuses_a_failed_fetch_before_making_a_worktree() {
+    let sandbox = Sandbox::new();
+    let (worktree, _) = dirty(&sandbox);
+    let head = sandbox.git.push(&worktree, None).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    sandbox.run(
+        &clone,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "/nonexistent-yard-scratch-remote",
+        ],
+    );
+    let error = sandbox
+        .git
+        .scratch_checkout(REPO, TICKET, &head)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("cannot fetch example/widgets before scratch checkout"),
+        "{error}"
+    );
+    let listed = sandbox.run(&clone, &["worktree", "list", "--porcelain"]);
+    assert!(!listed.contains(&format!("{}-check", TICKET)));
+}
+
+#[test]
 fn removing_only_the_scratch_checkout_keeps_the_ticket_worktree() {
     let sandbox = Sandbox::new();
     let (worktree, _) = dirty(&sandbox);

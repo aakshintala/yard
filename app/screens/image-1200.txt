@@ -1,12 +1,3 @@
 back "" 83 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "wide.png" 135 42 1049 21 bg=#e0e0e0 ink=#202020
-home-bar "" 0 734 1200 66 bg=#e0e0e0 ink=#806000
-bar-home "" 16 742 292 44 bg=#e0e0e0 ink=#2080e0 label="Home"
-- "Home" 147 769 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 308 742 292 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
-- "4" 469 743 7 12 bg=#e0e0e0 ink=#806000
-- "Inbox" 440 769 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 600 742 292 44 bg=#e0e0e0 ink=#606060 label="Tickets"
-- "Tickets" 727 769 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 892 742 292 44 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 1020 769 37 12 bg=#e0e0e0 ink=#606060
+- "wide.png" 135 42 997 21 bg=#e0e0e0 ink=#202020
+image-share "" 1140 30 44 44 bg=#e0e0e0 ink=#202020 label="Share"

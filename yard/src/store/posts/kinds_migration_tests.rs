@@ -31,16 +31,32 @@ fn old_rows(store: &Store) {
 /// Applies `post_kinds` and the migration that mends it for parks (t-942),
 /// as a store at the build before both meets them.
 fn migrate(store: &Store) {
-    for migration in ["202612161300_post_kinds", "202612171200_closed_parks"] {
-        let (_, sql) = crate::store::MIGRATIONS
-            .iter()
-            .find(|(name, _)| *name == migration)
-            .unwrap();
+    let run = |sql: &str| {
         store
             .conn
             .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
             .unwrap();
+    };
+    let shipped = |migration: &str| {
+        let (_, sql) = crate::store::MIGRATIONS
+            .iter()
+            .find(|(name, _)| *name == migration)
+            .unwrap();
+        run(sql);
+    };
+    // These name `turn`, which the historical table rebuild does not have.
+    run("DROP VIEW topic_page_facts; DROP TRIGGER topic_last_made;
+         DROP VIEW console_live_candidates; DROP TRIGGER live_root_reacted;
+         DROP TRIGGER live_root_subscribed; DROP TRIGGER live_root_read_insert;
+         DROP TRIGGER live_root_read_update;");
+    for migration in ["202612161300_post_kinds", "202612171200_closed_parks"] {
+        shipped(migration);
     }
+    // The historical table rebuild predates revisions and `--fyi`. Restore the
+    // columns current Store readers need, without rerunning unrelated migrations.
+    store.conn.execute_batch("ALTER TABLE posts ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1);").unwrap();
+    shipped("202612231801_turn_messages");
+    run("ALTER TABLE posts ADD COLUMN fyi TEXT NOT NULL DEFAULT '[]';");
 }
 
 fn kind(store: &Store, id: i64) -> String {
@@ -246,4 +262,41 @@ fn the_open_parks_are_the_same_across_the_migration() {
     assert_eq!(after, before, "the open parks changed across the migration");
     let settled = store.topic(again).unwrap().settled_by.unwrap();
     assert_eq!(settled.at, Timestamp(1006), "settled at its last close");
+}
+
+/// The statements of `no_permissions` that convert old permission posts: the
+/// rest drops tables and columns a store at head no longer has.
+fn permission_conversion() -> String {
+    let (_, sql) = crate::store::MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == "202612201301_no_permissions")
+        .unwrap();
+    let start = sql.find("INSERT OR IGNORE INTO topic_roots").unwrap();
+    format!("BEGIN; {} COMMIT;", &sql[start..])
+}
+
+#[test]
+fn an_old_permission_post_becomes_a_readable_root_that_keeps_its_replies_and_stays_resolved() {
+    let (store, _) = store();
+    store
+        .conn
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body, detail)
+             VALUES
+               (1, 5, 'yardd', 'owner', 'permission', NULL, NULL, 'Allow Bash?', NULL),
+               (2, 6, 'owner', 'yardd', 'post', 1, 1, 'Later', NULL),
+               (3, 7, 'yardd', 'all', 'event', 1, 1, 'Not answered', 'card resolved');
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+    store.conn.execute_batch(&permission_conversion()).unwrap();
+    assert_eq!(kind(&store, 1), "post");
+    assert!(store.is_root(&store.post(1).unwrap()).unwrap());
+    let topic = store.topic(1).unwrap();
+    assert_eq!(topic.root.body, "Allow Bash?");
+    let replies: Vec<i64> = topic.replies.iter().map(|post| post.id).collect();
+    assert_eq!(replies, vec![2, 3]);
+    assert!(topic.resolved && !topic.open);
+    assert!(topic.needs("owner").is_none(), "not in Needs you");
 }

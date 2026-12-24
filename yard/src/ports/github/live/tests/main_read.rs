@@ -304,6 +304,96 @@ fn a_commit_is_green_by_its_counted_checks_only() {
     assert_eq!(states, [BaseCi::Green, BaseCi::Red, BaseCi::Pending]);
 }
 
+/// One page of the comparison of `from` with main's head: `status`, and the
+/// commits after it, oldest first.
+fn compared(from: &str, page: usize, status: &str, commits: &[String]) -> Reply {
+    let commits: Vec<String> = commits
+        .iter()
+        .map(|sha| format!(r#"{{"sha": "{sha}"}}"#))
+        .collect();
+    reply(
+        &format!("GET /repos/example/widgets/compare/{from}...{HEAD}?per_page=100&page={page}"),
+        200,
+        &format!(
+            r#"{{"status": "{status}", "base_commit": {{"sha": "{from}00"}}, "commits": [{}]}}"#,
+            commits.join(",")
+        ),
+    )
+}
+
+/// The read of the head the comparison is made with.
+fn head() -> Reply {
+    push_runs(&[]).remove(0)
+}
+
+/// A wait on main reads every commit since its own, over pages, and none of
+/// a history that no longer holds it (t-1581).
+#[test]
+fn main_is_read_back_to_a_commit_it_still_holds() {
+    let after: Vec<String> = (0..101).map(|n| format!("c{n}")).collect();
+    let script = vec![
+        installation(),
+        token(1),
+        head(),
+        compared("aaaaaaa", 1, "ahead", &after[..100]),
+        compared("aaaaaaa", 2, "ahead", &after[100..]),
+        head(),
+        compared("aaaaaaa", 1, "identical", &[]),
+        head(),
+        compared("aaaaaaa", 1, "diverged", &after[..1]),
+        head(),
+        reply(
+            &format!("GET /repos/example/widgets/compare/aaaaaaa...{HEAD}?per_page=100&page=1"),
+            404,
+            r#"{"message": "Not Found"}"#,
+        ),
+    ];
+    let stub = Stub::start(script);
+    let h = harness(&stub, "base-commits-from");
+    let read = || h.github.base_commits_from(REPO, "aaaaaaa").unwrap();
+    let waited = CommitSha("aaaaaaa00".into());
+    let mut all: Vec<CommitSha> = after.into_iter().rev().map(CommitSha).collect();
+    all.push(waited.clone());
+    assert_eq!(read(), Some(all));
+    assert_eq!(read(), Some(vec![waited]));
+    assert_eq!(read(), None);
+    assert_eq!(read(), None);
+}
+
+/// Main has not passed for a wait while a counted check is missing: its
+/// push run may not exist yet (t-1581).
+#[test]
+fn a_wait_on_main_needs_every_counted_check() {
+    let ok = r#""success""#;
+    let counted = ["test".to_string(), "lint".to_string()];
+    let mut script = vec![installation(), token(1)];
+    for checks in [
+        &[("test", "completed", ok)][..],
+        &[("test", "completed", ok), ("lint", "completed", ok)],
+    ] {
+        script.push(head());
+        script.push(reply(
+            &format!("GET /repos/example/widgets/compare/{HEAD}...{HEAD}?per_page=100&page=1"),
+            200,
+            &format!(
+                r#"{{"status": "identical", "base_commit": {{"sha": "{HEAD}"}}, "commits": []}}"#
+            ),
+        ));
+        script.push(commit_runs(HEAD, &[("completed", ok)]));
+        script.extend(base(check_runs(checks), statuses(&[])));
+    }
+    let stub = Stub::start(script);
+    let h = harness(&stub, "main-passed");
+    let green = || {
+        crate::conductor::main_since(&h.github, REPO, &[HEAD], &counted)
+            .unwrap()
+            .remove(0)
+            .green
+    };
+    assert_eq!(green(), None);
+    assert_eq!(green(), Some(CommitSha(HEAD.into())));
+}
+
 /// The failed checks of an older commit of main are read from that commit's
 /// own checks, each once, with no push run read (order.md section 4).
 #[test]

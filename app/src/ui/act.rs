@@ -2,14 +2,20 @@
 //! the workers. Each row of Settings opens this sheet, which says what the control does and
 //! asks for what it acts on; nothing is sent until Confirm is pressed.
 
+use std::sync::Arc;
+
 use rune::{El, ScrollSpec, TextEdit, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextInput};
 
-use super::settings::{self, line, note};
-use super::{Device, Screen, State, home};
+use super::settings::{self, choice, note};
+use super::{Device, Screen, State, home, signin};
+use crate::client::Fetch;
 use crate::client::picture::WriteError;
 use crate::client::settings::{self as client, Stop};
 use crate::client::tickets::{self, Ticket};
+
+/// What a Stop request sends: `client::stop` with the passkey and the Stop, held for a retry.
+type Job = Arc<dyn Fn(&dyn Fetch, &str) -> Result<String, WriteError> + Send + Sync>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stopping {
@@ -47,6 +53,11 @@ pub struct Act {
     pub reading: bool,
     pub busy: bool,
     pub line: Option<String>,
+    /// The ticket page this form opened from, at its stack id (D-1518-1): an accepted Stop closes
+    /// the form and reads that page again, with the console's warning on it.
+    pub page: Option<u64>,
+    /// A Stop the console refused: the page reads again when the form closes.
+    pub reread: bool,
 }
 
 pub fn open(st: &mut State, which: Stopping) {
@@ -61,11 +72,38 @@ pub fn open(st: &mut State, which: Stopping) {
         Stopping::Lane | Stopping::Workers => Vec::new(),
     };
     let reading = which == Stopping::Lane;
-    let act = Act { which, choices, pick: None, why: TextEdit::default(), reading, busy: false, line: None };
+    let act = Act {
+        which,
+        choices,
+        pick: None,
+        why: TextEdit::default(),
+        reading,
+        busy: false,
+        line: None,
+        page: None,
+        reread: false,
+    };
     super::push(st, Screen::Act(act));
     if reading {
         read_tickets(st);
     }
+}
+
+/// Stop from a running ticket's page (D-1518-1): the form with that ticket already picked, over
+/// the page at stack id `page`.
+pub fn open_for_ticket(st: &mut State, page: u64, id: String, label: String) {
+    let act = Act {
+        which: Stopping::Lane,
+        choices: vec![(id.clone(), label)],
+        pick: Some(id),
+        why: TextEdit::default(),
+        reading: false,
+        busy: false,
+        line: None,
+        page: Some(page),
+        reread: false,
+    };
+    super::push(st, Screen::Act(act));
 }
 
 /// Stop a lane takes any ticket with a live claim that is not parked, a job running or not, so
@@ -133,10 +171,85 @@ fn confirm(st: &mut State) {
         });
         return;
     };
+    let page = a.page;
     a.busy = true;
     a.line = Some("Sending".into());
     let passkey = st.passkey.clone();
-    settings::send(st, move |f, o| client::stop(f, &*passkey, o, &stop), landed);
+    let job = move |f: &dyn Fetch, o: &str| client::stop(f, &*passkey, o, &stop);
+    match page {
+        Some(page) => {
+            let form = *st.nav.top();
+            send_from_page(st, form, page, Arc::new(job), false);
+        }
+        None => settings::send(st, job, landed),
+    }
+}
+
+/// Sends a Stop from a ticket's page: [`settings::send`]'s send, with its sign-in retry, landing
+/// in [`landed_from_page`] instead of the form's own line. `form` is the Act that asked; `page` is
+/// the ticket page under it. Both are named here, not read back from the form, because the owner
+/// may press Back while the write is out and take the form off the stack.
+fn send_from_page(st: &mut State, form: u64, page: u64, job: Job, again: bool) {
+    let Some(origin) = st.kept() else {
+        return landed_from_page(st, form, page, Err(WriteError::NoAnswer));
+    };
+    let held = Arc::clone(&job);
+    let started = super::run(
+        st,
+        move |f| held(f, &origin),
+        move |st, answer, _| match answer {
+            Err(WriteError::SignIn) if !again => {
+                let then: signin::Again = Box::new(move |st, signed| {
+                    if signed {
+                        send_from_page(st, form, page, job, true);
+                    } else {
+                        landed_from_page(st, form, page, Err(WriteError::SignIn));
+                    }
+                });
+                signin::refused(st, then);
+            }
+            answer => landed_from_page(st, form, page, answer),
+        },
+    );
+    if !started {
+        landed_from_page(st, form, page, Err(WriteError::NoAnswer));
+    }
+}
+
+/// An accepted Stop closes the form and the page reads again (D-1518-1); its warning, the answer's
+/// second line, is the page's. A refused Stop keeps the form and its reason, and the page reads
+/// again when the form closes, or now if the owner has already left the form.
+fn landed_from_page(st: &mut State, form: u64, page: u64, answer: Result<String, WriteError>) {
+    let open = st.screens.iter_mut().find(|(i, _)| *i == form).and_then(|(_, s)| match s {
+        Screen::Act(a) => Some(a),
+        _ => None,
+    });
+    let text = match answer {
+        Ok(text) => {
+            if let Some(a) = open {
+                a.busy = false;
+            }
+            text
+        }
+        Err(e) => {
+            let refused = matches!(e, WriteError::Refused(_));
+            match open {
+                Some(a) => {
+                    a.busy = false;
+                    a.reread = refused;
+                    a.line = Some(e.line());
+                }
+                None if refused => super::ticket::refresh(st, page),
+                None => {}
+            }
+            return;
+        }
+    };
+    let warning = text.split_once('\n').map(|(_, w)| w.trim().to_owned()).filter(|w| !w.is_empty());
+    if *st.nav.top() == form {
+        super::back(st);
+    }
+    super::ticket::stopped(st, page, warning);
 }
 
 fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
@@ -157,8 +270,7 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
         for (id, label) in &a.choices {
             let picked = a.pick.as_deref() == Some(id.as_str());
             let held = id.clone();
-            let shown = if picked { format!("✓ {label}") } else { label.clone() };
-            body = body.child(line(format!("pick-{id}"), &shown, None, false, k).on_press(
+            body = body.child(choice(format!("pick-{id}"), label, picked, k).on_press(
                 move |st: &mut State| {
                     if let Some(a) = find(st) {
                         a.pick = Some(held.clone());
@@ -174,7 +286,7 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
                 .px(16.0)
                 .gap(4.0)
                 .child(
-                    TextInput::new(&a.why)
+                    TextInput::new(&a.why).selection_color(crate::ui::theme::selection(k))
                         .label("Why are you stopping it?")
                         .width(None)
                         .read_only(a.busy)

@@ -56,6 +56,8 @@ pub struct Parts {
     /// The draft is being sent: nothing is attached meanwhile.
     pub sending: bool,
     pub chips: Option<El>,
+    /// The box holds an edit of a post: + is off, and Send is the word Save.
+    pub editing: bool,
 }
 
 /// The text field as the box's state wants it: one line while not focused; while focused,
@@ -86,7 +88,7 @@ pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
 pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
     let to = p.to;
     let focused = device.boxed.on == Some(to);
-    let plus = plus(to, device.boxed.menu == Some(to), p.sending, k);
+    let plus = plus(to, device.boxed.menu == Some(to), p.sending || p.editing, k);
     let send = send(&p, focused, k);
     let field = if focused || !p.full {
         p.field
@@ -159,21 +161,10 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
     }
 }
 
-/// A glyph drawn as an icon, 22 points.
-fn glyph(icon: &'static str, k: &Kit, ink: rune::Color) -> El {
-    let font = rune::TextStyle {
-        size: ICON,
-        line_height: ICON,
-        ..k.ty.body_medium
-    };
-    text(icon).font(font).color(ink).a11y_hidden()
-}
-
 /// A round icon button with a 44 point target.
-fn icon(button: Button, icon: &'static str, k: &Kit) -> El {
-    let k2 = k.clone();
+fn icon(button: Button, svg: &'static rune::Icon, k: &Kit) -> El {
     button
-        .label_with(move |_, ink| glyph(icon, &k2, ink))
+        .label_with(move |_, ink| super::icons::mark(svg, ICON, ink))
         .build(k)
         .w(TARGET)
         .h(TARGET)
@@ -188,7 +179,7 @@ fn plus(to: Target, open: bool, sending: bool, k: &Kit) -> El {
             .variant(ButtonVariant::Neutral)
             .disabled(sending)
             .on_press(move |st: &mut State| st.plus = Some(to)),
-        "+",
+        &super::icons::PLUS,
         k,
     )
     .key("attach-plus");
@@ -203,16 +194,21 @@ fn send(p: &Parts, focused: bool, k: &Kit) -> El {
     } else {
         ButtonVariant::Ghost
     };
-    icon(
-        Button::new(p.send_label)
-            .variant(variant)
-            .disabled(!p.ready)
-            .on_press(move |st: &mut State| attach::send(st, to)),
-        "↑",
-        k,
-    )
-    .label(p.send_label)
-    .key(p.send_key)
+    let button = Button::new(p.send_label)
+        .variant(variant)
+        .disabled(!p.ready)
+        .on_press(move |st: &mut State| attach::send(st, to));
+    if p.editing {
+        return button
+            .build(k)
+            .h(TARGET)
+            .min_w(TARGET)
+            .radius(TARGET / 2.0)
+            .key(p.send_key);
+    }
+    icon(button, &super::icons::SEND, k)
+        .label(p.send_label)
+        .key(p.send_key)
 }
 
 /// The draft's first line, cut with "…", standing for the field while the box is not focused:
@@ -289,18 +285,21 @@ pub fn reply(
     device: &Device,
     k: &Kit,
 ) -> El {
+    let editing = t.editing();
     let parts = Parts {
         to: Target::Reply(t.id),
         field,
         field_key: "reply",
-        label: "Reply",
+        label: if editing { "Edit your post" } else { "Reply" },
         text: t.draft.text.clone(),
-        full: !t.draft.text.trim().is_empty() || !t.files.is_empty(),
+        // An edit shows its text and Save, whatever the box holds.
+        full: editing || !t.draft.text.trim().is_empty() || !t.files.is_empty(),
         ready,
         send_key: "send",
-        send_label: "Send",
+        send_label: if editing { "Save" } else { "Send" },
         sending: t.sending,
         chips,
+        editing,
     };
     view(parts, device, k)
 }
@@ -316,7 +315,8 @@ pub fn channel(
 ) -> El {
     let to = Target::NewThread;
     // The new-thread box keeps its empty text, which names where the thread starts.
-    let field = compose::area(&c.draft, c.sending, &c.draft.placeholder(&c.files), hooks);
+    let field = compose::area(&c.draft, c.sending, &c.draft.placeholder(&c.files), hooks)
+        .selection_color(crate::ui::theme::selection(k));
     let field = area(field, to, device).build(k).key("compose-text");
     let full = !c.draft.edit.text.trim().is_empty() || !c.files.is_empty();
     let parts = Parts {
@@ -331,6 +331,7 @@ pub fn channel(
         send_label: "Send",
         sending: c.sending,
         chips,
+        editing: false,
     };
     view(parts, device, k)
 }

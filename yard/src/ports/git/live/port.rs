@@ -39,6 +39,24 @@ impl Git for LiveGit {
         self.make_worktree(repo, ticket, false)
     }
 
+    fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
+        self.make_job_worktree(repo, job, base)
+    }
+
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        message: &str,
+    ) -> Result<crate::ports::git::JobPush, PortError> {
+        self.push_job_branch(repo, job, base, message)
+    }
+
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        self.drop_job_worktree(repo, job)
+    }
+
     fn worktree_on(
         &self,
         repo: &str,
@@ -101,7 +119,12 @@ impl Git for LiveGit {
         let _clone = self.lock_clone(&relative)?;
         // An entry a crash left blocks `add`.
         self.git(&clone, &["worktree", "prune"])?;
-        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])
+            .map_err(|error| {
+                failed(format!(
+                    "cannot fetch {repo} before scratch checkout: {error}"
+                ))
+            })?;
         let spec = format!("{}^{{commit}}", commit.0);
         if !self.run(&clone, &["cat-file", "-e", &spec])?.success {
             return Ok(None);
@@ -384,6 +407,15 @@ impl Git for LiveGit {
         }
         self.git(path, &["commit", "--quiet", "-m", message])?;
         self.head(path)
+    }
+
+    fn commit_patch(
+        &self,
+        worktree: &Worktree,
+        patch: &str,
+        message: &str,
+    ) -> Result<PatchCommit, PortError> {
+        self.apply_commit(worktree, patch, message)
     }
 
     fn current_head(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
@@ -1216,6 +1248,10 @@ impl Git for LiveGit {
     }
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        // The branch may have been rerooted into a clone whose tracking ref
+        // predates its head. Fetch under the clone lock before reading it.
+        let _clone = self.lock_clone_of(worktree)?;
+        self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,
         // tabs or newlines, and NUL-terminated. `--no-renames`: a rename shows
@@ -1445,6 +1481,21 @@ impl Git for LiveGit {
         Ok(found)
     }
 
+    fn base_dir(&self, repo: &str, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = Worktree {
+            path: self.clones.join(&relative),
+            branch: String::new(),
+        };
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone.path, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        self.files_in(&clone, &main, dir)
+    }
+
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
         if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
             return Ok(false);
@@ -1470,6 +1521,34 @@ impl Git for LiveGit {
                 &["merge-base", "--is-ancestor", commit, main.as_str()],
             )
             .is_ok())
+    }
+
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, PortError> {
+        for commit in [from, to] {
+            if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!("{commit:?} is not a commit hash"),
+                });
+            }
+        }
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        }
+        let mut args = vec!["diff", "--name-only", "--no-renames", from, to, "--"];
+        args.extend(paths);
+        let names = self.git(&clone, &args)?;
+        Ok(names.lines().map(str::to_string).collect())
     }
 
     fn has_line(

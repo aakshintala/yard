@@ -314,6 +314,12 @@ fn every_wait_maps_to_its_reason() {
         (Wait::HostDown("mac".into()), false, Reason::Host, None),
         (Wait::Marked("mac".into()), false, Reason::Host, None),
         (Wait::NoTools("mac".into()), false, Reason::NoTools, None),
+        (
+            Wait::BuildSlot("mac".into()),
+            false,
+            Reason::BuildSlot,
+            Some("full"),
+        ),
         (Wait::PassRunning, false, Reason::Pass, None),
         (Wait::Rerun, false, Reason::Ci, None),
         (Wait::FailedRunNotDone, false, Reason::Ci, None),
@@ -331,6 +337,12 @@ fn every_wait_maps_to_its_reason() {
             false,
             Reason::Merge,
             Some("second_review"),
+        ),
+        (
+            Wait::Blockers("waiting for t-3".into()),
+            false,
+            Reason::Merge,
+            Some("blocker"),
         ),
         (
             Wait::Overlap("waits for t-3 (src/a.rs)".into()),
@@ -362,6 +374,18 @@ fn a_job_cap_row_names_the_pool_that_refused() {
         let waiting = wait_waiting(&wait, false, Some("box"));
         assert_eq!(waiting.host.as_deref(), Some("worker:review"), "{ahead:?}");
     }
+}
+
+#[test]
+fn a_recovering_slot_wait_names_the_jobs_host() {
+    let row = wait_waiting(
+        &Wait::BuildSlot("build-host".into()),
+        false,
+        Some("lane-host"),
+    );
+    assert_eq!(row.reason, Reason::BuildSlot);
+    assert_eq!(row.host.as_deref(), Some("build-host"));
+    assert_eq!(row.cause.as_deref(), Some("full"));
 }
 
 fn key(id: i64) -> LaneKey {

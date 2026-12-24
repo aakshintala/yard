@@ -1,0 +1,45 @@
+thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#c0c0c0 ink=#202020
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
+thread-place "Coordinator" 124 14 73 20 bg=#c0c0c0 ink=#404040 label="Coordinator"
+thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
+thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
+thread-top "" 16 124 358 16 bg=#c0c0c0 ink=#c0c0c0
+- "Wed 2 Dec 2026" 151 152 88 12 bg=#c0c0c0 ink=#404040
+mark-owner "" 16 180 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 26 188 8 12 bg=#a0a0a0 ink=#202020
+- "You" 54 180 24 20 bg=#e0e0e0 ink=#202020
+- "12:20" 84 184 28 12 bg=#e0e0e0 ink=#406060
+- "How long until the Touch ID prompt is gone?" 54 202 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 661 29 12 under the shadow ink=#1a1c1fff
+- "Coordinator" 54 650 74 20 under the shadow ink=#1a1c1fff
+- "12:23" 134 654 28 12 under the shadow ink=#606369cc
+- "About two hours." 54 672 320 22 bg=#c0c0c0 ink=#202020
+phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
+reply "" 68 728 302 34 bg=#c0c0c0 ink=#606060
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
+- "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
+- "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
+- "Forward to" 51 205 270 16 bg=#e0e0e0 ink=#202020
+- "Channels" 35 288 320 32 bg=#e0e0e0 ink=#808080
+- "General" 83 338 256 20 bg=#e0e0e0 ink=#202020
+- "Eval" 83 384 256 20 bg=#e0e0e0 ink=#202020
+- "Identities" 83 430 256 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 83 476 256 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 83 522 256 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 83 568 256 20 bg=#e0e0e0 ink=#202020
+- "Direct" 35 602 320 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 83 652 256 20 bg=#e0e0e0 ink=#202020
+- "Design" 83 698 256 20 bg=#c0c0c0 ink=#a0a0a0
+- "Flywheel" 83 744 256 20 bg=#c0c0c0 ink=#606060
+- "Surveyor" 83 790 256 20 bg=#c0c0c0 ink=#604000
+- "Switchyard" 83 836 256 20 cut by the foot ink=#1a1c1fff

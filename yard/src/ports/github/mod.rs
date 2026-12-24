@@ -568,7 +568,12 @@ pub trait GitHub {
     /// The PR whose head is `branch`: the open one when there is one, else the
     /// latest one, closed or merged. `None` when the branch never had a PR.
     /// Finds a PR the record has no number for, so a close can still reach it.
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError>;
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError>;
 
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
@@ -743,6 +748,20 @@ pub trait GitHub {
         _repo: &str,
         _issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
+        Err(reads_no_issues())
+    }
+
+    /// Every comment on the repo's issues and pull requests, each once with
+    /// the number it is on, one issue's oldest first. `None` when GitHub says
+    /// the list is more than `instead_of` pages, so that asking for that many
+    /// issues' comments one by one is fewer requests, or when so many share
+    /// one second of update that GitHub's page limit hides the rest: the
+    /// caller then asks issue by issue.
+    fn repo_comments(
+        &self,
+        _repo: &str,
+        _instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
         Err(reads_no_issues())
     }
 
@@ -934,6 +953,21 @@ pub trait GitHub {
         })
     }
 
+    /// `commit`, a full id or a prefix of one, and every commit of the base
+    /// branch after it, newest first, however many; `None` when the base
+    /// branch's history does not hold it, as after a force push. An adapter
+    /// that cannot read them fails.
+    fn base_commits_from(
+        &self,
+        _repo: &str,
+        _commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "base_commits_from",
+        })
+    }
+
     /// CI on `commit` of the base branch ([`CommitCi`]). An adapter that
     /// cannot read it fails.
     fn commit_ci(&self, _repo: &str, _commit: &str) -> Result<CommitCi, PortError> {
@@ -956,6 +990,21 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "commit_main_state",
+        })
+    }
+
+    /// Whether main passed at `commit`: [`GitHub::commit_main_state`] is
+    /// green and every check of `counted` is there. A missing one may belong
+    /// to a push run not created yet. An adapter that cannot read it fails.
+    fn commit_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _counted: &[String],
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_passed",
         })
     }
 
@@ -1072,8 +1121,13 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.open_pr(request))
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-        self.scoped(|github| github.find_pr(repo, branch))
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
+        self.scoped(|github| github.find_pr(repo, branch, created_since))
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
@@ -1203,6 +1257,14 @@ impl GitHub for ForTicket<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
         self.scoped(|github| github.issue_comments(repo, issue))
+    }
+
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        self.scoped(|github| github.repo_comments(repo, instead_of))
     }
 
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
@@ -1341,6 +1403,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_commits(repo, n))
     }
 
+    fn base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        self.scoped(|github| github.base_commits_from(repo, commit))
+    }
+
     fn commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
         self.scoped(|github| github.commit_ci(repo, commit))
     }
@@ -1354,6 +1424,15 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
     }
 
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_passed(repo, commit, counted))
+    }
+
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
         self.scoped(|github| github.commit_failed(repo, commit))
     }
@@ -1362,19 +1441,51 @@ impl GitHub for ForTicket<'_> {
 /// The tests a CI job log names as failed: with the repo's
 /// `failed_test_pattern` when it has one, else the libtest line. GitHub puts
 /// a timestamp before each line; a pattern is matched against the line
-/// without it.
+/// without it. Colour codes (SGR, `ESC [ … m`) are removed from each line
+/// first, as a runner under `CARGO_TERM_COLOR=always` puts them inside names.
 pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
     let Some(pattern) = pattern else {
-        return failed_tests(log);
+        let plain: Vec<String> = log.lines().map(without_colour).collect();
+        return failed_tests(&plain.join("\n"));
     };
-    let plain: Vec<&str> = log
+    let plain: Vec<String> = log
         .lines()
-        .map(|line| match line.split_once(' ') {
-            Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
-            _ => line,
+        .map(|line| {
+            let line = without_colour(line);
+            match line.split_once(' ') {
+                Some((stamp, rest)) if is_log_timestamp(stamp) => rest.to_string(),
+                _ => line,
+            }
         })
         .collect();
     pattern.failed_tests(&plain.join("\n"))
+}
+
+/// `line` without its SGR colour sequences (`ESC [`, then digits, `;`
+/// and the `:` of subparameters such as `38:2::255:0:0`, then `m`). Any other
+/// `ESC [` is kept as it is.
+fn without_colour(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("\x1b[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find('m') {
+            Some(end)
+                if after[..end]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b';' || b == b':') =>
+            {
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push_str("\x1b[");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether `word` is the timestamp GitHub puts before each line of a job log
@@ -1553,6 +1664,36 @@ mod tests {
                    \x20       FAIL [   0.004s] widgets store::b\n\
                    test store::c ... FAILED\n";
         assert_eq!(pattern.failed_tests(log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_coloured_nextest_line_in_a_ci_log_names_the_plain_test() {
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        // nextest under `CARGO_TERM_COLOR=always`.
+        let log = "2026-12-01T10:00:00.1Z \x1b[31;1m        FAIL\x1b[0m [   0.004s] \
+                   \x1b[35;1mwidgets\x1b[0m \x1b[36mstore\x1b[0m\x1b[36m::\x1b[0m\x1b[34;1mb\x1b[0m\n";
+        assert_eq!(log_failed_tests(Some(&pattern), log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_colon_separated_colour_in_a_ci_log_names_the_plain_test() {
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        let log = "2026-12-01T10:00:00.1Z \x1b[1;38:2::255:0:0m        FAIL\x1b[0m [   0.004s] \
+                   widgets \x1b[38:5:6mstore\x1b[0m::\x1b[38:2::255:0:0mb\x1b[0m\n";
+        assert_eq!(log_failed_tests(Some(&pattern), log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_coloured_libtest_line_in_a_ci_log_names_the_plain_test() {
+        let log = "2026-12-01T10:00:00.1Z test \x1b[36mstore::b\x1b[0m ... \x1b[31mFAILED\x1b[0m\n";
+        assert_eq!(log_failed_tests(None, log), ["store::b"]);
+    }
+
+    #[test]
+    fn colour_codes_are_removed_but_other_escapes_are_kept() {
+        assert_eq!(without_colour("\x1b[31;1mred\x1b[0m plain"), "red plain");
+        assert_eq!(without_colour("no codes here"), "no codes here");
+        assert_eq!(without_colour("\x1b[2Kkept\x1b[x"), "\x1b[2Kkept\x1b[x");
     }
 
     #[test]

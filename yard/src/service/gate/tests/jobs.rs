@@ -914,6 +914,52 @@ fn a_review_whose_route_changed_after_the_gate_starts_nothing_and_counts_on_the_
     assert_eq!(slots.jobs_in_use(), 0);
 }
 
+/// P-9481: a host at job cap 0 is draining, so a review, behaviour or
+/// verify job of its tickets waits though the review worker's pool has room.
+/// Raised again, the job starts and counts on the review worker alone.
+#[test]
+fn with_the_lane_hosts_job_cap_at_0_a_review_routed_job_does_not_start() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    slots.set_job_caps(Some(0), Some(0));
+    let review = BuildSlots::new(0);
+    review.set_job_caps(Some(1), Some(1));
+    let (store, ids) = claimed(1);
+    store.trust_reviews("admin").unwrap();
+    let ticket = ids[0];
+    let gated = Gated {
+        review_slots: Some(&review),
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let start = |kind: JobKind| {
+        let job = store.new_job(run, ticket, kind).unwrap();
+        let spec = JobSpec {
+            models: None,
+            ticket,
+            ..spec(kind)
+        };
+        (gated.start(&job.key, &spec), job.key, spec)
+    };
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        match start(kind).0 {
+            Err(PortError::RateLimited {
+                held_by: HeldBy::JobCap { .. },
+                ..
+            }) => {}
+            other => panic!("{kind:?}: {other:?}"),
+        }
+        assert_eq!(jobs.running.load(Ordering::SeqCst), 0, "{kind:?}");
+        assert_eq!(review.jobs_in_use(), 0, "{kind:?}");
+        assert_eq!(slots.jobs_in_use(), 0, "{kind:?}");
+    }
+    slots.set_job_caps(Some(1), Some(1));
+    let (started, _, _) = start(JobKind::Review);
+    started.unwrap();
+    assert_eq!(review.jobs_in_use(), 1);
+    assert_eq!(slots.jobs_in_use(), 0);
+}
+
 /// What held `ticket`'s build when its start was refused.
 fn held_by(gate: &Gated, key: &str, kind: JobKind, ticket: TicketId) -> HeldBy {
     match gate.start(
@@ -947,7 +993,9 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
         | HeldBack::MainFix { .. }
-        | HeldBack::Marked { .. } => held.cause(),
+        | HeldBack::Queued { .. }
+        | HeldBack::Marked { .. }
+        | HeldBack::Stopped => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
     let mut words = Vec::new();
@@ -1709,4 +1757,18 @@ fn a_build_slot_wait_noted_for_a_ticket_that_stopped_waiting_opens_no_row() {
         assert_eq!(store.wait_rows(id).unwrap(), [], "{id}");
     }
     assert_eq!(store.wait_rows(waiting).unwrap().len(), 1);
+}
+
+/// t-1509: a free slot goes to the equal build that began waiting first,
+/// though a later one asks for it first (D-1509-1: a check between asks).
+#[test]
+fn a_free_slot_is_not_given_past_an_older_equal_build() {
+    let slots = BuildSlots::new(1);
+    slots.reserve("x", None);
+    let small = need("small", 0, 0);
+    assert!(slots.take("older", Duration::ZERO, &small).is_err());
+    slots.free_key("x");
+    let later = slots.take("later", Duration::ZERO, &small);
+    assert!(later.is_err(), "the later build took the slot: {later:?}");
+    assert_eq!(slots.take("older", Duration::ZERO, &small), Ok(1));
 }

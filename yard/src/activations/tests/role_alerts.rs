@@ -191,6 +191,117 @@ fn a_role_with_activations_and_no_token_cap_is_not_there() {
 }
 
 #[test]
+fn closed_ticket_ends_role_alert_and_owner_card() {
+    let h = routed("host = \"flywheel\"");
+    let t = ticket(&h.store, "closed alert ticket", &[]).id;
+    let alert = raise(&h, AlertKind::Host, "host closed ticket", Some(t));
+    let owner = h.store.hand_alert(alert.id, ROLE, "needs hands").unwrap();
+    h.store.close_ticket(t).unwrap();
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+    h.store.sweep_alerts().unwrap();
+    assert!(h.store.open_alert("host closed ticket").unwrap().is_none());
+    assert!(!h.store.topic(alert.id).unwrap().open);
+    assert!(!h.store.topic(owner.id).unwrap().open);
+}
+
+#[test]
+fn closed_ticket_copy_ends_primary_alert_and_owner_card() {
+    for queued in [false, true] {
+        let h = routed("host = [\"switchyard\", \"flywheel\"]");
+        h.store.waiter_opened("switchyard", None).unwrap();
+        let t = ticket(&h.store, "closed copy ticket", &[]).id;
+        let primary = raise(&h, AlertKind::Host, "host copied ticket", Some(t));
+        let [copy] = to(&h, ROLE).try_into().unwrap();
+        assert_eq!(primary.addressee, "switchyard");
+        assert!(h.store.track_alert_delivery(copy.id, ROLE).unwrap());
+        let owner = h
+            .store
+            .hand_alert(primary.id, "switchyard", "needs hands")
+            .unwrap();
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        if queued {
+            h.store.sweep_alerts().unwrap();
+            assert_eq!(h.rows().len(), 1);
+        }
+        h.store.close_ticket(t).unwrap();
+        if queued {
+            let batch = h.rows()[0].subject().unwrap().id.unwrap();
+            assert!(
+                h.store
+                    .current_alert_batch_members(batch)
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            h.store.sweep_alerts().unwrap();
+            assert!(h.rows().is_empty());
+        }
+        assert!(h.store.open_alert("host copied ticket").unwrap().is_none());
+        for post in [primary.id, copy.id, owner.id] {
+            assert!(
+                !h.store.topic(post).unwrap().open,
+                "post {post}, queued={queued}"
+            );
+        }
+        h.clock.advance(Duration::from_secs(61 * 60));
+        assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+    }
+}
+
+#[test]
+fn answered_alert_on_closed_ticket_is_cleared_at_next_sweep() {
+    for (copy, batched) in [(false, false), (true, false), (false, true), (true, true)] {
+        let h = routed(if copy {
+            "host = [\"switchyard\", \"flywheel\"]"
+        } else {
+            "host = \"flywheel\""
+        });
+        if copy {
+            h.store.waiter_opened("switchyard", None).unwrap();
+        }
+        let t = ticket(&h.store, "answered closed ticket", &[]).id;
+        let primary = raise(&h, AlertKind::Host, "host answered closed", Some(t));
+        let [role_post] = to(&h, ROLE).try_into().unwrap();
+        let owner = h
+            .store
+            .hand_alert(
+                primary.id,
+                if copy { "switchyard" } else { ROLE },
+                "needs hands",
+            )
+            .unwrap();
+        if batched {
+            let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+            h.clock.advance(Duration::from_millis(ms as u64));
+            h.store.sweep_alerts().unwrap();
+            let [row] = h.rows().try_into().unwrap();
+            h.store
+                .end_activation(row.id, Exit::Timeout, &Ended::default())
+                .unwrap();
+        }
+        h.post(ROLE, "", PostKind::Post, Some(role_post.id));
+        assert!(h.store.alert_delivery_answered(role_post.id).unwrap());
+        h.store.close_ticket(t).unwrap();
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        h.store.sweep_alerts().unwrap();
+        assert!(
+            h.store
+                .open_alert("host answered closed")
+                .unwrap()
+                .is_none()
+        );
+        for post in [primary.id, role_post.id, owner.id] {
+            assert!(!h.store.topic(post).unwrap().open);
+        }
+        h.clock.advance(Duration::from_secs(61 * 60));
+        assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
     let h = routed("host = \"flywheel\"");
     let alert = raise(&h, AlertKind::Host, "host box", None);
@@ -198,8 +309,18 @@ fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
     assert!(to(&h, "owner").is_empty());
     // `yardd` reads nothing, so is never subscribed.
     assert_eq!(h.store.subscribers(alert.id).unwrap(), ["flywheel"]);
+    assert!(h.rows().is_empty(), "alerts wait for the clock sweep");
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+    h.store.sweep_alerts().unwrap();
     let [row] = h.rows().try_into().unwrap();
-    assert_eq!(row.subject, format!("post:{}", alert.id));
+    assert_eq!(row.subject().unwrap().kind, SubjectKind::Alerts);
+    assert_eq!(
+        h.store
+            .alert_batch_members(row.subject().unwrap().id.unwrap())
+            .unwrap(),
+        vec![alert.id]
+    );
     // The role's reply is accepted, and to yardd.
     let answer = reply(&h, ROLE, alert.id);
     assert_eq!(answer.reply_to, Some(alert.id));
@@ -288,8 +409,18 @@ fn an_alert_to_a_role_that_wakes_on_alerts_starts_one_activation() {
     let h = harness("wake_on = [\"post:alert\"]\n[alerts]\nhost = \"flywheel\"\n");
     let alert = raise(&h, AlertKind::Host, "host box", None);
     assert_eq!(alert.addressee, ROLE);
+    assert!(h.rows().is_empty(), "wake_on does not bypass batching");
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+    h.store.sweep_alerts().unwrap();
     let [row] = h.rows().try_into().unwrap();
-    assert_eq!(row.subject, format!("post:{}", alert.id));
+    assert_eq!(row.subject().unwrap().kind, SubjectKind::Alerts);
+    assert_eq!(
+        h.store
+            .alert_batch_members(row.subject().unwrap().id.unwrap())
+            .unwrap(),
+        vec![alert.id]
+    );
 }
 
 /// D-1075-1, 4: a role woken by `post:alert` for an alert sent to
@@ -318,7 +449,7 @@ fn a_wake_on_alert_activation_that_ends_failed_twice_posts_nothing() {
 }
 
 #[test]
-fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
+fn a_good_run_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
     let h = harness("[alerts]\nactivation_failed = \"switchyard\"\n");
     h.store.waiter_opened("switchyard", None).unwrap();
     let root = h.post("owner", ROLE, PostKind::Post, None);
@@ -338,6 +469,15 @@ fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
     h.jobs.hold(true);
     let [third] = h.tick().try_into().unwrap();
     assert_eq!(h.row(third).subject, format!("topic:{root}"));
+    assert!(closing(&h, failed.id).is_none(), "a start proves nothing");
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.jobs.hold(false);
+    h.tick();
+    let ended = h.row(third).end_reason;
+    assert!(
+        matches!(ended, Some(EndReason::Settled | EndReason::Waiting)),
+        "{ended:?}"
+    );
     assert!(closing(&h, failed.id).is_some());
 }
 
@@ -520,11 +660,13 @@ fn a_roles_close_is_refused_while_yardd_sees_the_cause_open() {
     let host = raise(&h, AlertKind::Host, "host box", None);
     let cap = raise(&h, AlertKind::TokenCap, "token-cap flywheel 0", None);
     let t = ticket(&h.store, "a", &[]).id;
-    h.store.condition_hold("main:r", t).unwrap();
-    h.store.condition_alert("main:r", 0, None).unwrap();
+    h.store.condition_hold("main:example/widgets", t).unwrap();
+    h.store
+        .condition_alert("main:example/widgets", 0, None)
+        .unwrap();
     assert!(
         h.store
-            .condition_alert("main:r", 0, Some("Failed: ci."))
+            .condition_alert("main:example/widgets", 0, Some("Failed: ci."))
             .unwrap()
     );
     let [main] = to(&h, ROLE).try_into().unwrap();
@@ -541,7 +683,11 @@ fn a_roles_close_is_refused_while_yardd_sees_the_cause_open() {
     // A red main is a root its role replies on, and closes with the
     // clearing line.
     assert_eq!(reply(&h, ROLE, main.id).reply_to, Some(main.id));
-    assert!(h.store.condition_release("main:r", t).unwrap());
+    assert!(
+        h.store
+            .condition_release("main:example/widgets", t)
+            .unwrap()
+    );
     assert!(closing(&h, main.id).is_some());
 }
 
@@ -614,7 +760,11 @@ fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
             .script(JobKind::Activation, JobState::Failed, JobOutput::None);
     }
     raise(&h, AlertKind::Host, "host box", None);
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
     let [first] = h.tick().try_into().unwrap();
+    assert!(h.tick().is_empty(), "no in-batch retry");
+    h.clock.advance(Duration::from_secs(600));
     let [second] = h.tick().try_into().unwrap();
     assert!(h.tick().is_empty());
     assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
@@ -629,4 +779,206 @@ fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
     );
     assert!(h.tick().is_empty());
     assert_eq!(h.rows().len(), 2);
+}
+
+/// The owner's card calls roles by their display names; the role's alert
+/// keeps their ids, and a later name does not reword what is written.
+#[test]
+fn the_owners_copy_of_an_alert_uses_display_names_and_the_roles_keeps_ids() {
+    let h = harness("");
+    h.store.waiter_opened("switchyard", None).unwrap();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+    h.store
+        .set_role_name("surveyor", "Signal Box", &roles)
+        .unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.tick();
+    h.tick();
+    assert!(h.tick().is_empty());
+    let [alert] = to(&h, "switchyard").try_into().unwrap();
+    assert!(
+        alert.body.starts_with("Flywheel failed twice on "),
+        "{}",
+        alert.body
+    );
+    assert!(!alert.body.contains("Lantern"), "{}", alert.body);
+    h.clock.advance(Duration::from_secs(60 * 60));
+    let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    assert!(
+        card.body.starts_with("Lantern failed twice on "),
+        "{}",
+        card.body
+    );
+    let detail = card.detail.clone().unwrap_or_default();
+    assert!(detail.contains("of Lantern on "), "{detail}");
+    assert!(card.body.contains("Signal Box"), "{}", card.body);
+    let kept = card.body.clone();
+    assert!(h.store.clear_role_name(ROLE).unwrap());
+    assert_eq!(h.store.post(card.id).unwrap().body, kept);
+}
+
+/// Flywheel's token cap reached, with the alert in switchyard's inbox.
+fn capped() -> (Harness, Post) {
+    let h = harness("max_tokens_per_day = 100\n[alerts]\ntoken_cap = \"switchyard\"");
+    h.store.waiter_opened("switchyard", None).unwrap();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+    h.jobs.use_tokens(Some(100));
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let [alert] = to(&h, "switchyard").try_into().unwrap();
+    (h, alert)
+}
+
+#[test]
+fn a_token_cap_names_the_role_to_the_owner_and_keeps_its_id_to_a_role() {
+    let (h, alert) = capped();
+    assert!(
+        alert.body.starts_with("Flywheel has used its tokens"),
+        "{}",
+        alert.body
+    );
+    let detail = alert.detail.unwrap_or_default();
+    assert!(detail.contains("flywheel used 100 tokens"), "{detail}");
+    assert!(!format!("{}{detail}", alert.body).contains("Lantern"));
+    h.clock.advance(Duration::from_secs(60 * 60));
+    let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    assert_eq!(card.addressee, "owner");
+    assert!(
+        card.body.starts_with("Lantern has used its tokens"),
+        "{}",
+        card.body
+    );
+    let detail = card.detail.unwrap_or_default();
+    assert!(detail.contains("Lantern used 100 tokens"), "{detail}");
+}
+
+/// The owner's card has the name the role has when the card is written, not
+/// the one it had when the alert was raised.
+#[test]
+fn an_alert_escalated_after_a_rename_has_the_new_name() {
+    for renamed in [Some("Beacon"), None] {
+        let (h, _) = capped();
+        let roles = [ROLE, "surveyor", "switchyard"];
+        match renamed {
+            Some(name) => h.store.set_role_name(ROLE, name, &roles).unwrap(),
+            None => assert!(h.store.clear_role_name(ROLE).unwrap()),
+        }
+        h.clock.advance(Duration::from_secs(60 * 60));
+        let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
+        let start = format!("{} has used its tokens", renamed.unwrap_or("Flywheel"));
+        assert!(all.starts_with(&start), "{all}");
+        assert!(!all.contains("Lantern"), "{all}");
+    }
+}
+
+/// The role that hands an alert on is a member of the owner's topic, so the
+/// card there has ids only.
+#[test]
+fn an_alert_a_role_hands_on_has_ids_in_the_owners_card() {
+    let (h, alert) = capped();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    h.store
+        .set_role_name("switchyard", "Signal Box", &roles)
+        .unwrap();
+    let card = h
+        .store
+        .hand_alert(alert.id, "switchyard", "needs a higher cap")
+        .unwrap();
+    let all = format!("{}\n{}", card.body, card.detail.unwrap_or_default());
+    assert!(all.starts_with("Flywheel has used its tokens"), "{all}");
+    assert!(all.contains("Switchyard: needs a higher cap"), "{all}");
+    assert!(all.contains("flywheel used 100 tokens"), "{all}");
+    for name in ["Lantern", "Signal Box"] {
+        assert!(!all.contains(name), "{name} in {all}");
+    }
+}
+
+/// The line that ends an alert calls the role by its name on the owner's
+/// card, and by its id in a thread a role reads: the alert's own, and the
+/// card a role handed on.
+#[test]
+fn the_line_that_ends_an_alert_names_the_role_to_the_owner_only() {
+    for handed in [false, true] {
+        let (h, alert) = capped();
+        h.clock.advance(Duration::from_secs(60 * 60));
+        let card = match handed {
+            true => h.store.hand_alert(alert.id, "switchyard", "look").unwrap(),
+            false => h.store.alert_owner_quiet(60).unwrap().remove(0),
+        };
+        h.clock.advance(DAY);
+        h.store.close_token_caps().unwrap();
+        let back = |name: &str| Some(format!("A new day began: {name} may work again"));
+        assert_eq!(closing(&h, alert.id), back("Flywheel"));
+        let name = if handed { "Flywheel" } else { "Lantern" };
+        assert_eq!(closing(&h, card.id), back(name));
+    }
+}
+
+#[test]
+fn a_role_that_runs_well_again_or_closes_its_alert_is_named_to_the_owner_only() {
+    let roles = [ROLE, "surveyor", "switchyard"];
+    for closed in [false, true] {
+        let h = harness("");
+        h.store.waiter_opened("switchyard", None).unwrap();
+        h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+        h.store
+            .set_role_name("switchyard", "Signal Box", &roles)
+            .unwrap();
+        let key = format!("activation-failed {ROLE} post:1");
+        let alert = raise(&h, AlertKind::ActivationFailed, &key, None);
+        h.clock.advance(Duration::from_secs(60 * 60));
+        let [card] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+        let (to_role, to_owner) = match closed {
+            true => {
+                h.store.resolve_topic(alert.id, "switchyard", None).unwrap();
+                (None, "Signal Box closed this")
+            }
+            false => {
+                h.store.end_failing(ROLE).unwrap();
+                (Some("Flywheel ran well again"), "Lantern ran well again")
+            }
+        };
+        if to_role.is_some() {
+            assert_eq!(closing(&h, alert.id).as_deref(), to_role);
+        }
+        assert_eq!(closing(&h, card.id).as_deref(), Some(to_owner));
+    }
+}
+
+/// So does each line of a card that holds several alerts.
+#[test]
+fn a_batch_of_alerts_has_the_names_of_when_it_is_written() {
+    let h = routed("host = \"switchyard\"");
+    h.store.waiter_opened("switchyard", None).unwrap();
+    let roles = [ROLE, "surveyor", "switchyard"];
+    let marks = crate::store::Labels::marks();
+    let first = format!("{} lost a host", marks.start(ROLE));
+    for key in ["a", "b", "c", "d"] {
+        let raise = Raise {
+            kind: AlertKind::Host,
+            key: key.to_string(),
+            card: card(&first),
+            ticket: None,
+            subject: None,
+            away: None,
+        };
+        let post = h.store.raise_alert(raise).unwrap().expect("an alert");
+        assert!(post.body.starts_with("Flywheel lost a host"));
+    }
+    h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();
+    h.clock.advance(Duration::from_secs(60 * 60));
+    let [batch] = h.store.alert_owner_quiet(60).unwrap().try_into().unwrap();
+    let detail = batch.detail.unwrap_or_default();
+    assert_eq!(
+        detail.matches(" Lantern lost a host").count(),
+        4,
+        "{detail}"
+    );
 }

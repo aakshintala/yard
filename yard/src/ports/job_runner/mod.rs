@@ -8,10 +8,11 @@ pub mod fake;
 pub mod format;
 pub mod live;
 pub mod peak_mem;
-pub mod permission;
 pub mod pin;
+pub mod placed;
 pub mod reading;
 pub mod remote;
+pub mod scans;
 pub mod slots;
 pub mod split;
 pub mod supervise;
@@ -46,6 +47,14 @@ pub enum JobKind {
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
+    /// The plan of a ticket's change, posted on the ticket before the
+    /// build (`docs/design/pipeline.md`, section 1).
+    Plan,
+    /// The read of a plan against the ticket and the docs, as a verify
+    /// reads a fix: on a family other than the plan's
+    /// (`docs/design/models.md`, section 3).
+    #[serde(rename = "plan-verify")]
+    PlanVerify,
     /// A role's activation (`docs/design/roles.md`, section 3): one session
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
@@ -62,9 +71,19 @@ pub enum JobKind {
     Summarise,
 }
 
+/// Collection limits resolved by yardd, in MiB as for the jobs config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputLimits {
+    pub files: u64,
+    pub mb: u64,
+    pub total_mb: u64,
+}
+
 /// What an activation's job needs beyond its brief.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActivationJob {
+    /// Resolved limits for an opted-in slot helper only.
+    pub outputs: Option<OutputLimits>,
     /// The activation's id, set in the job's environment as
     /// `YARD_ACTIVATION`.
     pub id: i64,
@@ -79,15 +98,21 @@ pub struct ActivationJob {
     /// The role's `compact_window_tokens`, set in the job's environment as
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
     pub compact_window_tokens: u64,
-    /// `[owner] permission_wait_secs`: the session gets yard's permission
+    /// The role's prompt cache lifetime on Claude Code, `5m` or `1h`: `5m`
+    /// sets `FORCE_PROMPT_CACHING_5M` in the job's environment (roles.md
+    /// section 1). `None` on another harness.
+    pub prompt_cache: Option<String>,
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
-    pub permission_wait_secs: Option<u64>,
     /// The Claude Code settings an activation is launched with, JSON: the
     /// owner's `[roles] auto_mode_rules` and the authority file, built at
     /// its launch (`config::auto_mode::settings`). `None` for a helper job,
     /// which never ratifies.
     pub auto_mode_settings: Option<String>,
+    /// The owner's posts the session is given after the brief or the resume
+    /// prompt, each a message of its own, framed (roles.md section 10,
+    /// "The owner's words"). Empty for a helper job.
+    pub owner_messages: Vec<String>,
 }
 
 // The token is a credential: it is never printed.
@@ -137,6 +162,8 @@ pub struct JobSpec {
     /// section.
     pub ticket_kind: TicketKind,
     pub kind: JobKind,
+    /// Whether this helper is an edit job with a runner-owned worktree.
+    pub edit: bool,
     pub worktree: PathBuf,
     /// The ticket's text and, for a build, where the diagnosis report is.
     pub brief: String,
@@ -242,6 +269,9 @@ pub struct LaneJob {
     /// What the session is given again when the harness compacts it: the
     /// ticket, every decision on it and the open findings.
     pub restore: Option<String>,
+    /// Whether a job with a `restore` runs in a session that ends with it (a
+    /// `fresh` node's), which is never recorded as the lane's.
+    pub fresh: bool,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
     /// For a review or verify job: whether a push already carried its head
@@ -464,6 +494,8 @@ pub enum JobState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobResult {
     /// Where the job's log or report is.
+    /// For a check, the log that says its `failed` tests failed: its rerun's
+    /// when they are the rerun's (`live::is_rerun_log`, t-1386).
     pub log: String,
     /// Input plus output tokens; `None` when the runner could not tell.
     pub tokens: Option<u64>,
@@ -526,6 +558,24 @@ impl Description {
     }
 }
 
+/// What came of stopping the session a lost job left behind
+/// ([`JobRunner::stop_session`]).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SessionStop {
+    /// Whether the session is known to run no more.
+    pub stopped: bool,
+    /// The session's tokens over its whole life, the job's own among them, as
+    /// far as they could be read.
+    #[serde(default)]
+    pub input_tokens: Option<u64>,
+    #[serde(default)]
+    pub output_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_read_tokens: Option<u64>,
+    #[serde(default)]
+    pub cache_write_tokens: Option<u64>,
+}
+
 /// What a job's record says it used. A field the record lacks is `None`:
 /// unknown, never 0.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -571,6 +621,11 @@ pub struct Usage {
     pub compactions: Option<u32>,
     #[serde(default)]
     pub last_context: Option<u64>,
+    /// How many of an activation's owner messages, counted from the last,
+    /// the session was not seen to take (`docs/design/harness.md`, section
+    /// 1). `None` from a harness that takes one message.
+    #[serde(default)]
+    pub owner_unread: Option<u32>,
     /// What a check's build measured as it ran (repos.md section 6).
     #[serde(default)]
     pub build: BuildMeasure,
@@ -785,6 +840,17 @@ pub enum JobOutput {
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
+    /// A plan: its form's `plan`, posted on the ticket
+    /// (`docs/design/pipeline.md`, section 1).
+    Plan {
+        plan: String,
+    },
+    /// A plan verify: no findings passes the plan, any send it back to the
+    /// planner.
+    PlanVerify {
+        #[serde(default)]
+        findings: Vec<String>,
+    },
     /// A verify that ended well, as the host that ran it read its memory,
     /// swap and disk at the end. Its findings are in its `yard job end`
     /// form, which the conductor reads; the reading goes with them when the
@@ -1018,6 +1084,19 @@ impl JobRunner for FreshJobs<'_> {
         self.held.reported_tokens(job)
     }
 
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        self.held.hub_answers(job, within)
+    }
+
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        self.held.stop_session(job, session, within)
+    }
+
     fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
         self.held.send(job, text)
     }
@@ -1137,6 +1216,31 @@ pub trait JobRunner {
     ) -> Result<Option<u32>, PortError> {
         let _ = (job, ended);
         Ok(None)
+    }
+
+    /// Whether Fiber's hub that the ended job `job` connected to answers
+    /// now, on the host and as the user it ran on. Asked once, and a hub
+    /// silent for `within` does not answer: the conductor asks again before
+    /// it retries a job that lost the hub (`docs/design/parks.md`, section
+    /// 1). A runner with no hub to ask says it does.
+    fn hub_answers(&self, job: &JobHandle, within: Duration) -> Result<bool, PortError> {
+        let _ = (job, within);
+        Ok(true)
+    }
+
+    /// Stop the Fiber session `session` that the ended job `job` started, on
+    /// the hub [`Self::hub_answers`] asks, giving it `within`, and read its
+    /// tokens. Only that session is stopped, never the hub
+    /// (`docs/design/parks.md`, section 1). A runner with no hub to ask
+    /// cannot say the session stopped.
+    fn stop_session(
+        &self,
+        job: &JobHandle,
+        session: &str,
+        within: Duration,
+    ) -> Result<SessionStop, PortError> {
+        let _ = (job, session, within);
+        Ok(SessionStop::default())
     }
 
     /// Give the running session of `job` the message `text`

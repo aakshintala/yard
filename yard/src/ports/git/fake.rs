@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, OnMain, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile,
-    WorkflowFiles, Worktree, WorktreeState,
+    MovedLines, OnMain, PatchCommit, Remerged, Renumber, Renumbered, Resolution, Start, Undone,
+    WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -20,6 +20,7 @@ use crate::types::{CommitSha, TicketId};
 const BASE: &str = "c0";
 
 mod history;
+mod jobs;
 
 /// Git with no repository behind it. Commits are named `c1`, `c2`, and so on,
 /// and `c0` is the base the branch starts from.
@@ -38,6 +39,13 @@ pub struct FakeGit {
     /// A real checkout `worktree_diff` and `save_wip` read and save instead
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
+    /// Each patch `commit_patch` committed, and the reason it refuses with.
+    patches: RefCell<Vec<String>>,
+    patch_refused: RefCell<Option<String>>,
+    /// The next `commit_patch` commits and then fails.
+    die_after_patch: Cell<bool>,
+    /// The first `save_wip` after the next `commit_patch` fails.
+    fail_patch_save: Cell<bool>,
     fail_commit: Cell<bool>,
     fail_take_main: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
@@ -58,6 +66,8 @@ pub struct FakeGit {
     /// The commits [`Git::renumber_migrations`] put on top of a job's.
     renumber_commits: RefCell<Vec<CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
+    /// Edit jobs' worktrees and pushes.
+    jobs: jobs::Jobs,
     /// Each ticket whose build output `clear_build` deleted, in order.
     cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
@@ -79,6 +89,7 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    fail_changed_paths: Cell<bool>,
     already_on_main: RefCell<Option<OnMain>>,
     /// A worktree path the host-check reads (`pushed_paths`, `merge_base`,
     /// `tree`) refuse, as a path another host recorded.
@@ -293,6 +304,10 @@ impl FakeGit {
             commit_messages: RefCell::new(Vec::new()),
             fail_wip: Cell::new(0),
             real: RefCell::new(None),
+            patches: RefCell::new(Vec::new()),
+            patch_refused: RefCell::new(None),
+            die_after_patch: Cell::new(false),
+            fail_patch_save: Cell::new(false),
             refuse_workflow_push: Cell::new(false),
             fail_push: Cell::new(false),
             fail_commit: Cell::new(false),
@@ -304,6 +319,7 @@ impl FakeGit {
             renumber_calls: Cell::new(0),
             renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
+            jobs: jobs::Jobs::default(),
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
@@ -317,6 +333,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            fail_changed_paths: Cell::new(false),
             already_on_main: RefCell::new(None),
             barred: RefCell::new(None),
             read_paths: RefCell::new(Vec::new()),
@@ -407,7 +424,24 @@ impl FakeGit {
         self.branches.borrow().get(branch).cloned()
     }
 
-    /// The message of every commit `commit` made, oldest first.
+    /// Every later `commit_patch` answers that the patch does not apply.
+    pub fn refuse_patch(&self, reason: &str) {
+        *self.patch_refused.borrow_mut() = Some(reason.to_string());
+    }
+
+    /// The next `commit_patch` makes its commit and then fails, as when the
+    /// pass dies right after it.
+    pub fn die_after_next_patch(&self) {
+        self.die_after_patch.set(true);
+    }
+
+    /// The first `save_wip` after the next `commit_patch` fails.
+    pub fn fail_wip_save_after_patch(&self) {
+        self.fail_patch_save.set(true);
+    }
+
+    /// The message of every commit `commit` and `commit_patch` made, oldest
+    /// first.
     pub fn commit_messages(&self) -> Vec<String> {
         self.commit_messages.borrow().clone()
     }
@@ -780,6 +814,11 @@ impl FakeGit {
         *self.already_on_main.borrow_mut() = on_main;
     }
 
+    /// Make the next changed-path read fail, as a failed main fetch does.
+    pub fn fail_next_changed_paths(&self) {
+        self.fail_changed_paths.set(true);
+    }
+
     /// What `changed_paths` returns from now on: the files the branch changes
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
@@ -1085,6 +1124,8 @@ impl FakeGit {
                 .insert(merge.clone(), paths.clone());
             *self.head.borrow_mut() = Some(merge);
             *self.merging.borrow_mut() = None;
+            // A repaired merge of main brings main's workflow files too.
+            self.workflow_behind.borrow_mut().clear();
             if repair == FakeRepair::Markers {
                 *self.markers.borrow_mut() = paths;
             }
@@ -1158,6 +1199,24 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn job_worktree(&self, repo: &str, job: i64, _base: &str) -> Result<Worktree, PortError> {
+        self.fake_job_worktree(repo, job)
+    }
+
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        _base: &str,
+        _message: &str,
+    ) -> Result<super::JobPush, PortError> {
+        self.fake_push_job(repo, job)
+    }
+
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        self.fake_remove_job_worktree(repo, job)
+    }
+
     fn push_saved(
         &self,
         _repo: &str,
@@ -1189,6 +1248,8 @@ impl Git for FakeGit {
         let located = self.locate.borrow_mut().take().unwrap_or(Located::Here);
         if let Located::Rerooted { commit, .. } = &located {
             *self.head.borrow_mut() = Some(commit.clone());
+            // The new worktree is clean: a merge in progress stayed behind.
+            *self.merging.borrow_mut() = None;
         }
         Ok(located)
     }
@@ -1414,6 +1475,12 @@ impl Git for FakeGit {
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        if self.fail_changed_paths.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "main fetch failed".to_string(),
+            });
+        }
         Ok(self.changed_paths.borrow().clone())
     }
 
@@ -1593,10 +1660,48 @@ impl Git for FakeGit {
                     .insert(head.clone(), vec![parent, main]);
                 self.conflicted.borrow_mut().insert(head.clone(), paths);
                 *self.merging.borrow_mut() = None;
+                // A resolved merge of main brings main's workflow files too.
+                self.workflow_behind.borrow_mut().clear();
             }
         }
         *self.head.borrow_mut() = Some(head.clone());
         Ok(head)
+    }
+
+    fn commit_patch(
+        &self,
+        _worktree: &Worktree,
+        patch: &str,
+        message: &str,
+    ) -> Result<PatchCommit, PortError> {
+        if let Some(reason) = self.patch_refused.borrow().as_ref() {
+            return Ok(PatchCommit::DoesNotApply(reason.clone()));
+        }
+        if self.patches.borrow().iter().any(|made| made == patch) {
+            return Ok(PatchCommit::AlreadyIn);
+        }
+        let head = match self.real.borrow().as_ref() {
+            Some((git, real)) => match git.commit_patch(real, patch, message)? {
+                PatchCommit::Committed(head) => head,
+                other => return Ok(other),
+            },
+            None => self.new_commit(),
+        };
+        self.patches.borrow_mut().push(patch.to_string());
+        self.commit_messages.borrow_mut().push(message.to_string());
+        let parent = self.branch_head();
+        self.parents.borrow_mut().insert(head.clone(), parent);
+        *self.head.borrow_mut() = Some(head.clone());
+        if self.fail_patch_save.replace(false) {
+            self.fail_wip.set(1);
+        }
+        if self.die_after_patch.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the pass died after the commit".to_string(),
+            });
+        }
+        Ok(PatchCommit::Committed(head))
     }
 
     fn current_head(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
@@ -1607,10 +1712,9 @@ impl Git for FakeGit {
                 message: "the worker went away".to_string(),
             });
         }
-        self.head.borrow().clone().ok_or(PortError::Failed {
-            port: "git",
-            message: "the branch has no commit".to_string(),
-        })
+        // A fresh branch still has the base commit as its HEAD, as a real
+        // worktree does. The build records that head before making a commit.
+        Ok(self.branch_head())
     }
 
     /// The head, or the base before the first commit: a fake has no

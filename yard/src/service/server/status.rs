@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::dispatcher::{self, host_lanes, parked};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, TicketState};
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
 /// the permissions [`authz::gh_token_permissions`] gives `actor`, with
@@ -280,11 +280,16 @@ fn serving(
 /// tickets, `parked` (the ids this host holds that are stopped; the text
 /// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
-/// when; the text line `parked: <n>` counts them), builds and
+/// when, and `unparks`, the trigger a stop's `--until` left, or null; the
+/// text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
-/// tickets waiting, whether it alerted, and what its alert names), and
+/// tickets waiting, whether it alerted, and what its alert names),
 /// `dropped_events` (event rows a lenient read dropped since start; the text
-/// line `dropped unparseable events since start: ...`, left out at zero).
+/// line `dropped unparseable events since start: ...`, left out at zero), and
+/// `stale_quarantine` (each quarantine entry on a repo's main whose first
+/// line names a closed ticket, as the merge step last read main, closed as of this read: `repo`,
+/// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
+/// line under its repo, t-1228).
 /// `GET /api/status` returns the same payload.
 pub fn status(
     config: &Config,
@@ -333,6 +338,9 @@ pub fn status(
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
+    // Worked out at each ask from the config and key file as they now stand,
+    // as each send does, so a chmod or a reload shows at once.
+    let push_off = crate::push::apns::off_or_key_refused(config);
     let slots = shared.slots(&config.service.host);
     // The lanes held with no model job running: on CI, between steps, or
     // waiting for a job slot (worker.md section 6a).
@@ -565,6 +573,31 @@ pub fn status(
                 .get(repo)
                 .is_none_or(|settings| settings.red_main_holds_merges)
         });
+    // Quarantine entries on main that name a closed ticket, as the merge
+    // step last read main (repos.md section 2, t-1228): each is repointed at
+    // an open ticket or deleted.
+    let mut stale_quarantine = Vec::new();
+    for entry in store.stale_quarantine()? {
+        // Read now, so an entry whose ticket closed since the last merge
+        // check is listed without waiting for another merge.
+        match store.ticket(entry.ticket) {
+            Ok(named) if named.state == TicketState::Closed => stale_quarantine.push(entry),
+            Ok(_) | Err(StoreError::NoTicket(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let stale_lines: Vec<(&str, String)> = stale_quarantine
+        .iter()
+        .map(|entry| {
+            let line = format!("quarantine names closed {}: {}", entry.ticket, entry.path);
+            (entry.repo.as_str(), line)
+        })
+        .collect();
+    // What each park's stop left to unpark it, one entry for each of `parks`.
+    let unparks = parks
+        .iter()
+        .map(|park| store.pending_until(park.ticket))
+        .collect::<Result<Vec<_>, _>>()?;
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -578,11 +611,12 @@ pub fn status(
         })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
-        "parks": parks.iter().map(|park| json!({
+        "parks": parks.iter().zip(&unparks).map(|(park, unparks)| json!({
             "ticket": park.ticket,
             "reason": park.reason,
             "taker": park.taker,
             "since": park.since,
+            "unparks": unparks,
         })).collect::<Vec<_>>(),
         "merge_held": merge_held.iter().map(|(ticket, hold)| json!({
             "ticket": ticket,
@@ -621,10 +655,20 @@ pub fn status(
         "hosts": hosts,
         "unplaced": unplaced,
         "keys": state.keys,
+        // `yardd`'s own, which `yard doctor` prints.
+        "memory": crate::memory::own().map(|own| json!({
+            "now_bytes": own.now_bytes,
+            "peak_bytes": own.peak_bytes,
+        })),
+        "push": {
+            "off": push_off.as_ref().map(|(line, _)| line),
+            "key_refused": push_off.as_ref().is_some_and(|(_, refused)| *refused),
+        },
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
+        "stale_quarantine": stale_quarantine,
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -662,6 +706,9 @@ pub fn status(
     }
     for (repo, _, line) in &open_prs {
         repo_lines.entry(repo.as_str()).or_default().push(line);
+    }
+    for (repo, line) in &stale_lines {
+        repo_lines.entry(repo).or_default().push(line);
     }
     for (repo, lines) in repo_lines {
         text += &format!("\nrepo {repo}:");
@@ -728,7 +775,7 @@ pub fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    for park in &parks {
+    for (park, unparks) in parks.iter().zip(&unparks) {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(
             "\npark: {}\t{}\t{}\t{}",
@@ -737,6 +784,9 @@ pub fn status(
             park.taker,
             age(minutes)
         );
+        if let Some(trigger) = unparks {
+            text += &format!("\tunparks when {trigger}");
+        }
     }
     for (key, ticket) in &state.unstopped {
         text += &stuck_stop_line(&store, now, key, *ticket, state.stuck_stops.get(key))?;

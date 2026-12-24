@@ -31,6 +31,33 @@ pub fn second_review_key(ticket: TicketId, head: &str) -> String {
     format!("{}{head}", second_review_prefix(ticket))
 }
 
+/// The key of the reminder for `ticket` at `head`: the second-review wait
+/// has stood [`LATE_HOURS`] with no approval (t-1227).
+pub fn second_review_late_key(ticket: TicketId, head: &str) -> String {
+    format!("{}{head}", late_prefix(ticket))
+}
+
+fn late_prefix(ticket: TicketId) -> String {
+    format!("second-review-late {ticket} head ")
+}
+
+/// Hours a head waits on its second review before the role is reminded.
+pub const LATE_HOURS: i64 = 12;
+
+/// The reminder's card: the same ask, said as late.
+pub fn second_review_late_card(ask: &SecondReviewAsk<'_>) -> Card {
+    let mut card = second_review_card(ask);
+    let short = &ask.head[..ask.head.len().min(12)];
+    card.first = first_line(&[
+        words(format!(
+            "{} has waited {LATE_HOURS} hours on your second review of ",
+            ask.ticket
+        )),
+        fill(short),
+    ]);
+    card
+}
+
 fn second_review_prefix(ticket: TicketId) -> String {
     format!("second-review {ticket} head ")
 }
@@ -86,6 +113,29 @@ pub fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
 }
 
 impl Store {
+    /// Post the late reminder for `ask` to its role, once per ticket and
+    /// head. Returns the post when it wrote.
+    pub fn second_review_late_alert(
+        &self,
+        ask: &SecondReviewAsk<'_>,
+    ) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let post = self.card_once(
+            PostKind::Alert,
+            ask.role,
+            Some(ask.ticket),
+            &second_review_late_key(ask.ticket, ask.head),
+            second_review_late_card(ask),
+        )?;
+        if let Some(post) = &post {
+            self.immediate_review_alert(post)?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
+    }
+
     /// Post the alert for `ask` to its role, as a root that starts the
     /// role's activation, unless one for the same ticket and head was
     /// posted already: the same head never posts twice. An open alert for
@@ -108,6 +158,9 @@ impl Store {
             &second_review_key(ask.ticket, ask.head),
             second_review_card(ask),
         )?;
+        if let Some(post) = &post {
+            self.immediate_review_alert(post)?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -124,8 +177,15 @@ impl Store {
         why: &str,
     ) -> Result<(), StoreError> {
         let kept = keep.map(|head| second_review_key(ticket, head));
+        let kept_late = keep.map(|head| second_review_late_key(ticket, head));
         for (key, root) in self.open_cards_to(None, &second_review_prefix(ticket))? {
             if kept.as_deref() == Some(key.as_str()) {
+                continue;
+            }
+            self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
+        }
+        for (key, root) in self.open_cards_to(None, &late_prefix(ticket))? {
+            if kept_late.as_deref() == Some(key.as_str()) {
                 continue;
             }
             self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
@@ -141,10 +201,17 @@ impl Store {
         head: &str,
         why: &str,
     ) -> Result<(), StoreError> {
-        let key = second_review_key(ticket, head);
-        for (found, root) in self.open_cards_to(None, &second_review_prefix(ticket))? {
-            if found == key {
-                self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
+        for (key, prefix) in [
+            (
+                second_review_key(ticket, head),
+                second_review_prefix(ticket),
+            ),
+            (second_review_late_key(ticket, head), late_prefix(ticket)),
+        ] {
+            for (found, root) in self.open_cards_to(None, &prefix)? {
+                if found == key {
+                    self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
+                }
             }
         }
         Ok(())
@@ -225,6 +292,37 @@ mod tests {
             .unwrap();
         assert!(!store.topic(first.id).unwrap().open);
         assert!(store.topic(second.id).unwrap().open);
+    }
+
+    /// A new head resolves the old head's late reminder and keeps the new
+    /// head's own (t-1227).
+    #[test]
+    fn a_new_head_resolves_the_old_heads_late_reminder() {
+        let (store, _clock) = store();
+        let store = activating(store);
+        let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+        let check = Vec::new();
+        let open = |store: &Store| {
+            store
+                .open_cards_to(Some("surveyor"), "second-review-late ")
+                .unwrap()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        store
+            .second_review_late_alert(&ask(ticket, "abc", &check))
+            .unwrap()
+            .unwrap();
+        assert_eq!(open(&store), vec![second_review_late_key(ticket, "abc")]);
+        store
+            .second_review_late_alert(&ask(ticket, "def", &check))
+            .unwrap()
+            .unwrap();
+        store
+            .second_review_alert(&ask(ticket, "def", &check))
+            .unwrap();
+        assert_eq!(open(&store), vec![second_review_late_key(ticket, "def")]);
     }
 
     /// The activation an alert started settles once the alert is resolved

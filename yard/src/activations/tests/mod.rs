@@ -6,24 +6,40 @@
 //! Edit it for: a helper two areas share; an area's own helpers stay in
 //! its file.
 
+mod alert_answers;
 mod attach;
+mod callers;
 mod compaction;
+mod concerns;
 mod cost;
 mod declared;
+mod edit;
 mod ends;
+mod failing;
 mod failures;
 mod handoff;
 mod helpers;
+mod kept;
 mod limits;
+mod met;
+mod owner_messages;
 mod pass;
+mod post_edits;
+mod prompt_cache;
+mod reminders;
 mod resume;
 mod role_alerts;
+mod role_names;
 mod sessions;
 mod standing;
 mod standup;
+mod standup_console;
 mod starts;
+mod status;
+mod sweeps;
 mod ticket_wait;
 mod triggers;
+mod unstarted;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -84,7 +100,16 @@ impl Harness {
             reply_to,
             body: "hello".to_string(),
         };
-        self.store.new_post(&new).unwrap().id
+        // A role's reply starts the role only when it concerns it (t-1465):
+        // another role's names it here.
+        let tags: Vec<String> = match reply_to {
+            Some(_) if ![ROLE, "owner", "yardd"].contains(&sender) => vec![ROLE.to_string()],
+            _ => Vec::new(),
+        };
+        self.store
+            .write_post_fyi(&new, &tags, &[], (None, None), None, None, &[])
+            .unwrap()
+            .id
     }
 
     /// `post` on `ticket`: a root, or a reply to `reply_to`.
@@ -170,7 +195,11 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
             charter.display().to_string()
         );
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    // A park would make a status note due (roles.md section 3, The status
+    // note); `status.rs` turns it back on.
+    config.status.every_hours = 0;
+    config.jobs.state = dir.join("jobs");
     let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())
         .unwrap()
@@ -309,9 +338,26 @@ impl Harness {
 
     /// The brief `id` would get from the store as it is now.
     pub(super) fn fresh(&self, id: i64) -> crate::brief::Brief {
+        self.fresh_at(id, self.store.write_seq().unwrap())
+    }
+
+    /// [`Harness::fresh`] for a prompt that will record `read_at`: what is
+    /// written after it was written while the brief was built.
+    pub(super) fn fresh_at(&self, id: i64, read_at: i64) -> crate::brief::Brief {
         let row = self.row(id);
         let charter = self.config.role(ROLE).charter.unwrap();
         let subject = Subject::parse(&row.subject).unwrap();
-        brief_of(&self.store, &self.config, ROLE, &charter, subject).unwrap()
+        brief_of(
+            &self.store,
+            &self.config,
+            ROLE,
+            &charter,
+            subject,
+            None,
+            Default::default(),
+            read_at,
+            row.standup.is_some(),
+        )
+        .unwrap()
     }
 }

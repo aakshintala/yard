@@ -85,6 +85,13 @@ pub(super) fn reload_held(
     store
         .record_config_reloaded(by, &changed, &new.role_names())
         .map_err(|error| error.to_string())?;
+    store
+        .resume_activations()
+        .map_err(|error| error.to_string())?;
+    // A role added under an id another role shows as its name has it.
+    store
+        .free_role_ids(&new.role_names())
+        .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
@@ -321,6 +328,29 @@ pub(crate) mod tests {
             Response::Error(error) => panic!("{error}"),
         }
         assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
+    }
+
+    #[test]
+    fn a_reload_takes_yards_own_repo_with_no_restart() {
+        let dir = TempDir::new("reload", "own-repo");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        write(&dir, |text| {
+            text.replacen(
+                "\n[service]\n",
+                "\n[service]\nown_repo = \"example/widgets\"\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => {
+                assert_eq!(output.value, json!({"changed": ["service.own_repo"]}))
+            }
+            Response::Error(error) => panic!("{error}"),
+        }
+        let own = live.get().service.own_repo.clone();
+        assert_eq!(own.as_deref(), Some("example/widgets"));
     }
 
     /// `rerun_failed_checks` changes on a reload, no restart, and the next
@@ -800,6 +830,7 @@ pub(crate) mod tests {
         ticket: crate::types::TicketId,
     ) -> crate::ports::job_runner::JobSpec {
         crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             lane: Default::default(),
             token_limit: None,

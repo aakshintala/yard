@@ -7,6 +7,8 @@
 
 use rune::{Block, Key, KeyEvent, Mark, MarkRange, TextEdit};
 
+use super::display_names::{self, Display, Typed};
+
 /// `edit` with the marks and blocks the box offers: no underline, colour, headings or rules.
 pub fn rich(edit: TextEdit) -> TextEdit {
     edit.rich()
@@ -64,17 +66,23 @@ pub fn restore_pills(md: &str, phone: bool, pills: &[(usize, usize, String)]) ->
     if phone || pills.is_empty() {
         return edit;
     }
-    let mut marks = edit.marks().to_vec();
+    // The Markdown writes a pill as `@<id>`, and the box as the role's name of now: what
+    // follows a pill has moved by the difference from the label it was kept with.
+    let mut moved = 0isize;
     for (a, b, id) in pills {
-        if edit
-            .text
-            .get(*a..*b)
-            .is_some_and(|t| t.strip_prefix('@') == Some(id))
-        {
-            marks.push(MarkRange::new(*a..*b, Mark::Pill(id.clone())));
+        let Some(at) = a.checked_add_signed(moved) else {
+            continue;
+        };
+        let written = format!("@{id}");
+        if !edit.text.get(at..).is_some_and(|t| t.starts_with(&written)) {
+            continue;
         }
+        let label = display_names::shown(id).map_or_else(|| written.clone(), |n| format!("@{n}"));
+        moved += label.len() as isize - (b - a) as isize;
+        edit.replace_with_pill(at..at + written.len(), id.clone(), &label);
     }
-    edit.set_marks(marks);
+    edit.set_caret(edit.text.len());
+    edit.clear_history();
     edit
 }
 
@@ -232,9 +240,6 @@ fn inline(text: &str, s: usize, e: usize, marks: &[MarkRange]) -> String {
             .collect();
         want.sort_by_key(|(_, _, m)| rank(m));
         want.dedup_by(|x, y| x.2 == y.2);
-        let pill = ranges
-            .iter()
-            .any(|(x, y, m)| *x <= a && b <= *y && matches!(m, Mark::Pill(_)));
         let wanted = |m: &Mark| want.iter().any(|(_, _, w)| w == m);
         let opens = want
             .iter()
@@ -287,7 +292,16 @@ fn inline(text: &str, s: usize, e: usize, marks: &[MarkRange]) -> String {
             stack.push((m.clone(), shut, out.len()));
         }
         let seg = &text[a..b];
-        if pill || stack.iter().any(|(m, _, _)| *m == Mark::Code) {
+        // A pill is written as the role's id, once, whatever name the box shows.
+        if let Some((x, _, Mark::Pill(id))) = ranges
+            .iter()
+            .find(|(x, y, m)| *x <= a && b <= *y && matches!(m, Mark::Pill(_)))
+        {
+            if *x == a {
+                out.push('@');
+                out.push_str(id);
+            }
+        } else if stack.iter().any(|(m, _, _)| *m == Mark::Code) {
             out.push_str(seg);
         } else {
             let before = text[..a].chars().next_back();
@@ -756,13 +770,19 @@ fn link(s: &str, i: usize) -> Option<(&str, String, usize)> {
 
 /// Converts what was just typed (app.md, The box on the Mac): a closing `**`, `_`, `~~` or `` ` ``
 /// marks the text since its opener, `- `, `1. ` or `> ` at a line's start makes a list item or
-/// quote, three backticks start a code block, and `@role` and a space a pill when `role` is one
-/// of `roles`. Each is one undo step after the typing, so Command-Z right after keeps the
+/// quote, three backticks start a code block, and `@` and a role's id or display name a pill
+/// when the role is one of `roles` and the name is over ([`display_names::typed`]). Each is one undo step after the typing, so Command-Z right after keeps the
 /// characters typed. `before` is the text before the edit; anything but one character typed at
 /// the caret converts nothing. `at` is where the `@` of the role list typed in this box stands: a
 /// name that did not grow from it (pasted, or restored with the draft) is text, not a pill.
 /// Returns whether it converted.
-pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String], at: Option<usize>) -> bool {
+pub fn typed(
+    edit: &mut TextEdit,
+    before: &str,
+    roles: &[String],
+    names: &Display,
+    at: Option<usize>,
+) -> bool {
     let (a, b) = edit.range();
     let t = &edit.text;
     if a != b || t.len() <= before.len() || !edit.is_rich() || edit.history_len().1 > 0 {
@@ -794,7 +814,7 @@ pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String], at: Option<usi
         });
         return true;
     }
-    if c == ' ' && pill(edit, ls, &line, roles, at) {
+    if at.is_some_and(|at| at >= ls && pill(edit, at, p, roles, names, false)) {
         return true;
     }
     if edit.has_mark(&Mark::Code) {
@@ -856,39 +876,71 @@ fn opener(line: &str, d: &str, after: &str) -> Option<usize> {
     Some(o)
 }
 
-/// `@role` and the space just typed: the name becomes a pill, when it was typed from the `@` at
-/// `typed_at`.
-fn pill(
-    edit: &mut TextEdit,
-    ls: usize,
-    line: &str,
-    roles: &[String],
-    typed_at: Option<usize>,
-) -> bool {
-    let Some(word) = line.strip_suffix(' ') else {
-        return false;
-    };
-    let Some(at) = word.rfind('@') else {
-        return false;
-    };
-    let name = &word[at + 1..];
-    if typed_at != Some(ls + at)
-        || name.is_empty()
-        || !name.chars().all(name_char)
-        || word[..at].chars().next_back().is_some_and(joins_name)
-        || !roles.iter().any(|r| r == name)
-    {
+/// Whether a display name at the `@` at `at` of the Mac's box is a mention: not after a letter,
+/// and not in code.
+pub(super) fn name_counts(edit: &TextEdit, at: usize) -> bool {
+    !edit.text[..at].chars().next_back().is_some_and(joins_name)
+        && block_at(edit, edit.line_of_byte(at)) != Block::Code
+        && !edit
+            .marks()
+            .iter()
+            .any(|m| m.mark == Mark::Code && m.start <= at && at < m.end)
+}
+
+/// What the box sends: its Markdown, where a pill is the role's id. A plain box (the iPhone's)
+/// keeps a display name as it was typed, so the send writes the id there (D-1448-1).
+pub(super) fn sendable(edit: &TextEdit, roles: &[String], names: &Display) -> String {
+    let words = to_markdown(edit);
+    match edit.is_rich() {
+        true => words,
+        false => super::links::mentions_to_ids(&words, roles, names),
+    }
+}
+
+/// The role named after the `@` at `at`, when the caret has left its name or it is being
+/// sent: the longest name or id there becomes a pill. Returns whether one did.
+pub(super) fn settle(edit: &mut TextEdit, at: usize, roles: &[String], names: &Display) -> bool {
+    if !edit.is_rich() || at >= edit.text.len() {
         return false;
     }
-    let range = ls + at..ls + word.len();
+    let end = edit.line_range(edit.line_of_byte(at)).end;
+    pill(edit, at, end, roles, names, true)
+}
+
+/// Makes the pill of the role named by the text from the `@` at `at` to `to`, if it names one
+/// by now (`ended` when no more is coming). The caret stays where it was in the text.
+fn pill(
+    edit: &mut TextEdit,
+    at: usize,
+    to: usize,
+    roles: &[String],
+    names: &Display,
+    ended: bool,
+) -> bool {
+    let Some(word) = edit.text.get(at..to).and_then(|w| w.strip_prefix('@')) else {
+        return false;
+    };
+    // Not after a letter, and code is sent as it stands (D-1448-1).
+    if !name_counts(edit, at) {
+        return false;
+    }
+    let Typed::Role(m) = display_names::typed(word, roles, names, true, ended) else {
+        return false;
+    };
+    let range = at..at + 1 + m.len;
     if edit
         .pills()
         .any(|(r, _)| r.start < range.end && range.start < r.end)
     {
         return false;
     }
-    let caret = ls + line.len();
-    edit.replace_with_pill(range, name.to_owned(), &format!("@{name}"));
+    let label = display_names::mention(m.id, names);
+    let caret = edit.range().0;
+    let caret = match caret >= range.end {
+        true => caret - range.len() + label.len(),
+        false => caret.min(at),
+    };
+    edit.replace_with_pill(range, m.id.to_owned(), &label);
     edit.set_caret(caret);
     true
 }
@@ -974,21 +1026,6 @@ impl Format {
             Format::Quote => "⇧⌘9",
             Format::Code => "⌘E",
             Format::CodeBlock => "⌥⇧⌘C",
-        }
-    }
-
-    /// The glyph the control shows.
-    pub fn glyph(self) -> &'static str {
-        match self {
-            Format::Bold => "B",
-            Format::Italic => "I",
-            Format::Strike => "S",
-            Format::Link => "🔗",
-            Format::Numbered => "1.",
-            Format::Bulleted => "•",
-            Format::Quote => "❝",
-            Format::Code => "</>",
-            Format::CodeBlock => "{ }",
         }
     }
 
@@ -1376,7 +1413,7 @@ mod tests {
                 ' ' => open = None,
                 _ => {}
             }
-            typed(edit, &before, &roles(), at);
+            typed(edit, &before, &roles(), &Display::new(), at);
         }
     }
 

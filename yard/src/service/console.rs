@@ -4,8 +4,12 @@
 //! has sign-in.
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
-//! the cap is closed unanswered. One request per connection, answered with
-//! `Connection: close`. `GET` and `HEAD` read. Every other method under
+//! the cap is closed unanswered. A heavy read leaves that count once its
+//! reader is known, for a cap of its own ([`heavy`]). One request per connection, answered with
+//! `Connection: close`. `GET` and `HEAD` read; under `/api/` a read runs
+//! only past [`Console::reader`]: the owner's session or a role's token, a
+//! job's token on the session log's reads alone (401 `sign_in` with no
+//! credential, 403 `forbidden` past its scope). Every other method under
 //! `/api/` is a write and runs only past [`Console::admit`], which wants the
 //! owner's session and, for a signed write, a passkey assertion over that
 //! request ([`passkey`]); `POST` to a topic write then writes, through
@@ -34,9 +38,9 @@ use super::{Lanes, Shared};
 use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
-use crate::types::{TicketId, Timestamp};
+use crate::types::{JobId, TicketId, Timestamp};
 
-/// Connections served at once.
+/// Connections served at once, the heavy reads ([`heavy::MAX_OPEN`]) apart.
 pub const MAX_CONNECTIONS: usize = 16;
 /// Of those, the `wait` commands of `POST /v1/command` served at once. A wait
 /// holds its connection for minutes, so the rest stay free for the console
@@ -123,6 +127,23 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
+/// One connection's count against [`MAX_CONNECTIONS`], given back once.
+struct Slot(Option<Arc<AtomicUsize>>);
+
+impl Slot {
+    fn leave(&mut self) {
+        if let Some(open) = self.0.take() {
+            open.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.leave();
+    }
+}
+
 struct Answer {
     status: u16,
     content_type: &'static str,
@@ -145,6 +166,9 @@ struct Answer {
     frame: Option<&'static str>,
     /// A `Location`, for a 303.
     location: Option<String>,
+    /// The helper job whose end this tells its own role: read once written
+    /// ([`super::server::Server::delivered`]).
+    read_job: Option<JobId>,
 }
 
 /// A request read whole, as the routes see it.
@@ -192,6 +216,7 @@ impl Answer {
             csp: None,
             frame: None,
             location: None,
+            read_job: None,
         }
     }
 
@@ -315,7 +340,7 @@ impl Console {
                 console.shared.drops.note(&peer, &reason);
                 continue;
             }
-            let (us, ours) = (console.clone(), open.clone());
+            let (us, mut slot) = (console.clone(), Slot(Some(open.clone())));
             let waits = waits.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new().spawn(move || {
@@ -325,18 +350,20 @@ impl Console {
                 let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                 let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                 let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                us.connection(&stream, &names, &waits);
-                ours.fetch_sub(1, Ordering::SeqCst);
+                us.connection(&stream, &names, &waits, &mut slot);
+                // Before the stream closes, so a client that saw its answer
+                // end finds the slot free.
+                slot.leave();
             });
+            // The closure that was not run gave its slot back as it dropped.
             if let Err(error) = spawned {
-                open.fetch_sub(1, Ordering::SeqCst);
                 let reason = format!("no thread for its connection: {error}");
                 console.shared.drops.note(&peer, &reason);
             }
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
+    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize, slot: &mut Slot) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         timing::start();
@@ -441,10 +468,15 @@ impl Console {
                 waits,
                 &mut || peer_closed(stream),
             );
+            // A write to a client that already left still succeeds here, so
+            // that is asked first.
+            let left = answer.read_job.is_some() && peer_closed(stream);
             let mut out = Timed::new(stream, self.timeout);
-            if let Err(error) = write(&mut out, &answer, method == "HEAD", true) {
+            match write(&mut out, &answer, method == "HEAD", true) {
+                Ok(()) if left => {}
+                Ok(()) => self.server().delivered(answer.read_job),
                 // Logged through the limiter `drops::tests` tests, as an OS failure cannot be made on demand.
-                dropped(&format!("its answer could not be written: {error}"));
+                Err(error) => dropped(&format!("its answer could not be written: {error}")),
             }
             return;
         }
@@ -455,6 +487,7 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
+        let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         // The app association file is public and read-only, and a device
         // fetches it from the `rp_id` host on port 443, where the owner may
         // forward it from (app.md, Server): that host is also taken for it.
@@ -463,6 +496,9 @@ impl Console {
             && host
                 .as_ref()
                 .is_some_and(|host| names.association.contains(host));
+        // A heavy read's own place, held until its answer is written.
+        let heavy = api_read && heavy::is(path);
+        let mut place = None;
         let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             dropped("421: its Host names no address of the console");
             Answer::error(421, api)
@@ -474,13 +510,21 @@ impl Console {
             writes::Refusal::new(404, "not_found").answer()
         } else if let Some(Err(refusal)) = bearer
             // The session log's routes take a job's token too, and resolve
-            // the bearer themselves (harness.md section 3).
-            .filter(|_| sessions::Route::of(path).is_none())
+            // the bearer themselves (harness.md section 3); every other read
+            // under `/api/` is judged just below.
+            .filter(|_| sessions::Route::of(path).is_none() && !api_read)
             .map(|token| {
                 let live = self.live(token);
                 timing::mark("session");
                 live
             })
+        {
+            dropped(&format!("{}: {}", refusal.status, refusal.error));
+            refusal.answer()
+        } else if let Some(Err(refusal)) = (api_read && sessions::Route::of(path).is_none())
+            // Every read under `/api/` wants a reader, before its route is
+            // looked at, so no read route is open (t-1187).
+            .then(|| self.reader(bearer, session.as_deref()))
         {
             dropped(&format!("{}: {}", refusal.status, refusal.error));
             refusal.answer()
@@ -495,6 +539,9 @@ impl Console {
         {
             dropped("403: its Origin is not the console's");
             Answer::error(403, api)
+        } else if heavy && !self.leave_for_heavy(&mut place, slot) {
+            dropped(&format!("503: {} heavy reads are open", heavy::MAX_OPEN));
+            writes::Refusal::coded(503, "busy", "too many large reads at once, retry").answer()
         } else {
             self.route(&Request {
                 method: &method,
@@ -522,6 +569,20 @@ impl Console {
         {
             eprintln!("yardd: {line}");
         }
+    }
+
+    /// Move a connection from the shared count to the heavy reads' own, as it
+    /// may wait long for its turn; `false`, moving nothing, when that is full.
+    fn leave_for_heavy<'a>(
+        &'a self,
+        place: &mut Option<heavy::Place<'a>>,
+        slot: &mut Slot,
+    ) -> bool {
+        *place = self.shared.heavy.place();
+        if place.is_some() {
+            slot.leave();
+        }
+        place.is_some()
     }
 
     fn route(&self, request: &Request<'_>) -> Answer {
@@ -616,7 +677,10 @@ impl Console {
             && !(read
                 && matches!(
                     write,
-                    writes::Target::Open | writes::Target::Settings | writes::Target::Shelve(_)
+                    writes::Target::Open
+                        | writes::Target::Settings
+                        | writes::Target::Shelve(_)
+                        | writes::Target::ShelveDirect(_)
                 ))
         {
             // `by` is there only for a write past the tiers. A reaction is
@@ -660,6 +724,11 @@ impl Console {
             answer.allow = Some("GET, HEAD");
             return answer;
         }
+        // Held until the answer is built (`heavy`).
+        let turn = heavy::is(path).then(|| self.shared.heavy.turn());
+        if turn.is_some() {
+            timing::mark("turn");
+        }
         match path {
             "/" => Answer::asset("text/html; charset=utf-8", HOME),
             APP_SITE_ASSOCIATION => self.app_site_association(),
@@ -678,7 +747,7 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
-            "/api/status" => self.status(request),
+            "/api/status" => self.status(),
             "/api/settings" => {
                 let config = self.config.get();
                 self.read("/api/settings", |store| {
@@ -693,7 +762,10 @@ impl Console {
                     activity::list(store, all).map(Some)
                 })
             }
-            "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
+            "/api/tickets" => match tickets::Filter::parse(query_of(target)) {
+                Some(filter) => self.read("/api/tickets", |store| tickets::list(store, filter)),
+                None => Answer::error(400, true),
+            },
             "/api/roles" => {
                 let config = self.config.get();
                 let names = config.role_names();
@@ -707,6 +779,30 @@ impl Console {
                         self.read("/api/rounds", |store| rounds::report(store, days).map(Some))
                     }
                     None => Answer::error(400, true),
+                }
+            }
+            "/api/reports" => match reports::range_days(query_of(target)) {
+                Some(days) => {
+                    self.read("/api/reports", |store| reports::week(store, days).map(Some))
+                }
+                None => Answer::error(400, true),
+            },
+            "/api/reports/standing" => {
+                let config = self.config.get();
+                let query = query_of(target);
+                if query.is_empty() {
+                    return self.read("/api/reports/standing", |store| {
+                        reports::standing::list(store, &config).map(Some)
+                    });
+                }
+                let repo = query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix("repo=").and_then(files::percent_decode));
+                match repo {
+                    Some(repo) => self.read("/api/reports/standing", |store| {
+                        reports::standing::one(store, &config, &repo)
+                    }),
+                    None => Answer::error(404, true),
                 }
             }
             "/api/needs-you" => {
@@ -754,9 +850,10 @@ impl Console {
             "/api/nav" => {
                 let config = self.config.get();
                 let roles = config.role_names();
+                let jobs = config.job_roles();
                 let paused = self.shared.lock().paused;
                 self.read("/api/nav", |store| {
-                    topics::nav(store, &roles, paused).map(Some)
+                    topics::nav(store, &roles, &jobs, paused).map(Some)
                 })
             }
             _ => {
@@ -793,7 +890,20 @@ impl Console {
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let config = self.config.get();
                     let names = config.role_names();
-                    self.read("/api/roles/{name}", |store| roles::one(store, &names, name))
+                    let jobs = config.job_roles();
+                    self.read("/api/roles/{name}", |store| {
+                        roles::one(store, &names, &jobs, name)
+                    })
+                } else if let Some(role) = path
+                    .strip_prefix("/api/direct/")
+                    .and_then(|rest| rest.strip_suffix("/shelf"))
+                    .filter(|role| !role.is_empty() && !role.contains('/'))
+                {
+                    let config = self.config.get();
+                    let roles = config.role_names();
+                    self.read("/api/direct/{role}/shelf", |store| {
+                        shelf::direct(store, &roles, role)
+                    })
                 } else if let Some(role) = path.strip_prefix("/api/direct/") {
                     let config = self.config.get();
                     let roles = config.role_names();
@@ -811,6 +921,10 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = post_edits::history_id(path) {
+                    self.read("/api/posts/{id}/history", |store| {
+                        post_edits::history(store, id)
+                    })
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let config = self.config.get();
                     let roles = config.role_names();
@@ -879,7 +993,7 @@ impl Console {
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
         let error = |status: u16, message: &str| {
-            let response = Response::Error(message.to_string());
+            let response = Response::Error(message.into());
             Answer::new(
                 status,
                 "application/json",
@@ -915,14 +1029,6 @@ impl Console {
                 "send the token as Authorization: Bearer, not in the body",
             );
         }
-        let server = super::server::Server {
-            config: self.config.clone(),
-            clock: self.clock.clone(),
-            lanes: self.lanes.clone(),
-            shared: self.shared.clone(),
-            request_timeout: self.timeout,
-            response_timeout: self.timeout,
-        };
         // A wait holds its connection and a thread for as long as it lasts, so
         // only so many at once: the rest of the slots stay for everything else.
         let waiting = matches!(request.command, crate::cli::Command::Wait(_));
@@ -930,7 +1036,8 @@ impl Console {
             waits.fetch_sub(1, Ordering::SeqCst);
             return error(503, "busy: too many waits at once, retry");
         }
-        let (accepted, response) = server.answer_bearer(&request, bearer, from, gone);
+        let (accepted, response, read_job) =
+            self.server().answer_bearer(&request, bearer, from, gone);
         if waiting {
             waits.fetch_sub(1, Ordering::SeqCst);
         }
@@ -938,11 +1045,26 @@ impl Console {
             true => 200,
             false => 401,
         };
-        Answer::new(
-            status,
-            "application/json",
-            serde_json::to_vec(&response).unwrap_or_default(),
-        )
+        Answer {
+            read_job,
+            ..Answer::new(
+                status,
+                "application/json",
+                serde_json::to_vec(&response).unwrap_or_default(),
+            )
+        }
+    }
+
+    /// The command server the network API answers through.
+    fn server(&self) -> super::server::Server {
+        super::server::Server {
+            config: self.config.clone(),
+            clock: self.clock.clone(),
+            lanes: self.lanes.clone(),
+            shared: self.shared.clone(),
+            request_timeout: self.timeout,
+            response_timeout: self.timeout,
+        }
     }
 
     /// Answer a topic write: every topic write comes through here, and
@@ -960,7 +1082,7 @@ impl Console {
         // Mark all read and a removal from a shelf send no body, so need no type.
         let bare = matches!(
             target,
-            writes::Target::SeenIn(_) | writes::Target::Unshelve(_)
+            writes::Target::SeenIn(_) | writes::Target::Unread(_) | writes::Target::Unshelve(_)
         ) && body.is_empty();
         let done = match json || bare {
             false => Err(writes::Refusal::new(
@@ -979,8 +1101,13 @@ impl Console {
                     let roles = config.role_names();
                     let triage = config.triage();
                     let limits = config.summary_limits();
+                    let owner = writes::By {
+                        label: &by.label,
+                        signed: by.signed(),
+                        signed_writes: self.signed_writes(),
+                    };
                     by.run(&store, || {
-                        writes::run(&store, &roles, triage, target, body, by.signed(), limits)
+                        writes::run(&store, &roles, triage, target, body, owner, limits)
                     })
                 }),
         };
@@ -1038,21 +1165,13 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to a signed-in session only; 404 without one. Cached a year when
-    /// `v` is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
+    /// is its hash, so a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
-                let hash = request
-                    .session
-                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-                match hash {
-                    Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
-                    _ => Ok(Err(())),
-                }
-            });
+        let found = Store::open_configured(&self.config.get(), self.clock.clone())
+            .and_then(|store| store.picture(name));
         match found {
-            Ok(Ok(Some(picture))) => {
+            Ok(Some(picture)) => {
                 let current = query_of(request.target)
                     .split('&')
                     .any(|pair| pair.strip_prefix("v=") == Some(picture.hash.as_str()));
@@ -1064,8 +1183,7 @@ impl Console {
                 });
                 answer
             }
-            Ok(Ok(None)) => Answer::error(404, true),
-            Ok(Err(())) => passkey::sign_in("sign in with your passkey").answer(),
+            Ok(None) => Answer::error(404, true),
             Err(error) => {
                 eprintln!("yardd: console /api/pictures/{{name}}: {error}");
                 Answer::error(500, true)
@@ -1095,25 +1213,11 @@ impl Console {
         }
     }
 
-    /// `GET /api/status`: the whole `yard status` payload, to a signed-in
-    /// session only.
-    fn status(&self, request: &Request<'_>) -> Answer {
-        let value =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
-                let hash = request
-                    .session
-                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-                match hash {
-                    Some(hash) if store.session(&hash)?.is_some() => {
-                        super::server::status(&self.config.get(), &self.clock, &self.shared)
-                            .map(Some)
-                    }
-                    _ => Ok(None),
-                }
-            });
-        match value {
-            Ok(Some((value, _))) => Answer::json(200, &value),
-            Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
+    /// `GET /api/status`: the whole `yard status` payload, to any reader
+    /// [`Console::reader`] lets past: the owner's session or a role's token.
+    fn status(&self) -> Answer {
+        match super::server::status(&self.config.get(), &self.clock, &self.shared) {
+            Ok((value, _)) => Answer::json(200, &value),
             Err(error) => {
                 eprintln!("yardd: console /api/status: {error}");
                 Answer::error(500, true)
@@ -1126,6 +1230,15 @@ impl Console {
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
         timing::mark("store open");
+        self.system_from_store(config, store)
+    }
+
+    /// Assemble the system response using the store opened for this request.
+    fn system_from_store(
+        &self,
+        config: Arc<crate::config::Config>,
+        store: Store,
+    ) -> Result<Value, crate::store::StoreError> {
         let state = self.shared.lock().clone();
         timing::mark("state lock");
         let run = store.yardd_run_now()?;
@@ -1303,6 +1416,7 @@ impl Console {
             .into_iter()
             .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
             .collect();
+        timing::mark("silent");
         let mains: Vec<Value> = self
             .config
             .get()
@@ -1345,32 +1459,14 @@ impl Console {
                 })
             })
             .collect();
+        timing::mark("mains and passkeys");
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
             .recorded_answers(since)?
-            .into_iter()
-            .map(|answer| {
-                let (decision, record) = (&answer.decision, &answer.record);
-                json!({
-                    "decision": decision.name(),
-                    "text": decision.text,
-                    "role": decision.recorded_by,
-                    "said_at": decision.said_at.map(|at| at.0),
-                    "recorded_at": decision.at.0,
-                    "topic": decision.topic,
-                    "retracted": decision.retracted_at.is_some(),
-                    "holds": answer.state == crate::store::LifeState::Holds,
-                    "asked": record.asked,
-                    "covers": record.covers,
-                    "life": record.life.word(),
-                    "until": record.until.map(|at| at.0),
-                    "ends_when": record.ends_when,
-                    "keep_list": record.keep_list.map(|item| item.word()),
-                    "state": answer.state.word(),
-                    "for": record.for_roles,
-                })
-            })
+            .iter()
+            .map(recorded_row)
             .collect();
+        timing::mark("recorded answers");
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()
@@ -1452,9 +1548,35 @@ impl Console {
             }));
         }
         let nightly = super::backup_push::nightly(&pushes, destinations);
+        timing::mark("conditions and trouble");
+        // Each figure below is marked on its own, so the slow-read log names
+        // the part a slow `GET /api/system` spent its time in (t-1189).
+        let repo_hosts = builds::repo_hosts(&store, &host_builds, &host_dirs)?;
+        timing::mark("repo hosts");
+        let merging = tickets::merging(&store)?;
+        timing::mark("merging");
+        let stuck = store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?;
+        let waiting = tickets::waiting(&store)?;
+        timing::mark("stuck and waiting");
+        let quota = fuel::quota(&store)?;
+        timing::mark("quota");
+        let models = rounds::models(&store)?;
+        timing::mark("models");
+        let roles_running = topics::roles_running(&store)?;
+        timing::mark("roles running");
+        let draining = match store.deploy()? {
+            Some(deploy) if deploy.step == crate::store::DeployStep::Drain => {
+                json!({"jobs": store.jobs_a_drain_waits_for()?})
+            }
+            _ => Value::Null,
+        };
+        timing::mark("draining");
+        let backup_at = newest_backup(&config.service.backup_dir).map(|at| at.0);
+        let db_bytes = store.db_bytes()?;
+        timing::mark("backup and size");
         Ok(json!({
             "hosts": hosts,
-            "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
+            "repo_hosts": repo_hosts,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
@@ -1462,15 +1584,15 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "paused_repos": state.paused_repos_json(),
-            "merging": tickets::merging(&store)?,
-            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
-            "waiting": tickets::waiting(&store)?,
+            "merging": merging,
+            "stuck": stuck,
+            "waiting": waiting,
             "mains": mains,
             "conditions": conditions,
-            "quota": fuel::quota(&store)?,
-            "models": rounds::models(&store)?,
+            "quota": quota,
+            "models": models,
             "backup": {
-                "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
+                "last_at": backup_at,
                 "target": "a directory on the yardd host",
                 "nightly_at": nightly.at.map(|at| at.0),
                 "nightly_ok": nightly.ok,
@@ -1479,11 +1601,12 @@ impl Console {
             "recorded_answers": recorded_answers,
             "trouble": trouble,
             "running": running,
-            "roles_running": topics::roles_running(&store)?,
+            "roles_running": roles_running,
             "version": crate::worker::protocol::VERSION,
             "up_since": up_since,
             "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
-            "db_bytes": store.db_bytes()?,
+            "draining": draining,
+            "db_bytes": db_bytes,
             "silent": silent,
             "start_command": config.start_command(),
         }))
@@ -1500,28 +1623,34 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
         .then_some(token.trim())
 }
 
+/// The fixed paths [`Console::route`] reads at, beside its pattern routes;
+/// every read under `/api/` wants a reader first (t-1187).
+const READS: [&str; 14] = [
+    "/api/system",
+    "/api/settings",
+    "/api/status",
+    "/api/activity",
+    "/api/tickets",
+    "/api/roles",
+    "/api/rounds",
+    "/api/reports",
+    "/api/reports/standing",
+    "/api/needs-you",
+    "/api/inbox",
+    "/api/topics",
+    "/api/nav",
+    "/api/search",
+];
+
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 12] = [
-        "/api/system",
-        "/api/settings",
-        "/api/status",
-        "/api/activity",
-        "/api/tickets",
-        "/api/roles",
-        "/api/rounds",
-        "/api/needs-you",
-        "/api/inbox",
-        "/api/topics",
-        "/api/nav",
-        "/api/search",
-    ];
     #[cfg(test)]
     if path == TEST_WRITE {
         return true;
     }
     writes::Target::of(path).is_some()
+        || post_edits::history_id(path).is_some()
         || sessions::Route::of(path).is_some()
         || path == PICTURE
         || push::routed(path)
@@ -1548,14 +1677,38 @@ fn one_segment(name: &str) -> bool {
     !name.is_empty() && !name.contains('/')
 }
 
+/// One recorded answer as `GET /api/system`'s and `GET /api/needs-you`'s
+/// `recorded_answers` give it: what a confirm card draws.
+fn recorded_row(answer: &crate::store::SessionAnswer) -> Value {
+    let (decision, record) = (&answer.decision, &answer.record);
+    json!({
+        "decision": decision.name(),
+        "text": decision.text,
+        "role": decision.recorded_by,
+        "said_at": decision.said_at.map(|at| at.0),
+        "recorded_at": decision.at.0,
+        "topic": decision.topic,
+        "retracted": decision.retracted_at.is_some(),
+        "holds": answer.state == crate::store::LifeState::Holds,
+        "asked": record.asked,
+        "covers": record.covers,
+        "life": record.life.word(),
+        "until": record.until.map(|at| at.0),
+        "ends_when": record.ends_when,
+        "keep_list": record.keep_list.map(|item| item.word()),
+        "state": answer.state.word(),
+        "for": record.for_roles,
+    })
+}
+
 /// The query string of a request target: what follows `?`, before `#`.
 fn query_of(target: &str) -> &str {
     let target = target.split('#').next().unwrap_or("");
     target.split_once('?').map_or("", |(_, query)| query)
 }
 
-/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.gz` or one
-/// from before gzip, `yard-<ms>.db`.
+/// The time of the newest hourly copy in `dir`, `yard-<ms>.db.zst` or one
+/// from before zstd, `yard-<ms>.db.gz` or `yard-<ms>.db`.
 fn newest_backup(dir: &Path) -> Option<Timestamp> {
     std::fs::read_dir(dir)
         .ok()?
@@ -1876,10 +2029,13 @@ mod activity;
 mod builds;
 mod files;
 mod fuel;
+pub(super) mod heavy;
 mod passkey;
 mod phases;
+mod post_edits;
 mod push;
 mod refs;
+pub(crate) mod reports;
 mod roles;
 mod rounds;
 mod sessions;
@@ -1894,6 +2050,10 @@ mod timing;
 /// records (t-1036).
 #[cfg(test)]
 pub(crate) use tickets::step_text;
+/// A body's text before `## Done when` and under a `## <name>` heading, for
+/// the store's split, which copies a parent's problem onto its slices (t-1250),
+/// and for the check of a body's opening parts.
+pub(crate) use tickets::{heading, intro, section};
 pub(crate) mod topics;
 mod writes;
 

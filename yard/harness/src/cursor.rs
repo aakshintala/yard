@@ -352,7 +352,7 @@ pub(crate) fn attempt(
     // A thread, so a prompt larger than the pipe never holds the watchdog.
     // The pipe closes once the prompt is written: Cursor reads it to its end.
     if let Some(mut stdin) = child.stdin.take() {
-        let prompt = spec.prompt.clone();
+        let prompt = spec.one_message();
         std::thread::spawn(move || {
             let _ = stdin.write_all(prompt.as_bytes());
         });

@@ -120,7 +120,8 @@ fn said(state: &CommitCi) -> String {
     }
 }
 
-/// The repo the pick reads: the one named, or the one repo yardd serves.
+/// The repo the pick reads: the one named, or yard's own
+/// ([`Config::own_repo`]).
 pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> {
     if let Some(repo) = repo {
         if !config.repos.contains_key(repo) {
@@ -130,13 +131,22 @@ pub fn repo_of(config: &Config, repo: Option<&str>) -> Result<String, CliError> 
         }
         return Ok(repo.to_string());
     }
-    let mut served = config.repos.keys();
-    match (served.next(), served.next()) {
-        (Some(only), None) => Ok(only.clone()),
-        _ => Err(CliError::Service(format!(
-            "deploy pick: name the repo with --repo, one of: {}",
+    config.own_repo().map(str::to_string).ok_or_else(|| {
+        CliError::Service(format!(
+            "deploy pick: name the repo with --repo, one of: {}; or set [service] own_repo in \
+             yard.toml to yard's own",
             config.repos.keys().cloned().collect::<Vec<_>>().join(", ")
-        ))),
+        ))
+    })
+}
+
+/// Refuse a commit not named by its full hash.
+pub fn full_hash(sha: &str) -> Result<(), String> {
+    match sha.len() == 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        true => Ok(()),
+        false => Err(format!(
+            "{sha:?} is not a full commit hash: give all 40 hex characters"
+        )),
     }
 }
 
@@ -153,12 +163,8 @@ fn run_from(
     sha: Option<&str>,
     running: Option<&str>,
 ) -> Result<Output, CliError> {
-    if let Some(sha) = sha
-        && (sha.len() != 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        return Err(CliError::Service(format!(
-            "deploy pick: {sha:?} is not a full commit hash: give all 40 hex characters"
-        )));
+    if let Some(sha) = sha {
+        full_hash(sha).map_err(|why| CliError::Service(format!("deploy pick: {why}")))?;
     }
     let picked = pick(github, repo, sha, running)
         .map_err(|e| CliError::Service(format!("deploy pick: {e}")))?;

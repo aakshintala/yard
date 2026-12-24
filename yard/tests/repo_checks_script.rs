@@ -39,16 +39,102 @@ fn every_check_passes_on_this_tree() {
         "merge-check",
         "leak-scan",
         "deploy",
+        "release",
         "briefs",
         "fixtures",
         "hermetic",
         "features",
+        "toolchain",
     ] {
         assert!(
             text.contains(&format!("repo-checks.sh: {check}: ok, ")),
             "{text}"
         );
     }
+}
+
+/// The release guard's mutation tests run with the rest of the repo checks.
+#[test]
+fn release_workflow_guard_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts",
+            "-p",
+            "test_release_workflow.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The update helper's installer, units and plists, on both platforms, with
+/// fake system commands and a temporary folder for `/` (t-1358).
+#[test]
+fn update_helper_setup_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "deploy",
+            "-p",
+            "test_yard_update_setup.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The macOS release uses the supported arm64 runner image.
+#[test]
+fn release_macos_uses_macos_latest() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    assert!(workflow.contains(
+        "  release-macos:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: macos-latest\n"
+    ));
+}
+
+/// The Linux suite outgrew 25 minutes, and a cancelled job gives no verdict
+/// (t-1527).
+#[test]
+fn check_job_has_35_minutes() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    assert!(workflow.contains("  check:\n    runs-on: ubuntu-latest\n    timeout-minutes: 35 "));
+}
+
+/// The macOS suite now takes 27 to 35 minutes on main, and a cancelled job
+/// gives no verdict (t-1538).
+#[test]
+fn check_macos_job_has_50_minutes() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    let job = workflow.split("\n  check-macos:\n").nth(1).unwrap();
+    let limit = job
+        .lines()
+        .find(|line| line.contains("timeout-minutes:"))
+        .unwrap();
+    assert_eq!(limit.trim(), "timeout-minutes: 50");
 }
 
 /// The files the text checks read, as paths under `yard/`.
@@ -61,6 +147,13 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-lanes.slice",
     "deploy/systemd/yard-review-worker.service",
     "deploy/systemd/yard-review-runner.service",
+    "deploy/launchd/dev.yard.runner.plist",
+    "deploy/launchd/dev.yard.worker.plist",
+    "deploy/launchd/dev.yard.update.plist",
+    "deploy/systemd/yard-update-gate.conf",
+    "deploy/systemd/yard-update-boot.service",
+    "deploy/systemd/yard-update.path",
+    "deploy/systemd/yard-update.service",
     "briefs/activation.md",
     "briefs/build.md",
     "briefs/fix.md",
@@ -139,7 +232,7 @@ fn seed(
 }
 
 /// A break for each ported test: each `tests/unit_file.rs` test but the
-/// Mac's TOML one (its plist part is here), `tests/service.rs`'s KillMode
+/// Mac's install one, `tests/service.rs`'s KillMode
 /// one, the brief phrase tests of `ports::job_runner::live::tests`, the
 /// activation preamble's and `every_fixture_is_replayed`.
 fn seeds() -> Vec<Seed> {
@@ -262,13 +355,44 @@ fn seeds() -> Vec<Seed> {
             "User=root",
             Some("[Service]"),
         ),
-        // the_mac_is_started_by_hand_..._and_no_plist_ships: its plist part
+        // The Mac's runner runs as the lane user and its plist names no
+        // secret (t-1254); a missing line fails at line 1.
         seed(
             "deploy",
-            "deploy/launchd/yard.worker.plist",
-            "",
-            "<plist/>\n",
+            "deploy/launchd/dev.yard.runner.plist",
+            "<string>yard-lane</string>",
+            "<string>root</string>",
             None,
+        ),
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.runner.plist",
+            "<key>EnvironmentVariables</key>",
+            "<key>YARD_TOKEN</key><string>x</string><key>EnvironmentVariables</key>",
+            Some("YARD_TOKEN"),
+        ),
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.worker.plist",
+            "<string>/etc/yard/worker.toml</string>",
+            "<string>/tmp/worker.toml</string>",
+            None,
+        ),
+        // The services ask the update helper's gate, and nothing they start
+        // starts the boot repair (D-1358-1).
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.worker.plist",
+            "yard-update --gate",
+            "yard-update",
+            None,
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yard-update-gate.conf",
+            "After=yard-update-boot.service",
+            "After=yard-update-boot.service\nRequires=yard-update-boot.service",
+            Some("Requires=yard-update-boot"),
         ),
         // the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided
         seed("briefs", "briefs/verify.md", "`spec_gap`", "spec gap", None),
@@ -421,6 +545,33 @@ fn an_unknown_check_is_refused() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no check no-such-check"));
+}
+
+/// yard and the app name one Rust version: two versions fail the check, naming
+/// both, and so does a file that names none (t-1384).
+#[test]
+fn two_rust_versions_fail_the_toolchain_check() {
+    let tree = Tree::new("toolchain");
+    let pin = |channel: &str| format!("[toolchain]\nchannel = \"{channel}\"\n");
+    tree.write("rust-toolchain.toml", &pin("1.99.1"));
+    let app = tree.0.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let app_pin = app.join("rust-toolchain.toml");
+    std::fs::write(&app_pin, pin("1.99.1")).unwrap();
+    let (passed, text) = script(&tree.0, &["toolchain"]);
+    assert!(passed, "{text}");
+    std::fs::write(&app_pin, pin("1.100.0")).unwrap();
+    let (passed, text) = script(&tree.0, &["toolchain"]);
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("yard/rust-toolchain.toml:1: channel is [1.99.1]")
+            && text.contains("is [1.100.0]"),
+        "{text}"
+    );
+    tree.write("rust-toolchain.toml", "[toolchain]\n");
+    std::fs::write(&app_pin, "[toolchain]\n").unwrap();
+    let (passed, text) = script(&tree.0, &["toolchain"]);
+    assert!(!passed, "{text}");
 }
 
 /// With every fixture gone the fixtures check fails, naming the directory:

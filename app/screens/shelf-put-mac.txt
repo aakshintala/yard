@@ -1,0 +1,97 @@
+home "" 0 28 300 772 bg=#c0c0c0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#c0c0c0 ink=#202020
+home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
+side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
+- "Search" 28 75 216 20 bg=#a0a0a0 ink=#404040
+- "⌘K" 254 79 18 12 bg=#a0a0a0 ink=#606060
+home-list "" 0 109 300 647 bg=#c0c0c0 ink=#202020
+needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
+- "4" 277 121 7 12 bg=#c0c0c0 ink=#604000
+- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
+- "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 189 5 12 bg=#c0c0c0 ink=#202020
+- "Identities" 48 221 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 225 5 12 bg=#c0c0c0 ink=#202020
+- "Eval" 48 257 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 261 5 12 bg=#c0c0c0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#c0c0c0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#c0c0c0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#c0c0c0 ink=#202020
+- "Direct" 0 393 300 32 bg=#c0c0c0 ink=#606060
+working-coordinator "" 30 447 11 11 bg=#c0c0c0 ink=#006020
+- "Coordinator" 48 434 236 20 bg=#c0c0c0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#c0c0c0 ink=#206020
+- "Surveyor" 48 472 236 20 bg=#c0c0c0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#c0c0c0 ink=#006020
+- "Flywheel" 48 510 236 20 bg=#c0c0c0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#c0c0c0 ink=#006040
+- "Switchyard" 48 548 236 20 bg=#c0c0c0 ink=#202020
+- "Design" 48 586 236 20 bg=#c0c0c0 ink=#202020
+- "Yard" 0 615 300 32 bg=#c0c0c0 ink=#606060
+home-tickets "" 0 647 300 36 bg=#c0c0c0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#c0c0c0 ink=#202020
+- "11" 275 659 9 12 bg=#c0c0c0 ink=#404040
+home-system "" 0 683 300 36 bg=#c0c0c0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#c0c0c0 ink=#202020
+home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#c0c0c0 ink=#202020
+side-settings "" 5 756 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
+main "" 300 28 900 772 bg=#c0c0c0 ink=#202020
+back "" 316 40 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+- "t-44" 368 52 36 21 bg=#c0c0c0 ink=#202020
+- "Replay a Mac lane's events after a network break" 412 56 255 12 bg=#c0c0c0 ink=#606060
+ticket-put-shelf "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Put on shelf"
+- "Replay a Mac lane's events after a network break" 390 89 712 29 bg=#c0c0c0 ink=#202020
+ticket-block "" 390 130 712 58 bg=#c0c0c0 ink=#202020
+- "Review round 2 on mac" 425 142 602 20 bg=#c0c0c0 ink=#202020
+- "Started 2 Dec 13:30" 425 164 602 12 bg=#c0c0c0 ink=#404040
+- "Stop" 1049 144 29 20 bg=#c0c0c0 ink=#202020
+ticket-tabs "" 390 188 712 48 bg=#c0c0c0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 390 196 70 32 bg=#a0a0a0 ink=#202020 label="Overview"
+- "Overview" 400 206 50 12 bg=#a0a0a0 ink=#202020
+ticket-tab-activity "" 464 196 72 32 bg=#e0e0e0 ink=#e0e0e0 label="Activity 5"
+ticket-tab-decisions "" 539 196 83 32 bg=#e0e0e0 ink=#e0e0e0 label="Decisions 2"
+ticket-tab-runs "" 627 196 46 32 bg=#e0e0e0 ink=#e0e0e0 label="Runs"
+ticket-main "" 300 236 892 556 bg=#c0c0c0 ink=#202020
+- "What changes" 390 256 118 23 bg=#e0e0e0 ink=#202020
+- "Every event reaches the store once, oldest first, after an outage." 390 287 712 22 bg=#c0c0c0 ink=#202020
+- "Problem" 390 337 68 23 bg=#c0c0c0 ink=#202020
+- "A Mac conductor loses its events while yardd is unreachable." 390 368 712 22 under the picker ink=#1a1c1fff
+- "Done when" 390 418 93 23 bg=#e0e0e0 ink=#202020
+- "0 of 3" 491 418 612 22 bg=#c0c0c0 ink=#202020
+- "A Mac conductor buffers events while yardd is unreachable" 413 449 689 22 under the picker ink=#1a1c1fff
+- "Buffered events replay oldest first when it returns" 413 479 689 22 bg=#c0c0c0 ink=#202020
+- "No event is written twice" 413 509 689 22 bg=#c0c0c0 ink=#202020
+ticket-builder "" 390 559 712 32 bg=#c0c0c0 ink=#202020 label="For the builder"
+- "For the builder" 390 563 689 23 bg=#c0c0c0 ink=#202020
+- "Details" 390 619 56 23 under the shadow ink=#1a1c1fff
+ticket-facts "" 390 650 712 286 bg=#c0c0c0 ink=#202020
+- "State" 390 659 112 22 bg=#c0c0c0 ink=#404040
+- "Running" 533 659 58 22 bg=#c0c0c0 ink=#202020
+- "Pull request" 390 700 112 22 bg=#c0c0c0 ink=#404040
+- "#49" 514 700 588 22 bg=#c0c0c0 ink=#202020 label="#49"
+- "Changes" 390 741 112 22 bg=#c0c0c0 ink=#404040
+- "Files changed" 514 741 588 22 bg=#c0c0c0 ink=#202020 label="Files changed"
+- "Milestone" 390 782 112 22 cut by the foot ink=#606369ff
+- "Lanes" 514 782 588 22 cut by the foot ink=#1a1c1fff label="Lanes"
+- "Review" 390 823 112 22 empty
+- "Standard, round 2, 1 open" 514 823 588 22 empty
+- "Labels" 390 864 112 22 empty
+- "improve" 514 864 588 22 empty label="improve"
+- "Filed" 390 905 112 22 empty
+- "2 Dec 05:40, by Flywheel" 514 905 588 22 empty
+- "Put on shelf" 456 183 270 16 bg=#e0e0e0 ink=#202020
+- "Channels" 440 266 320 32 bg=#e0e0e0 ink=#808080
+- "General" 488 313 256 20 bg=#e0e0e0 ink=#202020
+- "Eval" 488 353 256 20 bg=#e0e0e0 ink=#202020
+- "Identities" 488 393 256 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 488 433 256 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 488 473 256 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 488 513 256 20 bg=#e0e0e0 ink=#202020
+- "Direct" 440 544 320 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 488 591 256 20 bg=#e0e0e0 ink=#202020
+- "Design" 488 631 256 20 bg=#e0e0e0 ink=#8080a0
+- "Flywheel" 488 671 256 20 bg=#c0c0c0 ink=#202020
+- "Surveyor" 488 711 256 20 bg=#c0c0c0 ink=#202020
+- "Switchyard" 488 751 256 20 bg=#c0c0c0 ink=#202020

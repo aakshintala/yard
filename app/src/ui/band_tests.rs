@@ -142,7 +142,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     until(&mut rt, crate::ui::search::settled);
     settled(&mut rt);
     out.push(("search", rt));
-    out.push(("section", settings(&["settings-roles"])));
+    out.push(("section", settings(&["settings-models"])));
     out.push((
         "setting",
         settings(&["settings-limits", "setting-jobs.job_timeout_secs"]),
@@ -259,7 +259,9 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     rt.update(|st, _| {
         crate::ui::shelf::toggle(
             st,
-            crate::client::topics::Channel::Work("identities".into()),
+            crate::client::shelf::Of::Channel(crate::client::topics::Channel::Work(
+                "identities".into(),
+            )),
             "identities".into(),
         )
     });
@@ -414,6 +416,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::NewChannel(_) => "new-channel",
                     Screen::TextSize(_) => "text-size",
                     Screen::NoPost(_) => "no-post",
+                    Screen::TextFile(_) => "text-file",
                     Screen::Tickets(_) => "tickets",
                 });
                 // From 900 points Home is the left column, with General open beside it.

@@ -440,6 +440,23 @@ fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
     assert!(error.contains("workflow_diff_max_lines"), "{error}");
 }
 
+#[test]
+fn app_reports_names_a_configured_role_and_is_unset_by_default() {
+    let text = testing::text("yard.db");
+    let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
+    let routing = Config::parse(&console(""), Path::new(""))
+        .unwrap()
+        .park_routing();
+    assert_eq!(routing.app_reports, None);
+    let set = console("app_reports = \"flywheel\"\n");
+    let routing = Config::parse(&set, Path::new("")).unwrap().park_routing();
+    assert_eq!(routing.app_reports.as_deref(), Some("flywheel"));
+    let error = Config::parse(&console("app_reports = \"nobody\"\n"), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("[console] app_reports"), "{error}");
+}
+
 /// `quota_warn_pct` is gone (console-api.md, System, "Fuel"): System says
 /// which subscription runs out before its reset instead, so a config that
 /// sets it is refused as an unknown key.
@@ -714,6 +731,13 @@ fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
 fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
     let on = testing::text("yard.db").replacen("enforce = \"off\"", "enforce = \"on\"", 1);
     assert!(on.contains("enforce = \"on\""));
+    let off = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+    assert!(off.runs_in_process());
+    assert!(
+        off.review_trust_refusal()
+            .unwrap()
+            .contains("as its own children")
+    );
     let error = Config::parse(&on, Path::new("etc")).unwrap_err();
     assert!(
         error
@@ -746,6 +770,9 @@ fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
         );
     let config = Config::parse(&worker, Path::new("etc")).unwrap();
     assert_eq!(config.identity.enforce, Enforce::On);
+    assert!(config.remote(&config.service.host));
+    assert!(!config.runs_in_process());
+    assert_eq!(config.review_trust_refusal(), None);
 }
 
 #[test]
@@ -1126,12 +1153,19 @@ fn every_park_reason_routes_where_it_did_before_the_repos_role() {
         })
         .collect();
     reasons.push("spend.stopped".to_string());
-    assert_eq!(reasons.len(), 33, "{reasons:?}");
+    assert_eq!(reasons.len(), 34, "{reasons:?}");
     for repo in ["aakshintala/yard", "aakshintala/fiber"] {
         for reason in &reasons {
+            // `plan_review` is new in t-1260, so no old default exists: no
+            // role's `parks` list names it, and it goes to the repo's role.
+            let expected = if reason == "plan_review" {
+                config.repo_role(repo).unwrap().to_string()
+            } else {
+                before(reason)
+            };
             assert_eq!(
                 routing.taker_in(reason, None, Some(repo)),
-                before(reason),
+                expected,
                 "{reason} on {repo}"
             );
         }
@@ -1340,4 +1374,107 @@ fn config_check_compares_a_questions_kind_and_a_spec_gaps_filer() {
         Some("surveyor"),
         "{found:?}"
     );
+}
+
+/// Opens a red main and a red release run for each repo of `config`, runs
+/// the dispatcher's alert step, and gives every alert written as its
+/// addressee and condition, sorted, with the store.
+fn red_repo_alerts(config: &Config) -> (Vec<(String, String)>, crate::store::Store) {
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = crate::store::Store::in_memory(clock.clone())
+        .unwrap()
+        .with_routing(config.park_routing());
+    let mut names = Vec::new();
+    for repo in config.repos.keys() {
+        for kind in ["main", "release"] {
+            let name = format!("{kind}:{repo}");
+            // The detail is in the alert's text, so it tells which
+            // condition each post is about.
+            let detail = format!("Failed: <{name}>.");
+            store.condition_open(&name, Some(&detail)).unwrap();
+            names.push(name);
+        }
+    }
+    clock.advance(std::time::Duration::from_secs(31 * 60));
+    assert_eq!(store.alert_due_conditions(30).unwrap(), names.len());
+    let mut sent: Vec<(String, String)> = store
+        .posts_since(crate::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .map(|post| {
+            let text = format!("{}\n{}", post.body, post.detail.unwrap_or_default());
+            let about = names
+                .iter()
+                .find(|name| text.contains(&format!("<{name}>")))
+                .unwrap_or_else(|| panic!("a post about no condition: {text}"));
+            (post.addressee, about.clone())
+        })
+        .collect();
+    sent.sort();
+    (sent, store)
+}
+
+/// t-1597: with `[alerts] main` and `release` unset, a repo's red main and
+/// red release run are posted to that repo's role once, and to no other
+/// (console-api.md, Alerts a role acts on).
+#[test]
+fn unset_main_and_release_alerts_go_to_each_repos_role() {
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n",
+        testing::text("yard.db")
+    );
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    let mut other = config.repos["example/widgets"].clone();
+    other.role = Some("design".to_string());
+    config.repos.insert("example/gadgets".to_string(), other);
+    config.repos.get_mut("example/widgets").unwrap().role = Some("ops".to_string());
+    let (sent, _) = red_repo_alerts(&config);
+    let expected = [
+        ("design", "main:example/gadgets"),
+        ("design", "release:example/gadgets"),
+        ("ops", "main:example/widgets"),
+        ("ops", "release:example/widgets"),
+    ];
+    assert_eq!(sent, expected.map(|(to, name)| (to.into(), name.into())));
+}
+
+/// t-1597: a set `main`, `release` or `check_outside_main` wins over the
+/// repo's role, its first role taking the alert and the rest a copy.
+#[test]
+fn a_set_repo_alert_key_wins_over_the_repos_role() {
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
+         main = [\"ops\", \"design\"]\nrelease = \"design\"\ncheck_outside_main = \"ops\"\n",
+        testing::text("yard.db")
+    );
+    let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+    let of = |name: &str| routing.alerts.condition(name, |_| "surveyor".to_string());
+    let main = of("main:example/widgets").unwrap();
+    assert_eq!(main.names(), ["ops", "design"]);
+    assert_eq!(of("release:example/widgets").unwrap().names(), ["design"]);
+    let outside = routing.alerts.outside_main(|| "surveyor".to_string());
+    assert_eq!(outside.names(), ["ops"]);
+}
+
+/// t-1597: a config with no `[roles.flywheel]` table and the three repo
+/// alert keys unset loads, and none of the three alerts goes to flywheel.
+/// flywheel is a built-in role, so it stays a role name without a table
+/// (contracts.md, `[alerts]`).
+#[test]
+fn unset_repo_alert_keys_need_no_flywheel_role() {
+    let text = testing::text("yard.db").replace("role = \"flywheel\"", "role = \"ops\"");
+    let text = format!("{text}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(!config.roles.as_ref().unwrap().contains_key("flywheel"));
+    assert!(config.role_names().contains(&"flywheel"));
+    let (sent, store) = red_repo_alerts(&config);
+    let expected = [
+        ("ops", "main:example/widgets"),
+        ("ops", "release:example/widgets"),
+    ];
+    assert_eq!(sent, expected.map(|(to, name)| (to.into(), name.into())));
+    let outside = store.outside_main_roles("example/widgets");
+    assert_eq!(outside.names(), ["ops"]);
 }

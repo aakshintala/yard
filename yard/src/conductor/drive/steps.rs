@@ -90,7 +90,13 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
-        let brief = with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?);
+        let brief = with_diagnosis(
+            brief,
+            facts,
+            self.diagnosis_report(ticket.id)?,
+            ticket.kind == TicketKind::Bug,
+        );
+        let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
         // is this build's job, its `build.done` lost: a record from
         // before a job ended with its event. Its work is taken, not
@@ -122,30 +128,85 @@ impl Conductor<'_> {
         let (job, log) = match done {
             Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
+                // Never touch a worktree an unfinished or retrying build may
+                // still own. A fresh build refreshes main before its baseline.
+                let idle = self
+                    .store
+                    .unfinished_job(ticket.id, JobKind::Build)?
+                    .is_none();
+                let fresh = idle && build_baseline(&events).is_none();
+                // An open overlap wait owns this merge until it ends.
+                // Check it before touching the worktree or recording
+                // another preflight head.
+                if fresh
+                    && let Some(Position::Wait { step, on }) =
+                        self.overlap_holds(ticket.id, step)?
+                {
+                    return Err(Halt::Wait(step, on));
+                }
+                // Before the refresh and the baseline, so the test is the
+                // branch's first commit on a branch with none.
+                if idle {
+                    self.commit_diagnosis_test(at, worktree)?;
+                }
+                if fresh {
+                    let before = self.git.current_head(worktree)?;
+                    match self.git.merge_main(worktree)? {
+                        MergeMain::Merged(commit) => {
+                            self.append_new_merge(
+                                ticket.id,
+                                worktree,
+                                &before,
+                                &commit,
+                                |commit| Event::BuildMainRefreshed { commit },
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::Conflict { main, paths } => {
+                            self.append(ticket.id, &Event::BuildMainRefreshed { commit: before })?;
+                            self.start_merge_repair(
+                                ticket.id,
+                                step,
+                                worktree,
+                                main,
+                                paths,
+                                Vec::new(),
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::UpToDate => {}
+                    }
+                }
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
                 (job, result.log)
             }
         };
-        // As in a fix: a pass that died after the commit leaves
-        // nothing to commit, and the head is where the worktree is.
-        // A branch with no commit main lacks has nothing to push or
-        // review: the job built nothing.
+        // All attempts in this build share its recorded starting head.
+        // Older jobs have no baseline and retain the old recovery rule.
+        let baseline = build_baseline(&self.store.events(ticket.id)?);
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
                 self.commit_job_work(ticket.id, job, worktree, &message)?
             }
-            false if !self.git.ahead_of_main(worktree)? => {
-                self.save_wip(ticket.id, job)?;
-                return Err(Halt::Park(ParkReport {
-                    step,
-                    reason: ParkReason::NothingBuilt,
-                    seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
-                    logs: vec![log],
-                }));
+            false => {
+                let head = self.git.current_head(worktree)?;
+                let unchanged = match baseline {
+                    Some(start) => start == head,
+                    None => !self.git.ahead_of_main(worktree)?,
+                };
+                if unchanged {
+                    self.save_wip(ticket.id, job)?;
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::NothingBuilt,
+                        seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
+                        logs: vec![log],
+                    }));
+                }
+                head
             }
-            false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
         // The result is of the node the job was sent for, which a restart on
@@ -194,33 +255,10 @@ impl Conductor<'_> {
                 }));
             }
         }
-        // A placement at a repair node on a head whose check passed: a
-        // repair on the placement's decision alone; a head with no check
-        // result is checked first (t-1037).
-        let shape = self.shape(ticket);
-        let placed = (facts.check_failed.is_none()
-            && facts.checked.as_ref() == Some(commit)
-            && shape
-                .pipeline
-                .placed_job_decision(shape, facts, step)
-                .is_some())
-        .then(|| placed_repair(commit));
-        // The head's job is sent back to repair a failed check.
-        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
-            let authors = authors.to_vec();
-            return self.repair(
-                ticket,
-                run,
-                facts,
-                worktree,
-                failure,
-                brief,
-                authors.to_vec(),
-            );
-        }
         // The repair ended blocked on a red main: wait for main, then
-        // merge it in, which the check runs on.
-        if facts.check_main_red.as_ref() == Some(commit) {
+        // merge it in, which the check runs on, or first the repair a
+        // placement still asks for (t-1534).
+        if facts.check_failed.is_none() && facts.check_main_red.as_ref() == Some(commit) {
             // Only a main that is not red ends the wait: one still
             // running its checks has not shown the failure gone, and
             // one whose failed checks are all outside `main_checks`
@@ -233,9 +271,45 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new())? {
+            if self.merge_main_before_rerun(
+                ticket.id,
+                step,
+                worktree,
+                commit,
+                Vec::new(),
+                Vec::new(),
+            )? {
                 return Ok(());
             }
+        }
+        // A placement at a repair node: its repair runs next, whether the
+        // head's check passed (t-1037) or has no result (t-1534).
+        let shape = self.shape(ticket);
+        let placed = (facts.check_failed.is_none()
+            && shape
+                .pipeline
+                .placed_job_decision(shape, facts, step)
+                .is_some())
+        .then(|| {
+            let checked = facts.checked.as_ref() == Some(commit);
+            placed_repair(commit, checked, facts.last_check_failed.as_ref())
+        });
+        let brief = match placed.is_some() && facts.checked.as_ref() != Some(commit) {
+            true => unchecked_head(commit, facts.last_check_failed.as_ref(), brief),
+            false => brief,
+        };
+        // The head's job is sent back to repair a failed check.
+        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
+            let authors = authors.to_vec();
+            return self.repair(
+                ticket,
+                run,
+                facts,
+                worktree,
+                failure,
+                brief,
+                authors.to_vec(),
+            );
         }
         // A merge of main a pass made and died before recording is
         // recorded as such, so it keeps its repair grant.
@@ -276,6 +350,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         let spec = JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -387,6 +462,7 @@ impl Conductor<'_> {
                 if let Some(red) = red
                     && red.covers(&failed)
                 {
+                    self.ci_ended_on_red_main(ticket, facts, pr)?;
                     return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                 }
                 // A newer main commit still running its push run lists no
@@ -395,6 +471,7 @@ impl Conductor<'_> {
                 if running {
                     match self.newest_red_main(ticket)? {
                         Some(red) if red.covers(&failed) => {
+                            self.ci_ended_on_red_main(ticket, facts, pr)?;
                             return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                         }
                         // A red that does not cover what failed: the
@@ -407,6 +484,7 @@ impl Conductor<'_> {
                         None => {
                             let waiting = format!("main:{}", ticket.repo);
                             if self.store.conditions_held(ticket.id)?.contains(&waiting) {
+                                self.ci_ended_on_red_main(ticket, facts, pr)?;
                                 let what = "the checks still running on main".to_string();
                                 return Err(Halt::Wait(step, Wait::MainRed(what)));
                             }
@@ -420,7 +498,38 @@ impl Conductor<'_> {
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
         let failures = self.ci_failures(ticket, facts, pr, None)?;
-        if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
+        // A stale quarantine entry is the branch's own to rename or delete:
+        // no merge of main or rerun changes it, so it goes to the fix
+        // (t-1252).
+        let stale: Vec<&str> = failures
+            .iter()
+            .map(String::as_str)
+            .filter(|failure| crate::conductor::verdict::is_stale_quarantine(failure))
+            .collect();
+        if !stale.is_empty() {
+            let seen = format!(
+                "CI failed on {}: each names no test, so rename it to the test's new full \
+                 name or delete it; main is not merged or CI rerun for it",
+                stale.join(", ")
+            );
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
+            return self.ci_fix_or_park(ticket, facts, pr, seen, None);
+        }
+        let lacks = self.lacks_fix(ticket, need(&facts.pushed, "a pushed commit")?, &failures)?;
+        if !lacks.is_empty() {
+            self.store.reopen_failed_flakes_with_lacks(
+                ticket.id,
+                &lacks,
+                need(&facts.pushed, "a pushed commit")?,
+                &lacks,
+                &[],
+            )?;
+        }
+        if lacks.is_empty()
+            && let Some((before, both)) = ci_repeat::repeated(facts, &failures)
+        {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
                 "CI failed again on {} on {}, as on {} before main was merged in; \
@@ -434,7 +543,14 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(ticket.id, step, worktree, failures)? {
+        if self.merge_main_before_rerun(
+            ticket.id,
+            step,
+            worktree,
+            need(&facts.head, "a commit")?,
+            failures,
+            Vec::new(),
+        )? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
@@ -532,6 +648,14 @@ impl Conductor<'_> {
                 checks.push(name.to_string());
             }
         }
+        let on_main: Vec<String> = failed_names(pr)
+            .into_iter()
+            .filter(|name| !checks.iter().any(|check| check == name))
+            .map(str::to_string)
+            .collect();
+        if !checks.is_empty() || !on_main.is_empty() {
+            self.ci_end(ticket, facts, pr, checks.clone(), on_main)?;
+        }
         // Every failure is main's own: the red main waits, not a fix.
         if checks.is_empty() {
             return Ok(false);
@@ -546,7 +670,11 @@ impl Conductor<'_> {
         // A test whose flake ticket is closed has failed again, its rerun
         // included: that ticket opens again, not a new one.
         let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
-        self.store.reopen_failed_flakes(ticket.id, &failed)?;
+        let lacks = self.lacks_fix(ticket, &commit, &failed)?;
+        // A branch's own repeated failure is only noted there (D-1520-1).
+        let excepted = self.excepted_failures(ticket, facts, &commit, &lacks)?;
+        self.store
+            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks, &excepted)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {
@@ -565,6 +693,26 @@ impl Conductor<'_> {
             },
         )?;
         Ok(true)
+    }
+
+    /// A head that fails only what main fails has ended, as a pass, once no
+    /// check is still pending.
+    fn ci_ended_on_red_main(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), ConductorError> {
+        if let Some(PrRead::Ready(snapshot)) = pr
+            && snapshot
+                .checks
+                .iter()
+                .all(|check| check.state != CheckState::Pending)
+        {
+            let on_main = failed_names(pr).into_iter().map(str::to_string).collect();
+            self.ci_end(ticket, facts, pr, Vec::new(), on_main)?;
+        }
+        Ok(())
     }
 
     /// [`Self::step`]'s `MergeMain` arm, in its own frame (t-470).
@@ -618,8 +766,8 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
-                    commit,
+                self.append_new_merge(ticket.id, worktree, recorded, &commit, |commit| {
+                    Event::MainMerged { commit }
                 })?;
                 return Ok(());
             }
@@ -765,6 +913,7 @@ impl Conductor<'_> {
                     ));
                 }
                 let spec = JobSpec {
+                    edit: false,
                     models: None,
                     command: None,
                     quota: Default::default(),
@@ -1190,6 +1339,9 @@ impl Conductor<'_> {
                 }),
             }
         }
+        if let Some(text) = form_free_evidence(&form) {
+            events.push(Event::FixEvidence { job, text });
+        }
         events.push(Event::Fixed {
             job,
             commit,
@@ -1265,7 +1417,9 @@ impl Conductor<'_> {
             ),
             false => format!(
                 "`git diff {base}..{commit}`: judge the findings against it, and add \
-                 only a new P1 on a line this diff added or changed."
+                 only a new P1 on a line this diff added or changed. When no finding \
+                 was sent, the section \"No finding was sent\" below says what else \
+                 `new` takes."
             ),
         };
         // The fix's claims, from its form.
@@ -1279,11 +1433,30 @@ impl Conductor<'_> {
         };
         let findings = self.store.open_findings(ticket.id)?;
         let claims = self.author_claims(ticket)?;
+        // A fix a placement sent no finding: the verify judges it against
+        // the placing decision, and names no id (t-1237).
+        let decision = match (&facts.placed_decision, findings.is_empty()) {
+            (Some(name), true) => self
+                .store
+                .decisions(ticket.id)?
+                .into_iter()
+                .find(|ruled| ruled.name() == *name)
+                .map(|ruled| (name.clone(), ruled.text))
+                .or_else(|| Some((name.clone(), String::new()))),
+            _ => None,
+        };
+        let placed = no_findings_note(
+            !findings.is_empty(),
+            decision
+                .as_ref()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        );
         let brief = format!(
             "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
              claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
-             with its line), to check, not facts:\n\n{report}{}{}\n\n## Title limit\n\n\
-             Each title in `titles` is at most {} characters.",
+             with its line), to check, not facts:\n\n{report}{}{}{}{placed}\n\n\
+             ## Title limit\n\nEach title in `titles` is at most {} characters.",
+            free_evidence_note(facts.free_evidence.as_ref()),
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
             self.settings().title_max(),
@@ -1394,7 +1567,12 @@ impl Conductor<'_> {
                 unquoted.push(*id);
             }
         }
-        let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
+        // A job taken up from a dead pass was sent what it was started with,
+        // not what this pass read.
+        let sent: Vec<FindingId> = match self.store.job_sent(job)? {
+            Some(sent) => sent,
+            None => findings.iter().map(|finding| finding.id).collect(),
+        };
         // A title key that names no pre-existing finding and no
         // `elsewhere` string is ignored, and the verify's event
         // records it (descriptions.md, section 7).

@@ -59,6 +59,12 @@ impl Briefs {
 /// No brief adds them: the activation preamble names their path where it
 /// says `{{cards}}`, and a role reads them when it writes a card.
 pub const CARDS_FILE: &str = "cards.md";
+/// The role names part of `activation.md` (console-api.md, Display names):
+/// the sentence and its list, in the briefs dir.
+pub const ROLE_NAMES_FILE: &str = "role_names.md";
+/// The most bytes the role names part takes of part 1's budget (roles.md,
+/// section 6), its sentence and list together.
+pub const ROLE_NAMES_MAX_BYTES: usize = 1000;
 
 /// The longest path the budget of part 1 leaves out: `{{cards}}` is filled
 /// with one, and a briefs directory of any length the host allows is valid.
@@ -66,8 +72,15 @@ pub const PATH_MAX_BYTES: usize = 4096;
 
 /// `activation.md`, brief part 1, from `[jobs] briefs` (`shared`), with
 /// `{{cards}}` filled by the path of the worked cards there.
-pub fn activation_preamble(shared: &Path) -> Result<String, String> {
-    preamble(shared, crate::brief::PREAMBLE_FILE)
+/// `activation.md` with `names` (each role's id and display name, in config
+/// order) given as its role names part (`role_names.md`, `{{role_names}}`).
+pub fn activation_preamble(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
+    let cards = shared.join(CARDS_FILE).display().to_string();
+    let names = role_names_part(shared, names)?;
+    Briefs::from(shared.to_path_buf()).fill(
+        crate::brief::PREAMBLE_FILE,
+        &[("cards", &cards), ("role_names", &names)],
+    )
 }
 
 /// `improve.md`, the self-improvement run's preamble, filled the same way.
@@ -78,6 +91,47 @@ pub fn improve_preamble(shared: &Path) -> Result<String, String> {
 fn preamble(shared: &Path, file: &str) -> Result<String, String> {
     let cards = shared.join(CARDS_FILE).display().to_string();
     Briefs::from(shared.to_path_buf()).fill(file, &[("cards", &cards)])
+}
+
+/// The role names part (`role_names.md`) for `names`, with its list of
+/// `- <id>: <name>` lines cut to [`ROLE_NAMES_MAX_BYTES`]: the lines that
+/// fit, then a line counting the rest. Empty with no names, so the part is
+/// left out with its sentence.
+pub fn role_names_part(shared: &Path, names: &[(&str, &str)]) -> Result<String, String> {
+    if names.is_empty() {
+        return Ok(String::new());
+    }
+    let template = Briefs::from(shared.to_path_buf()).read(ROLE_NAMES_FILE)?;
+    let mut kept = names.len();
+    loop {
+        let mut lines: String = names[..kept]
+            .iter()
+            .map(|(id, name)| format!("- {id}: {name}\n"))
+            .collect();
+        if kept < names.len() {
+            lines += &format!("{} more names left out.\n", names.len() - kept);
+        }
+        let part = fill(&template, &[("roles", &lines)]).trim_end().to_string() + "\n\n";
+        if part.len() <= ROLE_NAMES_MAX_BYTES || kept == 0 {
+            return Ok(part);
+        }
+        kept -= 1;
+    }
+}
+
+/// `preamble` with the role names part after it, so a run whose preamble is
+/// not `activation.md` (improve, status) reads the same names as the others
+/// (roles.md section 6, part 1a). `preamble` unchanged with no names.
+pub fn with_role_names(
+    shared: &Path,
+    names: &[(&str, &str)],
+    preamble: &str,
+) -> Result<String, String> {
+    let part = role_names_part(shared, names)?;
+    if part.is_empty() {
+        return Ok(preamble.to_string());
+    }
+    Ok(format!("{}\n\n{part}", preamble.trim_end()))
 }
 
 /// `text` with each `{{key}}` of `values` replaced in one pass: a value is
@@ -155,7 +209,7 @@ mod tests {
         for name in [crate::brief::PREAMBLE_FILE, CARDS_FILE] {
             std::fs::copy(shipped.join(name), long.join(name)).unwrap();
         }
-        let preamble = activation_preamble(&long).unwrap();
+        let preamble = activation_preamble(&long, &[]).unwrap();
         let path = long.join(CARDS_FILE).display().to_string();
         assert!(path.len() > 150, "{path}");
         let part = crate::brief::whole("How an activation works", &preamble, 0);
@@ -179,11 +233,11 @@ mod tests {
         for said in [
             "`--card <file>`",
             "several values, a pick plus a reason, a date or a number",
-            "Use options when a few argued choices are the whole answer",
+            "options for a few argued choices;",
             "One decision per card",
-            "Ask only for what you will act on",
-            "`says` states what pressing it does",
-            "the other buttons. Read them before acting",
+            "Ask only what you will act on",
+            "`says` states what it does",
+            "the owner turned down the others: read them before acting",
             "Run `yard card check <file>` before posting",
         ] {
             assert!(cards.contains(said), "{said}\n{cards}");
@@ -197,7 +251,7 @@ mod tests {
     #[test]
     fn the_activation_preamble_says_to_post_only_when_adding_something() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let preamble = activation_preamble(&shipped).unwrap();
+        let preamble = activation_preamble(&shipped, &[]).unwrap();
         let said = "Post only when you add something. Do not acknowledge, and do not restate \
                     agreement or which side you are on: a post that says only that you agree \
                     is not posted.";
@@ -215,10 +269,14 @@ mod tests {
     #[test]
     fn the_activation_preamble_says_the_final_text_is_unread() {
         let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let preamble = activation_preamble(&shipped).unwrap();
+        let preamble = activation_preamble(&shipped, &[]).unwrap();
         let said = "Nobody reads your final text. Anything for the owner or a role is a yard \
-                    post; an owner's post to you needs a reply post.";
+                    post.";
         assert!(preamble.contains(said), "{preamble}");
+        assert!(
+            preamble.contains("; the owner's post to you needs a reply."),
+            "{preamble}"
+        );
     }
 
     /// A briefs directory of any length the host allows still builds the
@@ -230,7 +288,7 @@ mod tests {
         let long = root.join("d/".repeat(120));
         std::fs::create_dir_all(&long).unwrap();
         std::fs::copy(shipped.join("activation.md"), long.join("activation.md")).unwrap();
-        let preamble = activation_preamble(&long).unwrap();
+        let preamble = activation_preamble(&long, &[]).unwrap();
         let (store, _) = crate::store::testing::store();
         let new = crate::store::NewPost {
             sender: "surveyor".to_string(),

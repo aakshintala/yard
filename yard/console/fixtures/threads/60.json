@@ -6,9 +6,12 @@
   "from": "yardd",
   "to": "owner",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "fiber",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Main is red on fiber",
   "state": "open",
   "owes": [
@@ -18,7 +21,9 @@
   "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": null,
+  "place": "General",
   "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
   "subscribers": [
     "yardd",
@@ -35,6 +40,8 @@
     {
       "id": 60,
       "at": 1796216280000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "alert",
       "text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
@@ -46,6 +53,8 @@
       "headline": "Fiber's main has been red for 25 minutes, so nothing more merges into fiber.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -55,11 +64,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 61,
       "at": 1796216340000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Surveyor added flywheel.",
@@ -71,6 +83,8 @@
       "headline": "Surveyor added flywheel.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -80,11 +94,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 62,
       "at": 1796216400000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "reply",
       "text": "Undoing the merge.",
@@ -96,6 +113,8 @@
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -105,7 +124,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -129,6 +149,7 @@
   ],
   "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [
     "flywheel"
@@ -137,5 +158,7 @@
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

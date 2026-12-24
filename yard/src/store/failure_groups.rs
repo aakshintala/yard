@@ -54,7 +54,8 @@ impl Store {
     /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
     /// `tests`, on a pipeline with no `fix_ci` job), so one main's own red
     /// forgave does not count; a failed job whose log named no test is its
-    /// `job:<workflow>/<job>` name. Returns the posts written.
+    /// `job:<workflow>/<job>` name; a stale quarantine entry is none.
+    /// Returns the posts written.
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
         let mut posts = Vec::new();
@@ -109,7 +110,10 @@ impl Store {
         for (test, ticket) in rows {
             // The verdict spells a test in full and marks a `fixes_main`
             // target; both are the one test a sighting names.
+            // A stale quarantine entry is the branch's own file, never a test
+            // failing on two tickets (t-1252).
             let test = test.as_deref().map(crate::conductor::test_identity);
+            let test = test.filter(|test| !crate::conductor::is_stale_quarantine(test));
             if let Some(test) = test.filter(|test| !test.is_empty()) {
                 tests.entry(test.to_string()).or_default().insert(ticket);
             }
@@ -181,12 +185,14 @@ impl Store {
         Ok(post)
     }
 
+    /// The roles told of a failed check outside `repo`'s `main_checks`.
+    pub fn outside_main_roles(&self, repo: &str) -> crate::config::RoleList {
+        self.routing.alerts.outside_main(|| self.repo_role(repo))
+    }
+
     /// `repo`'s `[repos.<name>] role`, else its triage role.
     pub(super) fn repo_role(&self, repo: &str) -> String {
-        match self.routing.repo_roles.get(repo) {
-            Some(role) => role.clone(),
-            None => self.routing.repo_triage(repo).to_string(),
-        }
+        self.routing.repo_role(repo).to_string()
     }
 
     /// The open ticket of `repo` that main's quarantine listed `test` under

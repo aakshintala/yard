@@ -139,6 +139,21 @@ impl Console {
             Ok(_) => return bad("it must be an object".into()),
             Err(error) => return bad(error.to_string()),
         };
+        // Stop revokes the lane's token and stops its job, and a restart
+        // orders the workers, so both wait for a deploy as `yard lane stop`
+        // and `yard restart workers` do (worker.md, section 9a).
+        if matches!(action, "stop-lane" | "restart-workers") {
+            let deploy = Store::open_configured(&self.config.get(), self.clock.clone())
+                .and_then(|store| store.unconfirmed_deploy());
+            match deploy {
+                Ok(None) => {}
+                Ok(Some(deploy)) => {
+                    let text = super::super::server::deploying_text(&deploy);
+                    return Refusal::new(409, text).answer();
+                }
+                Err(error) => return Refusal::from(error).answer(),
+            }
+        }
         // Stop parks the ticket under its fence, held alone from before the
         // transaction until it has committed: a start of the ticket's job
         // already past its read of the record has its job started first, and

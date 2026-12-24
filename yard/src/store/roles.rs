@@ -1,5 +1,5 @@
 //! Role status: what each role says it is doing and waits on, for the
-//! console's role sheets.
+//! console's role sheets, and whether its jobs run, are stuck or are idle.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -7,6 +7,15 @@ use serde::Serialize;
 use super::posts::{COLUMNS, row_post};
 use super::{Post, PostKind, Store, StoreError};
 use crate::types::Timestamp;
+
+/// What a role's jobs say of it (console-api.md, `direct[].state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoleState {
+    Working,
+    Idle,
+    Stuck,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleStatus {
@@ -20,6 +29,11 @@ pub struct RoleStatus {
 }
 
 impl Store {
+    /// `role`'s state alone, as the nav reads it ([`Store::role_jobs`]).
+    pub(crate) fn role_state(&self, role: &str) -> Result<RoleState, StoreError> {
+        Ok(self.role_jobs(role)?.state)
+    }
+
     /// Set a role's status and return it. A name not in `roles` and a
     /// blank `doing` are refused.
     pub fn set_role_status(

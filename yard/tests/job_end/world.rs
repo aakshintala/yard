@@ -44,6 +44,7 @@ pub(crate) struct World {
     pub(crate) github: FakeGitHub,
     pub(crate) jobs: FakeJobRunner,
     pub(crate) git: FakeGit,
+    pub(crate) fix_window: Option<u64>,
 }
 
 impl Drop for World {
@@ -69,6 +70,7 @@ impl World {
                 jobs
             },
             git: FakeGit::new(),
+            fix_window: None,
         }
     }
 
@@ -140,6 +142,20 @@ impl World {
                 );
                 let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
                 repo.receipt_days = 0;
+                if let Some(window) = self.fix_window {
+                    let mut pipeline =
+                        yard::conductor::pipeline::Pipeline::default_pipeline().clone();
+                    pipeline
+                        .nodes
+                        .iter_mut()
+                        .find(|node| node.name == "fix")
+                        .unwrap()
+                        .compact_window_tokens = window;
+                    config
+                        .pipelines
+                        .pipelines
+                        .insert("default".to_string(), Box::leak(Box::new(pipeline)));
+                }
                 config
             }),
         };
@@ -244,6 +260,7 @@ pub(crate) fn real_worktree(world: &World) -> (PathBuf, PathBuf) {
     git_in(&checkout, &["add", "lib.rs"]);
     git_in(&checkout, &["commit", "--quiet", "-m", "first"]);
     git_in(&checkout, &["push", "--quiet", "origin", "main"]);
+    git_in(&checkout, &["checkout", "--quiet", "-b", "yard/t-1"]);
     let worktree = Worktree {
         path: checkout.clone(),
         branch: "yard/t-1".to_string(),
@@ -295,6 +312,16 @@ pub(crate) fn build_then_fix_after(world: &World, ticket: TicketId, before_fix: 
     let mut build =
         serde_json::from_str::<serde_json::Value>(&done_form("- The build's.")).unwrap();
     build["approach"] = json!("APPROACH-7f1: the widget counts its items first.");
+    build_of_then_fix(world, ticket, &build, before_fix);
+}
+
+/// [`build_then_fix_after`] with `build` as the build's form.
+pub(crate) fn build_of_then_fix(
+    world: &World,
+    ticket: TicketId,
+    build: &serde_json::Value,
+    before_fix: impl FnOnce(),
+) {
     world.ends_with(JobKind::Build, ticket, "done", build.to_string());
     let finding = json!({"findings": [
         {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}

@@ -6,7 +6,7 @@
 //! and so is a stop of the ticket, under the fence the owner's Stop takes
 //! ([`Starts`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ use crate::dispatcher::{Medians, brake, stopped};
 use crate::gauges::{Gauges, Limit, START_SPACING};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::ports::job_runner::{
-    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick,
+    JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, LaneToken, Pick, SessionStop,
 };
 use crate::ports::{HeldBy, PortError};
 use crate::service::actor;
@@ -198,6 +198,9 @@ pub struct Need {
     /// The ticket's effective priority as the build began to wait; `normal`
     /// for a build of no ticket.
     pub level: crate::types::Priority,
+    /// How long after a check's wait ran out its pass asks again, in
+    /// seconds: `[service] wait_secs`.
+    pub retry_secs: u64,
 }
 
 impl Need {
@@ -218,6 +221,7 @@ impl Need {
             test_disk_gb: settings.map_or(0, |repo| repo.test_free_gb),
             marked: false,
             level: crate::types::Priority::Normal,
+            retry_secs: config.service.wait_secs,
         }
     }
 
@@ -359,6 +363,10 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// The free slot is kept for a build ahead of this one that the host
+    /// fits: an equal one that has waited longer, or a check of a higher
+    /// rank between two of its asks (worker.md section 6, Slot order).
+    Queued { ticket: Option<TicketId> },
     /// A build of a ticket marked for this host, of this build's level or
     /// higher, waits for a slot it fits and takes it first (DECISION-1102-1).
     Marked { ticket: Option<TicketId> },
@@ -376,6 +384,9 @@ pub enum HeldBack {
     /// is unread, past its CPU ceiling, or short of the repo's
     /// `test_mem_gb` or `test_free_gb`.
     Test { why: Box<HeldBack> },
+    /// `yard job stop` stopped the job that asked: it waits no longer and
+    /// is never given a slot ([`BuildSlots::withdraw`]).
+    Stopped,
 }
 
 impl HeldBack {
@@ -402,8 +413,10 @@ impl HeldBack {
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
             HeldBack::Marked { .. } => "marked",
+            HeldBack::Queued { .. } => "queued",
             HeldBack::Spacing { .. } => "spacing",
             HeldBack::Restoring => "restoring",
+            HeldBack::Stopped => "stopped",
             HeldBack::TestsFull { .. } => "test_full",
             HeldBack::Test { why } => match why.as_ref() {
                 HeldBack::Unread => "test_unread",
@@ -442,6 +455,12 @@ impl std::fmt::Display for HeldBack {
             HeldBack::MainFix { ticket: None } => {
                 write!(f, "a free slot goes first to the fix for red main")
             }
+            HeldBack::Queued {
+                ticket: Some(ticket),
+            } => write!(f, "a free slot goes first to {ticket}, ahead in the queue"),
+            HeldBack::Queued { ticket: None } => {
+                write!(f, "a free slot goes first to a build ahead in the queue")
+            }
             HeldBack::Marked {
                 ticket: Some(ticket),
             } => write!(
@@ -470,6 +489,7 @@ impl std::fmt::Display for HeldBack {
             ),
             HeldBack::TestsFull { cap } => write!(f, "all {cap} test slots are taken"),
             HeldBack::Test { why } => write!(f, "for a test slot: {why}"),
+            HeldBack::Stopped => write!(f, "the job was stopped"),
         }
     }
 }

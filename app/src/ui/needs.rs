@@ -3,40 +3,56 @@
 //! option A), and Unread, every other unread thread from `GET /api/inbox`: its place, its root
 //! cut at two lines and "<Name>: <first line>" of its latest post; a press opens the thread
 //! (D-1019-1). "<n> more" opens it on iPhone, and on the Mac it is the main column until a place
-//! is picked.
+//! is picked. Above its rows, each answer a role recorded in the owner's name that waits to be
+//! confirmed is its confirm card (`answers.rs`; t-1450).
 //!
-//! An alert's row is dismissed by a swipe left in one motion, a touch's or the Mac trackpad's two
+//! An alert's or a question's row is dismissed by a swipe left in one motion, a touch's or the Mac trackpad's two
 //! fingers, committing as swipe-to-reply does (`post_actions::swipe_commits`, D-1145-1), or
 //! several at once in Select (app.md, Needs you; D-843-1). Each sends one write naming every
 //! topic, so all go or none do; each row it took shows "Dismissed" for a second, then leaves.
-//! On the Mac an alert's row also shows an × at its trailing edge while the pointer is over it or
+//! On the Mac such a row also shows an × at its trailing edge while the pointer is over it or
 //! keyboard focus is in it, as Notification Center does; a click sends the same write (t-1159).
 //! Select draws none: a click on a row there chooses it.
 
+mod read_all;
+
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState};
+use rune::{El, GesturePhase, ScrollPos, ScrollSpec, Tx, WheelEvent, col, el, row, text};
+use rune_kit::{
+    Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState,
+};
 
 use super::card;
-use super::post_actions::{SWIPE_COMMIT, swipe_commit, swipe_commits, swipe_haptic};
+use super::display_names;
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
-use super::{Device, Fit, Screen, State};
+use super::post_actions::{SWIPE_COMMIT, swipe_commit, swipe_commits, swipe_haptic};
+use super::thread::menu::RowThread;
+use super::{Device, Fit, Screen, State, answers};
 use crate::client::inbox::Unread;
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
+use crate::client::system::Recorded;
 
 /// How long a dismissed row shows "Dismissed" before it leaves.
 const SHOWN: f64 = 1.0;
 
 pub struct Needs {
     pub owed: Vec<Owed>,
+    /// The recorded answers that wait to be confirmed.
+    pub recorded: Vec<Recorded>,
     /// `GET /api/inbox`'s unread threads, as Home last read them.
     /// `None` while no read of it has landed: unknown, not empty.
     pub unread: Option<Vec<Unread>>,
+    pub(super) unread_pending: bool,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
+    pull: Rc<Cell<f32>>,
+    pull_armed: bool,
+    pull_busy: bool,
     /// Its swipe, Select and their writes.
     pub(super) dismiss: Dismissing,
 }
@@ -46,8 +62,13 @@ impl Needs {
         let dismiss = Dismissing::default();
         Needs {
             owed,
+            recorded: Vec::new(),
             unread: None,
+            unread_pending: false,
             nav,
+            pull: Rc::default(),
+            pull_armed: true,
+            pull_busy: false,
             dismiss,
         }
     }
@@ -76,6 +97,10 @@ pub struct Writes {
     /// their place in the list: a read that lands in between no longer holds them, and they stay
     /// until none of those is true.
     held: Vec<(usize, Owed)>,
+    /// Mark all read's write is out.
+    reading_all: bool,
+    /// Its refusal, under the Unread heading until the next press.
+    read_all_line: Option<String>,
 }
 
 /// Needs you's Dismiss on one screen: the row swiped open, Select's chosen rows and bar, and the
@@ -92,6 +117,8 @@ pub struct Dismissing {
     /// The trackpad's sideways gesture over a row.
     wheel: Option<Wheel>,
     writes: Writes,
+    /// What the owner is doing with the confirm cards, as at the last [`sync`].
+    confirms: answers::Cards,
 }
 
 /// A trackpad's two fingers moving sideways over a row.
@@ -107,9 +134,30 @@ struct Wheel {
     speed: f32,
 }
 
-/// Gives every Needs you drawn the writes `State` holds.
+/// Poll Inbox's gesture and mirror the busy state of Home's combined read.
+pub(super) fn pulled(st: &mut State) -> bool {
+    let busy = home::pull_busy(st);
+    let Some(n) = st.screens.iter_mut().find_map(|(_, s)| match s {
+        Screen::Needs(n) => Some(n),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let changed = std::mem::replace(&mut n.pull_busy, busy) != busy;
+    let pull = super::pull::pulled(n.pull.get(), &mut n.pull_armed);
+    if pull && home::pull_inbox_read(st) {
+        if let Screen::Needs(n) = st.top_mut() {
+            n.pull_busy = true;
+        }
+        return true;
+    }
+    changed
+}
+
+/// Gives every Needs you drawn the writes and the confirm cards' state `State` holds.
 pub(super) fn sync(st: &mut State) {
     let writes = &st.dismissals;
+    let confirms = &st.confirms;
     for (_, s) in &mut st.screens {
         let d = match s {
             Screen::Needs(n) => &mut n.dismiss,
@@ -119,11 +167,21 @@ pub(super) fn sync(st: &mut State) {
         if d.writes != *writes {
             d.writes = writes.clone();
         }
+        if d.confirms != *confirms {
+            d.confirms = confirms.clone();
+        }
     }
 }
 
 /// Home's read has landed: an open Needs you list shows it, and forgets the rows that left.
-pub(super) fn land(st: &mut State, owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav) {
+pub(super) fn land(
+    st: &mut State,
+    owed: &[Owed],
+    recorded: &[Recorded],
+    unread: Option<&[Unread]>,
+    nav: &Nav,
+    unread_pending: bool,
+) {
     let held = |id: &u64| owed.iter().any(|t| t.id == *id);
     st.dismissals.left.retain(held);
     let sending = st.dismissals.sending.clone();
@@ -131,7 +189,9 @@ pub(super) fn land(st: &mut State, owed: &[Owed], unread: Option<&[Unread]>, nav
         let d = match s {
             Screen::Needs(n) => {
                 n.owed = owed.to_vec();
+                n.recorded = recorded.to_vec();
                 n.unread = unread.map(<[Unread]>::to_vec);
+                n.unread_pending = unread_pending;
                 n.nav = nav.clone();
                 &mut n.dismiss
             }
@@ -143,24 +203,22 @@ pub(super) fn land(st: &mut State, owed: &[Owed], unread: Option<&[Unread]>, nav
     sync(st);
 }
 
-/// Answers a role recorded in the owner's name wait in Settings > Answers, where the confirm card is
-/// (D-300-1 (3)): the page's line, which opens it. None while none waits.
-pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
-    let line = match nav.pending_answers {
-        0 => return None,
-        1 => "An answer a role recorded in your name waits for you to confirm.".to_owned(),
-        n => format!("{n} answers roles recorded in your name wait for you to confirm."),
-    };
-    Some(
-        home::press_row("needs-recorded".into(), line.clone(), super::answers::open).child(
-            text(line)
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .wrap()
-                .grow(1.0)
-                .min_w(0.0),
-        ),
-    )
+/// A confirm card's write was taken: the card leaves every list at once, ahead of the read.
+pub(super) fn answered(st: &mut State, decision: &str) {
+    for (_, s) in &mut st.screens {
+        match s {
+            Screen::Needs(n) => n.recorded.retain(|a| a.decision != decision),
+            Screen::Home(Home {
+                read: Read::Ready(lists),
+                ..
+            }) => {
+                if let Some(n) = &mut lists.needs {
+                    n.recorded_answers.retain(|a| a.decision != decision);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The id of Needs you's screen: the open Needs you screen, else Home, whose read the Mac's main
@@ -299,7 +357,8 @@ pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let left = w.shown.len() != before;
     if left && w.shown.is_empty() && w.sending.is_empty() {
         for (_, s) in &mut st.screens {
-            if let Screen::Needs(Needs { dismiss: d, .. }) | Screen::Home(Home { dismiss: d, .. }) = s
+            if let Screen::Needs(Needs { dismiss: d, .. }) | Screen::Home(Home { dismiss: d, .. }) =
+                s
             {
                 d.selecting = false;
                 d.bar_line = None;
@@ -352,11 +411,11 @@ fn choose(st: &mut State, id: u64) {
     }
 }
 
-/// The rows Select can choose: the alerts that have not left or been dismissed.
+/// The rows Select can choose: the alerts and questions that have not left or been dismissed.
 fn choosable(owed: &[Owed], d: &Dismissing) -> Vec<u64> {
     drawn(owed, &d.writes.held)
         .iter()
-        .filter(|t| t.alert() && !gone(d, t.id))
+        .filter(|t| t.dismissable() && !gone(d, t.id))
         .map(|t| t.id)
         .collect()
 }
@@ -436,10 +495,18 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent, tx: &mut Tx) -> bool {
         w.speed = ev.dx / (now - w.at) as f32;
         w.at = now;
     }
-    let was = if w.moved.abs() >= 2.0 * w.down { -w.moved } else { 0.0 };
+    let was = if w.moved.abs() >= 2.0 * w.down {
+        -w.moved
+    } else {
+        0.0
+    };
     w.moved += ev.dx;
     w.down += ev.dy.abs();
-    let open = if w.moved.abs() >= 2.0 * w.down { -w.moved } else { 0.0 };
+    let open = if w.moved.abs() >= 2.0 * w.down {
+        -w.moved
+    } else {
+        0.0
+    };
     drop(match open > 0.0 {
         true => d.swipe.step(SwipeEvent::Open {
             id,
@@ -454,15 +521,24 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent, tx: &mut Tx) -> bool {
     open > 0.0
 }
 
+/// The tick of a chosen circle: Rune's white. On a dark page the theme's accent is light, so the
+/// white is moved only as far as it must to read on that fill; a light page keeps Rune's white.
+pub(crate) fn check_ink(k: &Kit) -> rune::Color {
+    match k.c.page.luminance() < 0.5 {
+        true => rune_kit::legible_on_all(k.c.white, &[k.c.text_accent], 4.5),
+        false => k.c.white,
+    }
+}
+
 /// Select's circle: empty, or filled with a tick when chosen.
 fn circle(on: bool, k: &Kit) -> El {
     let c = el().w(22.0).h(22.0).radius(11.0).a11y_hidden();
     match on {
-        true => c.fill(k.c.text_accent).center().child(
-            text("\u{2713}")
-                .font(k.ty.small_medium)
-                .color(k.c.white),
-        ),
+        true => c.fill(k.c.text_accent).center().child(super::icons::mark(
+            &super::icons::CHECK,
+            k.ty.small_medium.size,
+            check_ink(k),
+        )),
         false => c.border(1.5, k.c.text_faint),
     }
 }
@@ -480,8 +556,8 @@ fn dismiss_x(id: u64, d: &Dismissing, k: &Kit) -> El {
         .group_opacity(0.0, 1.0)
 }
 
-/// One row: as on Home's card, an alert's with its swipe, and on the Mac (`mac`) its hover ×; in
-/// Select, an alert's with its circle and any other dimmed and inert (D-843-1 (4)); "Dismissed"
+/// One row: as on Home's card, an alert's or question's with its swipe, and on the Mac (`mac`) its
+/// hover ×; in Select, such a row with its circle and any other (a park) dimmed and inert (D-843-1 (4)); "Dismissed"
 /// for its second once yardd took it.
 fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> {
     let id = t.id;
@@ -502,7 +578,7 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> 
     }
     let plain = || row().w_full().px(16.0).py(8.0).gap(10.0).center_y();
     if d.selecting {
-        if !t.alert() {
+        if !t.dismissable() {
             let parts = home::owed_parts(t, nav, true, true, None, k);
             return Some(plain().key(format!("owed-{id}")).children(parts));
         }
@@ -519,11 +595,13 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> 
                 .children(parts),
         );
     }
-    if !t.alert() {
+    if !t.dismissable() {
         return Some(home::owed_entry(t, nav, None, k));
     }
     let line = match () {
-        _ if d.writes.sending.contains(&id) => Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint)),
+        _ if d.writes.sending.contains(&id) => {
+            Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint))
+        }
         _ => d
             .writes
             .row_lines
@@ -658,12 +736,26 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
                 "" => u.title.clone(),
                 r => r.to_owned(),
             };
-            (u.place.clone(), root, Box::new(open))
+            (display_names::place(&u.place), root, Box::new(open))
         }
     };
     // A thread's row is named by its title; a Direct row by what it shows.
-    let label = if u.direct().is_some() { root.clone() } else { u.title.clone() };
-    home::press_row(format!("unread-{id}"), label, open).child(
+    let label = if u.direct().is_some() {
+        root.clone()
+    } else {
+        u.title.clone()
+    };
+    // A channel thread's ⋯ on a long press or a right click (app.md, A row in a list). A Direct
+    // conversation's own row has none; a thread inside one offers less (D-1517-1).
+    let row = home::press_row(format!("unread-{id}"), label, open);
+    let row = match unread_menu(u) {
+        Some((tid, title, inside)) => {
+            let of = RowThread { inside, unread: u.last_id };
+            home::with_thread_menu(row, tid, title, of)
+        }
+        None => row,
+    };
+    row.child(
         col()
             .grow(1.0)
             .min_w(0.0)
@@ -674,9 +766,25 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
                     .color(k.c.text_faint)
                     .fit(k)
             }))
+            .children(
+                super::about::words(u.ticket.as_deref(), u.ticket_title.as_deref())
+                    .map(|words| super::about::quiet(format!("unread-about-{id}"), words, k)),
+            )
             .child(two_lines(text(root).font(k.ty.ui).color(k.c.text_base), k))
             .child(text(latest).font(k.ty.small).color(k.c.text_muted).fit(k)),
     )
+}
+
+/// The thread an Unread row's ⋯ acts on, its title and whether it is inside a Direct conversation.
+/// A Direct conversation's own row has none.
+fn unread_menu(u: &Unread) -> Option<(u64, String, bool)> {
+    if u.direct().is_some() {
+        u.direct_thread
+            .as_ref()
+            .map(|d| (d.id, d.title.clone(), true))
+    } else {
+        Some((u.id, u.title.clone(), false))
+    }
 }
 
 fn quiet(words: &str, k: &Kit) -> El {
@@ -687,36 +795,69 @@ fn quiet(words: &str, k: &Kit) -> El {
         .py(8.0)
 }
 
-fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> El {
+#[allow(clippy::too_many_arguments)]
+fn list(
+    owed: &[Owed],
+    recorded: &[Recorded],
+    unread: Option<&[Unread]>,
+    unread_pending: bool,
+    nav: &Nav,
+    d: &Dismissing,
+    mac: bool,
+    k: &Kit,
+    pull: Option<(Rc<Cell<f32>>, bool)>,
+) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
         .w_full()
         .max_w(1000.0)
         .pb(16.0)
+        .children(pull.as_ref().filter(|(_, busy)| *busy).map(|_| {
+            row().w_full().justify_center().py(8.0).child(
+                rune_kit::Spinner::new()
+                    .size(18.0)
+                    .color(k.c.text_muted)
+                    .build(k)
+                    .key("inbox-pull-spinner"),
+            )
+        }))
         .child(heading("Needs you", "inbox-needs", k));
-    if let Some(line) = recorded(nav, k) {
-        rows = rows.child(line);
+    if !recorded.is_empty() {
+        rows = rows.child(answers::waiting(&d.confirms, recorded, d.selecting, k));
     }
-    if owed.is_empty() && nav.pending_answers == 0 {
+    if owed.is_empty() && recorded.is_empty() {
         rows = rows.child(quiet("Nothing needs you", k));
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, mac, k)));
-    rows = rows.child(heading("Unread", "inbox-unread", k));
-    let Some(unread) = unread.map(|u| others(&kept(owed, d), u)) else {
+    // Over every row the read held, whichever of them are drawn here.
+    let through = unread.and_then(read_all::through);
+    let unread = unread.map(|u| others(&kept(owed, d), u));
+    let through = through.filter(|_| unread.as_ref().is_some_and(|u| !u.is_empty()));
+    rows = rows.child(read_all::unread_heading(through, d, mac, k));
+    let Some(unread) = unread else {
         // No read of it has landed: not "All read.", which would claim what is not known.
-        return finish(rows.child(
-            quiet("Unread could not be read.", k).key("unread-unknown"),
-        ));
+        return finish(
+            rows.child(if unread_pending {
+                quiet("Loading", k).key("unread-loading")
+            } else {
+                quiet("Unread could not be read.", k).key("unread-unknown")
+            }),
+            pull,
+        );
     };
-    
+
     if unread.is_empty() {
         rows = rows.child(quiet("All read.", k).key("all-read"));
     }
-    finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))))
+    finish(
+        rows.children(unread.into_iter().map(|u| unread_entry(u, k))),
+        pull,
+    )
 }
 
-fn finish(rows: El) -> El {
+fn finish(rows: El, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
+    let offset = pull.map(|(offset, _)| offset).unwrap_or_default();
     col()
         .key("needs-list")
         .w_full()
@@ -724,6 +865,8 @@ fn finish(rows: El) -> El {
         .min_h(0.0)
         .items_center()
         .scroll(ScrollSpec::default())
+        .always_bounce_y(true)
+        .on_scroll_offset(move |at: ScrollPos| offset.set(at.offset[1]))
         .child(rows)
 }
 
@@ -773,9 +916,13 @@ fn bar(owed: &[Owed], d: &Dismissing, phone: bool, k: &Kit) -> El {
         }))
         .child(buttons);
     match phone {
-        true => col().key("select-bar").w_full().px(12.0).pt(4.0).pb(10.0).child(
-            super::bar::panel(inner.px(12.0).py(6.0).radius(22.0), k),
-        ),
+        true => col()
+            .key("select-bar")
+            .w_full()
+            .px(12.0)
+            .pt(4.0)
+            .pb(10.0)
+            .child(super::bar::panel(inner.px(12.0).py(6.0).radius(22.0), k)),
         false => col()
             .key("select-bar")
             .w_full()
@@ -795,15 +942,25 @@ pub(super) fn phone_bar(st: &State, k: &Kit) -> Option<El> {
 
 /// Inbox's count: "<n> need you, <m> unread", where `n` is every entry Needs you draws and `m`
 /// the unread threads not among them.
-fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) -> String {
+fn counted(
+    owed: &[Owed],
+    recorded: &[Recorded],
+    unread: Option<&[Unread]>,
+    nav: &Nav,
+    d: &Dismissing,
+) -> String {
+    // The nav's count holds each record that waits; the cards drawn take their place.
     let listed = owed.len() + nav.pending_answers as usize;
     // What the nav counts beyond the rows listed (it also counts what else is owed) still needs
     // the owner.
     let beyond = (nav.needs_you as usize).saturating_sub(listed);
-    let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
+    let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + recorded.len() + beyond;
     let need = if needs == 1 { "needs" } else { "need" };
     match unread {
-        Some(u) => format!("{needs} {need} you, {} unread", others(&kept(&drawn(owed, &d.writes.held), d), u).len()),
+        Some(u) => format!(
+            "{needs} {need} you, {} unread",
+            others(&kept(&drawn(owed, &d.writes.held), d), u).len()
+        ),
         None => format!("{needs} {need} you"),
     }
 }
@@ -823,28 +980,34 @@ fn words(counts: String, device: &Device, k: &Kit) -> El {
         );
     };
     // The count's box is the title's height, its line centred in it, so the two share a middle.
-    let quiet = row().self_stretch().min_w(0.0).center_y().key("inbox-counts").child(quiet);
+    let quiet = row()
+        .self_stretch()
+        .min_w(0.0)
+        .center_y()
+        .key("inbox-counts")
+        .child(quiet);
     card::words(title, Some(quiet))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn screen(
     owed: &[Owed],
+    recorded: &[Recorded],
     unread: Option<&[Unread]>,
+    unread_pending: bool,
     nav: &Nav,
     d: &Dismissing,
     k: &Kit,
     back: bool,
     wide: bool,
     device: &Device,
+    pull: Option<(Rc<Cell<f32>>, bool)>,
 ) -> El {
     let mut top = card::bar(device);
     if back {
-        top = top.child(
-            super::icons::back(k),
-        );
+        top = top.child(super::icons::back(k));
     }
-    top = top.child(words(counted(owed, unread, nav, d), device, k));
+    top = top.child(words(counted(owed, recorded, unread, nav, d), device, k));
     if d.selecting {
         top = top.child(
             Button::new("Done")
@@ -874,7 +1037,18 @@ fn screen(
         .children(card::on(device).then(|| card::rule(device, k)))
         // The card's clip is inside its hairline: a swipe's Dismiss at the list's edge keeps 1 in.
         .child(card::follow(
-            list(owed, unread, nav, d, !device.phone, k).pr(if card::on(device) { 1.0 } else { 0.0 }),
+            list(
+                owed,
+                recorded,
+                unread,
+                unread_pending,
+                nav,
+                d,
+                !device.phone,
+                k,
+                pull,
+            )
+            .pr(if card::on(device) { 1.0 } else { 0.0 }),
             device,
         ))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
@@ -882,7 +1056,19 @@ fn screen(
 
 pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
-    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide, device)
+    screen(
+        &n.owed,
+        &n.recorded,
+        n.unread.as_deref(),
+        n.unread_pending,
+        &n.nav,
+        &n.dismiss,
+        k,
+        back,
+        wide,
+        device,
+        Some((Rc::clone(&n.pull), n.pull_busy)),
+    )
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
@@ -893,26 +1079,81 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {
                 let unread = lists.unread.as_deref();
-                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device)
+                screen(
+                    &n.topics,
+                    &n.recorded_answers,
+                    unread,
+                    home.unread_pending,
+                    &lists.nav,
+                    &home.dismiss,
+                    k,
+                    false,
+                    true,
+                    device,
+                    Some((Rc::clone(&home.inbox_pull), home.inbox_busy)),
+                )
             }
-            None => waiting(true, Some(home::needs_failed(k)), k, device),
+            None if home.needs_pending => waiting(
+                false,
+                None,
+                k,
+                device,
+                Some((Rc::clone(&home.inbox_pull), home.inbox_busy)),
+            ),
+            None => waiting(
+                true,
+                Some(home::needs_failed(k)),
+                k,
+                device,
+                Some((Rc::clone(&home.inbox_pull), home.inbox_busy)),
+            ),
         },
-        Read::Loading => waiting(false, None, k, device),
-        Read::Failed => waiting(true, None, k, device),
+        Read::Loading => waiting(
+            false,
+            None,
+            k,
+            device,
+            Some((Rc::clone(&home.inbox_pull), home.inbox_busy)),
+        ),
+        Read::Failed => waiting(
+            true,
+            None,
+            k,
+            device,
+            Some((Rc::clone(&home.inbox_pull), home.inbox_busy)),
+        ),
     }
 }
 
 /// Inbox's header with `Loading` or the failure as its quiet line, over `body`.
-fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device) -> El {
+fn waiting(
+    failed: bool,
+    body: Option<El>,
+    k: &Kit,
+    device: &Device,
+    pull: Option<(Rc<Cell<f32>>, bool)>,
+) -> El {
     let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
     let top = card::bar(device).child(card::words(title, card::waiting(failed, device, k)));
+    let busy = pull.as_ref().is_some_and(|(_, busy)| *busy);
+    let body = col()
+        .children(busy.then(|| {
+            row().w_full().justify_center().py(8.0).child(
+                rune_kit::Spinner::new()
+                    .size(18.0)
+                    .color(k.c.text_muted)
+                    .build(k)
+                    .key("inbox-pull-spinner"),
+            )
+        }))
+        .children(body);
     col()
         .key("needs")
         .w_full()
         .h_full()
         .child(top)
         .children(card::on(device).then(|| card::rule(device, k)))
-        .children(body)
+        .child(card::follow(finish(body, pull), device))
 }
 
 #[cfg(test)]

@@ -264,6 +264,28 @@ fn topic_reads_rebuild_the_fixtures() {
     board.close(204, "owner", 203, C204);
     at(&world, 1_796_210_000_000);
     board.reply(211, "flywheel", PostKind::Post, 100, R211);
+    // A record waiting to be confirmed: Needs you draws its card.
+    let t131 = ticket_n(&world, 131, "example/fiber", "Deploy key", "", None);
+    at(&world, 1_796_211_060_000);
+    world
+        .store
+        .record_owner_said_with(
+            &crate::store::OwnerSaid {
+                ticket: Some(t131),
+                topic: None,
+                text: "Yes, rotate the deploy key.",
+                recorded_by: "coordinator",
+                said_at: crate::types::Timestamp(1_796_211_000_000),
+            },
+            &crate::store::Terms {
+                asked: Some("May I rotate the deploy key for the docs repo?"),
+                covers: Some("rotating the docs repo's deploy key, once"),
+                keep_list: Some(crate::store::KeepItem::Credentials),
+                for_roles: vec!["flywheel".into()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
     at(&world, 1_796_213_000_000);
     board.reply(212, "owner", PostKind::Post, 1, R212);
     at(&world, 1_796_216_000_000);
@@ -366,7 +388,7 @@ fn topic_reads_rebuild_the_fixtures() {
         (&json!("yardd"), &json!(1_796_207_000_000_i64), &json!([]))
     );
     // A filler press is in no topic.
-    assert_eq!(status(&get(world.addr, "/api/topics/3")), "404");
+    assert_eq!(status(&owner_get(&world, "/api/topics/3")), "404");
 }
 
 #[test]
@@ -421,13 +443,13 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
         .unwrap()
         .id;
     assert_eq!(
-        status(&get(world.addr, &format!("/api/topics/{between}"))),
+        status(&owner_get(&world, &format!("/api/topics/{between}"))),
         "200"
     );
     assert!(ids(&json_of(&world, "/api/topics?all=1")["topics"]).contains(&between));
     for id in [report.to_string(), "999".into(), "x".into()] {
         let path = format!("/api/topics/{id}");
-        assert_eq!(status(&get(world.addr, &path)), "404", "{path}");
+        assert_eq!(status(&owner_get(&world, &path)), "404", "{path}");
     }
     assert!(ids(&json_of(&world, "/api/topics")["topics"]).contains(&asked));
     assert!(!ids(&json_of(&world, "/api/topics")["topics"]).contains(&between));
@@ -478,7 +500,7 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
     assert!(filtered("state=closed&ticket=nonsense").is_empty());
     assert!(filtered("role=surveyor").is_empty());
     for query in ["state=shut", "state=closed&before=x"] {
-        let answer = get(world.addr, &format!("/api/topics?{query}"));
+        let answer = owner_get(&world, &format!("/api/topics?{query}"));
         assert_eq!(status(&answer), "400", "{query}");
     }
 }

@@ -3,9 +3,10 @@
 //! `GET /api/sessions/{run}/events?after=<n>` and
 //! `GET /api/sessions/search?q=`.
 //!
-//! Unlike the console's other reads these want a reader: the owner's
-//! console session (cookie or bearer), or a bearer that is a live lane's
-//! token or a running activation's, as the network API takes them. The
+//! Like every console read these want a reader, and they are the only
+//! reads a job's token reaches: the owner's console session (cookie or
+//! bearer), or a bearer that is a live lane's token or a running
+//! activation's, as the network API takes them. The
 //! readers of section 3 apply by that token, as they do to
 //! `yard session list`, `show` and `search`: 401 with neither, 403 for a
 //! reader the store refuses.
@@ -162,7 +163,15 @@ impl Console {
             Route::Events(run) => {
                 let from = number(query, "after")?.map_or(0, |after| after.saturating_add(1));
                 match store.show_session_run(*run, from, None)? {
-                    Some((run, events)) => Ok(json!({ "run": run, "events": events })),
+                    Some((run, events)) => {
+                        let repo = run
+                            .ticket
+                            .and_then(|t| store.ticket(t).ok())
+                            .map(|t| t.repo);
+                        let mut value = json!({ "run": run, "events": events });
+                        value["run"]["repo"] = json!(repo);
+                        Ok(value)
+                    }
                     None => Err(Refusal::coded(404, "not_found", "no such run")),
                 }
             }

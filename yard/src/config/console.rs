@@ -98,6 +98,11 @@ pub struct Console {
     /// Amendment 14). Absent, the role `[tickets] unknown_filer` names.
     #[serde(default)]
     pub yardd_replies_to: Option<String>,
+    /// The role the app's reports of a launch that ended badly go to
+    /// (console-api.md, "The app's reports"). Absent, `yardd` refuses them
+    /// and the app keeps them.
+    #[serde(default)]
+    pub app_reports: Option<String>,
     /// Lines of a workflow file's diff a permissions question draws first;
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
@@ -430,6 +435,10 @@ pub struct Service {
     pub socket: PathBuf,
     /// The configured host `yardd` runs conductor passes on.
     pub host: String,
+    /// Which of `[repos]` is yard's own, the one a deploy of yard reads;
+    /// [`super::Config::own_repo`] answers with it (worker.md, section 9a).
+    #[serde(default)]
+    pub own_repo: Option<String>,
     /// How often the dispatcher looks for work, in seconds.
     #[serde(default = "default_tick_secs")]
     pub tick_secs: u64,
@@ -495,6 +504,11 @@ pub struct Service {
         deserialize_with = "off_or_lane_wait"
     )]
     pub lane_wait_move_secs: u64,
+    /// The longest a `yard deploy start` waits for the running jobs to end,
+    /// in minutes; the jobs still running then are stopped by the install
+    /// (worker.md section 9a).
+    #[serde(default = "default_deploy_drain_minutes")]
+    pub deploy_drain_minutes: u64,
     /// Optional: the group the socket is given, mode 0660, so its members
     /// reach it (identities.md section 3). Absent, the socket keeps
     /// `yardd`'s own group.
@@ -508,6 +522,10 @@ fn default_worker_lease_secs() -> u64 {
 
 fn default_host_alert_secs() -> u64 {
     3600
+}
+
+fn default_deploy_drain_minutes() -> u64 {
+    45
 }
 
 fn default_lane_wait_move_secs() -> u64 {

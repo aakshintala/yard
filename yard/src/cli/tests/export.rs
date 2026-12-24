@@ -211,7 +211,7 @@ fn export_topic_keeps_trailing_whitespace_of_a_body_and_a_detail() {
             "post",
             "--from",
             "surveyor",
-            "--to",
+            "--ask",
             "flywheel",
             "--kind",
             "post",

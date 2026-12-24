@@ -18,6 +18,9 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct System {
     pub hosts: Vec<Host>,
+    /// Check times and slot use by repo and machine.
+    #[serde(default)]
+    pub repo_hosts: Vec<RepoHost>,
     pub mains: Vec<Main>,
     #[serde(default)]
     pub trouble: Vec<Trouble>,
@@ -47,6 +50,10 @@ pub struct System {
     pub up_since: Option<i64>,
     #[serde(default)]
     pub deployed: Option<Deployed>,
+    /// Set while a deploy of yard is at its drain step: nothing new starts, and it waits for
+    /// running jobs.
+    #[serde(default)]
+    pub draining: Option<Draining>,
     #[serde(default)]
     pub db_bytes: Option<u64>,
     #[serde(default)]
@@ -135,6 +142,12 @@ pub struct Quota {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Deployed {
     pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Draining {
+    /// The started jobs the deploy waits for, checks and a review worker's jobs included.
+    pub jobs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -375,6 +388,9 @@ pub struct Host {
     pub worker: Option<Worker>,
     #[serde(default)]
     pub worker_token: Option<Token>,
+    /// Why it can run none of a repo's tickets, in words.
+    #[serde(default)]
+    pub serves_none: Option<String>,
 }
 
 fn yes() -> bool {
@@ -423,6 +439,79 @@ pub struct Worker {
     /// Null until the worker's first `capacity`.
     #[serde(default)]
     pub threads: Option<u32>,
+    /// Why `yardd` refused its register.
+    #[serde(default)]
+    pub refused: Option<String>,
+}
+
+/// One entry of `repo_hosts[]`: what a repo's checks and builds came to on a machine over the
+/// last 7 days. A field with no data is null.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RepoHost {
+    pub repo: String,
+    pub host: String,
+    #[serde(default)]
+    pub checks_per_ticket: Option<MeanP90>,
+    #[serde(default)]
+    pub check_minutes: Option<CheckMinutes>,
+    #[serde(default)]
+    pub slot_busy_pct: Option<f64>,
+    #[serde(default)]
+    pub slot_wait_minutes: Option<MedianP90>,
+    #[serde(default)]
+    pub build_peak_mem_gb: Option<MedianMax>,
+    /// Empty when the slot directories were not read.
+    #[serde(default)]
+    pub slot_dir_gb: Vec<SlotDir>,
+    #[serde(default)]
+    pub job_builds: Option<JobBuilds>,
+    #[serde(default)]
+    pub cache_suspect: Option<u32>,
+    #[serde(default)]
+    pub worktree_build_gb: Option<MedianMax>,
+    #[serde(default)]
+    pub test_peak_mem_gb: Option<MedianMax>,
+    #[serde(default)]
+    pub test_disk_gb: Option<MedianMax>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MeanP90 {
+    pub mean: f64,
+    pub p90: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MedianP90 {
+    pub median: f64,
+    pub p90: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct MedianMax {
+    pub median: f64,
+    pub max: f64,
+}
+
+/// Check and base-run minutes; either pair may be null.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CheckMinutes {
+    pub median: Option<f64>,
+    pub p90: Option<f64>,
+    pub base_median: Option<f64>,
+    pub base_p90: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct SlotDir {
+    pub dir: String,
+    pub gb: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct JobBuilds {
+    pub count: u32,
+    pub slot_minutes: f64,
 }
 
 /// A worker's token that wants seeing to: `expires_soon` (with `days`), `not_issued`, `expired`.

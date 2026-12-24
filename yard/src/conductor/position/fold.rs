@@ -174,6 +174,8 @@ impl Facts {
                 Event::Built { .. } => Some("build"),
                 Event::Diagnosed { .. } => Some("diagnose"),
                 Event::QuestionsAsked { .. } => Some("questions"),
+                Event::Planned { .. } => Some("plan"),
+                Event::PlanVerified { .. } => Some("plan-verify"),
                 Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
                     Some(node.as_str())
                 }
@@ -214,6 +216,7 @@ impl Facts {
                 Event::Verified { .. }
                 | Event::Reviewed { .. }
                 | Event::FindingEvidence { .. }
+                | Event::FixEvidence { .. }
                 | Event::PipelineSmell { .. }
                     if matches!(repeated, Some((Event::Fixed { .. }, _))) => {}
                 _ => match &mut repeated {
@@ -247,14 +250,20 @@ impl Facts {
                 Event::Diagnosed { .. } => Some("diagnose"),
                 Event::Built { .. } => Some("build"),
                 Event::Fixed { .. } => Some("fix"),
+                Event::Planned { .. } => Some("plan"),
+                Event::PlanVerified { .. } => Some("plan_verify"),
                 _ => None,
             };
             if done_node.is_some() && facts.sent_back.as_deref() == done_node {
                 facts.sent_back = None;
             }
             match event {
-                Event::Claimed { worktree, .. } | Event::WorktreeRerooted { worktree, .. } => {
-                    facts.worktree = Some(worktree.clone())
+                Event::Claimed { worktree, .. } => facts.worktree = Some(worktree.clone()),
+                Event::WorktreeRerooted { worktree, .. } => {
+                    facts.worktree = Some(worktree.clone());
+                    if let Some(repair) = &mut facts.merge_repair {
+                        repair.rerooted = true;
+                    }
                 }
                 Event::QuestionsAsked { questions, .. } => {
                     facts.questions_asked = true;
@@ -270,9 +279,15 @@ impl Facts {
                         Some(Step::Diagnose) => Some("diagnose".to_string()),
                         Some(Step::Build) => Some("build".to_string()),
                         Some(Step::Fix) => Some("fix".to_string()),
+                        Some(Step::Plan) => Some("plan".to_string()),
+                        Some(Step::PlanVerify) => Some("plan_verify".to_string()),
                         _ => None,
                     })
                 }
+                Event::PlanVerified { findings, .. } => {
+                facts.plan_verdicts.push(findings.is_empty());
+                facts.plan_findings = findings.clone();
+            },
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::SecondReviewDue {
                     head,
@@ -384,7 +399,12 @@ impl Facts {
                     close_parked = false;
                 }
                 Event::IssueReopened { .. } => {}
+                Event::BuildMainRefreshed { commit } => {
+                    facts.build_refresh_pending = true;
+                    facts.head = Some(commit.clone());
+                }
                 Event::Built { commit, .. } => {
+                    facts.build_refresh_pending = false;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;
@@ -423,6 +443,7 @@ impl Facts {
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
                     facts.failed_last.clear();
+                    facts.unnamed_checks = 0;
                 }
                 Event::CheckFailed {
                     job,
@@ -430,7 +451,11 @@ impl Facts {
                     tests,
                     running,
                     log,
+                    named,
                 } => {
+                    if *named {
+                        facts.unnamed_checks = 0;
+                    }
                     // A ruled check that failed goes to the repair the
                     // ruling asked for: `answering` stays until it ends.
                     // A failure on a head an earlier check passed on (a
@@ -456,6 +481,7 @@ impl Facts {
                         running: running.clone(),
                         log: log.clone(),
                     });
+                    facts.last_check_failed = facts.check_failed.clone();
                 }
                 Event::CommandPassed { commit, node, .. } => {
                     facts.commands.push((node.clone(), commit.clone()));
@@ -492,18 +518,46 @@ impl Facts {
                         log,
                     });
                 }
-                Event::TicketPlaced { node, decision, .. } => {
+                Event::TicketPlaced {
+                    node,
+                    decision,
+                    after_job,
+                    ..
+                } => {
+                    facts.placed_after = *after_job;
                     facts.placed = Some(node.clone());
                     facts.placed_decision = Some(decision.clone());
                     facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
+                    // A role named the check node, so it runs next (t-1463).
+                    if node == "check" {
+                        // Placed while parked: a ruled unpark still to
+                        // come starts the repair.
+                        if last_park.is_some()
+                            && let Some(failed) = &facts.check_failed
+                        {
+                            facts.placed_over = Some((failed.clone(), facts.command_failed.clone()));
+                        }
+                        facts.drop_owed_repair();
+                    }
+                    facts.placed_plan_base = (
+                        facts.node_runs.get("plan").copied().unwrap_or(0),
+                        facts.plan_verdicts.len(),
+                    );
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
                     facts.commands.clear();
                     facts.commands_before_fix = 0;
                     facts.park_releases = 0;
+                    // A park at a `park` node the placement moves the ticket
+                    // back past (a replan at `plan_review`, t-1260): the
+                    // unpark that follows it releases no node of the new
+                    // walk, which reaches that node again.
+                    if park_step == Some(Step::Park) {
+                        park_step = None;
+                    }
                 }
                 Event::CheckLost {
                     commit, token_lost, ..
@@ -519,6 +573,8 @@ impl Facts {
                 Event::CheckMainRed { commit, .. } => {
                     facts.check_failed = None;
                     facts.check_main_red = Some(commit.clone());
+                    // What main is red on is named.
+                    facts.unnamed_checks = 0;
                 }
                 // A repair that left the head as it was: the check runs
                 // again on it, and a failure parks with no second repair.
@@ -643,6 +699,7 @@ impl Facts {
                         job: None,
                         after_job: *after_job,
                         failed: failed.clone(),
+                        rerooted: false,
                     });
                 }
                 // A model wrote this merge: its `merge.resolved` sends the
@@ -664,13 +721,15 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     // A repaired merge made for a CI failure counts as
-                    // wait_ci's merge of main for it (t-1104).
-                    facts.ci_merged_failure = match (&facts.pushed, &facts.merge_repair) {
+                    // wait_ci's merge of main for it (t-1104). One that names
+                    // no failure keeps the earlier record (t-1587).
+                    match (&facts.pushed, &facts.merge_repair) {
                         (Some(pushed), Some(repair)) if !repair.failed.is_empty() => {
-                            Some((pushed.clone(), repair.failed.clone()))
+                            facts.ci_merged_failure =
+                                Some((pushed.clone(), repair.failed.clone()));
                         }
-                        _ => None,
-                    };
+                        _ => {}
+                    }
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
@@ -679,6 +738,7 @@ impl Facts {
                         job: Some(*job),
                         after_job: None,
                         failed: Vec::new(),
+                        rerooted: false,
                     });
                     facts.repairs.push(Repaired {
                         main: main.clone(),
@@ -724,11 +784,28 @@ impl Facts {
                 }
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
-                Event::MainMergedBeforeRerun { commit, failed } => {
+                Event::MainMergedBeforeRerun {
+                    commit,
+                    failed,
+                    check_failed,
+                } => {
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,
                     };
+                    // A local check's failure the merge was made for: the
+                    // same failure on the merge is a repeat (t-1226).
+                    facts.check_merged_failure = (!check_failed.is_empty())
+                        .then(|| (commit.clone(), check_failed.clone()));
+                    match check_failed.as_slice() {
+                        [only] if only == UNNAMED_CHECK => facts.unnamed_checks += 1,
+                        [only] if only == "timeout" => {}
+                        [] => {}
+                        _ => facts.unnamed_checks = 0,
+                    }
+                    // A pending repair whose merge, made again in a new
+                    // worktree, no longer conflicts is over.
+                    facts.merge_repair = None;
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
@@ -952,6 +1029,9 @@ impl Facts {
                         None => facts.evidence.push((*finding, *job, text.clone())),
                     }
                 }
+                Event::FixEvidence { job, text } => {
+                    facts.free_evidence = Some((*job, text.clone()));
+                }
                 Event::Verified {
                     job,
                     open,
@@ -1079,6 +1159,8 @@ impl Facts {
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::CheckWorktreeMade { .. } => {}
+                // The host check reads these itself.
+                Event::HostCheckLost { .. } | Event::HostCheckCompleted { .. } => {}
                 Event::CheckWorktreeRemoved { host } => {
                     facts.check_worktrees_removed.push(host.clone());
                 }
@@ -1240,6 +1322,7 @@ impl Facts {
                         (None, Some(_)) => unrecorded,
                         (failure, _) => failure,
                     };
+                    let placed_over = facts.placed_over.take();
                     let step = park_step.take();
                     if step == Some(Step::Park) {
                         facts.park_releases += 1;
@@ -1260,7 +1343,9 @@ impl Facts {
                     // the repair, with the ruling when one was given.
                     let recheck = *recheck
                         && step == Some(Step::Check)
-                        && last_park == Some(ParkReason::JobFailed);
+                        && (last_park == Some(ParkReason::JobFailed)
+                            || (last_park == Some(ParkReason::HostFit)
+                                && facts.failed_here(None)));
                     match (ruling, check_park) {
                         _ if recheck => {
                             facts.check_failed = None;
@@ -1319,6 +1404,17 @@ impl Facts {
                             facts.answering = Some(ruling.clone());
                         }
                         _ => {}
+                    }
+                    // This ruling came after the placement, so it still
+                    // starts the repair of the failure the placement dropped.
+                    if let Some((failure, command)) = placed_over
+                        && ruling.is_some()
+                        && !recheck
+                        && facts.check_failed.is_none()
+                        && !facts.merge_owed
+                    {
+                        facts.check_failed = Some(failure);
+                        facts.command_failed = command;
                     }
                     let brakes = [
                         ParkReason::FindingStuck,
@@ -1386,6 +1482,8 @@ impl Facts {
                         }
                     }
                 }
+                // Counted in `node_runs` above; the build and the verify read the plan.
+                Event::Planned { plan, .. } => facts.plan = Some(plan.clone()),
                 Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check

@@ -1,0 +1,149 @@
+//! `yard post --ask` and `--fyi` (t-1466): how a configured role says
+//! whether a role it names must act or only needs to know.
+
+use super::*;
+
+fn post(world: &World, args: &[&str]) -> Result<Output, CliError> {
+    world.yard(&[&["post", "--text", "hi"], args].concat())
+}
+
+/// A plain post from `surveyor`.
+fn says(world: &World, args: &[&str]) -> Result<Output, CliError> {
+    post(
+        world,
+        &[&["--from", "surveyor", "--kind", "post"], args].concat(),
+    )
+}
+
+/// A world where `flywheel` has activations, so a post can start it.
+fn activating(name: &str) -> World {
+    let mut world = World::new(name);
+    world.activate_flywheel();
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    world
+}
+
+fn queued(world: &World) -> usize {
+    let rows = world.store.activations(Some("flywheel"), None);
+    rows.unwrap().len()
+}
+
+#[test]
+fn a_roles_plain_to_of_a_role_is_refused_on_a_root_and_on_a_reply() {
+    let world = World::new("ask-to-refused");
+    let root = says(&world, &["--ask", "flywheel"]).unwrap().text;
+    let written = world.store.posts_after(0).unwrap().len();
+    for args in [
+        &["--to", "flywheel"][..],
+        &["--tag", "flywheel"],
+        &["--to", "owner", "--to", "flywheel"],
+        &["--ask", "switchyard", "--to", "flywheel"],
+        &["--reply-to", &root, "--to", "flywheel"],
+    ] {
+        let refused = says(&world, args).unwrap_err().to_string();
+        assert!(
+            refused.contains("--ask flywheel") && refused.contains("--fyi flywheel"),
+            "{args:?}: {refused}"
+        );
+    }
+    assert_eq!(world.store.posts_after(0).unwrap().len(), written);
+}
+
+#[test]
+fn ask_starts_the_role_and_a_root_with_fyi_alone_starts_nothing() {
+    let world = activating("ask-starts");
+    let told = says(&world, &["--fyi", "flywheel"]).unwrap();
+    assert_eq!(told.notes, ["starts: none; reads later: flywheel"]);
+    assert_eq!(queued(&world), 0);
+    let stored = world.store.post(told.text.parse().unwrap()).unwrap();
+    assert_eq!((stored.addressee.as_str(), &stored.tags[..]), ("", &[][..]));
+    assert_eq!(stored.fyi, ["flywheel"]);
+    let mut names = world.store.subscribers(stored.id).unwrap();
+    names.sort();
+    assert_eq!(names, ["flywheel", "surveyor"]);
+    assert_eq!(stored.addressee_shown(), "-");
+
+    let neither = says(&world, &[]).unwrap_err().to_string();
+    assert!(neither.contains("--ask or --fyi"), "{neither}");
+
+    let asked = says(&world, &["--ask", "flywheel"]).unwrap();
+    assert_eq!(asked.notes, ["starts: flywheel; reads later: none"]);
+    assert_eq!(queued(&world), 1);
+    let stored = world.store.post(asked.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(stored.tags, ["flywheel"]);
+}
+
+#[test]
+fn one_post_asks_one_role_and_tells_another_but_not_the_same_one() {
+    let world = activating("ask-and-fyi");
+    let root = says(&world, &["--ask", "flywheel", "--fyi", "switchyard"]).unwrap();
+    assert_eq!(root.notes, ["starts: flywheel; reads later: switchyard"]);
+    let stored = world.store.post(root.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(stored.fyi, ["switchyard"]);
+    assert_eq!(queued(&world), 1);
+    let written = world.store.posts_after(0).unwrap().len();
+    for args in [
+        &["--ask", "flywheel", "--fyi", "flywheel"][..],
+        &[
+            "--reply-to",
+            &root.text,
+            "--ask",
+            "flywheel",
+            "--fyi",
+            "flywheel",
+        ],
+    ] {
+        let both = says(&world, args).unwrap_err().to_string();
+        assert!(both.contains("both --ask"), "{both}");
+    }
+    assert_eq!(world.store.posts_after(0).unwrap().len(), written);
+}
+
+#[test]
+fn a_reply_naming_nobody_is_refused_only_when_nobody_would_read_it() {
+    let world = World::new("ask-nobody");
+    let reply = |root: &str| says(&world, &["--reply-to", root]);
+    // A thread a role opened to the owner, who has not posted in it.
+    let alone = says(&world, &["--to", "owner"]).unwrap().text;
+    let refused = reply(&alone).unwrap_err().to_string();
+    assert!(refused.contains("reach nobody"), "{refused}");
+    // Naming someone is taken.
+    says(&world, &["--reply-to", &alone, "--to", "owner"]).unwrap();
+    says(&world, &["--reply-to", &alone, "--fyi", "flywheel"]).unwrap();
+    // Once another role is in it, or the owner has posted, so is naming nobody.
+    reply(&alone).unwrap();
+    let answered = says(&world, &["--to", "owner"]).unwrap().text;
+    post(
+        &world,
+        &["--from", "owner", "--kind", "post", "--reply-to", &answered],
+    )
+    .unwrap();
+    reply(&answered).unwrap();
+}
+
+#[test]
+fn what_is_not_a_roles_plain_post_to_a_role_keeps_to() {
+    let world = activating("ask-unchanged");
+    says(&world, &["--to", "owner"]).unwrap();
+    let decision = [
+        "--from", "surveyor", "--to", "flywheel", "--kind", "decision",
+    ];
+    post(&world, &decision).unwrap();
+    assert_eq!(queued(&world), 1);
+    let question = r#"{"topic": "t", "keep_list": false, "title": "Schedule it?", "context": ["Updates wait."], "options": [], "recommendation": "Thursday."}"#;
+    let asked = ["post", "--from", "surveyor", "--to", "owner"];
+    let kind = ["--kind", "question", "--text", question];
+    world.yard(&[&asked[..], &kind[..]].concat()).unwrap();
+    let owners = ["--from", "owner", "--to", "flywheel", "--kind", "post"];
+    let owners = post(&world, &owners).unwrap().text;
+    let stored = world.store.post(owners.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(queued(&world), 2);
+    says(&world, &["--to", "all"]).unwrap();
+    let alert = ["--from", "yardd", "--to", "flywheel", "--kind", "alert"];
+    post(&world, &alert).unwrap();
+}

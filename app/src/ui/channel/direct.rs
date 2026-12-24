@@ -9,12 +9,13 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
-use super::entry::entry_with;
-use super::{find, hm, home, keep, mark_of};
+use super::entry::{entry_with, marked_sign};
+use super::{Channel, find, hm, home, keep, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{DmThread, Page, Row};
 use crate::client::{Fetch, ReadError};
+use crate::ui::about;
 use crate::ui::attach::Target;
 use crate::ui::post_actions::{self, At};
 use crate::ui::{Fit as _, Screen, State, links};
@@ -141,7 +142,7 @@ fn mark(st: &mut State) {
     let (place, origin) = (c.place.clone(), c.origin.clone());
     let started = crate::ui::run(
         st,
-        move |fetch| thread::seen(fetch, &origin, id, post),
+        move |fetch| thread::seen(fetch, &origin, id, post, 0),
         move |st, answer, _| {
             let ok = answer.is_ok();
             if let Some(c) = find(st).filter(|c| c.place == place) {
@@ -217,9 +218,22 @@ fn as_row(p: &Post, t: &DmThread) -> Row {
         owes: Vec::new(),
         root_text: p.text.clone(),
         root_more: false,
+        root_edited: p.edited,
         root_files: p.files.clone(),
-        repliers: t.repliers.clone(),
-        unread: t.unread > 0,
+        // `threads[]` names no subscribers: the reply line draws the owner and who replied
+        // (console-api.md, The reply line).
+        subscribers: std::iter::once("owner".to_owned())
+            .chain(t.repliers.iter().cloned())
+            .collect(),
+        unread: t.unread > 0 || t.marked,
+        marked: t.marked,
+        // Its menu is the post's, which has no Mark read.
+        last_id: None,
+        // A message's own row is built here, not read from the thread list, so it has no place.
+        place: None,
+        standup: None,
+        ticket: p.ticket.clone(),
+        ticket_title: p.ticket_title.clone(),
     }
 }
 
@@ -233,10 +247,11 @@ pub(super) fn message(
     fold: Option<&DmThread>,
     standing: u64,
     newest: bool,
-    origin: &str,
-    nav: Option<&Nav>,
+    c: &Channel,
     k: &Kit,
+    phone: bool,
 ) -> El {
+    let (origin, nav) = (c.origin.as_str(), c.nav.as_ref());
     let out = match fold {
         Some(t) => {
             // The entry keeps the message's Markdown and links, as the message alone has them.
@@ -248,9 +263,12 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, Some(root)))
+            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, phone, Some(root)))
         }
-        None => alone(p, standing, origin, nav, k),
+        None => {
+            let marked = c.unread_marks.contains(&p.id);
+            alone(p, marked, standing, origin, nav, k, phone)
+        }
     };
     if !newest {
         return out;
@@ -263,8 +281,16 @@ pub(super) fn message(
     })
 }
 
-/// A message with no thread.
-fn alone(p: &Post, standing: u64, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+/// A message with no thread; `marked` when it holds the owner's unread mark.
+fn alone(
+    p: &Post,
+    marked: bool,
+    standing: u64,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+    phone: bool,
+) -> El {
     let at = At {
         thread: standing,
         post: p.id,
@@ -287,21 +313,48 @@ fn alone(p: &Post, standing: u64, origin: &str, nav: Option<&Nav>, k: &Kit) -> E
         .min_w(0.0)
         .gap(4.0)
         .child(head)
+        .children(
+            about::words(p.ticket.as_deref(), p.ticket_title.as_deref())
+                .zip(p.ticket.clone())
+                .map(|(words, ticket)| {
+                    about::link(format!("about-{}", p.id), ticket, words, false, k, phone)
+                }),
+        )
         .child(markdown(p, at, nav, k));
-    if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
+    if p.edited {
+        body = body.child(crate::ui::thread::history::mark(p.id, p.id, k, phone));
+    }
+    if let Some(files) = crate::ui::image::on_post(origin, at, &p.files, k) {
         body = body.child(files);
     }
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         body = body.child(chips);
     }
-    let out = row()
+    if marked {
+        body = body.child(marked_sign(p.id, k));
+    }
+    let id = p.id;
+    let mut out = row()
         .key(format!("message-{}", p.id))
         .w_full()
         .px(16.0)
         .py(8.0)
         .gap(10.0)
-        .child(mark_of(nav, &p.sender, 28.0, k))
+        .child(crate::ui::image::face::button(
+            mark_of(nav, &p.sender, 28.0, k),
+            &p.sender,
+            nav.and_then(|n| n.picture(&p.sender)),
+            28.0,
+        ))
         .child(body);
+    if marked {
+        // Where the new-replies button steps to.
+        out = out.on_layout(move |st: &mut State, rect: [f32; 4]| {
+            if let Some(c) = find(st) {
+                c.rects.insert(id, rect);
+            }
+        });
+    }
     let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
     post_actions::wrap(at, label, out, k)
 }
@@ -330,20 +383,28 @@ pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
 pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
-    let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
-    el().key(format!("body-{}", p.id))
+    markdown_text(&p.text, p.repo.as_deref(), at, nav, k)
+}
+
+/// Draw the text of a post, including a channel's locally shortened root.
+pub(super) fn markdown_text(body: &str, repo: Option<&str>, at: At, nav: Option<&Nav>, k: &Kit) -> El {
+    let shown = links::link(body, &links::Known::of(nav, None, repo));
+    el().key(format!("body-{}", at.post))
         .w_full()
         .min_w(0.0)
         .on_selection_change(post_actions::selected(at))
         .child(
-        Markdown::new(&shown)
-            .scroll_wide(true)
-            .html_as_text(true)
-            .wrap_anywhere(true)
-            .missing_image(MissingImage::AltText)
-            .selectable(!post_actions::phone())
-            .on_link_tx(links::press)
-            .build(k),
+        crate::ui::theme::select_tree(
+            Markdown::new(&shown)
+                .scroll_wide(true)
+                .html_as_text(true)
+                .wrap_anywhere(true)
+                .missing_image(MissingImage::AltText)
+                .selectable(!post_actions::phone())
+                .on_link_tx(links::press)
+                .build(k),
+            k,
+        ),
     )
 }
 

@@ -79,8 +79,14 @@ impl Store {
             payload,
             at,
         };
-        self.note_ticket_action(ticket, name)?;
+        // A merge hold and its release are one event name: the note says which.
+        let action = match name == super::merge_holds::TICKET_MERGE_HOLD {
+            true => super::merge_holds::hold_action(&row.payload),
+            false => name,
+        };
+        self.note_event_action(ticket, action, Some(row.seq))?;
         self.after_append(&row, after)?;
+        self.note_round_alert(ticket)?;
         self.want_merged_tools(ticket, name, &row.payload)?;
         self.fire_on_event(&row)?;
         if let Some(tx) = tx {
@@ -249,6 +255,15 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// The navigation counter, without materialising event payloads.
+    pub(crate) fn merged_count_since(&self, since: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE name = 'merge.done' AND at >= ?1",
+            [since.0],
+            |row| row.get(0),
+        )?)
     }
 
     /// Every ticket's events from `since` on, oldest first.

@@ -114,7 +114,7 @@ impl Conductor<'_> {
                 // provider left, and its alert names the families.
                 let reviews = matches!(
                     spec.kind,
-                    JobKind::Review | JobKind::Behaviour | JobKind::Verify
+                    JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify
                 );
                 let mut out: Vec<String> = Vec::new();
                 for (_, why) in &skipped {
@@ -166,6 +166,13 @@ impl Conductor<'_> {
                 self.verify_plan(spec, job.id, pipeline, model_name)?
             }
             _ => self.lane_plan(spec, node, session.as_ref(), model_name, cut_retry),
+        };
+        // The retry of a job whose context filled up starts a new session;
+        // a `fresh` node's is its own, as each of its jobs' is.
+        let plan = match (self.context_retry(spec.ticket, spec.kind)?, plan) {
+            (Some(_), LanePlan::Fresh(_)) => LanePlan::Fresh(Some("context")),
+            (Some(_), _) => LanePlan::New(Some("context")),
+            (None, plan) => plan,
         };
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
@@ -330,6 +337,7 @@ impl Conductor<'_> {
                 harness: serving(last).map(|(name, _)| name),
                 at,
                 size,
+                lifetime: None,
             },
             &NextTurn {
                 model,
@@ -345,7 +353,9 @@ impl Conductor<'_> {
     /// by `plan`: the brief put back after a compaction and the window it
     /// compacts at; for a new session after an earlier one, the newest
     /// handoff of each earlier author node in its brief; for a resume, the
-    /// job it continues and what is new since `session`'s last prompt.
+    /// job it continues and what is new since `session`'s last prompt. A
+    /// `fresh` node's job carries none of it, but for the retry of a job
+    /// whose context filled up: what is put back after a compaction.
     pub(super) fn lane_brief(
         &self,
         plan: &LanePlan,
@@ -354,10 +364,21 @@ impl Conductor<'_> {
         ticket: &Ticket,
         started: &mut JobSpec,
     ) -> Result<(), StoreError> {
-        if let LanePlan::Fresh(_) = plan {
+        let context = plan.why() == Some("context");
+        let fresh = matches!(plan, LanePlan::Fresh(_));
+        if fresh && !context {
             return Ok(());
         }
-        started.lane.restore = Some(restore_brief(self.store, ticket)?);
+        let mut restore = restore_brief(self.store, ticket)?;
+        // A compaction keeps the limits.
+        if context {
+            restore.push_str(READING_LIMITS);
+        }
+        started.lane.restore = Some(restore);
+        started.lane.fresh = fresh;
+        if fresh {
+            return Ok(());
+        }
         started.lane.compact_window_tokens = Some(node.compact_window_tokens);
         // A new session is sent what the earlier ones handed off; so is a
         // resume, in case the harness refuses it and the job starts new.
@@ -411,9 +432,6 @@ impl Conductor<'_> {
             };
             started.lane.news = Some(lane_news(self.store, ticket, full, session)?);
             started.lane.resume = Some(from.clone());
-            if let Some(window) = node.enter_window_tokens {
-                started.lane.compact_window_tokens = Some(window);
-            }
         }
         Ok(())
     }
@@ -691,6 +709,8 @@ impl Conductor<'_> {
             Step::Diagnose => JobKind::Diagnose,
             Step::Review => JobKind::Review,
             Step::Verify => JobKind::Verify,
+            Step::Plan => JobKind::Plan,
+            Step::PlanVerify => JobKind::PlanVerify,
             _ => return Ok(()),
         };
         match self.jobs.reads_result(kind) {

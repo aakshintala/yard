@@ -1,12 +1,13 @@
 //! A channel's unread count and how a thread comes to be read (t-833): the pill and its step,
 //! the dwell that reads an entry with no reply, and Mark all read.
 
-use rune::{El, Tx, row};
-use rune_kit::{ButtonVariant, Kit};
+use rune::{El, Tx, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::{Channel, Place, Read, Screen, State, find, home, load, top_shown};
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Row};
+use crate::ui::compose::Names;
 
 impl Channel {
     /// The loaded threads that are unread, in the order drawn: the rows, and in a Direct
@@ -17,12 +18,19 @@ impl Channel {
             .iter()
             .filter(|r| r.new_replies())
             .map(|r| r.id)
-            .chain(self.threads.iter().filter(|t| t.unread > 0).map(|t| t.root))
+            .chain(self.threads.iter().filter(|t| t.unread > 0 || t.marked).map(|t| t.root))
+            .chain(self.marked_alone())
             .collect();
-        if !self.threads.is_empty() {
+        if !self.threads.is_empty() || !self.unread_marks.is_empty() {
             ids.sort_unstable();
         }
         ids
+    }
+
+    /// The marked messages of a Direct conversation that have no thread.
+    fn marked_alone(&self) -> impl Iterator<Item = u64> + '_ {
+        let alone = |id: &u64| self.threads.iter().all(|t| t.root != *id);
+        self.unread_marks.iter().copied().filter(alone)
     }
 
     /// Every unread thread in the channel, loaded or not: it moves only when a thread is read or
@@ -33,15 +41,25 @@ impl Channel {
 
     /// Reads thread `id` here, and takes it from the count. Whether it was unread.
     fn read_row(&mut self, id: u64) -> bool {
-        if let Some(t) = self.threads.iter_mut().find(|t| t.root == id && t.unread > 0) {
-            t.unread = 0;
+        let marked = self.unread_marks.iter().position(|m| *m == id);
+        let marked = marked.map(|i| self.unread_marks.remove(i)).is_some();
+        if let Some(t) = self
+            .threads
+            .iter_mut()
+            .find(|t| t.root == id && (t.unread > 0 || t.marked))
+        {
+            (t.unread, t.marked) = (0, false);
             self.count = self.count.saturating_sub(1);
             return true;
         }
         let Some(r) = self.rows.iter_mut().find(|r| r.id == id && r.new_replies()) else {
-            return false;
+            // A marked message with no thread.
+            if marked {
+                self.count = self.count.saturating_sub(1);
+            }
+            return marked;
         };
-        r.unread = false;
+        (r.unread, r.marked) = (false, false);
         self.count = self.count.saturating_sub(1);
         true
     }
@@ -52,8 +70,8 @@ impl Channel {
 pub(super) fn pill(c: &Channel, k: &Kit) -> Option<El> {
     let words = match c.unread() {
         0 => return None,
-        1 => "↑ 1 unread thread".to_owned(),
-        n => format!("↑ {n} unread threads"),
+        1 => "1 unread thread".to_owned(),
+        n => format!("{n} unread threads"),
     };
     let both = row()
         .min_w(0.0)
@@ -67,7 +85,23 @@ pub(super) fn pill(c: &Channel, k: &Kit) -> Option<El> {
         .border(1.0, k.c.border_muted)
         .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
         .child(
-            crate::ui::wrapping(words, k, |b| b.variant(ButtonVariant::Outline).on_press(step))
+            // The arrow says the thread is above; drawn, with the words free to wrap.
+            Button::new(words.clone())
+                .variant(ButtonVariant::Outline)
+                .on_press(step)
+                .label_with(move |font, ink| {
+                    row()
+                        .gap(4.0)
+                        .center_y()
+                        .min_w(0.0)
+                        .child(crate::ui::icons::mark(&crate::ui::icons::SEND, font.size, ink))
+                        .child(text(words).font(font).color(ink).wrap().min_w(0.0))
+                })
+                .build(k)
+                .h_fit()
+                .min_h(k.text_size(24.0))
+                .min_w(0.0)
+                .shrink()
                 .key("new-replies"),
         )
         .child(
@@ -98,6 +132,7 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
         && oldest < first
         && c.next_before.is_some()
         && !c.threads.iter().any(|t| t.root == oldest)
+        && !c.unread_marks.contains(&oldest)
         && c.standing != Some(oldest)
     {
         c.seek = Some(oldest);
@@ -120,7 +155,12 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
     };
     if let Some(&id) = above.or_else(below) {
         c.stepped = Some(id);
-        tx.scroll_into_view(format!("entry-{id}"));
+        let kind = if c.marked_alone().any(|m| m == id) {
+            "message"
+        } else {
+            "entry"
+        };
+        tx.scroll_into_view(format!("{kind}-{id}"));
     }
 }
 
@@ -168,13 +208,14 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
 /// How long an entry with no reply has its foot on screen before its thread is read.
 const DWELL: f64 = 1.0;
 
-/// The channel is drawn: on top, or beside the thread in the rail.
+/// The channel is drawn: on top, or beside the thread or role's sheet in the rail.
 fn drawn(st: &State) -> bool {
-    matches!(st.top(), Screen::Channel(_)) || (crate::ui::thread(st.top()) && !crate::ui::rail_covers(st))
+    let beside = matches!(st.top(), Screen::Thread(_) | Screen::Sheet(_));
+    matches!(st.top(), Screen::Channel(_)) || (beside && !crate::ui::rail_covers(st))
 }
 
 /// Reads each unread thread with no reply whose entry's foot has been on screen for
-/// [`DWELL`]: its entry shows its only post. Runs each frame; returns whether one was read.
+/// [`DWELL`]: its entry shows its only post. A marked one is not read this way. Runs each frame; returns whether one was read.
 pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let shown = drawn(st);
     let Some(c) = find(st) else {
@@ -184,7 +225,7 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let on_screen: Vec<u64> = c
         .rows
         .iter()
-        .filter(|r| r.new_replies() && r.replies == 0)
+        .filter(|r| r.new_replies() && r.replies == 0 && !r.marked)
         .filter(|r| {
             let foot = c.feet.get(&r.id).map(|[_, y, _, fh]| y + fh);
             matches!((view, foot), (Some([_, top, _, h]), Some(foot)) if foot > top && foot <= top + h + 0.5)
@@ -220,7 +261,7 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         let (origin, place) = (origin.clone(), place.clone());
         // The root is the thread's only post, and has the thread's id.
         let work = move |fetch: &dyn crate::client::Fetch| {
-            crate::client::thread::seen(fetch, &origin, id, id)
+            crate::client::thread::seen(fetch, &origin, id, id, 0)
         };
         // A tell that fails leaves the thread unread: its flag comes back, and the count with it,
         // unless a read of the channel has landed since: its count is the console's, and has the
@@ -310,13 +351,24 @@ impl All {
     }
 }
 
-/// A read of the nav that lands while Mark all read is out, or that was out when it answered,
+/// A read of the nav gives the open page its roles. One that lands while Mark all read is out, or that was out when it answered,
 /// leaves its channel's row in the left column as the channel shows it: the nav cannot tell
 /// the threads the press cleared from a post that came since, the channel's own read can.
 pub(in crate::ui) fn nav_landed(st: &mut State) {
+    let nav = home::nav_now(st).cloned();
     let Some(c) = find(st) else {
         return;
     };
+    // The posts are drawn with the new names and pictures. Only the roles are taken: the rest of
+    // this read may be older than what the page has since been told, as after Hide. A nav that
+    // names no role takes none away, as in a thread.
+    if let Some(nav) = nav
+        && let Some(shown) = c.nav.as_mut()
+        && !nav.roles.is_empty()
+    {
+        shown.roles = nav.roles;
+        c.names = Names::of(shown);
+    }
     if c.all.is_none() && !c.nav_hold {
         return;
     }

@@ -165,6 +165,8 @@ pub fn is_annotation(name: &str) -> bool {
         super::REVIEW_PASS_FENCED,
         super::REVIEW_ASKED_AGAIN,
         "findings.cause_set",
+        "pr.observed_closed",
+        "pr.observed_open",
     ]
     .contains(&name)
 }
@@ -194,6 +196,9 @@ pub struct ParkRouting {
     /// role takes the ticket's open park: `[console] yardd_replies_to`, and
     /// when that is not set `unknown_filer` (console-api.md Amendment 14).
     pub yardd_replies_to: Option<String>,
+    /// The role the app's reports go to: `[console] app_reports`. With
+    /// none, `yardd` refuses them.
+    pub app_reports: Option<String>,
     /// `[alerts]`: the role each alert a role acts on goes to, and when the
     /// owner gets it instead (console-api.md Amendment 15).
     pub alerts: crate::config::Alerts,
@@ -249,6 +254,7 @@ impl Default for ParkRouting {
             workflows: vec!["switchyard".to_string()],
             unknown_filer: "surveyor".to_string(),
             yardd_replies_to: None,
+            app_reports: None,
             alerts: crate::config::Alerts::default(),
             questions: crate::config::Questions::default(),
             ratifiers: crate::config::DEFAULT_ROLES
@@ -279,6 +285,15 @@ impl ParkRouting {
     /// does not name (D-741-1).
     pub fn repo_triage(&self, repo: &str) -> &str {
         self.repo_triage.get(repo).unwrap_or(&self.triage)
+    }
+
+    /// The role that owns `repo`: its `[repos.<name>] role`, else the role
+    /// that triages it.
+    pub fn repo_role(&self, repo: &str) -> &str {
+        match self.repo_roles.get(repo) {
+            Some(role) => role,
+            None => self.repo_triage(repo),
+        }
     }
 
     /// The taker of a park with `reason` on a ticket of `repo` that
@@ -370,6 +385,32 @@ pub struct Park {
 /// `spend.stopped` (parks.md section 2). A park subject's `seq` is one.
 pub fn is_stop_event(name: &str) -> bool {
     name == "parked" || name == crate::dispatcher::SPEND_STOPPED
+}
+
+/// The role whose own stop the newest stop in `events` is: its `stopped_by`.
+/// Such a stop starts no run of that role (`docs/design/parks.md`, section 2,
+/// "A role's own stop"). None once a `park.moved` follows it: the move's
+/// notice and its new taker are not the stop's.
+fn standing_stopper(events: &[EventRow]) -> Option<&str> {
+    let stop = events
+        .iter()
+        .rev()
+        .find(|event| event.name == PARK_MOVED || is_stop_event(&event.name))?;
+    stop.payload["stopped_by"].as_str()
+}
+
+/// The `by` of the newest `job.stopped` since the last `unparked` or
+/// `park.moved`: a stop from before a move is over, so a park the conductor
+/// repeats after it is no one's own stop.
+fn last_job_stopper(events: &[EventRow]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .take_while(|event| event.name != crate::dispatcher::UNPARKED && event.name != PARK_MOVED)
+        .find(|event| event.name == "job.stopped")?
+        .payload["by"]
+        .as_str()
+        .map(str::to_string)
 }
 
 /// The reason of a stop event: a `parked` event's `reason`, or the name
@@ -556,7 +597,7 @@ impl Store {
     }
 
     /// The ticket's repo, when the ticket is in the store.
-    fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub(super) fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -582,6 +623,11 @@ impl Store {
             }
         }
         self.park_taker("stopped", ticket)
+    }
+
+    /// The role whose own stop `ticket` is stopped by ([`standing_stopper`]).
+    pub(super) fn own_stopper(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        Ok(standing_stopper(&self.events(ticket)?).map(str::to_string))
     }
 
     /// The ticket's filer, when one was recorded.
@@ -700,7 +746,15 @@ impl Store {
             replaces,
             ..super::NewReach::default()
         };
-        self.new_post_with(&new, &[], (None, None), Some(&reach))
+        self.joined(|| {
+            let post = self.new_post_with(&new, &[], (None, None), Some(&reach))?;
+            self.conn.execute(
+                "INSERT INTO ticket_note_sequences (post, after_seq)
+                 SELECT ?1, COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?2",
+                params![post.id, ticket.0],
+            )?;
+            Ok(post)
+        })
     }
 
     /// A park thread as `yardd` opened one before t-697: a `park` root from
@@ -894,6 +948,16 @@ impl Store {
             (Some(park), Some((last_reason, _))) if last_reason == reason => Some(park.clone()),
             _ => None,
         };
+        // Who stopped it: `park_stopped` names them; the conductor's park
+        // for a stopped job takes its `job.stopped`.
+        if name == "parked"
+            && reason == "stopped"
+            && payload["stopped_by"].is_null()
+            && let Some(by) = last_job_stopper(&events)
+            && let Value::Object(map) = payload
+        {
+            map.insert("stopped_by".to_string(), Value::String(by));
+        }
         // A park its writer addressed (a close that could not save the
         // work parks for the closer) keeps that taker.
         let named = payload["for"].as_str().map(str::to_string);
@@ -974,7 +1038,7 @@ impl Store {
                 }
                 let detail = self.park_body(row, &reason, count)?;
                 let card = self.park_card(row, &reason, &taker, None, detail)?;
-                self.yardd_post(
+                let post = self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
@@ -982,6 +1046,7 @@ impl Store {
                     (&card.body(), card.parked_detail()),
                     &card.first,
                 )?;
+                self.record_park_alert(post.id, row)?;
             }
         }
         Ok(())
@@ -1012,11 +1077,15 @@ impl Store {
             body: super::headed(&self.redacted(headline), body),
             topic,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)
@@ -1032,7 +1101,12 @@ impl Store {
         moved: Option<&super::cards::Moved>,
         detail: String,
     ) -> Result<super::cards::Card, StoreError> {
-        let stop = self.stop_notice(row, reason)?;
+        // A notice to the owner calls a role by its name; a role reads ids.
+        let labels = match taker == super::OWNER {
+            true => self.labels()?,
+            false => Default::default(),
+        };
+        let stop = self.stop_notice(row, reason, &labels)?;
         // A park a bare continue cannot end offers what can (t-618).
         let controls = match taker == super::OWNER {
             true => self.park_offer(row.ticket)?.owner_controls(),
@@ -1040,7 +1114,7 @@ impl Store {
         };
         let now = self.now();
         Ok(super::cards::park_card(
-            &stop, taker, moved, controls, now, detail,
+            &stop, taker, moved, controls, now, detail, &labels,
         ))
     }
 
@@ -1172,6 +1246,10 @@ impl Store {
         if let Some(ruling) = ruling {
             payload["ruling"] = serde_json::Value::String(ruling.to_string());
         }
+        // The new taker decides: a stop's `--until` goes with the old one.
+        if let Some(trigger) = self.drop_until(ticket)? {
+            payload["dropped_until"] = serde_json::Value::String(trigger);
+        }
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}{said}");
         self.resolve_park_thread(Some(root.clone()), &text)?;
@@ -1180,14 +1258,18 @@ impl Store {
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
         let detail = self.park_body(&stop, &reason, count)?;
-        let detail = format!("{detail}\nmoved by {by}{said}");
+        let mover = match to == super::OWNER {
+            true => self.labels()?.label(by).to_string(),
+            false => by.to_string(),
+        };
+        let detail = format!("{detail}\nmoved by {mover}{said}");
         let moved = super::cards::Moved {
             by: by.to_string(),
             why: ruling.unwrap_or_default().to_string(),
             at: self.now(),
         };
         let card = self.park_card(&stop, &reason, to, Some(&moved), detail)?;
-        self.yardd_post(
+        let post = self.yardd_post(
             Some(ticket),
             to,
             PostKind::Park,
@@ -1195,6 +1277,7 @@ impl Store {
             (&card.body(), card.parked_detail()),
             &card.first,
         )?;
+        self.record_park_alert(post.id, &stop)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -1454,8 +1537,10 @@ impl Store {
         let tickets: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT DISTINCT ticket FROM posts
-                 WHERE kind = 'park' AND ticket IS NOT NULL ORDER BY ticket",
+                "SELECT t.id FROM tickets t
+                 WHERE t.state <> 'closed' AND EXISTS
+                   (SELECT 1 FROM posts p WHERE p.kind = 'park' AND p.ticket = t.id)
+                 ORDER BY t.id",
             )?
             .query_map(params![], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
@@ -1561,6 +1646,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
         "too_big" => "The change is too big: split it, or rule that it stays whole",
+        "plan_review" => "Its plan waits on your review: accept, rule, split or replan",
         _ => "Work stopped and needs a decision",
     }
 }

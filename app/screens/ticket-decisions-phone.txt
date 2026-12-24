@@ -1,0 +1,38 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-44" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Replay a Mac lane's events after a network break" 16 48 358 58 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 118 358 58 bg=#e0e0e0 ink=#202020
+- "Review round 2 on mac" 51 130 248 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 13:30" 51 152 248 12 bg=#e0e0e0 ink=#606060
+- "Stop" 321 132 29 20 bg=#e0e0e0 ink=#202020
+ticket-tabs "" 16 176 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 184 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 194 49 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 89 184 72 32 bg=#e0e0e0 ink=#202020 label="Activity 5"
+- "Activity" 99 194 39 12 bg=#e0e0e0 ink=#202020
+- "5" 144 194 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 165 184 84 32 bg=#e0e0e0 ink=#202020 label="Decisions 2"
+- "Decisions" 175 194 51 12 bg=#e0e0e0 ink=#202020
+- "2" 232 194 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 253 184 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 263 194 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 224 390 554 bg=#e0e0e0 ink=#202020
+- "D-44-2" 16 254 358 20 bg=#e0e0e0 ink=#606060
+- "Replay sends events oldest first, one batch per 200 events." 16 276 358 40 bg=#e0e0e0 ink=#606060
+- "Decided by Flywheel · 2 Dec 08:26 · ratified by Switchyard · replaced by D-44-3" 16 318 358 24 bg=#e0e0e0 ink=#606060
+- "Hide the question" 16 354 92 12 bg=#e0e0e0 ink=#202020
+- "In what order does replay send the events, and how many at a time?" 16 378 358 40 bg=#e0e0e0 ink=#202020
+- "D-44-3" 16 439 358 20 bg=#e0e0e0 ink=#202020
+- "Replay sends events oldest first, one batch per 500 events." 16 461 358 40 bg=#e0e0e0 ink=#202020
+- "Decided by Flywheel · 2 Dec 09:26 · ratified by Switchyard" 16 503 358 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

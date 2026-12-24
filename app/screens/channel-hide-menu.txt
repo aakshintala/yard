@@ -1,34 +1,31 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
 - "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
 - "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
 - "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
 - "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
@@ -39,32 +36,31 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
-side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 317 52 87 21 bg=#e0e0e0 ink=#202020
-channel-counts "3 threads" 412 56 49 12 bg=#e0e0e0 ink=#808080
-channel-shelf "" 1067 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-- "More" 1131 52 32 20 bg=#e0e0e0 ink=#202020
+- "#Flaky tests" 317 52 98 21 bg=#e0e0e0 ink=#202020
+channel-counts "3 threads" 423 56 49 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 1079 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
-- "2 Dec" 731 387 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 437 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Switchyard" 370 411 69 20 bg=#e0e0e0 ink=#202020
-- "08:00" 447 415 31 12 bg=#e0e0e0 ink=#808080
-- "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 370 435 790 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 370 461 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 10:00" 464 461 82 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 507 29 12 bg=#e0e0e0 ink=#c02060
-- "Flywheel" 370 491 56 20 bg=#e0e0e0 ink=#202020
-- "12:00" 434 495 28 12 bg=#e0e0e0 ink=#808080
-- "One sighting so far. Watching it." 370 515 790 20 bg=#e0e0e0 ink=#202020
-- "1 Dec" 732 555 28 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 595 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 370 579 74 20 bg=#e0e0e0 ink=#202020
-- "13:40" 452 583 28 12 bg=#e0e0e0 ink=#808080
-- "Fixed by pinning the time zone." 370 603 790 20 bg=#e0e0e0 ink=#202020
+- "2 Dec" 731 379 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 431 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 370 403 69 20 bg=#e0e0e0 ink=#202020
+- "08:00" 447 407 31 12 bg=#e0e0e0 ink=#808080
+- "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 370 427 790 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 370 456 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 10:00" 464 456 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 503 29 12 bg=#e0e0e0 ink=#c02060
+- "Flywheel" 370 486 56 20 bg=#e0e0e0 ink=#202020
+- "12:00" 434 490 28 12 bg=#e0e0e0 ink=#808080
+- "One sighting so far. Watching it." 370 510 790 22 bg=#e0e0e0 ink=#202020
+- "1 Dec" 732 552 28 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 593 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 370 576 74 20 bg=#e0e0e0 ink=#202020
+- "13:40" 452 580 28 12 bg=#e0e0e0 ink=#808080
+- "Fixed by pinning the time zone." 370 600 790 22 bg=#e0e0e0 ink=#202020
 compose "" 328 643 836 138 bg=#e0e0e0 ink=#202020
 compose-text "" 330 689 832 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1106 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-- "Hide" 1029 88 28 16 bg=#e0e0e0 ink=#202020
+- "Settings" 1029 98 50 16 bg=#e0e0e0 ink=#202020
+- "Hide" 1029 126 28 16 bg=#e0e0e0 ink=#202020

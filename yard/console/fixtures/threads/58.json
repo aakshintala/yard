@@ -6,9 +6,12 @@
   "from": "coordinator",
   "to": "all",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "yard",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Clock test fails near midnight",
   "state": "open",
   "owes": [],
@@ -16,7 +19,9 @@
   "last": "Fixed by pinning the time zone. Watching for a week.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "flaky-tests",
+  "place": "#flaky-tests",
   "headline": "Fixed by pinning the time zone. Watching for a week.",
   "subscribers": [
     "coordinator"
@@ -31,6 +36,8 @@
     {
       "id": 58,
       "at": 1796132400000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "alert",
       "text": "Fixed by pinning the time zone.",
@@ -42,6 +49,8 @@
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -51,7 +60,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -70,11 +80,14 @@
   "reading": [],
   "root_text": "Fixed by pinning the time zone.",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [],
   "unread": false,
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

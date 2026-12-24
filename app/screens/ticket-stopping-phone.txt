@@ -1,0 +1,51 @@
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-41" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
+- "Fade the notice" 16 48 358 29 bg=#e0e0e0 ink=#202020
+ticket-block "" 16 89 358 58 bg=#e0e0e0 ink=#202020
+- "In review on box" 51 101 209 20 bg=#e0e0e0 ink=#202020
+- "Started 2 Dec 12:58" 51 123 209 12 bg=#e0e0e0 ink=#606060
+- "Stopping…" 282 103 68 20 bg=#e0e0e0 ink=#808080
+- "the box kept a half-written commit" 16 175 306 12 bg=#e0e0e0 ink=#606060
+ticket-tabs "" 16 203 358 48 bg=#e0e0e0 ink=#202020 label="Ticket"
+ticket-tab-overview "" 16 211 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 221 50 12 bg=#e0e0e0 ink=#202020
+ticket-tab-activity "" 90 211 72 32 bg=#e0e0e0 ink=#202020 label="Activity 3"
+- "Activity" 100 221 39 12 bg=#e0e0e0 ink=#202020
+- "3" 145 221 7 12 bg=#e0e0e0 ink=#606060
+ticket-tab-decisions "" 166 211 81 32 bg=#e0e0e0 ink=#202020 label="Decisions 1"
+- "Decisions" 176 221 51 12 bg=#e0e0e0 ink=#202020
+- "1" 232 221 4 12 bg=#e0e0e0 ink=#606060
+ticket-tab-runs "" 251 211 46 32 bg=#e0e0e0 ink=#202020 label="Runs"
+- "Runs" 261 221 26 12 bg=#e0e0e0 ink=#202020
+ticket-main "" 0 251 390 527 bg=#e0e0e0 ink=#202020
+- "What changes" 16 271 118 23 bg=#e0e0e0 ink=#202020
+- "The notice fades." 16 302 358 22 bg=#e0e0e0 ink=#202020
+- "Problem" 16 352 68 23 bg=#e0e0e0 ink=#202020
+- "The notice stays up." 16 383 358 22 bg=#e0e0e0 ink=#202020
+- "Done when" 16 433 93 23 bg=#e0e0e0 ink=#202020
+- "0 of 2" 117 433 258 22 bg=#e0e0e0 ink=#606060
+- "The notice fades after 10 s" 39 464 335 22 bg=#e0e0e0 ink=#202020
+- "docs/tui.md states it" 39 494 335 22 bg=#e0e0e0 ink=#202020
+- "Details" 16 544 56 23 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 575 358 204 under the bar
+- "State" 16 584 112 22 bg=#e0e0e0 ink=#606060
+- "Running" 159 584 58 22 bg=#e0e0e0 ink=#202020
+- "Pull request" 16 625 112 22 bg=#e0e0e0 ink=#606060
+- "#5302" 140 625 234 22 bg=#e0e0e0 ink=#202020 label="#5302"
+- "Changes" 16 666 112 22 bg=#e0e0e0 ink=#606060
+- "Files changed" 140 666 234 22 bg=#e0e0e0 ink=#202020 label="Files changed"
+- "Issue" 16 707 112 22 bg=#e0e0e0 ink=#606060
+- "#5277" 140 707 234 22 bg=#e0e0e0 ink=#202020 label="#5277"
+- "Filed" 16 748 112 22 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 140 748 234 22 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

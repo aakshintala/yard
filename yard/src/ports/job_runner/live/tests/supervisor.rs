@@ -76,7 +76,7 @@ fn a_check_whose_runner_died_runs_once_and_its_success_is_recovered() {
     assert_eq!(runner.start(key, &setup.spec(JobKind::Check)).unwrap(), job);
     second_supervisor_is_refused(&setup, key);
     assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
-    assert!(setup.root.join("tmp").join(key).exists());
+    assert!(temp_dir(&setup.root.join("tmp"), key).exists());
 
     fs::write(&release, "").unwrap();
     let runner = setup.runner();
@@ -84,7 +84,7 @@ fn a_check_whose_runner_died_runs_once_and_its_success_is_recovered() {
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "0");
     assert_eq!(fs::read_to_string(&started).unwrap(), "x\n");
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
 }
 
 /// Finding 3: with no runner waiting, the supervisor still kills a check
@@ -103,7 +103,7 @@ fn a_check_times_out_and_its_temp_dir_goes_with_no_runner_waiting() {
     let exit = setup.root.join(format!("state/{key}/exit"));
     wait_for_file(&exit);
     assert_eq!(fs::read_to_string(&exit).unwrap(), "timeout");
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
     let runner = setup.runner();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
@@ -176,50 +176,57 @@ fn a_job_with_no_exit_while_its_supervisor_runs_is_not_finished() {
 /// lines from its recorded stream is `tests/job_cost.rs`.
 #[test]
 fn a_lost_job_takes_its_usage_from_its_session_log() {
-    let name = "claude";
-    let setup = Setup::new("lost-usage");
-    setup.record("DONE", "Done.");
-    fs::write(setup.bin("hold"), "").unwrap();
-    let key = "t-3-build-1-1";
-    let runner = setup.runner();
-    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
-    wait_for_file(&setup.bin("run-started"));
-    kill_supervisor(&setup, key);
-    // The order as yardd would write it for a priced model on `name`.
-    let dir = setup.job_dir(key);
-    let mut order: Order =
-        serde_json::from_str(&fs::read_to_string(dir.join(ORDER)).unwrap()).unwrap();
-    let picked = order.harness.as_mut().unwrap();
-    picked.name = name.to_string();
-    picked.model = "claude-sonnet-5-5".to_string();
-    fs::write(dir.join(ORDER), serde_json::to_string(&order).unwrap()).unwrap();
-    let line = |input, output| {
-        serde_json::json!({"kind": "usage", "at": 1, "input": input, "output": output,
+    for (name, model, expected) in [
+        ("claude", "claude-sonnet-5-5", 3.4),
+        ("fiber", "fiber/codex/gpt-6.1-terra", 1.6),
+        ("fiber", "fiber/opencode-go/glm-5.3-flash", 0.26),
+    ] {
+        let setup = Setup::new("lost-usage");
+        setup.record("DONE", "Done.");
+        fs::write(setup.bin("hold"), "").unwrap();
+        let key = "t-3-build-1-1";
+        let runner = setup.runner();
+        let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+        wait_for_file(&setup.bin("run-started"));
+        kill_supervisor(&setup, key);
+        // The order as yardd would write it for a priced model on `name`.
+        let dir = setup.job_dir(key);
+        let mut order: Order =
+            serde_json::from_str(&fs::read_to_string(dir.join(ORDER)).unwrap()).unwrap();
+        let picked = order.harness.as_mut().unwrap();
+        picked.name = name.to_string();
+        picked.model = model.to_string();
+        fs::write(dir.join(ORDER), serde_json::to_string(&order).unwrap()).unwrap();
+        let line = |input, output| {
+            serde_json::json!({"kind": "usage", "at": 1, "input": input, "output": output,
             "cache_read": 1_000_000, "cache_write": 0})
-        .to_string()
-    };
-    fs::write(
-        dir.join(builtin::EVENTS),
-        format!("{}\n{}\n", line(400_000, 50_000), line(600_000, 50_000)),
-    )
-    .unwrap();
+            .to_string()
+        };
+        fs::write(
+            dir.join(builtin::EVENTS),
+            format!("{}\n{}\n", line(400_000, 50_000), line(600_000, 50_000)),
+        )
+        .unwrap();
 
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
-    let result = runner.result(&job).unwrap();
-    assert_eq!(result.tokens, Some(1_100_000), "{name}");
-    let usage = result.usage;
-    assert_eq!(usage.harness.as_deref(), Some(name));
-    assert_eq!(
-        (
-            usage.input_tokens,
-            usage.output_tokens,
-            usage.cache_read_tokens
-        ),
-        (Some(1_000_000), Some(100_000), Some(2_000_000))
-    );
-    // $2 input, $1 output, $0.40 cache reads, per million at Sonnet's price.
-    assert_eq!(usage.cost_usd, Some(3.4), "{name}");
-    assert_eq!(usage.cost_source(), "estimated");
+        assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+        let result = runner.result(&job).unwrap();
+        assert_eq!(result.tokens, Some(1_100_000), "{name}");
+        let usage = result.usage;
+        assert_eq!(usage.harness.as_deref(), Some(name));
+        assert_eq!(
+            (
+                usage.input_tokens,
+                usage.output_tokens,
+                usage.cache_read_tokens
+            ),
+            (Some(1_000_000), Some(100_000), Some(2_000_000))
+        );
+        if name == "claude" {
+            assert_eq!(usage.cost_usd, Some(3.4), "{name}");
+        }
+        assert!((usage.cost_usd.unwrap() - expected).abs() < 1e-9, "{model}");
+        assert_eq!(usage.cost_source(), "estimated");
+    }
 }
 
 /// t-456: a job that reported no usage has no cost, says so, and still
@@ -391,7 +398,7 @@ fn a_check_whose_supervisor_died_is_killed_before_it_is_reported_failed() {
     }
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "lost");
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
 }
 
 /// Round 4: the supervisor is killed right after it spawns the check, before
@@ -517,7 +524,7 @@ fn stopping_a_running_check_kills_it_and_records_it_stopped() {
         runner.wait_for(&job, Duration::ZERO).unwrap(),
         Some(JobState::Failed)
     );
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
     // Stopping again, or a job never started, changes nothing.
     runner.stop(key).unwrap();
     runner.stop("t-3-check-1-2").unwrap();

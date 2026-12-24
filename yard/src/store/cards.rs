@@ -15,7 +15,8 @@ use super::posts::{
     CLOSES, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES, TEMPLATE_HEADLINE_CHARS,
     fit_text,
 };
-use super::{Store, StoreError};
+use super::role_names::is_marked;
+use super::{Labels, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
 /// The most bytes a post's text and detail hold together: what a post sent
@@ -43,6 +44,24 @@ pub fn words(text: impl Into<String>) -> Part {
 pub fn fill(text: impl Into<String>) -> Part {
     let text: String = text.into();
     Part::Fill(text.replace(['\r', '\n'], " ").trim().to_string())
+}
+
+/// Around a filled-in part of a first line that is worded later.
+const FILL_MARK: char = '\u{E003}';
+const FILL_END: char = '\u{E004}';
+
+/// The parts [`first_line`] marked in `line`, worded with `labels`.
+fn marked_parts(line: &str, labels: &Labels) -> Vec<Part> {
+    let mut parts = Vec::new();
+    for piece in line.split_inclusive(FILL_END) {
+        let (before, filled) = match piece.strip_suffix(FILL_END) {
+            Some(piece) => piece.split_once(FILL_MARK).unwrap_or((piece, "")),
+            None => (piece, ""),
+        };
+        parts.push(words(labels.word(before)));
+        parts.push(fill(labels.word(filled)));
+    }
+    parts
 }
 
 /// The shortest a cut part gets, in characters: one character and "…".
@@ -77,7 +96,23 @@ fn cut_chars(text: &str, max: usize) -> String {
 /// headline's 70 characters, the filled-in parts cut, the longest first,
 /// each ending with "…", until it fits. The template's words and a ticket's
 /// id are never cut.
+///
+/// A line with a role's mark in it ([`Labels::marks`]) is not fitted: what
+/// it is fitted to is not known. Its filled-in parts are marked too, and
+/// [`Card::worded`] fits it.
 pub fn first_line(parts: &[Part]) -> String {
+    let marked = parts
+        .iter()
+        .any(|part| matches!(part, Part::Words(text) | Part::Fill(text) if is_marked(text)));
+    if marked {
+        return parts
+            .iter()
+            .map(|part| match part {
+                Part::Words(text) => text.clone(),
+                Part::Fill(text) => format!("{FILL_MARK}{text}{FILL_END}"),
+            })
+            .collect();
+    }
     let mut fills: Vec<String> = parts
         .iter()
         .map(|part| match part {
@@ -175,6 +210,7 @@ struct Wall {
     minute: i64,
     month: usize,
     mday: i64,
+    year: i64,
 }
 
 /// `at` on the wall clock of this process's time zone.
@@ -193,7 +229,14 @@ fn wall(at: Timestamp) -> Wall {
         minute: i64::from(tm.tm_min),
         month: tm.tm_mon.clamp(0, 11) as usize,
         mday: i64::from(tm.tm_mday),
+        year: i64::from(tm.tm_year) + 1900,
     }
+}
+
+/// The calendar day of `at` in the owner's time zone, `2026-12-24`.
+pub(crate) fn local_date(at: Timestamp) -> String {
+    let then = wall(at);
+    format!("{:04}-{:02}-{:02}", then.year, then.month + 1, then.mday)
 }
 
 const MONTHS: [&str; 12] = [
@@ -262,6 +305,26 @@ pub struct Card {
 }
 
 impl Card {
+    /// This card, built with [`Labels::marks`], as `labels` word it: the
+    /// owner's with the display names as they stand when it is written, a
+    /// role's with the default, which gives ids. A card with no mark is
+    /// left as it is.
+    pub fn worded(&self, labels: &Labels) -> Card {
+        let all = |lines: &[String]| lines.iter().map(|line| labels.word(line)).collect();
+        Card {
+            first: match self.first.contains(FILL_MARK) {
+                true => first_line(&marked_parts(&self.first, labels)),
+                false => labels.word(&self.first),
+            },
+            means: labels.word(&self.means),
+            act: all(&self.act),
+            controls: self.controls.clone(),
+            evidence: all(&self.evidence),
+            detail: self.detail.as_deref().map(|detail| labels.word(detail)),
+            key: self.key.clone(),
+        }
+    }
+
     /// The post's text: the first line, what it means, what is needed or the
     /// "Nothing is needed" line, then the evidence as a list, each part its
     /// own paragraph, fitted to the one template: at most three lines below
@@ -521,14 +584,16 @@ impl Store {
     /// clearing line `text` in it as an `event` from `yardd`, which takes the
     /// alert out of Needs you and leaves the thread open for replies
     /// (console-api.md, "When it ends": resolving closes nothing). Nothing
-    /// when none is open. Returns the event.
+    /// when none is open. The line is worded for who reads the thread
+    /// ([`Store::worded_for`]). Returns the event.
     pub fn resolve_card(&self, key: &str, text: &str) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         let Some(root) = self.open_card(key)? else {
             return Ok(None);
         };
         let root = self.post(root)?;
-        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        let text = self.worded_for(root.id, text)?;
+        let event = self.topic_event(&root, Some(root.id), text)?;
         self.conn.execute(
             "UPDATE posts SET detail = ?2 WHERE id = ?1",
             params![event.id, RESOLVED_DETAIL],
@@ -718,6 +783,7 @@ pub fn park_card(
     controls: Option<Vec<String>>,
     now: Timestamp,
     detail: String,
+    labels: &Labels,
 ) -> Card {
     let mut means: Vec<String> = Vec::new();
     if !stop.happened.trim().is_empty() {
@@ -726,7 +792,7 @@ pub fn park_card(
     if let Some(moved) = moved {
         let mut line = format!(
             "{} handed it to {} at {}",
-            cap(&moved.by),
+            labels.start(&moved.by),
             match taker {
                 super::posts::OWNER => "you".to_string(),
                 role => role.to_string(),
@@ -775,6 +841,7 @@ pub fn host_card(
     now: Timestamp,
     waiting: usize,
     forgetter: &str,
+    labels: &Labels,
 ) -> Card {
     let when = clock_words(since, now);
     if review {
@@ -799,7 +866,8 @@ pub fn host_card(
         ]),
         means: format!("{} on it.", tickets_wait(waiting)),
         act: vec![format!(
-            "Nothing is needed while it may return. If it is gone, {forgetter} forgets it."
+            "Nothing is needed while it may return. If it is gone, {} forgets it.",
+            labels.label(forgetter)
         )],
         controls: vec![
             ask(forgetter),
@@ -927,10 +995,17 @@ pub fn tokens_words(used: u64, cap: u64) -> String {
 }
 
 /// A role reached its day's token cap; its work waits until `turns`.
-pub fn token_cap_card(role: &str, used: u64, cap: u64, turns: Timestamp, now: Timestamp) -> Card {
+pub fn token_cap_card(
+    role: &str,
+    used: u64,
+    cap: u64,
+    turns: Timestamp,
+    now: Timestamp,
+    labels: &Labels,
+) -> Card {
     Card {
         first: first_line(&[
-            fill(self::cap(role)),
+            fill(labels.start(role)),
             words(" has used its tokens for today"),
         ]),
         means: format!("Its work waits until {}.", clock_words(turns, now)),
@@ -946,8 +1021,8 @@ pub fn token_cap_card(role: &str, used: u64, cap: u64, turns: Timestamp, now: Ti
 }
 
 /// The line that closes a token-cap card when the UTC day turns.
-pub fn tokens_back(role: &str) -> String {
-    format!("A new day began: {} may work again", cap(role))
+pub fn tokens_back(role: &str, labels: &Labels) -> String {
+    format!("A new day began: {} may work again", labels.start(role))
 }
 
 /// How an activation ended, in words.
@@ -963,35 +1038,22 @@ pub fn ended_words(reason: &str) -> &'static str {
 
 /// An activation ended badly twice and was not restarted. `doing` is what
 /// it was doing in words; `looker` the role that looks at why.
-pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &str) -> Card {
-    let mut parts = vec![fill(cap(role)), words(" failed twice on ")];
+pub fn failed_twice_card(
+    role: &str,
+    doing: Vec<Part>,
+    reason: &str,
+    looker: &str,
+    labels: &Labels,
+) -> Card {
+    let mut parts = vec![fill(labels.start(role)), words(" failed twice on ")];
     parts.extend(doing);
     parts.push(words(", not restarted"));
     Card {
         first: first_line(&parts),
         means: format!("It ended {} both times.", ended_words(reason)),
-        act: vec![format!("{} looks at why.", cap(looker))],
+        act: vec![format!("{} looks at why.", labels.start(looker))],
         controls: vec![ask(looker)],
         evidence: Vec::new(),
-        detail: None,
-        key: None,
-    }
-}
-
-/// A role recorded an answer in the owner's name.
-pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timestamp) -> Card {
-    Card {
-        first: first_line(&[fill(cap(role)), words(" recorded an answer as yours")]),
-        means: "It counts as your answer from when you said it.".to_string(),
-        act: vec!["If you did not say this, retract it under Settings.".to_string()],
-        controls: vec![
-            ask(role),
-            "Retract: under Settings, Answers recorded for you".to_string(),
-        ],
-        evidence: vec![
-            format!("\"{}\"", text.trim()),
-            format!("Said at {}", when_words(said, now)),
-        ],
         detail: None,
         key: None,
     }
@@ -1042,6 +1104,40 @@ pub(crate) mod tests {
     fn a_line_that_fits_is_left_whole() {
         let line = first_line(&[fill("Host"), words(" has been unreachable since 14:05")]);
         assert_eq!(line, "Host has been unreachable since 14:05");
+    }
+
+    /// A card with roles' marks is fitted when it is worded, to the names.
+    #[test]
+    fn a_marked_first_line_is_fitted_once_it_is_worded() {
+        let marks = Labels::marks();
+        let first = first_line(&[
+            words("t-329: "),
+            fill("A very long host name ".repeat(12)),
+            words(" waits on "),
+            fill(marks.label("switchyard")),
+        ]);
+        let card = Card {
+            first,
+            means: format!("{} has it.", marks.start("switchyard")),
+            act: Vec::new(),
+            controls: Vec::new(),
+            evidence: Vec::new(),
+            detail: None,
+            key: None,
+        };
+        let card = card.worded(&Labels::default());
+        assert_eq!(card.first.chars().count(), TEMPLATE_HEADLINE_CHARS);
+        assert!(
+            card.first.starts_with("t-329: A very long"),
+            "{}",
+            card.first
+        );
+        assert!(
+            card.first.ends_with("… waits on switchyard"),
+            "{}",
+            card.first
+        );
+        assert_eq!(card.means, "Switchyard has it.");
     }
 
     #[test]
@@ -1154,15 +1250,39 @@ pub(crate) mod tests {
         vec![
             (
                 "park to the owner, moved",
-                park_card(&stop(), OWNER, Some(&moved()), None, NOW, detail.clone()),
+                park_card(
+                    &stop(),
+                    OWNER,
+                    Some(&moved()),
+                    None,
+                    NOW,
+                    detail.clone(),
+                    &Default::default(),
+                ),
             ),
             (
                 "park to the owner",
-                park_card(&stop(), OWNER, None, None, NOW, detail.clone()),
+                park_card(
+                    &stop(),
+                    OWNER,
+                    None,
+                    None,
+                    NOW,
+                    detail.clone(),
+                    &Default::default(),
+                ),
             ),
             (
                 "park to a role",
-                park_card(&stop(), "switchyard", None, None, NOW, detail.clone()),
+                park_card(
+                    &stop(),
+                    "switchyard",
+                    None,
+                    None,
+                    NOW,
+                    detail.clone(),
+                    &Default::default(),
+                ),
             ),
             (
                 "host",
@@ -1173,6 +1293,7 @@ pub(crate) mod tests {
                     NOW,
                     3,
                     "switchyard",
+                    &Default::default(),
                 ),
             ),
             (
@@ -1184,6 +1305,7 @@ pub(crate) mod tests {
                     NOW,
                     0,
                     "switchyard",
+                    &Default::default(),
                 ),
             ),
             ("github", github_card("o/r", 45 * 60_000, 2, Some(SEEN))),
@@ -1199,19 +1321,28 @@ pub(crate) mod tests {
                     12_000_000,
                     Timestamp(NOW.0 + 5 * HOUR),
                     NOW,
+                    &Default::default(),
                 ),
             ),
             (
                 "failed twice",
-                failed_twice_card("builder", failed, "unsettled", "flywheel"),
+                failed_twice_card(
+                    "builder",
+                    failed,
+                    "unsettled",
+                    "flywheel",
+                    &Default::default(),
+                ),
             ),
             (
                 "failed twice on a ticket",
-                failed_twice_card("builder", vec![words("t-5")], "timeout", "flywheel"),
-            ),
-            (
-                "recorded answer",
-                recorded_answer_card("surveyor", "Yes, install it.", Timestamp(NOW.0 - HOUR), NOW),
+                failed_twice_card(
+                    "builder",
+                    vec![words("t-5")],
+                    "timeout",
+                    "flywheel",
+                    &Default::default(),
+                ),
             ),
         ]
     }
@@ -1227,7 +1358,7 @@ pub(crate) mod tests {
             text += &format!(
                 "\n{}\n{}",
                 host_back("lane-host", false),
-                tokens_back("builder")
+                tokens_back("builder", &Labels::default())
             );
             text += &format!("\n{}", wait_cleared("ci-queued:o/r", 45 * 60_000));
             // A stop's `Next:` line names its command ("A stop's notice").
@@ -1257,6 +1388,7 @@ pub(crate) mod tests {
             None,
             NOW,
             "reason: ci_failed".into(),
+            &Default::default(),
         );
         assert_eq!(card.first, "t-5 stopped in ci: ci-tests failed after a fix");
         let at = clock_words(Timestamp(NOW.0 - HOUR), NOW);
@@ -1290,7 +1422,15 @@ pub(crate) mod tests {
         let since = Timestamp(NOW.0 - 2 * HOUR);
         let why = "worker build a (0.1.0+a) is not yardd's b (0.1.0+b): upgrade the worker";
         let card = host_refused(
-            host_card("lane-host", false, since, NOW, 3, "switchyard"),
+            host_card(
+                "lane-host",
+                false,
+                since,
+                NOW,
+                3,
+                "switchyard",
+                &Default::default(),
+            ),
             why,
         );
         assert!(
@@ -1305,7 +1445,15 @@ pub(crate) mod tests {
     #[test]
     fn the_host_card_says_since_when_and_who_forgets_it() {
         let since = Timestamp(NOW.0 - 2 * HOUR);
-        let card = host_card("lane-host", false, since, NOW, 3, "switchyard");
+        let card = host_card(
+            "lane-host",
+            false,
+            since,
+            NOW,
+            3,
+            "switchyard",
+            &Default::default(),
+        );
         assert_eq!(
             card.first,
             format!(
@@ -1320,7 +1468,15 @@ pub(crate) mod tests {
         );
         assert_eq!(card.controls[0], ask("switchyard"));
         assert_eq!(card.detail.as_deref(), Some("yard host forget lane-host"));
-        let review = host_card("review", true, since, NOW, 0, "switchyard");
+        let review = host_card(
+            "review",
+            true,
+            since,
+            NOW,
+            0,
+            "switchyard",
+            &Default::default(),
+        );
         assert_eq!(
             review.first,
             format!(
@@ -1359,7 +1515,14 @@ pub(crate) mod tests {
     #[test]
     fn the_token_cap_card_links_the_setting() {
         let turns = Timestamp(NOW.0 + 5 * HOUR);
-        let card = token_cap_card("builder", 12_400_000, 12_000_000, turns, NOW);
+        let card = token_cap_card(
+            "builder",
+            12_400_000,
+            12_000_000,
+            turns,
+            NOW,
+            &Default::default(),
+        );
         assert_eq!(card.first, "Builder has used its tokens for today");
         assert_eq!(
             card.means,
@@ -1379,7 +1542,13 @@ pub(crate) mod tests {
 
     #[test]
     fn the_failed_twice_card_names_the_role_and_carries_ask() {
-        let card = failed_twice_card("coordinator", vec![words("t-924")], "unsettled", "flywheel");
+        let card = failed_twice_card(
+            "coordinator",
+            vec![words("t-924")],
+            "unsettled",
+            "flywheel",
+            &Default::default(),
+        );
         assert_eq!(
             card.first,
             "Coordinator failed twice on t-924, not restarted"
@@ -1392,29 +1561,6 @@ pub(crate) mod tests {
         assert_eq!(card.controls, vec![ask("flywheel")]);
         assert!(!card.body().contains("Ask flywheel"));
         assert!(card.stored_detail().starts_with("Ask flywheel: "));
-    }
-
-    #[test]
-    fn the_recorded_answer_card_quotes_the_words_and_says_how_to_retract() {
-        let said = Timestamp(NOW.0 - HOUR);
-        let card = recorded_answer_card("surveyor", "  Yes, install it.\n", said, NOW);
-        assert_eq!(card.first, "Surveyor recorded an answer as yours");
-        assert_eq!(
-            card.means,
-            "It counts as your answer from when you said it."
-        );
-        assert_eq!(
-            card.act,
-            vec!["If you did not say this, retract it under Settings.".to_string()]
-        );
-        assert_eq!(card.controls[0], ask("surveyor"));
-        assert_eq!(
-            card.evidence,
-            vec![
-                "\"Yes, install it.\"".to_string(),
-                format!("Said at {}", when_words(said, NOW))
-            ]
-        );
     }
 
     #[test]
@@ -1443,8 +1589,6 @@ pub(crate) mod tests {
         let long = "w".repeat(POST_MAX_BYTES * 2);
         let key = "recorded t-5";
         let cards = [
-            // An owner's words, as the recorded-answer card holds them.
-            recorded_answer_card("builder", &long, Timestamp(0), Timestamp(0)),
             // A park move's reason, in the means.
             park_card(
                 &stop(),
@@ -1457,6 +1601,7 @@ pub(crate) mod tests {
                 None,
                 Timestamp(0),
                 long.clone(),
+                &Default::default(),
             ),
         ];
         for card in cards {
@@ -1491,6 +1636,7 @@ pub(crate) mod tests {
             vec![words("t-924")],
             "unsettled",
             "coordinator",
+            &Default::default(),
         );
         card.means = format!(
             "This is about coordinator, which would have had it.\n\n{}",
@@ -1525,21 +1671,54 @@ pub(crate) mod tests {
             ..moved()
         };
         let cards = [
-            park_card(&stop, OWNER, Some(&moved), None, NOW, long.clone()),
-            park_card(&stop, "switchyard", Some(&moved), None, NOW, long.clone()),
-            host_refused(host_card(&long, false, at, NOW, 300, &long), &long),
-            host_card("review", true, at, NOW, 0, "switchyard"),
+            park_card(
+                &stop,
+                OWNER,
+                Some(&moved),
+                None,
+                NOW,
+                long.clone(),
+                &Default::default(),
+            ),
+            park_card(
+                &stop,
+                "switchyard",
+                Some(&moved),
+                None,
+                NOW,
+                long.clone(),
+                &Default::default(),
+            ),
+            host_refused(
+                host_card(&long, false, at, NOW, 300, &long, &Default::default()),
+                &long,
+            ),
+            host_card(
+                "review",
+                true,
+                at,
+                NOW,
+                0,
+                "switchyard",
+                &Default::default(),
+            ),
             github_card(&long, 300 * HOUR, 300, Some(&long)),
             queued_card(TicketId(123_456), 300 * HOUR, 300, Some(&long)),
-            token_cap_card(&long, u64::MAX, u64::MAX, at, NOW),
-            failed_twice_card(&long, vec![words("t-123456")], "compacted", &long),
+            token_cap_card(&long, u64::MAX, u64::MAX, at, NOW, &Default::default()),
+            failed_twice_card(
+                &long,
+                vec![words("t-123456")],
+                "compacted",
+                &long,
+                &Default::default(),
+            ),
             failed_twice_card(
                 "builder",
                 vec![words("the thread "), fill(&long)],
                 "x",
                 "flywheel",
+                &Default::default(),
             ),
-            recorded_answer_card(&long, &long, at, NOW),
         ];
         for card in cards {
             assert_budget(&card.first, &card.body());

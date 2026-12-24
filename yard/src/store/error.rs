@@ -38,6 +38,11 @@ pub enum StoreError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error("the migration marker {} could not be written or removed: {source}", path.display())]
+    MigrationMarker {
+        path: std::path::PathBuf,
+        source: std::io::Error,
+    },
     #[error(
         "the database {} has a migration pending: open it with yardd or the yard CLI first, which keep a copy",
         .0.display()
@@ -100,6 +105,16 @@ pub enum StoreError {
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
+    /// A text edit named an older revision; clients can reapply to this text.
+    #[error("post {post} is at revision {revision}: {text}")]
+    PostRevision {
+        post: i64,
+        revision: i64,
+        text: String,
+    },
+    /// An edit failed a board rule: author, protected, no_change or size.
+    #[error("{reason}")]
+    PostEdit { code: &'static str, reason: String },
     #[error("post {0} does not exist")]
     NoPost(i64),
     #[error("an answer must name the question it replies to, with --reply-to")]
@@ -131,22 +146,20 @@ pub enum StoreError {
         derived: String,
         topic: i64,
     },
-    #[error("name who the post is for, with --to")]
+    #[error(
+        "name who the post is for, with --to; a role names a role on a plain post with --ask or --fyi"
+    )]
     NoAddressee,
     #[error("only yardd writes a post of kind due, when a commitment fires")]
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
-    #[error("only yardd writes a post of kind permission, when a role's session asks the owner")]
-    PermissionByPost,
-    #[error("permission request {0} does not exist")]
-    NoPermission(i64),
-    /// The request was answered or expired already (D-283-1, 3).
-    #[error("permission request {0} is answered or expired already")]
-    PermissionAnswered(i64),
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),
+    /// A channel's name or slug that another place already has.
+    #[error("{0}")]
+    Taken(String),
     /// A picture was refused: `code` is `type`, `size` or `dimensions`.
     #[error("{reason}")]
     Picture { code: &'static str, reason: String },
@@ -169,6 +182,16 @@ pub enum StoreError {
     /// A limit on repeating commitments (roles.md section 2a) refused it.
     #[error("{0}")]
     Repeat(String),
+
+    /// `--on-time` on a trigger that is not `at:` or `in:` (D-1476-1).
+    #[error("{0}")]
+    OnTime(String),
+    /// `--ticket` on a trigger that is not timed (D-1477-1).
+    #[error("{0}")]
+    ReminderTicket(String),
+    /// `at:` or `in:` without `--no-event`, or `--no-event` elsewhere.
+    #[error("{0}")]
+    NoEvent(String),
     /// `done` on a commitment with a time trigger that has not fired
     /// (roles.md section 2a).
     #[error("{0}")]

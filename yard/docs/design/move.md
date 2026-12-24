@@ -1,10 +1,10 @@
 # Design: moving a repo's tickets onto yard
 
-Status: proposal, 2026-12-03. Written for the first large repo, Fiber, and worded for any repo whose tickets live as GitHub issues run by older tools. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle. Revised 2026-12-16: the order and the roles trial (5a). Revised 2026-12-20: Fiber switches outright, with no trial beside the old tools (owner's choice on aakshintala/chief#11, option A; sections 6 to 8 and 10).
+Status: proposal, 2026-12-03. For any repo whose tickets live as GitHub issues run by older tools. One repo's own plan (its dates, first tickets and settings) is not here: it is with whoever runs that move. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle. Revised 2026-12-16: the roles trial (5a). Amended by the owner, 2026-12-20 and 2026-12-22: a repo may switch outright, with a short proof run in place of the trial (sections 6 to 8).
 
 ## The problem
 
-Yard has a store, a conductor and designs for a second repo's settings (repos.md). Nothing says how a repo's existing work gets in. Measured on Fiber on 2026-12-03:
+Yard has a store, a conductor and designs for a second repo's settings (repos.md). Nothing says how a repo's existing work gets in. Measured on the first large repo on 2026-12-03:
 
 | Fact | Number |
 |---|---|
@@ -21,9 +21,8 @@ What yard has today: a ticket with `repo`, `title`, `body`, `state`, `kind`, `ti
 ## Order
 
 1. The roles trial (section 5a): the coordinator runs on activations, not a long session.
-2. Fiber's v1.0.0 ships, and v1.0.1 drains, on the old tools, and yard's own backlog is mostly done.
-3. After Fiber's repo moves (sections 7 and 8; Fiber runs no trial, section 6), each repo has one role, and a chief of staff outside yard holds the machines and the tools (roles.md section 1, Areas). Amended: owner 2026-12-19, one role per repo; it replaces the plan to merge the roles into three.
-4. Fiber 2 is built in Fiber's existing repo, on yard; yard's own pieces come across where they fit. Fiber's first batch (section 10), the canary run after the switch, is early Fiber 2 work.
+2. The repo moves (sections 6 to 8); what the old tools still have in flight is drained in the switch (section 7, step 3).
+3. After it each repo has one role, and a chief of staff outside yard holds the machines and the tools (roles.md section 1, Areas).
 
 ## 1. What comes across
 
@@ -84,10 +83,10 @@ A flake stays a `task`. A repo may gate a `bug` PR on a failing commit, which a 
 | Rule | Detail |
 |---|---|
 | Idempotent | One ticket per repo and issue number (the store's unique index). A second run changes nothing it already imported, so a stopped import is resumed by running it again |
-| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes no ticket, hold, park, decision or note. The roles read this before the real run. The adapter's own call log (contracts.md, Adapters) still records each request it makes, a dry run's too |
-| The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. A repo's trial (section 6) sets it and its switch removes it; Fiber, which switches with no trial, never sets it. One key governs both, so the poll cannot make a ticket the import would have left alone. The poll keeps the `only_label` its cursor was read under and starts again from the first issue when the key changes or goes, so an issue the fence passed over is read once it no longer does |
+| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes no ticket, hold, park, decision or note. A switch does not need one (section 7). The adapter's own call log (contracts.md, Adapters) still records each request it makes, a dry run's too |
+| The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. A repo's trial (section 6) sets it and its switch removes it; a repo with a proof run sets it for those tickets (section 6) and removes it at the switch too. One key governs both, so the poll cannot make a ticket the import would have left alone. The poll keeps the `only_label` its cursor was read under and starts again from the first issue when the key changes or goes, so an issue the fence passed over is read once it no longer does |
 | `outside` | Set as identities.md section 3 gives it. A ticket is `outside` when its issue's author, or the author of a ruling or the plan comment the import carries, is not in the repo's `team_logins` (`[repos."<owner>/<name>"] team_logins`: the owner's login, the yard Apps' and the roles'). Unset, every author is outside. `yard ticket show` prints it |
-| Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. 143 open issues with comments is a few hundred calls |
+| Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. The open and the closed issues are listed 100 a request (GitHub counts pull requests in those pages), and one request reads each state of an issue named but not taken. Comments, closed issues' included, are not asked for issue by issue: they come from the repo-wide list of issue comments, 100 a request, pull requests' comments included, in order of `updated`, each request asking `since` the last time seen, so GitHub's 300-page limit is not reached. When the list's first answer says it has more pages than there are issues to take, each issue's comments are asked for instead; so they are when 30,000 or more comments share one second of `updated`, which `since` cannot move past. Fiber's import, closed issues included, takes under 500 requests |
 
 The state at import, from a map in the same config table:
 
@@ -150,11 +149,13 @@ A hold is not a park and not a conductor wait: the ticket has not started. A tic
 A start hold, above, keeps a ticket off the ready list. A merge hold lets every step run and is a wait at merge: the ticket's jobs, checks, reviews and fix rounds go on as usual, and its merge waits until the hold is cleared.
 
 - `yard ticket hold <ticket> --merge-only --why <text>` sets it, with `--by` the role setting it; `--why` is one line of at most 200 bytes. A second set replaces the first. `yard ticket hold <ticket> --merge-only --clear` clears it. A plain `--clear` does not, so clearing a start hold cannot release a merge by accident. A lane may do neither.
+- `--until <trigger>`, with `--why`, names the event that lifts the hold: any one-shot trigger of `yard commitment add` (roles.md section 2a), `ticket:<id>:ci_ended` and `main:<owner>/<name>:green:<sha>` included, or `question:<id>:answered`, `ticket:<id>:unparked` or `alert:<id>:resolved` as a stop's `--until` takes (parks.md section 2). The trigger may be about the held ticket, except its `closed`, `merged` and `live`, which the hold itself keeps from happening. A trigger is judged as it is for a stop's `--until`, a `post:` one against posts to the setter or `all` and newer than the hold. `ci_ended` and `main:` are read from GitHub before the hold is written, as `yard commitment add` reads them. A repeating form, one that has happened already or can no longer happen, is refused, and no hold is set or replaced.
+- When the trigger fires, `yardd` clears the hold on its next tick and starts no run: `ticket.merge_hold` with `by` `yardd`, `set` false and `until` the trigger. When it can no longer fire, such as a ticket closed before it merged, the hold stays and `yardd` posts to the setter, once, saying why; a setter that is a role with activations gets a run for that post. The owner gets no post. A second set drops the earlier trigger, with `--until` or without, and `--clear` and a close drop it with the hold.
 - It may be set on any open ticket, running or not: the not-running rule above does not apply, since it stops nothing that runs. A ticket may carry both kinds; each is set and cleared on its own. It ends when the ticket closes.
 - A merge-held ticket that reaches its merge waits there with reason `merge`, cause `merge_hold` and, as detail, who set it and why. It does not park, holds no wait condition, and keeps its lane, claim and build place, as a ticket waiting on a red main does: capacity shrinks by one lane per held ticket. Once the hold is cleared the next pass merges it, after the usual up-to-date and required-check rules.
 - The merge hold always wins (order.md, section 4): a `fixes_main` ticket with one does not merge through a red main or a red release run, and shows the merge hold as its reason. Setting one on a `fixes_main` ticket prints a warning that main stays red until it is cleared.
 - A hold cannot be set while the merge call is under way. The pass reads the hold and records the call in one transaction; a set after that is refused ("the merge call is under way") until the call ends, however long it takes (the record has no expiry: the call can outlast the claim's lease). A new claim of the ticket does not end it, since a lapsed lease does not show the call is over. It ends when the pass ends (whatever it ended with), when the ticket closes, or when yardd starts anew, which has no pass left running. So a hold that was set is never passed by a merge. The caller sets it again after the call.
-- Each set or clear appends `ticket.merge_hold` {`by`, `set`, `why`}. `yard ticket show` prints the hold; `yard status` lists merge-held tickets apart from parked ones, with "<n> lanes held by merge holds"; the ticket read gives `merge_hold` (console-api.md).
+- Each set or clear appends `ticket.merge_hold` {`by`, `set`, `why`}, with `until` when the set named a trigger or the trigger cleared it. `yard ticket show` prints the hold and its trigger, or that the trigger can no longer fire; `yard status` lists merge-held tickets apart from parked ones, with "<n> lanes held by merge holds"; the ticket read gives `merge_hold` (console-api.md).
 
 A park written by the import is an ordinary park: it has a taker and a topic (parks.md), and it ends with `yard unpark`, `yard ticket block` or a close. So the blocked issues become edges where a ticket blocks them, holds where time or a sighting frees them, and topics only where a person must say what they wait on. Nothing is launched on a guess.
 
@@ -185,13 +186,16 @@ A repo whose CI files one issue per flaky test file works those issues by rules 
 |---|---|
 | The issue is the key CI files sightings under | The ticket keeps its issue for life. A split makes new tickets with new issues; the original keeps the key |
 | A capture PR merges and does not close the issue, when the cause was not found | The capture is its own ticket. On a `cause_not_found` park (review-rounds.md section 2b) the taker runs `yard ticket capture <ticket>`: it files an internal ticket for the capture change, whose PR body says `Refs` the issue, and sets the parent's hold to `sighting`. The parent is not blocked by the capture; the next sighting, with the capture's output, makes it ready and its diagnose runs again |
-| Quiet close: after N days and M runs of the base branch's CI with no sighting, the issue closes with no fix; a later sighting reopens it | `[repos."<owner>/<name>"] quiet_close = { days = 14, base_runs = <M> }`. A ticket whose `sighting` hold has lasted that long gets a close request with reason `quiet`. A sighting comment on an issue whose ticket closed `quiet` reopens the issue and the ticket: `ticket.reopened`, state `open`, the record continuing. A sighting yard records of a test whose flake ticket closed for any other reason reopens that ticket too, in the same repo and whether the test passed its rerun or failed it too, with a note naming the new failure and any merged fix, and it starts again at diagnose (D-1213-1; contracts.md, the flake ticket paragraph) |
+| Quiet close: after N days and M runs of the base branch's CI with no sighting, the issue closes with no fix; a later sighting reopens it | `[repos."<owner>/<name>"] quiet_close = { days = 14, base_runs = <M> }`. A ticket whose `sighting` hold has lasted that long gets a close request with reason `quiet`. A sighting comment on an issue whose ticket closed `quiet` reopens the issue and the ticket: `ticket.reopened`, state `open`, the record continuing. A sighting yard records of a test whose flake ticket closed for any other reason reopens that ticket too, unless the sighting's head lacks its merged fix commit, in the same repo and whether the test passed its rerun or failed it too (but see the branch's own repeated failure, below), with a note naming the new failure and any merged fix, and it starts again at diagnose (D-1213-1; contracts.md, the flake ticket paragraph) |
 
 The three, in detail:
 
+A close by merging only considers sightings recorded after its `merge.done`; a close requested by hand or for quiet only considers sightings after its `close.requested`. If both occur in one run, the first starts the close: the later event does not discard sightings already recorded during it. In every case, sightings before the latest `ticket.reopened` belong to an earlier run and cannot reopen it again. A sighting after the merge while the close finishes reopens the ticket unless marked `lacks_fix`.
+
 - The capture. `yard ticket capture <ticket> --title <text> --summary <line> [--visible] --body-file <path> --by <role>` writes, in one transaction, the capture ticket, `capture.filed` {`capture`, `by`} on the parent, `unparked`, and the parent's `sighting` hold. It is refused, writing nothing, unless the parent's open park is `cause_not_found`; that park's condition becomes: the last `diagnose.done` is `not_found`, and no `unparked` with a `ruling`, no `diagnose.again` and no `capture.filed` follows it. Title, summary (descriptions.md, section 3) and body are all required; an empty or whitespace-only body is refused. yardd appends to the body the parent's id, `Refs #<issue>` and the parent's `ruled_out` list. The capture ticket is in the parent's repo, kind `task`, internal, tier `normal`, filed by the role. After the capture the parent's position is `diagnose`, run on the list the first diagnosis used, not the `deep` list, once the sighting ends the hold. That brief carries the earlier `ruled_out` list and names the capture ticket and its PR. A capture does not use up `diagnose.again`, and a second `not_found` parks `cause_not_found` again.
 - The quiet close. The clock starts at the later of the time the hold was set and the newest sighting comment; a hold cleared and set again starts over. `days` counts whole days. `base_runs` counts distinct base-branch commits with at least one workflow run on that branch that finished `success` or `failure` since the start. yardd asks GitHub only once `days` are met, at most once a day a ticket, and when the request fails nothing closes on that pass. Both must be met. `base_runs` absent means 0; `quiet_close` absent means no quiet close; `days` is required. A run counts when it finished at or after the start, whenever it was created. The close is asked for once: a ticket with a close request already open keeps it and its reason, and a hold cleared and set again while GitHub is being asked is judged afresh, not closed on the old hold's days and runs. An issue outside the repo's `only_label` fence, or with a `skip_labels` label, is not closed.
-- The reopening. A sighting posted after the quiet close was asked for, on a ticket closed `quiet`, appends `ticket.reopened` and puts the position at `diagnose`, with no hold (of any kind) and no park; one that arrives while the close is still running opens the ticket once the close has finished. A sighting posted before the ticket's `sighting` hold was set does not end that hold. A close of a reopened ticket is judged by its own events: those before `ticket.reopened` are not under way, and the 30 days its saved work keeps run from its latest close. The diagnosis runs on the ordinary list with the earlier `ruled_out` in its brief. Nothing earlier is cleared: a used `diagnose.again` stays used. A sighting yard records itself (a `flake.seen` filing, or the tests of a `wait_ci.failed`, so a test that fails its rerun too counts) reopens the test's flake ticket, in the failing ticket's repo, the same way whatever its close's reason, `fixed` and a merged fix included, and one that arrives while a close of any reason is still running opens the ticket once the close has finished, and so does a sighting of a test whose flake ticket closed `--into` another, which reopens that other ticket; the reopening names the test, the ticket it failed on, the close reason and the merged fix's PR, and `yardd` posts a note saying so on the ticket to the repo's role (D-1213-1). No new flake ticket is filed for such a test.
+- The reopening. A sighting posted after the quiet close was asked for, on a ticket closed `quiet`, appends `ticket.reopened` and puts the position at `diagnose`, with no hold (of any kind) and no park; one that arrives while the close is still running opens the ticket once the close has finished. A sighting posted before the ticket's `sighting` hold was set does not end that hold. A close of a reopened ticket is judged by its own events: those before `ticket.reopened` are not under way, and the 30 days its saved work keeps run from its latest close. The diagnosis runs on the ordinary list with the earlier `ruled_out` in its brief. Nothing earlier is cleared: a used `diagnose.again` stays used. A sighting yard records itself (a `flake.seen` filing, or the tests of a `wait_ci.failed`, so a test that fails its rerun too counts) reopens the test's flake ticket, in the failing ticket's repo, the same way whatever its close's reason, `fixed` and a merged fix included, and one that arrives while a close of any reason is still running opens the ticket once the close has finished, except a sighting on a head lacking the merged fix, and so does a sighting of a test whose flake ticket closed `--into` another, which reopens that other ticket; the reopening names the test, the ticket it failed on, the close reason and the merged fix's PR, and `yardd` posts a note saying so on the ticket to the repo's role (D-1213-1). No new flake ticket is filed for such a test. If the sighting's head lacks that run's merged fix, yard records it as `flake.sighted` with `commit` and `lacks_fix: true` but does not reopen the ticket, including after an in-progress close finishes. A close without a merged fix still reopens as before. On failed CI, wait_ci merges main and runs CI on the merged head instead of starting a fix job for that test. The note heads the earlier close's own words `Note from the earlier close:`, so they are not read as describing the new failure.
+- A branch's own repeated failure (D-1520-1, amending D-1213-1). A branch can break a fixed test with its own change (a size cap or a budget, say), and yard does not guess from the change whether it did. A failed test is noted on its closed flake ticket (`flake.sighted` with `test`, `on`, `commit` and `excepted: true`) and does not reopen it when all of these hold: it is in the `new` list of a `ci_verdict` repo's `wait_ci.failed`; it failed at least twice, on the rerun of the same head (a new attempt of the run that failed it: another workflow's rerun says nothing about this test) or again on the head made by merging main; the head holds the ticket's merged fix; and main's latest finished run, the one the verdict was judged against, passes it: its test report names the test as passed. A main job that succeeded without running the test, or passed it only on a nextest retry, does not count. A single failure with no rerun (reruns off, or refused by GitHub), a main result that is not known, or a close with no merged fix or for `quiet` reopens as before, and so does a test that fails and then passes on rerun. The same ticket failing again adds no second sighting. When a second, different ticket is noted since the last close, yardd posts once to the repo's role: `<test> failed on t-A and t-B since t-<n> closed; reopen it if neither change explains it`, with `yard ticket reopen t-<n> --by <role>`; later tickets add sightings and no post. The command reopens a closed flake ticket on its newest such sighting, and is refused for a ticket that is open or has none since it closed. An owner reopens nothing this way: admin and roles do. A red main has no rule of its own: it files its fix ticket as today (D-552-1), leaves the flake ticket closed, and the new ticket's text names it.
 - Closing into another ticket. `yard ticket close <t> --into <open ticket> --note <why>` moves a flake ticket's tests to the target, which tracks them from then on: sightings are noted there and file no new ticket while it is open (identities.md, `ticket close`).
 
 ## 5. After the import: one record, two doors
@@ -218,7 +222,7 @@ The coordinator role runs only as activations (roles.md section 3) for 3 days, w
 
 The model. The trial uses the same model and effort as the long session it replaces, so decision quality is compared on context, not model. The model does not change mid-trial; if quota runs short, the trial stops early and reports its tokens.
 
-It starts when the restart test (t-934) passes, and the fixes for jobs never collected after a stop (t-920) and for slot holds outliving a restart (t-848) are deployed. It may run while Fiber's v1.0.0 ships, since Fiber is on the old tools.
+It starts when the restart test (t-934) passes, and the fixes for jobs never collected after a stop (t-920) and for slot holds outliving a restart (t-848) are deployed. It may run while the repo to be moved is still on the old tools.
 
 It passes when all of these hold:
 
@@ -233,13 +237,20 @@ It passes when all of these hold:
 
 If it fails, the coordinator returns to a long session, the misses become tickets, and the trial runs again.
 
-## 6. A trial beside the old tools (not Fiber's path)
+## 6. A trial beside the old tools
 
-Fiber runs no trial. By the owner's choice on aakshintala/chief#11 (2026-12-20, option A), Fiber switches outright in one evening (section 7) once its v1.0.1 release drains on the old tools and the sandbox rerun passes. Its first batch (section 10) is the canary: the first 5 Fiber tickets through yard, with at least one `needs-plan` ticket and one Mac ticket among them. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed.
+A repo moves in one of two ways: the trial below, then the switch, or an outright switch after a short proof run. The person the product answers to chooses. Two systems must never work one issue, so the fence below holds in both.
 
-The fence, the rules and the bars below are unused for Fiber. They stay as the method for a later repo that wants a trial beside its old tools before it switches.
+The proof run (owner, 2026-12-22):
 
-For such a repo the order is a trial beside the old tools, then the switch. Two systems must never work one issue.
+- The repo's table is loaded with `only_label = "yard"`: yard takes only labelled issues, and the old tools refuse them and go on with every other issue. For those days two pipelines merge in the repo, on different issues, each under the repo's merge rule.
+- Only an issue no lane has started gets the label. The scheduler role picks 3 to 5. Between them they cover each kind of host the repo needs and, where the repo plans some tickets first, one that needs a plan. This replaces the "What goes in" row and the Mac part of "What stays out". Flake tickets stay out.
+- A ticket sent back for a yard fault stops new starts for the repo on yard until the fault is fixed. "Sending one back" and "When to send back" hold.
+- The bars that end a trial do not apply, the 20 tickets included. The aim is that the 3 to 5 merge.
+- The repo then switches in one evening (section 7). The switch removes `only_label`, so the poll starts again from the first issue (section 3) and yard takes the rest. A proof-run ticket still open stays the ticket it is.
+- The first 5 tickets dispatched after the switch are the canary; those of the proof run do not count. Each merges under the repo's unchanged merge rule, with no owner action, no bypass of a rule or guard and no hand repair of its head. One sent back for a yard fault stops dispatch for the repo until the fault, filed as a yard bug, is fixed. The way off yard is then the back-out (section 8).
+
+The trial:
 
 | Rule | Detail |
 |---|---|
@@ -271,10 +282,14 @@ One evening. Every step is a command somebody runs; the order matters.
 | 2 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the choke points section 6 names for a trial's fence. For the first repo's tools the marker is a label defined in the repo, `yard-off`: the repo is off while the label exists, it is one source every host reads, creating it and deleting it are one action each, and a read that fails for any other reason refuses. It goes first, because a scheduled tick of the old tools fills any slot the drain frees | Tooling role |
 | 3 | Drain. Park every running lane with its reason, or let it merge. A park here pushes the lane's branch in the same act: a commit that exists only in a worktree is lost otherwise. About 30 minutes for parks; 4 to 8 hours to let most merge | Scheduler role |
 | 4 | Write the what-it-waits-on file for every parked ticket, first line `for: <role>` (a role's name or `owner`), second line `round: <n>` when fix rounds were used | Scheduler role |
-| 5 | `yard import github <repo> --parks <dir> --dry-run`; the three roles read it and fix labels or files until it is right | Roles |
-| 6 | The real import | Coordinator |
-| 7 | Start the roles on yard: their activations, the dispatcher's launches | Coordinator |
+| 4a | `yard pause`, for all of yard, before anything below. Nothing launches and the issue poll stops, so no ticket is made before the import maps it. The pause is stored and outlives a restart (settings.md, Pause outlives a restart) | Coordinator |
+| 4b | Remove `only_label` from the repo's table and load the config. `yard status` must still show launching paused before the next step | Coordinator |
+| 5 | The import, once: `yard import github <repo> --parks <dir>`. It runs while yard is paused: the pause holds the poll and launches, not this command. Note the newest hourly backup first; it is the way back if the mapping is wrong for the whole repo | Coordinator |
+| 6 | The roles read the tickets it made, in their own sessions because activations are paused too, and correct the wrong ones in yard. They check `kind`, `diagnose_first` and `outside` first, because no command changes those on a ticket and a second import skips every issue that has one (section 3). Wrong across the repo: restore the backup of step 5, which discards every correction made so far, fix the import tables, and import again. Wrong on a few tickets: file a replacement for each with the right fields, copying over its body, blockers and any ruling, then close the imported ticket into it | Roles |
+| 7 | `yard resume`, once the roles say the tickets are right: the roles' activations and the dispatcher's launches start | Coordinator |
 | 8 | Remove the process labels from every issue, and the `yard` trial label where a trial ran; neither has a meaning after the switch | Coordinator |
+
+There is no full dry run before the import (owner, 2026-12-22): it reads every issue a second time, and with yard paused a wrong ticket is corrected before anything acts on it. `--dry-run` stays in the command, for a repo whose import tables have never been read against real issues.
 
 Preconditions:
 
@@ -288,15 +303,14 @@ Preconditions:
 | Identities enforced, roles from config | identities.md sections 1 to 5 |
 | The three roles' charters for yard | Section 9 |
 | The old tools' off marker, merged | Step 2 |
-| For a repo that runs a trial: the old tools' fence, merged, and the trial's bars. Neither applies to Fiber | Section 6 |
-| For Fiber: v1.0.1 drained on the old tools, and the sandbox rerun passed | Section 6 |
+| The old tools' fence, merged; then the trial's bars, or a passed proof run | Section 6 |
 | The roles trial passed | Section 5a |
 | The restart test passes | t-934 |
 | The repo's own blockers for running under yard are merged | Named by the scheduler role at the time |
 
 ## 8. Backing out
 
-At Fiber's switch the switchyard repo, which holds the old tools, is archived on GitHub. Archiving is recoverable: a back-out unarchives it first. After the switch delegate, the flywheel scripts and the skills stay installed and untouched until all of these hold (owner ruling, 2026-12-20):
+At the switch the repo that holds the old tools is archived on GitHub, once no other repo uses them. Archiving is recoverable: a back-out unarchives it first. After the switch the old tools stay installed and untouched until all of these hold (owner ruling, 2026-12-20):
 
 - yard has run 3 days since the cutover with no back-out. A back-out restarts the 3 days from the next cutover;
 - one nightly backup push has succeeded at every destination;
@@ -317,7 +331,7 @@ Once all three conditions above hold, the old tools are removed by their own PRs
 
 ## 9. Roles and briefs
 
-Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The roles that move are each repo's role (roles.md section 1, Areas); the chief of staff stays a long session by design. Before the owner's ruling of 2026-12-19 (one role per repo) five roles were to move, each with its own area. The coordinator's draft is due before the roles trial (section 5a), where it is tested, and the others' before the switch (section 7). Fiber runs no trial (section 6), so its role's charter is first tested by the canary batch (section 10). After the switch each repo keeps its one role and the chief of staff stays outside yard (the Order section), by charter edits under roles.md section 1.
+Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The roles that move are each repo's role (roles.md section 1, Areas); the chief of staff stays a long session by design. Before the owner's ruling of 2026-12-19 (one role per repo) five roles were to move, each with its own area. The coordinator's draft is due before the roles trial (section 5a), where it is tested, and the others' before the switch (section 7). Where the repo has a proof run in place of a trial, its role's charter is first tested there and by the canary tickets (section 6). After the switch each repo keeps its one role and the chief of staff stays outside yard (the Order section), by charter edits under roles.md section 1.
 
 A role outside yard, as the chief of staff is, reads the store from a backup copy when `yardd` is down, with `yard --backup` (contracts.md, Migrations, "Reading a copy").
 
@@ -361,97 +375,31 @@ The text matched is the park's `seen` before hints are added; each matching hint
 
 `pattern` is matched as a case-sensitive substring of a park's text, whatever its reason. The hint is added to the park's `seen`. The taker sets the mark and unparks; the ticket does not go back to the old tools.
 
-## 10. Fiber's first batch
-
-This section says what is left before the first Fiber ticket runs on yard, and sets Fiber's first batch, the canary of section 6. Fiber's facts here come from its surveyor and flywheel roles.
-
-### When
-
-No yard lane on Fiber before the switch (section 7), which waits for v1.0.1 to drain on the old tools and the sandbox rerun to pass. Two pipelines merging in one repo is a risk with no gain: the first batch is the first work dispatched after the switch, once the rows of "What is left" are done. It is early Fiber 2 work, picked by the product role.
-
-### The first batch
-
-The first 5 Fiber tickets through yard are the canary. At least one is `needs-plan`, which takes Fiber's planning step first, and at least one must run on the Mac. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed; the fault is filed as a yard bug.
-
-Candidates from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a small blast radius when this section was written:
-
-| Issue | What | Why it fits |
-|---|---|---|
-| #6070 | Docs: what counts toward a connection's 4,096 unanswered commands | Docs only |
-| #5898 | One journey test failure | One test, one area |
-| #6069 | A tool-setup eval kit in `research/harness-bench` | No product code |
-| #5913 | Fix the new toolchain's lints | Mechanical, but it touches many files: it runs alone, after the others merge |
-
-The batch is picked again by the product role at the time, because issues listed here may have started or closed.
-
-The `needs-plan` and Mac tickets are picked with the rest. #6044, a flaky test that fails only on macOS, needs the Mac host: a Linux host can neither reproduce it nor prove a fix.
-
-Each canary ticket merges under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. There is no trial bar to pass: Fiber is already on yard, and the back-out (section 8) is the way off it.
-
-### Fiber's settings
-
-| Setting | Value |
-|---|---|
-| `only_label` | Unset. Fiber switches with no trial (section 6), so every issue is yard's from the import |
-| `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
-| `failed_test_pattern`, `passed_test_pattern` | cargo-nextest's failure line and its `PASS` line, measured from a real run before the batch starts. How a local check's failed and flaky tests are read, and the `test_report` that reads them from nextest's JUnit file instead, is repos.md section 2's |
-| `required_checks` | `["CI"]` |
-| `main_checks` | `["CI"]`, with `red_main_holds_merges = false` (order.md section 4 (Whether a red main holds merges)). Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. So a red `CI` on `main` holds no merge, while a ticket that fails only on main's break waits `main_red` and is not sent to a fix round. |
-| Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md section 4 (A red release run holds merges)). A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
-| `lanes` | 2 for the batch. The old tools are off by then (section 7, step 2) |
-| Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
-| Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
-| Pull requests | Opened as drafts, with the `mutants` label, and marked ready when the review rounds are done (below) |
-| Round limit | 4. Rounds 2 and 3 need Fiber's role's grant, which on yard is an unpark with a ruling |
-| Parks | Every park goes to Fiber's role, except host and tool parks, which go to the chief of staff (parks.md section 2; amended: owner 2026-12-19, one role per repo). The workaround that sends yard's own parks to design ends before Fiber is configured |
-
-### What is left
-
-| # | Item | Owner of the work |
-|---|---|---|
-| F1 | The new box installed, with yard's worker on it | Owner, then the yard coordinator |
-| F2 | Fiber's block in yard's config, as above; `yard doctor` clean for it | Yard coordinator |
-| F3 | Not needed: with no trial there is no `yard` label for the old tools' ready list to skip (section 6) | None |
-| F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on yardd's host read from the old tools' gate journals | Yard coordinator |
-| F5 | A second review for named paths (below) | Yard ticket |
-| F6 | The charter for Fiber's role on yard: what it decides and which parks it takes | Fiber's role, ratified as roles.md section 1 (Areas, Ratifying) says |
-| F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15. With no trial it is a baseline to compare the canary against, not a bar | Done |
-| F8 | t-350's findings that a second repo needs | Yard tickets |
-| F9 | Draft pull requests (below) | Done |
+## 10. Review and pull request rules a repo may set
 
 ### A second review for named paths
 
-Fiber's role asks for a second review, from a third model family or the role's approval on the PR, on changes to its reviewer, its sandbox and permission code, and its release and update channel. A quiet change there is a safety regression. Yard has no rule for this.
+Some code needs a second review, from a third model family or the role's approval on the PR: a product's sandbox and permission code, say, or its release and update channel. A quiet change there is a safety regression.
 
 A repo's config names the paths, with the role whose approval stands in for the second review:
 
 ```toml
 [repos."<owner>/<name>".second_review]
-paths = [
-  "crates/loop/src/reviewer", "crates/routing/src/reviewer", "crates/main/src/reviewer",
-  "crates/loop/src/sandbox", "crates/tools/src/shell/sandbox", "crates/loop/src/permission",
-  "crates/config/src/rules", "crates/contract/src/rules", "crates/log/src/escalations",
-  "crates/cli/src/login",
-  "crates/cli/src/release", "crates/cli/src/update",
-  "crates/extensions/src/release", "crates/extensions/src/update",
-  "scripts/release",
-]
+paths = ["src/sandbox", "src/permission", "src/login", "scripts/release"]
 role = "<role>"
 ```
 
-The paths are prefixes, so a test file beside the code matches too: weakening a test there is the same regression. The list is Fiber's, as its surveyor settled it: the reviewer, the sandbox and permission rules, the record of what the reviewer allowed, provider login, and the release and update channels of Fiber and its extensions.
+The paths are prefixes, so a test file beside the code matches too: weakening a test there is the same regression. The repo's role settles the list.
 
 When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for `role`'s approval of that head, given with `yard approve <ticket> --head <sha>`. The wait is a merge wait with cause `second_review`, not a park; `yard ticket show` and `yard status` show it and what it waits for. The merge step records what the head touches as `second_review.due`, and the pipeline's `second_review` node, after `behaviour_review`, runs the review once the findings already open are fixed. It takes the `review` list and skips every family on the ticket's build, fix and first review jobs, a first review attempt that failed included. A fix that later runs on the second reviewer's family voids that review: the merge waits for `role`. An approval counts only while its role is the repo's current `role`; after the role changes, an old approval neither merges the head nor stops the review. With none left the cause stays `second_review` and its detail says no third family is configured, until `role` approves. Its findings go through the usual fix rounds, and their verifies are that node's. An approval counts only for the head being merged: a new head needs a new one, with one exception (DECISION-1062-1). An approval of an earlier head carries to the head being merged when every commit after it, first parent, is a merge of main onto the one before, and the PR's diff against where it left main is byte-identical to the approved head's. The merge step then records `second_review.carried`, naming the role, the approved head (`from`) and the new head (`to`), and that counts as the role's approval of `to`. Any other change still needs a new approval, and so does a merge whose conflict resolution slipped in an edit, since the diff then differs. A commit the clone cannot read carries nothing.
 
-A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says; no review stands in for it. The files that change a required check are anything under `.github/workflows/`, whether or not `check_paths` lists it, those the repo's `check`, `check_build`, `check_test`, `check_tests`, `format` and `merge_check` commands name as a path (a command's first word, when it holds a `/`), and the prefixes of the key's `check_paths`. Yard guesses no further.
+A diff that changes what a required check does needs `role`'s approval whatever the paths; no review stands in for it. The files that change a required check are anything under `.github/workflows/`, whether or not `check_paths` lists it, those the repo's `check`, `check_build`, `check_test`, `check_tests`, `format` and `merge_check` commands name as a path (a command's first word, when it holds a `/`), and the prefixes of the key's `check_paths`. Yard guesses no further.
 
 The role is woken, not left to notice the wait (t-1158). When the merge step records `second_review.due`, `yardd` posts one `alert` to `role`: a root post about the ticket, which starts the role's activation (roles.md section 3). It names the ticket, its PR and head, the named paths or the files that change a required check, and the line to run, `yard approve <ticket> --head <sha>`. It is keyed by ticket and head, so a head posts once however often the merge step passes it; a new head that needs approval again posts again, and resolves the earlier head's alert. `yardd` resolves the alert when that head's approval is recorded (by `yard approve`, or carried from an earlier head), or when a third model family's review of it stands, and the activation it started then settles. It is written before the event, so a pass that fails between the two posts on the next.
 
-Until F5 merges, the batch carries no ticket that touches a named path.
-
 ### Draft pull requests
 
-Fiber's workflow keeps a pull request a draft until its review loop is done. A draft runs the same CI jobs, with mutation tests only once the `mutants` label is on, and reports its verdict as `CI (draft)`. Marking the PR ready runs CI again at the same head, reusing that head's mutation pass, and reports the required `CI`.
+A repo may keep a pull request a draft until its review loop is done, with CI reporting under another name meanwhile: the first repo's draft reports `CI (draft)`, runs mutation tests only once the `mutants` label is on, and reports the required `CI` when the PR is marked ready.
 
 A repo's config says so:
 
@@ -462,7 +410,7 @@ labels = ["mutants"]
 draft_checks = ["CI (draft)"]
 ```
 
-With `draft` set, yard opens the PR as a draft carrying `labels`. While GitHub shows the PR as a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks` (a PR that is already ready, marked by hand or adopted ready, is judged against `required_checks`), so the review rounds and their fix pushes go on as usual. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not yard's.
+With `draft` set, yard opens the PR as a draft carrying `labels`. While GitHub shows the PR as a draft, CI on a pushed head is judged against `draft_checks` in place of `required_checks` (a PR that is already ready, marked by hand or adopted ready, is judged against `required_checks`), so the review rounds and their fix pushes go on as usual. When the last review round ends with no open finding, yard marks the PR ready and the head waits for `required_checks` as usual. A head pushed after that, by a fix for a failed check, keeps the PR ready. A role waits for either set to end with `ticket:<id>:ci_ended` (roles.md section 2a, CI ending on a head). Marking ready is yard's own GitHub call, made with yardd's credentials, so a lane needs no new permission. It needs the same pull request write access yard already uses to open PRs; if the App's installation on a repo lacks it, widening the installation is the owner's decision, not yard's.
 
 The details:
 
@@ -470,12 +418,6 @@ The details:
 - The PR is marked ready at the merge step, after a merge hold is read, through GitHub's GraphQL `markPullRequestReadyForReview`; REST has no call for it. The record gets `pr.ready`, and from then on every head waits for `required_checks`, as does the CI wait clock.
 - An error that may clear (a 5xx, a timeout, a rate limit) is waited out once, as other GitHub calls are, and recorded as `pr.ready_retry`. A refusal (403, 404, 422), or a second such error, parks with cause `ready_failed`, with GitHub's status and message in `seen`. The park goes to the role `[alerts] host` names, the chief of staff (parks.md, section 2).
 - `yard doctor` reads the agents App's installation on each repo with `draft = true` and fails when it lacks `pull_requests: write`. When it cannot read the installation, for example because the key is readable only by yardd, it says so in a note. Yard never widens the installation.
-
-### Not in the batch
-
-- A ticket that needs a provider's credentials for a live-model test.
-- A second fix PR on a ticket whose first PR is still open. The old tools split such a fix into a new ticket. Yard does the same until it is shown to be common.
-- The old tools' removal for Fiber. That is section 8's, once its conditions hold.
 
 ## Open
 
@@ -493,9 +435,3 @@ The details:
 | `src/conductor/event.rs` | `parked` reason `imported`; `ticket.reopened`; the close reasons `quiet` and `returned` |
 | contracts.md CLI | `yard import github`, `yard export github`, `yard ticket return`, `yard ticket label`, `yard ticket milestone`, `yard ticket hold`, `yard ticket capture`, `yard ticket new --diagnose-first`, `yard archive search`, `yard archive show`; the mark `not-harness:<name>` |
 | briefs | `{{docs}}`; the existing-work paragraph of section 4 |
-
-## Old amendment numbers
-
-| Old amendment | Now in |
-|---|---|
-| Amendment 2026-12-12: Fiber's first batch | Section 10, "Fiber's first batch" |

@@ -504,9 +504,13 @@ impl Store {
         let commitments: Vec<(i64, String, i64)> = statement
             .query_map([role], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
             .collect::<Result<_, _>>()?;
+        // A due post opens with its headline line and a blank line, then
+        // `C-<id>: ` (an older one has no headline): the LIKE finds both
+        // shapes and `is_fire_of` drops any other match.
         let mut fires = self.conn.prepare(
-            "SELECT id, at FROM posts
-             WHERE kind = 'due' AND addressee = ?1 AND at >= ?2 AND body LIKE ?3
+            "SELECT id, at, body FROM posts
+             WHERE kind = 'due' AND addressee = ?1 AND at >= ?2
+               AND (body LIKE ?3 OR body LIKE ?4)
              ORDER BY id",
         )?;
         // The activations that took the fire at `at` on post `post`: those on
@@ -519,7 +523,9 @@ impl Store {
                  WHERE role = ?1 AND subject_kind = 'due' AND subject_id = 'F-' || ?2
                  UNION
                  SELECT MIN(id) FROM activations
-                 WHERE role = ?1 AND subject_kind = 'due' AND subject_id = ?3
+                 WHERE role = ?1 AND subject_kind = 'due'
+                   AND (subject_id = ?3 OR subject_id IN (SELECT 'R-' || batch
+                        FROM reminder_batch_members WHERE commitment = ?3))
                    AND retry_of IS NULL AND COALESCE(started_at, queued_at) >= ?4
                  UNION
                  SELECT a.id FROM activations a JOIN taken t ON a.retry_of = t.id)
@@ -529,9 +535,25 @@ impl Store {
         let mut lines = Vec::new();
         for (id, trigger, created) in commitments {
             let posts: Vec<(i64, i64)> = fires
-                .query_map(params![role, period.since.0, format!("C-{id}: %")], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?
+                .query_map(
+                    params![
+                        role,
+                        period.since.0,
+                        format!("C-{id}: %"),
+                        format!("%\n\nC-{id}: %"),
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                        ))
+                    },
+                )?
+                .filter_map(|row| match row {
+                    Ok((post, at, body)) => is_fire_of(&body, id).then_some(Ok((post, at))),
+                    Err(error) => Some(Err(error)),
+                })
                 .collect::<Result<_, _>>()?;
             let mut idle = 0_i64;
             let mut seen: BTreeMap<i64, i64> = BTreeMap::new();
@@ -700,11 +722,7 @@ impl Store {
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
-        let mut live: Vec<super::RepoDecision> = self
-            .repo_decisions(None, Some(role))?
-            .into_iter()
-            .filter(|decision| decision.state.live())
-            .collect();
+        let mut live: Vec<super::RepoDecision> = self.live_role_repo_decisions(role)?;
         live.sort_by_key(|decision| {
             (
                 decision.state != super::RepoDecisionState::Lapsed,
@@ -739,7 +757,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let words: Vec<Vec<String>> = decisions
             .iter()
-            .map(|(_, _, text)| normal_words(text))
+            .map(|(_, _, text)| normal_words(&compared_text(text)))
             .collect();
         // Newest first by the later of the two: the first index is newer.
         for later in 0..decisions.len() {
@@ -781,10 +799,9 @@ impl Store {
                     .closed_by
                     .map_or(String::new(), |by| format!(" (closed by J-{by})"));
                 format!(
-                    "- {} A-{} {}, {}{closed}: {}\n",
+                    "- {}{}, {}{closed}: {}\n",
                     line.name(),
-                    line.activation,
-                    line.session_id,
+                    line.source(),
                     when(line.at),
                     one_line(&line.text)
                 )
@@ -875,6 +892,29 @@ fn percentile(values: &[i64], p: usize) -> i64 {
     values[rank - 1]
 }
 
+/// `text` without the standard note headline (`A note for the next job on
+/// t-<n>`) when it leads, and without its `Read at` line: a note's shape,
+/// not its own words, so two notes share nothing for carrying them.
+fn compared_text(text: &str) -> String {
+    let text = text.trim();
+    let read_at = super::major::read_at_line(text).map(|(index, _)| index);
+    text.lines()
+        .enumerate()
+        .filter(|(index, line)| Some(*index) != read_at && !(*index == 0 && is_headline(line)))
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Whether `line` is a note's headline: `A note for the next job on t-<n>`.
+fn is_headline(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("A note for the next job on t-")
+        .is_some_and(|number| {
+            !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
 /// `text` lowercased, with punctuation dropped, as words.
 pub fn normal_words(text: &str) -> Vec<String> {
     text.to_lowercase()
@@ -895,6 +935,15 @@ pub fn shared_run(one: &[String], two: &[String], n: usize) -> Option<String> {
     two.windows(n)
         .find(|run| runs.contains(run))
         .map(|run| run.join(" "))
+}
+
+/// Whether a due post's `body` is a fire of commitment `id`: `C-<id>: ` opens
+/// the body (an older post), or opens the text under its headline line and
+/// the blank line after it. `C-20: ` does not match `C-201: `.
+fn is_fire_of(body: &str, id: i64) -> bool {
+    let line = format!("C-{id}: ");
+    let below = body.split_once("\n\n").map_or(body, |(_, rest)| rest);
+    body.starts_with(&line) || below.starts_with(&line)
 }
 
 #[cfg(test)]
@@ -1126,6 +1175,61 @@ mod tests {
     }
 
     #[test]
+    fn notes_sharing_only_the_headline_and_read_at_line_do_not_recur() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        activation(&store, "post:1", (now - 9000, now - 8000), "settled");
+        for (title, at, text) in [
+            ("one", now - 7000, "Keep the old flag."),
+            ("two", now - 6000, "Split the parser first."),
+        ] {
+            let ticket = ticket(&store, title, &[]).id;
+            let body = format!("A note for the next job on {ticket}\nRead at: none.\n{text}");
+            let id = decision(&store, at, &body);
+            set(&store, id, "ticket", ticket.0.into());
+        }
+        let period = store.improve_period(ROLE).unwrap();
+        let reach = store.improve_reach(ROLE, &period).unwrap();
+        assert_eq!(reach, Vec::<String>::new());
+    }
+
+    #[test]
+    fn notes_sharing_eight_words_of_their_own_text_recur_with_that_run() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        activation(&store, "post:1", (now - 9000, now - 8000), "settled");
+        let [(one, t1), (two, t2)] = [
+            (
+                "one",
+                now - 7000,
+                "First retry the build once before you park on flakes.",
+            ),
+            (
+                "two",
+                now - 6000,
+                "Always retry the build once before you park on timeouts.",
+            ),
+        ]
+        .map(|(title, at, text)| {
+            let ticket = ticket(&store, title, &[]).id;
+            let body =
+                format!("A note for the next job on {ticket}\nRead at 0123456789ab.\n{text}");
+            let id = decision(&store, at, &body);
+            set(&store, id, "ticket", ticket.0.into());
+            (id, ticket)
+        });
+        let period = store.improve_period(ROLE).unwrap();
+        let reach = store.improve_reach(ROLE, &period).unwrap();
+        assert_eq!(
+            reach,
+            vec![format!(
+                "- Recurring: P-{one} on {t1} and P-{two} on {t2} share \
+                 \"retry the build once before you park on\"\n"
+            )]
+        );
+    }
+
+    #[test]
     fn a_run_is_due_at_each_divisible_hour_and_a_missed_one_runs_once() {
         let (store, clock) = store(24);
         // No activation yet: nothing to review.
@@ -1290,13 +1394,59 @@ mod tests {
         );
     }
 
+    /// A fire as yardd writes it now: the headline line, a blank line, then
+    /// the commitment's text.
     fn fire(store: &Store, at: i64) -> i64 {
         post(
             store,
             ("yardd", ROLE, "due"),
             at,
-            "C-1: check CI\ntrigger: every:1h\n",
+            &format!(
+                "{ROLE} has owed a reply here for 1 day\n\nC-1: check CI\ntrigger: every:1h\n"
+            ),
         )
+    }
+
+    #[test]
+    fn a_fire_in_the_old_shape_is_counted_and_c_20_does_not_match_c_201() {
+        let (store, _) = store(24);
+        let now = 10 * DAY_MS;
+        for id in [20, 201] {
+            execute(
+                &store,
+                "INSERT INTO commitments (id, role, trigger, text, state, created_at, created_by, repeat)
+                 VALUES (?1, ?2, 'every:1h', 'check CI', 'open', 0, ?2, 1)",
+                params![id, ROLE],
+            );
+        }
+        // The period starts at the first activation, so one comes first.
+        activation(&store, "post:9", (now - 5000, now - 4900), "settled");
+        // C-201 fired once in the old shape and once headlined; C-20 never.
+        post(
+            &store,
+            ("yardd", ROLE, "due"),
+            now - 1000,
+            "C-201: check CI\ntrigger: every:1h\n",
+        );
+        post(
+            &store,
+            ("yardd", ROLE, "due"),
+            now - 500,
+            &format!(
+                "{ROLE} has owed a reply here for 1 day\n\nC-201: check CI\ntrigger: every:1h\n"
+            ),
+        );
+        let period = store.improve_period(ROLE).unwrap();
+        let repeating = store.improve_repeating(ROLE, &period).unwrap();
+        let line = |id: &str| {
+            repeating
+                .iter()
+                .find(|line| line.starts_with(&format!("- C-{id} ")))
+                .unwrap_or_else(|| panic!("no line for C-{id}: {repeating:?}"))
+                .clone()
+        };
+        assert!(line("201").contains(": 2 fires, "), "{repeating:?}");
+        assert!(line("20").contains(": 0 fires, "), "{repeating:?}");
     }
 
     #[test]
@@ -1348,6 +1498,22 @@ mod tests {
             repeating[0].ends_with(": 5 fires, 400 tokens, 3 with no write\n"),
             "{repeating:?}"
         );
+    }
+
+    #[test]
+    fn a_fire_yardd_wrote_is_counted() {
+        let (store, _) = store(24);
+        execute(
+            &store,
+            "INSERT INTO commitments (role, trigger, text, state, created_at, created_by, repeat)
+             VALUES (?1, 'every:1h', 'check CI', 'open', 0, ?1, 1)",
+            [ROLE],
+        );
+        let commitment = store.commitment(1).unwrap();
+        store.fire(&commitment, "", None).unwrap().unwrap();
+        let period = store.improve_period(ROLE).unwrap();
+        let repeating = store.improve_repeating(ROLE, &period).unwrap();
+        assert!(repeating[0].contains(": 1 fires, "), "{repeating:?}");
     }
 
     #[test]

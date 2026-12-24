@@ -5,6 +5,7 @@
   "closed_at": null,
   "decisions": [
     {
+      "asked": null,
       "at": 1796216280000,
       "decided_by": "surveyor",
       "id": "D-41-1",
@@ -18,16 +19,20 @@
     "The notice fades after 10 s",
     "docs/tui.md states it"
   ],
+  "filed_by": null,
   "findings": [],
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
   "group": "flight",
+  "has_done_when": true,
   "host": "box",
   "id": "t-41",
   "intro": "## Problem\n\nThe notice stays up.\n\n## After this\n\nThe notice fades.",
   "issue": 5277,
   "issue_url": "https://github.com/example/fiber/issues/5277",
+  "jobs_without_session": 0,
+  "checks_without_session": 0,
   "labels": [],
   "merge_hold": {
     "by": "flywheel",
@@ -169,9 +174,11 @@
   "revision": 1,
   "round_causes": [],
   "rounds": 0,
+  "sections": [],
   "shelves": [],
   "spend": {
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "cost_usd": 0.0,
     "estimated_usd": 0.0,
     "jobs": 0,

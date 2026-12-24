@@ -17,18 +17,40 @@ pub(super) fn commitment_command(
             when,
             then,
             repeat,
+            even_if_closed,
+            on_time,
+            ticket,
+            no_event,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
-            match repeat {
+            if *on_time {
+                store.check_on_time(when)?;
+            }
+            store.check_no_event(when, *repeat, no_event.as_deref())?;
+            let add = || match repeat {
                 true => store.add_repeating_commitment(
                     role,
                     when,
                     then,
                     cap,
                     role_config.max_tokens_per_day,
-                )?,
-                false => store.add_commitment(role, when, then, cap)?,
+                ),
+                false if *on_time => {
+                    store.add_commitment_on_time(role, when, then, cap, *even_if_closed)
+                }
+                false if *even_if_closed => {
+                    store.add_commitment_even_if_closed(role, when, then, cap)
+                }
+                false => store.add_commitment(role, when, then, cap),
+            };
+            let about = || match ticket {
+                Some(ticket) => store.add_commitment_about(*ticket, when, add),
+                None => add(),
+            };
+            match no_event {
+                Some(no_event) => store.add_commitment_standing_in(no_event, about)?,
+                None => about()?,
             }
         }
         CommitmentCommand::List { role, state } => {
@@ -40,6 +62,7 @@ pub(super) fn commitment_command(
                     CommitmentState::Fired,
                     CommitmentState::Done,
                     CommitmentState::Dropped,
+                    CommitmentState::Met,
                 ],
                 None => &[CommitmentState::Open, CommitmentState::Fired],
                 Some(other) => {
@@ -82,6 +105,15 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
         commitment.trigger,
         escape(&commitment.text)
     )
+}
+
+/// The warnings on a body just written to `ticket`; none for one filed from
+/// a failure, which opens with the failure itself.
+fn opening_warnings(ticket: &Ticket, body: &str) -> Vec<String> {
+    match ticket.filed_by == crate::store::YARDD {
+        true => Vec::new(),
+        false => crate::ticket_body::warnings(&ticket.id.to_string(), body),
+    }
 }
 
 /// A title `yard ticket create` or `yard ticket edit --title` takes: at most
@@ -166,8 +198,12 @@ pub(super) fn ticket_command(
                 }
                 store.ticket(ticket.id)
             })?;
+            let notes = opening_warnings(&ticket, &fields.body);
             let text = ticket_line(&ticket);
-            Output::new(ticket, text)
+            Ok(Output {
+                notes,
+                ..Output::new(ticket, text)?
+            })
         }
         TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
         TicketCommand::Template(TicketTemplateArgs { repo }) => {
@@ -210,8 +246,23 @@ pub(super) fn ticket_command(
             merge_only: true,
             why,
             by,
+            until,
             ..
-        }) => merge_hold(store, *ticket, *clear, why.as_deref(), named(by)?),
+        }) => {
+            let by = named(by)?;
+            let Some(until) = until else {
+                return merge_hold(store, *ticket, *clear, why.as_deref(), by);
+            };
+            if *clear {
+                return Err(CliError::Usage(
+                    "--clear takes no --until: it removes the hold and its trigger".to_string(),
+                ));
+            }
+            let hosts: Vec<String> = config.hosts.keys().cloned().collect();
+            let why = why.as_deref();
+            store.set_merge_hold_until(*ticket, by, why, until, &hosts)?;
+            merge_held_output(store, *ticket, by)
+        }
         TicketCommand::Hold(HoldArgs { why: Some(_), .. }) => Err(CliError::Usage(
             "--why goes with --merge-only: a start hold needs no reason".to_string(),
         )),
@@ -344,7 +395,19 @@ pub(super) fn ticket_command(
                 let filed = store.split_by_hand(*ticket, named(by)?, &slices)?;
                 let names: Vec<String> = filed.iter().map(ToString::to_string).collect();
                 let text = format!("{ticket} split into {}", names.join(", "));
-                return Output::new(json!({"ticket": ticket, "slices": filed}), text);
+                let written = slices.as_array().into_iter().flatten();
+                let notes = filed
+                    .iter()
+                    .zip(written)
+                    .flat_map(|(id, slice)| {
+                        let body = slice["body"].as_str().unwrap_or_default();
+                        crate::ticket_body::warnings(&id.to_string(), body)
+                    })
+                    .collect();
+                return Ok(Output {
+                    notes,
+                    ..Output::new(json!({"ticket": ticket, "slices": filed}), text)?
+                });
             }
             let event = Event::CloseRequested {
                 reason: note.clone(),
@@ -363,6 +426,12 @@ pub(super) fn ticket_command(
                     Output::new(row, text)
                 }
             }
+        }
+        TicketCommand::Reopen(TicketReopenArgs { ticket, by }) => {
+            let by = named(by)?;
+            store.reopen_by_hand(*ticket, by)?;
+            let text = format!("{ticket} reopened by {by}");
+            Output::new(json!({"ticket": ticket}), text)
         }
         TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;
@@ -447,7 +516,14 @@ pub(super) fn ticket_command(
                 named(by)?,
                 edited.revision
             );
-            Output::new(row, text)
+            let notes = body
+                .as_deref()
+                .map(|body| opening_warnings(&edited, body))
+                .unwrap_or_default();
+            Ok(Output {
+                notes,
+                ..Output::new(row, text)?
+            })
         }
         TicketCommand::Priority(TicketPriorityArgs {
             ticket,
@@ -534,6 +610,8 @@ pub(super) fn run_pass(
     // starting one, so it says which at its start (D-474-1).
     let unread: Vec<&str> = [
         (JobKind::Diagnose, "diagnose"),
+        (JobKind::Plan, "plan"),
+        (JobKind::PlanVerify, "plan verify"),
         (JobKind::Review, "review"),
         (JobKind::Behaviour, "behaviour review"),
         (JobKind::Verify, "verify"),
@@ -629,6 +707,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             host,
             detail,
         } => format!("the host check {check} on {host}: {detail}"),
+        Wait::Blockers(why) => format!("open blockers: {why}"),
         Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
@@ -637,6 +716,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
+        Wait::BuildSlot(host) => format!("a free build slot on {host}"),
         Wait::NoTools(host) => {
             format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
         }
@@ -738,12 +818,19 @@ pub(super) fn merge_hold(
     by: &str,
 ) -> Result<Output, CliError> {
     store.set_merge_hold(ticket, !clear, by, why)?;
+    if !clear {
+        return merge_held_output(store, ticket, by);
+    }
     let mut output = show(store, ticket)?;
-    output.text = match clear {
-        true => format!("{ticket}'s merge hold cleared by {by}\n{}", output.text),
-        false => format!("{ticket}'s merge held by {by}\n{}", output.text),
-    };
-    if !clear && store.ticket(ticket)?.fixes_main {
+    output.text = format!("{ticket}'s merge hold cleared by {by}\n{}", output.text);
+    Ok(output)
+}
+
+/// What setting a merge hold prints.
+fn merge_held_output(store: &Store, ticket: TicketId, by: &str) -> Result<Output, CliError> {
+    let mut output = show(store, ticket)?;
+    output.text = format!("{ticket}'s merge held by {by}\n{}", output.text);
+    if store.ticket(ticket)?.fixes_main {
         output.notes.push(format!(
             "{ticket} is marked as fixing main: while its merge is held, a red main stays red"
         ));
@@ -839,6 +926,12 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             format_at(hold.since),
             hold.why
         );
+        if let Some((until, never)) = store.merge_hold_until(id)? {
+            text += &match never {
+                false => format!("\nmerge hold clears when {until}"),
+                true => format!("\nmerge hold stays: {until} can no longer fire"),
+            };
+        }
     }
     // Why it waits now (worker.md section 6b).
     let waiting = store.open_wait(id)?;
@@ -863,8 +956,12 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     if !ticket.body.is_empty() {
         text += &format!("\n\n{}", ticket.body);
     }
+    let unparks = store.pending_until(id)?;
     if let Some(park) = store.open_park(id)? {
         text += &format!("\n\n{}", post_text(&park));
+    }
+    if let Some(trigger) = &unparks {
+        text += &format!("\nunparks when {trigger}");
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -875,6 +972,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     let mut value = serde_json::to_value(ticket)?;
     value["note"] = serde_json::to_value(&note)?;
+    value["unparks"] = json!(unparks);
     value["saved_work"] = match saved {
         Some((reference, commit)) => json!({ "ref": reference, "commit": commit }),
         None => Value::Null,

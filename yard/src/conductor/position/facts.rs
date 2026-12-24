@@ -10,6 +10,9 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
+/// What failed in a local check that names nothing.
+pub const UNNAMED_CHECK: &str = "check";
+
 /// A run `ci.cancelled_for_fix` records. The cancel endpoint takes only the
 /// run, so GitHub may have cancelled a later attempt than `attempt`: a
 /// later attempt that ended `cancelled` is that cancel too (t-913).
@@ -105,6 +108,10 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The failure, with its `command` node when it was a command's, that
+    /// a placement at `check` dropped while the ticket was parked: a ruled
+    /// unpark of that park puts it back, so its repair starts (t-1463).
+    pub placed_over: Option<(CheckFailed, Option<String>)>,
     /// The tests the last failed check named, failed or still running at
     /// its timeout, kept until a check passes: the next check runs them
     /// first (ci-throughput.md section 5, "Order of tests").
@@ -132,8 +139,21 @@ pub struct Facts {
     /// failed there (`wait_ci.merged_main_before_rerun`'s `failed`): a
     /// failure on a later head naming one of them again is a repeat, sent to
     /// the fix with no second merge of main or rerun (t-1104). Cleared by a
-    /// build, a fix, a pass of CI, and a merge of main that names no failure.
+    /// build, a fix, a pass of CI, and a merge of main by wait_ci that names
+    /// no failure. A repaired merge that names no failure keeps it (t-1587).
     pub ci_merged_failure: Option<(CommitSha, Vec<String>)>,
+    /// The merge of main a failed local check made, with what failed in
+    /// that check on the head merged onto
+    /// (`wait_ci.merged_main_before_rerun`'s `check_failed`): a local check
+    /// on that merge failing on one of them again is a repeat, sent to the
+    /// repair with no second merge of main (t-1226). Replaced by the next
+    /// merge of main before a rerun; it names the merge, so it is read only
+    /// while that merge is the checked head.
+    pub check_merged_failure: Option<(CommitSha, Vec<String>)>,
+    /// How many local check failures in a row named nothing (t-1531): each
+    /// that a merge of main was made for. A pass, a repair or a named
+    /// failure starts the count again; a timeout leaves it.
+    pub unnamed_checks: u32,
     /// The failed checks that rerun was asked for.
     pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
@@ -181,6 +201,9 @@ pub struct Facts {
     /// Each finding's latest evidence, with the fix job that gave it, in
     /// the order the findings first got one.
     pub evidence: Vec<(FindingId, JobId, String)>,
+    /// The latest free evidence a fix gave, keyed by no finding, with the
+    /// fix job that gave it (t-1237).
+    pub free_evidence: Option<(JobId, String)>,
     /// Each finding's cause, from the last `review.done` or `verify.done`
     /// that set it. A finding with none reads as `implementation`.
     pub causes: Vec<(FindingId, Cause)>,
@@ -241,6 +264,8 @@ pub struct Facts {
     pub ready_retried: bool,
     /// The pushed commit and GitHub's message of the last refusal.
     pub refused: Option<(CommitSha, String)>,
+    /// A build's preflight refreshed main; this head is not a build result.
+    pub build_refresh_pending: bool,
     /// A merge of main that conflicted and was sent to a fix job, not yet
     /// repaired or parked: the next pass waits on or judges that job.
     pub merge_repair: Option<MergeRepair>,
@@ -344,7 +369,7 @@ pub struct Facts {
     /// The failure a plain unpark dropped to rerun the check; the rerun's
     /// failure parks with its log, so a later ruling can start the repair.
     pub rerun_failure: Option<CheckFailed>,
-    /// `yard unpark --recheck` released a check-step `job_failed` park and
+    /// `yard unpark --recheck` released an eligible check-step park and
     /// no check has ended since: the check runs again, and a failure goes to
     /// the repair, as a first failure does (parks.md section 3a).
     pub recheck: bool,
@@ -389,15 +414,36 @@ pub struct Facts {
     /// A fix ended since the last placement: a walk placed at a fix node
     /// finds it done (t-898).
     pub placed_fixed: bool,
+    /// The ticket's newest job at the last placement
+    /// (`ticket.placed`, `after_job`).
+    pub placed_after: Option<JobId>,
+    /// The last failed check on record, on whatever head: a repair placed on
+    /// an unchecked head is told of it. A failed command is not one (t-1534).
+    pub last_check_failed: Option<CheckFailed>,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:
     /// what tells a node that went with a pipeline change.
     pub last_done: Option<Event>,
     /// How many times each node's work ended, for a node's `limit`: a job
-    /// node by its brief's name (`build`, `diagnose`, `questions`), a
+    /// node by its brief's name (`build`, `diagnose`, `questions`, `plan`,
+    /// `plan-verify`), a
     /// `command` node by its own name, counted when its command passed or failed.
     pub node_runs: std::collections::BTreeMap<String, u32>,
+    /// Each plan verify's verdict, in order, `true` for `done`: the k-th
+    /// visit of a `plan_verify` node is the k-th (`docs/design/pipeline.md`,
+    /// section 1).
+    pub plan_verdicts: Vec<bool>,
+    /// The plans and plan verifies on record at the last placement: a walk
+    /// placed at a `plan` or `plan_verify` node counts results after them,
+    /// so an old plan or verdict does not answer the new visit.
+    pub placed_plan_base: (u32, usize),
+    /// The newest plan a `plan.done` gave, which the plan verify and the
+    /// build read.
+    pub plan: Option<String>,
+    /// The findings of the newest `plan_verify.done`: the next plan job
+    /// revises the plan with them. Empty once it passed.
+    pub plan_findings: Vec<String>,
     /// The checks that ended on the head since the last unpark or
     /// placement, in order, `true` for a pass: each visit of a `check` node
     /// in a cycle is the outcome of its own.
@@ -481,6 +527,23 @@ impl Facts {
     pub(super) fn settle_owed(&mut self) {
         self.merge_owed = false;
         self.owed_failure = None;
+    }
+
+    /// A placement at `check`: the failure left standing, its repair and
+    /// the repair an earlier ruling owed are dropped. The repair limits stay
+    /// (`repaired`, `repair_unchanged`, `rerun_unchanged`), and so does the
+    /// ruling of a fix round still to run.
+    pub(super) fn drop_owed_repair(&mut self) {
+        self.check_failed = None;
+        self.command_failed = None;
+        self.recheck = false;
+        self.settle_owed();
+        if !matches!(
+            self.fix_owed,
+            Some(ParkReason::Surveyor | ParkReason::WorkflowEdit)
+        ) {
+            self.answering = None;
+        }
     }
 
     /// What a ruling's repair answers on a check-step `job_failed` park
@@ -581,6 +644,10 @@ pub struct MergeRepair {
     /// What failed in CI when this merge began; see
     /// [`Event::MergeRepairStarted`].
     pub failed: Vec<String>,
+    /// The worktree was made again after the repair started. The new one is
+    /// clean on the last real commit, with no merge in progress, so main is
+    /// merged again before a new job starts.
+    pub rerooted: bool,
 }
 
 /// A merge of main a fix job finished (`merge.repaired`).

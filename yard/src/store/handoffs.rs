@@ -46,7 +46,8 @@ enum Shape {
     Count,
     /// A fix's claims: `{"F-<id>": {"claim": <word>, "line": <one line>}}`.
     Claims,
-    /// A fix's evidence: `{"F-<id>": <at most 20 lines>}`.
+    /// A fix's evidence: `{"F-<id>": <at most 20 lines>}`, or one text of
+    /// at most 20 lines for a fix sent no finding (t-1237).
     Evidence,
     /// A diagnosis's reproduction: `{"test", "command", "local", "ci_job"}`.
     Reproduce,
@@ -175,6 +176,11 @@ const AUTHOR: &[&str] = &["done", "question", "blocked"];
 /// Who reads a diagnosis's fields: the builder, reviewers and roles.
 const DIAGNOSIS: &[Reader] = &[Author, Reviewer, Role];
 const REVIEWER: &[&str] = &["approved", "findings"];
+/// A plan verify's outcomes: `done` passes the plan, `findings` sends it
+/// back to the planner (`docs/design/pipeline.md`, section 1).
+const PLAN_VERIFY: &[&str] = &["done", "findings", "question", "blocked"];
+/// Who reads a plan: the builder, the plan's verifier, reviewers and roles.
+const PLAN: &[Reader] = &[Author, Reviewer, Role];
 
 /// The shipped form of `node` (section 3's table), or `None` for a node
 /// with none.
@@ -246,6 +252,26 @@ pub fn form(node: &str) -> Option<Form> {
                 STATE,
             ],
         ),
+        // The plan, posted on the ticket; a revision answers the findings
+        // the plan verify sent back.
+        "plan" => author(
+            "plan",
+            &[text("plan", Need::Filled, None, PLAN), TRAPS, STATE],
+        ),
+        // A `findings` end needs at least one finding, a `done` none
+        // (checked by `plan_verify_faults`).
+        "plan-verify" => Form {
+            name: "plan-verify",
+            outcomes: PLAN_VERIFY,
+            fields: std::iter::once(shaped(
+                "findings",
+                Shape::Strings,
+                Need::No,
+                &[Author, Role],
+            ))
+            .chain(ENDS)
+            .collect(),
+        },
         // The repair of a merge of main: what it resolved is the merge
         // commit; the form carries only what the next session needs.
         "merge" => author("merge", &[TRAPS, STATE]),
@@ -267,6 +293,8 @@ pub fn form(node: &str) -> Option<Form> {
                 json_field("causes", Need::No, &[Role]),
                 json_field("elsewhere", Need::No, &[Role]),
                 json_field("quotes", Need::No, &[Role]),
+                json_field("failed", Need::No, &[Role]),
+                json_field("titles", Need::No, &[Role]),
             ],
         },
         _ => return None,
@@ -283,6 +311,8 @@ pub fn node_of(kind: JobKind) -> Option<&'static str> {
         JobKind::Questions => Some("questions"),
         JobKind::Review | JobKind::Behaviour => Some("review"),
         JobKind::Verify => Some("verify"),
+        JobKind::Plan => Some("plan"),
+        JobKind::PlanVerify => Some("plan-verify"),
         JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise => None,
     }
 }
@@ -437,9 +467,28 @@ pub fn validate_against(
     if node == "diagnose" && outcome == "done" {
         faults.extend(diagnosis_faults(&given));
     }
+    if node == "plan-verify" {
+        faults.extend(plan_verify_faults(outcome, &given));
+    }
     match faults.is_empty() {
         true => Ok(Value::Object(given)),
         false => Err(faults),
+    }
+}
+
+/// What is wrong with a plan verify's `findings` for `outcome`: a
+/// `findings` end names at least one, a `done` none.
+fn plan_verify_faults(outcome: &str, given: &Map<String, Value>) -> Vec<String> {
+    let count = given
+        .get("findings")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    match outcome {
+        "findings" if count == 0 => vec!["`findings`: a findings end names at least one".into()],
+        "done" if count > 0 => {
+            vec!["`findings`: a done end names none; end `findings` to send the plan back".into()]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -496,10 +545,27 @@ fn claims_faults(value: &Value) -> Vec<String> {
 }
 
 /// What is wrong with a fix's `evidence`: keyed `F-<id>`, each at most
-/// [`EVIDENCE_LINES`] lines and not blank.
+/// [`EVIDENCE_LINES`] lines and not blank; or one text as long, the free
+/// evidence of a fix a placement sent no finding (t-1237).
 fn evidence_faults(value: &Value) -> Vec<String> {
+    if let Some(text) = value.as_str() {
+        // One text counts every line, blank ones too: blank lines are no
+        // way round the limit.
+        // Leading blank lines count too: they are kept in what is stored.
+        let lines = text.trim_end().lines().count();
+        return match lines {
+            _ if text.trim().is_empty() => vec!["`evidence`: empty".to_string()],
+            n if n > EVIDENCE_LINES => {
+                vec![format!("`evidence`: {n} lines, at most {EVIDENCE_LINES}")]
+            }
+            _ => Vec::new(),
+        };
+    }
     let Some(map) = value.as_object() else {
-        return vec!["`evidence`: must be an object, `{\"F-<id>\": \"...\"}`".to_string()];
+        return vec![
+            "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`, or one text when you were sent no finding"
+                .to_string(),
+        ];
     };
     let mut faults = Vec::new();
     for (key, text) in map {
@@ -828,8 +894,8 @@ impl Store {
     /// `form`, checked against its node's form. `token_job` is the job the
     /// caller's token names. Refused, with one line per fault, for a token
     /// that names no job or another one, a job that is not `lane`'s, one
-    /// that has ended, one that already recorded a handoff, and a form that
-    /// does not pass. On
+    /// that has ended, one that already recorded a handoff, one whose verdict
+    /// [`Store::close_verdict`] closed, and a form that does not pass. On
     /// success the form, every string leak-scanned, is stored in `handoffs`
     /// and `job.ended` is appended, in one transaction.
     pub fn end_job_with_form(
@@ -892,6 +958,11 @@ impl Store {
         if state.is_some() {
             return Err(refuse(format!("job {key} has ended")));
         }
+        if self.verdict_closed(JobId(job))? {
+            return Err(refuse(format!(
+                "job {key} lost Fiber's hub: a verdict it gives now is not taken"
+            )));
+        }
         let kind: JobKind = serde_json::from_value(Value::String(kind))?;
         // A check repair or a merge repair runs as a build or fix job: the
         // conductor records its node when it starts it.
@@ -917,14 +988,19 @@ impl Store {
             Ok(form) => form,
             Err(faults) => return self.refused_form(tx, lane, job, node, faults),
         };
-        // A reviewer's findings, and its outcome against them. A verify was
-        // sent every open finding of the ticket.
+        // A reviewer's findings, and its outcome against them. A verify names
+        // the findings it was started with, one settled since included: its
+        // start records them, and the column's migration did for one then in
+        // flight. One with none recorded is read against those open now.
         let sent: Vec<_> = match node {
-            "verify" => self
-                .open_findings(ticket)?
-                .into_iter()
-                .map(|finding| finding.id)
-                .collect(),
+            "verify" => match self.job_sent(JobId(job))? {
+                Some(sent) => sent,
+                None => self
+                    .open_findings(ticket)?
+                    .into_iter()
+                    .map(|finding| finding.id)
+                    .collect(),
+            },
             _ => Vec::new(),
         };
         let mut faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
@@ -1033,6 +1109,23 @@ impl Store {
                     "SELECT {HANDOFF_COLUMNS} FROM handoffs
                      WHERE ticket = ?1 AND outcome = 'done'
                        AND node IN ('build', 'fix', 'repair')
+                       AND job NOT IN (SELECT id FROM jobs WHERE state = 'failed')
+                     ORDER BY id DESC LIMIT 1"
+                ),
+                [ticket.0],
+                handoff_from,
+            )
+            .optional()?)
+    }
+
+    /// The newest `done` handoff of a build whose job did not fail.
+    pub fn newest_build_handoff(&self, ticket: TicketId) -> Result<Option<Handoff>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {HANDOFF_COLUMNS} FROM handoffs
+                     WHERE ticket = ?1 AND outcome = 'done' AND node = 'build'
                        AND job NOT IN (SELECT id FROM jobs WHERE state = 'failed')
                      ORDER BY id DESC LIMIT 1"
                 ),
@@ -1157,6 +1250,8 @@ impl Store {
     }
 }
 
+#[cfg(test)]
+mod sent_migration_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1496,6 +1591,15 @@ mod tests {
 
     const BRANCH_FORM: &str = r#""changed": "x", "check": "x", "left_out": "", "weakened": "none""#;
 
+    /// t-1237: a fix placed with no open findings has no `F-<id>` to key
+    /// its evidence by, and its form takes no free evidence.
+    #[test]
+    fn a_fix_with_no_findings_records_free_evidence() {
+        let form = format!(r#"{{{BRANCH_FORM}, "evidence": "20 runs: 20 passed"}}"#);
+        let result = validate("fix", "done", &form);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     #[test]
     fn a_fix_form_holds_claims_and_evidence_with_the_old_limits() {
         let good: Value = serde_json::from_str(&format!(
@@ -1529,8 +1633,21 @@ mod tests {
             ),
             (json!({"evidence": {"F-5": " "}}), "`evidence.F-5`: empty"),
             (
+                json!({"evidence": format!("x\n{}y", "\n".repeat(25))}),
+                "`evidence`: 27 lines, at most 20",
+            ),
+            (
+                json!({"evidence": format!("{}x", "\n".repeat(25))}),
+                "`evidence`: 26 lines, at most 20",
+            ),
+            (
                 json!({"evidence": ["ran it"]}),
-                "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`",
+                "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`, or one text when you were sent no finding",
+            ),
+            (json!({"evidence": " \n "}), "`evidence`: empty"),
+            (
+                json!({"evidence": long.join("\n")}),
+                "`evidence`: 21 lines, at most 20",
             ),
         ];
         for (extra, fault) in cases {
@@ -1631,6 +1748,36 @@ mod tests {
             let found = faults("diagnose", "done", &form);
             assert!(found.iter().any(|line| line == fault), "{fault}: {found:?}");
         }
+    }
+
+    /// A plan ends done with its plan; a plan verify ends done with no
+    /// findings or `findings` with at least one, as a verify does.
+    #[test]
+    fn plan_and_plan_verify_forms_hold_the_plan_and_the_findings() {
+        assert!(validate("plan", "done", r#"{"plan": "Change a.rs; test it."}"#).is_ok());
+        assert!(!faults("plan", "done", &json!({})).is_empty());
+        assert!(validate("plan-verify", "done", "{}").is_ok());
+        let back = json!({"findings": ["the plan names no test"]});
+        assert!(validate("plan-verify", "findings", &back.to_string()).is_ok());
+        let found = faults("plan-verify", "findings", &json!({"findings": []}));
+        assert!(
+            found.contains(&"`findings`: a findings end names at least one".to_string()),
+            "{found:?}"
+        );
+        let found = faults("plan-verify", "done", &back);
+        assert!(
+            found
+                .iter()
+                .any(|line| line.contains("a done end names none")),
+            "{found:?}"
+        );
+        // Through `yard job end`, the job's kind names the node.
+        let (store, _) = store();
+        let (ticket, key) = running_of(&store, JobKind::PlanVerify);
+        let handoff = store
+            .end_job_with_form(ticket, Some(&key), &key, "findings", &back.to_string())
+            .unwrap();
+        assert_eq!(handoff.node, "plan-verify");
     }
 
     #[test]
@@ -1807,5 +1954,38 @@ mod tests {
             }
         }
         assert!(form("check").is_none());
+    }
+    /// t-1263: `reviewer_forms` accepts `failed` and `titles` on a verify,
+    /// so the verify form lists them too.
+    #[test]
+    fn a_verify_form_takes_failed_and_titles() {
+        use crate::ports::job_runner::JobOutput;
+        use crate::store::reviewer_forms::verify_verdict;
+        use crate::types::FindingId;
+
+        let form = json!({
+            "findings": {"7": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo test", "error": "no space left"}},
+            "elsewhere": ["An old bug in b"],
+            "titles": {"elsewhere:0": "An old bug in b stops"}
+        });
+        // The form is accepted whole, and the verdict keeps both fields.
+        let checked = validate("verify", "findings", &form.to_string());
+        assert!(checked.is_ok(), "{checked:?}");
+        let verdict = verify_verdict(&checked.unwrap(), &[FindingId(7)]).unwrap();
+        let JobOutput::Verify { failed, titles, .. } = verdict else {
+            panic!("not a verify verdict");
+        };
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(titles["elsewhere:0"], "An old bug in b stops");
+
+        // Each field still has its object shape: text is refused.
+        for (field, text) in [("failed", "cargo test"), ("titles", "a title")] {
+            let mut bad = form.clone();
+            bad[field] = json!(text);
+            let refused = verify_verdict(&bad, &[FindingId(7)]);
+            assert!(refused.is_err(), "{field} as text was taken");
+        }
     }
 }

@@ -122,6 +122,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
     let stale = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(stale.id, &sha("A")).unwrap();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -1409,4 +1410,151 @@ impl JobRunner for LoseClaimOnResult<'_> {
         }
         self.world.jobs.result(job)
     }
+}
+
+/// Claude Code's words for a context that filled up.
+const FULL: &str = "Autocompact is thrashing: the context refilled to the limit within 3 turns \
+                    of the previous compact, 3 times in a row.";
+
+/// The reading limits a retried job carries (t-1525): the heading, the line
+/// cap, one file per call, the output cap, and writing before reading on.
+const LIMITS: [&str; 5] = [
+    "## Read in smaller parts",
+    "Read at most 200 lines per call.",
+    "One file per call",
+    "Cap what every search, command and test prints at 6000 bytes",
+    "Write each part's code and tests to files before you read for the next part.",
+];
+
+/// Which of the `kind` jobs so far carried the reading limits: every one of
+/// them, in its brief and in what a compaction puts back, or none in either.
+fn limited(world: &World, kind: JobKind) -> Vec<bool> {
+    let carried = |job: &JobSpec| {
+        let restore = job.lane.restore.as_deref().unwrap_or_default();
+        let held = LIMITS.map(|limit| [job.brief.contains(limit), restore.contains(limit)]);
+        let all = held == [[true; 2]; 5];
+        assert!(all || held == [[false; 2]; 5], "{held:?}");
+        all
+    };
+    jobs_of(world, kind).iter().map(carried).collect()
+}
+
+/// The retry rules on `ticket` so far.
+fn rules(world: &World, ticket: TicketId) -> Vec<String> {
+    let retries = retries(world, ticket);
+    let rules = retries.iter().map(|retry| retry["rule"].as_str().unwrap());
+    rules.map(str::to_string).collect()
+}
+
+#[test]
+fn a_build_that_fills_its_context_twice_parks_and_an_unpark_grants_one_more_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    fail_with(&world, JobKind::Build, FULL);
+    fail_with(&world, JobKind::Build, FULL);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    assert!(report.seen.contains("was retried once"), "{}", report.seen);
+    assert!(report.seen.contains("filled it again"), "{}", report.seen);
+    // The text is empty, so the park names the log that holds the cause.
+    let [log] = &report.logs[..] else {
+        panic!("one log: {:?}", report.logs);
+    };
+    assert!(std::fs::read_to_string(log).unwrap().contains(FULL));
+    assert_eq!(limited(&world, JobKind::Build), [false, true]);
+    // The retry is a new session.
+    let retry = jobs_of(&world, JobKind::Build).remove(1);
+    assert_eq!(retry.lane.resume, None);
+    assert_eq!(rules(&world, ticket), ["context_full"]);
+
+    unpark(&world, ticket);
+    fail_with(&world, JobKind::Build, FULL);
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(limited(&world, JobKind::Build), [false, true, false, true]);
+    assert_eq!(rules(&world, ticket), ["context_full", "context_full"]);
+}
+
+/// A `fresh` node's retry keeps the limits over a compaction too, and its
+/// session still ends with it: it is not recorded as the lane's.
+#[test]
+fn the_retry_of_a_fresh_node_s_full_context_keeps_the_limits_over_a_compaction() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .use_list(JobKind::Build, Tier::Normal, vec![entry("a-medium", "a")]);
+    fail_with(&world, JobKind::Build, FULL);
+    let text = FORMAT_PIPELINE
+        .replace("RECEIPT", "receipt = false")
+        .replace(
+            "brief = \"build\"\n",
+            "brief = \"build\"\nsession = \"fresh\"\n",
+        );
+    let pipelines = yard::conductor::pipeline_load::RepoPipelines {
+        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+            "fmt".to_string(),
+        )),
+    };
+
+    assert_eq!(drive_on(&world, ticket, pipelines, &|_| {}), Outcome::Done);
+
+    assert_eq!(limited(&world, JobKind::Build), [false, true]);
+    assert_eq!(rules(&world, ticket), ["context_full"]);
+    let events = world.store.events(ticket).unwrap();
+    let picked: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "job.model_picked")
+        .map(|event| (&event.payload["session"], &event.payload["why"]))
+        .take(2)
+        .collect();
+    assert_eq!(picked[0].0, "fresh");
+    assert_eq!(picked[1], (&"fresh".into(), &"context".into()));
+    // The lane's session is still the questions job's, the first of all.
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert_eq!(world.job_kinds()[0], JobKind::Questions);
+    assert_eq!(lane.job.as_deref(), Some("job-1"));
+}
+
+#[test]
+fn the_retry_of_a_full_context_gets_no_other_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    fail_with(&world, JobKind::Build, FULL);
+    // A refused prompt alone would be retried.
+    refused(&world, JobKind::Build);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert!(report.seen.contains("failed too"), "{}", report.seen);
+    assert_eq!(count(&world, JobKind::Build), 2);
+    assert_eq!(rules(&world, ticket), ["context_full"]);
+}
+
+#[test]
+fn a_merge_repair_that_fills_its_context_is_retried_once_then_parks_saying_so() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    fail_with(&world, JobKind::Fix, FULL);
+    fail_with(&world, JobKind::Fix, FULL);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    assert!(report.seen.contains("filled it again"), "{}", report.seen);
+    let [log] = &report.logs[..] else {
+        panic!("one log: {:?}", report.logs);
+    };
+    assert!(std::fs::read_to_string(log).unwrap().contains(FULL));
+    assert_eq!(limited(&world, JobKind::Fix), [false, true]);
 }

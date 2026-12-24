@@ -1,0 +1,63 @@
+system "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "System" 68 14 50 21 bg=#e0e0e0 ink=#202020
+- "running" 126 14 47 20 bg=#e0e0e0 ink=#606060
+system-head "" 0 48 390 81 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 6 things to watch." 38 56 336 21 bg=#e0e0e0 ink=#202020
+- "yardd up 6 h 20 min" 35 86 104 12 bg=#e0e0e0 ink=#202020
+- "main green" 170 86 58 12 bg=#e0e0e0 ink=#202020
+- "backup 0 min ago" 259 86 93 12 bg=#e0e0e0 ink=#202020
+- "2 machines connected" 35 112 118 12 bg=#e0e0e0 ink=#202020
+system-tab-bar "" 0 129 390 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 16 129 358 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 16 137 70 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 26 147 50 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 90 137 60 32 bg=#e0e0e0 ink=#202020 label="Work 9"
+- "Work" 100 147 27 12 bg=#e0e0e0 ink=#202020
+- "9" 133 147 7 12 bg=#e0e0e0 ink=#606060
+system-tab-machines "" 154 137 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 164 147 50 12 bg=#e0e0e0 ink=#202020
+- "2" 220 147 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 241 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
+- "Fuel" 251 147 22 12 bg=#e0e0e0 ink=#202020
+- "4" 279 147 7 12 bg=#e0e0e0 ink=#606060
+system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
+system-panel "" 0 177 390 634 under the bar label="Overview"
+- "mac is past its disk guard" 52 205 310 20 bg=#e0e0e0 ink=#202020
+- "No new lane starts there until it is back under." 52 227 310 12 bg=#e0e0e0 ink=#606060
+- "t-49 is running longer than it should" 52 255 310 20 bg=#e0e0e0 ink=#202020
+- "It holds its lane until it ends." 52 277 310 12 bg=#e0e0e0 ink=#606060
+- "github" 52 305 310 20 bg=#e0e0e0 ink=#202020
+- "Switchyard has it; t-41, t-49 wait on it." 52 327 310 12 bg=#e0e0e0 ink=#606060
+- "Failed: test (run 7 on ubuntu-latest)." 52 355 310 20 bg=#e0e0e0 ink=#202020
+- "Flywheel has it; t-39 wait on it." 52 377 310 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 52 405 310 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 427 310 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 52 455 310 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 52 477 310 12 bg=#e0e0e0 ink=#606060
+- "Deploying: waiting for 6 jobs to finish" 52 505 310 20 bg=#e0e0e0 ink=#202020
+system-glance "" 16 549 358 181 bg=#e0e0e0 ink=#202020
+- "At a glance" 16 549 75 21 bg=#e0e0e0 ink=#202020
+glance-work "" 16 578 358 50 bg=#e0e0e0 ink=#202020 label="Work, 4 running, 2 parked, 3 waiting"
+- "Work" 28 586 334 20 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 28 608 156 12 bg=#e0e0e0 ink=#606060
+glance-machines "" 16 628 358 52 bg=#e0e0e0 ink=#202020 label="Machines, 4 of 0 lanes in use, mac: 12 GB disk free"
+- "Machines" 28 636 334 20 bg=#e0e0e0 ink=#202020
+- "4 of 0 lanes in use" 28 659 96 12 bg=#e0e0e0 ink=#606060
+- "mac: 12 GB disk free" 153 659 106 12 bg=#e0e0e0 ink=#202020
+glance-fuel "" 16 680 358 50 bg=#e0e0e0 ink=#202020 label="Fuel, no estimate for 1 of 4"
+- "Fuel" 28 688 334 20 bg=#e0e0e0 ink=#202020
+- "no estimate for 1 of 4" 28 710 110 12 bg=#e0e0e0 ink=#606060
+system-version "" 16 746 358 41 under the bar
+- "Version" 16 746 51 21 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 775 358 12 under the bar
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

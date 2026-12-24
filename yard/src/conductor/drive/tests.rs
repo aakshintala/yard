@@ -352,7 +352,7 @@ fn a_report_cut_inside_a_utf8_character_still_reaches_the_build_brief() {
         diagnosis: Some(path.display().to_string()),
         ..Facts::default()
     };
-    let brief = with_diagnosis("Fix it".to_string(), &facts, None);
+    let brief = with_diagnosis("Fix it".to_string(), &facts, None, false);
     let _ = std::fs::remove_file(&path);
     assert!(brief.contains("the cause is the widget"), "{brief}");
 }
@@ -856,6 +856,7 @@ fn t849_runner(
 fn t849_ended(files: Vec<crate::worker::protocol::JobFile>) -> crate::worker::protocol::Ended {
     use crate::ports::job_runner::{JobOutput, JobState, Usage};
     crate::worker::protocol::Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "stopped".to_string(),
         log: "text".to_string(),
@@ -976,6 +977,245 @@ fn stopped_remote_jobs_of_each_kind_with_no_files_are_collected_on_every_pass() 
             let exit = runner.policy.state().join(key).join("exit");
             assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
         }
+    }
+}
+
+/// A restart must end a job whose persisted handle no longer exists in the runner.
+#[test]
+fn restart_ends_a_job_whose_stored_handle_is_missing_from_the_runner() {
+    use crate::ports::job_runner::JobKind;
+    use crate::ports::job_runner::live::LiveJobRunner;
+    use crate::service::Shared;
+    use crate::store::Store;
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::sync::Arc;
+
+    let dir = temp_dir("t1336-missing-job");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let runner = LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live());
+    let shared = Shared::new(1);
+    let slots = shared.slots("lane-host");
+    let repo = store.ticket(ticket).unwrap().repo;
+    slots.reserve_numbered(
+        &job.key,
+        None,
+        crate::service::gate::Need::of(&config, &repo, ticket),
+        None,
+    );
+    assert_eq!(slots.in_use(), 1);
+
+    crate::service::reserve_unfinished(
+        &store,
+        &config,
+        "lane-host",
+        &shared,
+        &runner,
+        None,
+        Some(&[]),
+    )
+    .unwrap();
+    assert!(
+        store.unfinished_jobs_on("lane-host").unwrap().is_empty(),
+        "the missing job must end on restart"
+    );
+    assert_eq!(shared.slots("lane-host").in_use(), 0);
+    assert!(shared.lock().unstopped.is_empty());
+    let ended = store.jobs(ticket).unwrap();
+    assert_eq!(ended[0].log.as_deref(), Some(crate::store::LOST_UNREAD));
+    assert!(ended[0].ended_at.is_some());
+    let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(crate::ports::clock::SystemClock);
+    let (_, status) = crate::service::server::status(&config, &clock, &shared).unwrap();
+    assert!(!status.contains("stopping:"), "{status}");
+    let lease = std::time::Duration::from_secs(60);
+    store.claim(ticket, "lane-host", lease).unwrap();
+    let held = crate::store::Held {
+        ticket,
+        holder: "lane-host",
+        lease,
+    };
+    let (next, left_behind) = store.reserve_job(held, run, JobKind::Check).unwrap();
+    assert!(!left_behind);
+    assert_ne!(next.key, job.key);
+}
+
+/// A stop without a prior job.stopped event ends a missing job on the first try.
+#[test]
+fn stop_jobs_ends_a_missing_job_without_a_stopped_event() {
+    use crate::ports::job_runner::{JobKind, live::LiveJobRunner};
+    use crate::service::{Shared, pass::stop_jobs};
+    use crate::store::Store;
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::sync::Arc;
+
+    let dir = temp_dir("t1336-stop-missing");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let runner = LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live());
+    let shared = Shared::new(1);
+    let slots = shared.slots("lane-host");
+    let repo = store.ticket(ticket).unwrap().repo;
+    slots.reserve_numbered(
+        &job.key,
+        None,
+        crate::service::gate::Need::of(&config, &repo, ticket),
+        None,
+    );
+    assert!(
+        store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .all(|event| event.name != "job.stopped")
+    );
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert!(store.unfinished_jobs_on("lane-host").unwrap().is_empty());
+    assert_eq!(slots.in_use(), 0);
+    assert!(shared.lock().unstopped.is_empty());
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert_eq!(store.jobs(ticket).unwrap().len(), 1);
+}
+
+/// A job that still exists retains a result-read error rather than losing usage.
+#[test]
+fn stop_jobs_keeps_an_unreadable_result_when_the_job_still_exists() {
+    use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, live::LiveJobRunner};
+    use crate::service::{Shared, pass::stop_jobs};
+    use crate::store::Store;
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::sync::Arc;
+
+    let dir = temp_dir("t1336-unreadable");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let runner = LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live());
+    runner.tombstone(&job.key, JobKind::Build).unwrap();
+    std::fs::create_dir(runner.state().join(&job.key).join("timeout")).unwrap();
+    let error = runner
+        .result(&JobHandle(job.key.clone()))
+        .unwrap_err()
+        .to_string();
+    assert!(runner.find(&job.key).unwrap().is_some());
+    let shared = Shared::new(1);
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert_eq!(store.unfinished_jobs_on("lane-host").unwrap().len(), 1);
+    let state = shared.lock();
+    assert_eq!(state.unstopped.get(&job.key), Some(&ticket));
+    assert_eq!(state.stuck_stops[&job.key].error, error);
+}
+
+/// A worker that cannot answer find must not be mistaken for a missing job.
+#[test]
+fn stop_jobs_retries_when_find_fails_after_result_fails() {
+    use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers, no_lane_token};
+    use crate::ports::job_runner::{JobKind, live::LiveJobRunner};
+    use crate::service::{Shared, pass::stop_jobs};
+    use crate::store::Store;
+    use crate::worker::protocol::{CallError, Message};
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::io::{BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let dir = temp_dir("t1336-find-failed");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let calls = attempts.clone();
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            let line = match message {
+                Message::Cancel { id, .. } => {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Message::Reply {
+                        id,
+                        ok: serde_json::Value::Null,
+                    }
+                }
+                Message::Result { id, .. } => Message::Error {
+                    id,
+                    error: CallError {
+                        kind: "failed".to_string(),
+                        message: "result unavailable".to_string(),
+                        wait_secs: None,
+                    },
+                },
+                Message::Find { id, .. } => Message::Error {
+                    id,
+                    error: CallError {
+                        kind: "failed".to_string(),
+                        message: "find unavailable".to_string(),
+                        wait_secs: None,
+                    },
+                },
+                _ => continue,
+            };
+            replies.write_all(line.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    let shared = Shared::new(1);
+    for expected in 1..=2 {
+        stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+        assert_eq!(attempts.load(Ordering::SeqCst), expected);
+        assert_eq!(store.unfinished_jobs_on("lane-host").unwrap().len(), 1);
+        let state = shared.lock();
+        assert_eq!(state.unstopped.get(&job.key), Some(&ticket));
+        assert!(
+            state.stuck_stops[&job.key]
+                .error
+                .contains("find unavailable")
+        );
     }
 }
 
@@ -1273,4 +1513,81 @@ fn a_line_only_citation_leaves_a_branch_added_line_unchecked() {
         !quotes.is_empty(),
         "nothing is checked on main beyond the file's presence"
     );
+}
+
+/// t-1237: a verify of a fix placed with no open finding is told the
+/// placing decision, that it names no id, and how to end either way; it
+/// sees the fix's free evidence. A verify sent findings is told none of it.
+#[test]
+fn a_verify_sent_no_finding_is_told_the_placement_and_the_free_evidence() {
+    let note = no_findings_note(
+        false,
+        Some(("D-1193-2", "fix the flake, give 20-run counts")),
+    );
+    for part in [
+        "## No finding was sent",
+        "decision D-1193-2, with no finding open: fix the flake, give 20-run counts",
+        "give `findings` as `{}`",
+        "end with `approved`: `{\"findings\": {}}`",
+        "`{\"findings\": {}, \"new\": [\"...\"]}`",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    assert_eq!(no_findings_note(true, Some(("D-1-1", "x"))), "");
+    let free = (JobId(25415), "20 runs: 20 passed".to_string());
+    assert_eq!(
+        free_evidence_note(Some(&free)),
+        "\n\nEvidence from fix job 25415, keyed by no finding, a claim to check:\n\n\
+         > 20 runs: 20 passed"
+    );
+    assert_eq!(free_evidence_note(None), "");
+}
+
+/// t-1237: a fix form's free evidence is read as one text, and an object
+/// keyed by finding is none.
+#[test]
+fn a_fix_form_gives_free_evidence_as_one_text() {
+    let free = serde_json::json!({"evidence": "20 runs: 20 passed\n"});
+    assert_eq!(
+        form_free_evidence(&free).as_deref(),
+        Some("20 runs: 20 passed")
+    );
+    assert!(form_evidence(&free).is_empty());
+    let keyed = serde_json::json!({"evidence": {"F-5": "ran it"}});
+    assert_eq!(form_free_evidence(&keyed), None);
+}
+
+/// `flake = fail` counts a flaky test as failed beside the first run's log,
+/// which says it failed, and not beside the rerun's, on this host or copied
+/// from a worker, which says it passed (t-1386).
+#[test]
+fn a_flaky_test_is_not_failed_beside_the_reruns_log() {
+    for (log, expected) in [
+        ("jobs/t-1-check-1-1/stdout", vec!["b", "a"]),
+        ("jobs/t-1-check-1-1-rerun/stdout", vec!["b"]),
+        ("jobs/t-1-check-1-1/rerun/stdout", vec!["b"]),
+    ] {
+        let mut result = JobResult {
+            log: log.to_string(),
+            tokens: None,
+            usage: Default::default(),
+            output: JobOutput::Check {
+                failed: vec!["b".to_string()],
+                failed_on_base: Vec::new(),
+                exit: "exit 101".to_string(),
+                flaky: vec!["a".to_string()],
+                running: Vec::new(),
+                base_timed_out: false,
+                token_lost: false,
+                test_report: None,
+            },
+            errors: None,
+            cut: false,
+        };
+        super::checks::fail_flaky(&mut result);
+        let JobOutput::Check { failed, .. } = result.output else {
+            panic!("expected a check");
+        };
+        assert_eq!(failed, expected, "{log}");
+    }
 }

@@ -8,7 +8,11 @@ use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/inbox`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Inbox, ReadError> {
-    super::read(fetch, &format!("{origin}/api/inbox"))
+    let mut inbox: Inbox = super::read(fetch, &format!("{origin}/api/inbox"))?;
+    for u in &mut inbox.unread {
+        u.mark = inbox.mark;
+    }
+    Ok(inbox)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -16,6 +20,9 @@ pub struct Inbox {
     /// Every other thread the owner is subscribed to that holds an unread post, the latest post
     /// first.
     pub unread: Vec<Unread>,
+    /// The number of the newest unread mark this read saw, which Mark all read sends.
+    #[serde(default)]
+    pub mark: u64,
 }
 
 /// One unread thread: an entry as a channel's read gives it, with its place and latest post.
@@ -23,7 +30,11 @@ pub struct Inbox {
 pub struct Unread {
     pub id: u64,
     pub title: String,
-    /// Where the thread is: "#<slug>", a role's name for a Direct thread, or "General".
+    /// [`Inbox::mark`] of the read that held this row ([`get`]).
+    #[serde(skip)]
+    pub mark: u64,
+    /// Where the thread is: "#<slug>", "Direct" for a standing topic, "Direct · <role>" for a
+    /// thread inside one, a role's name for another Direct thread, or "General".
     #[serde(default)]
     pub place: String,
     #[serde(default)]
@@ -39,6 +50,12 @@ pub struct Unread {
     /// In a standing topic, the thread inside the conversation its newest post is in.
     #[serde(default)]
     pub direct_thread: Option<DirectThread>,
+    /// The ticket its root is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
 }
 
 /// A thread inside a Direct conversation: its top-level message's id and headline.
@@ -48,20 +65,11 @@ pub struct DirectThread {
     pub title: String,
 }
 
-/// How `yardd` opens a standing topic's root post (store/standing.rs): "The standing topic
-/// between the owner and <role> (...". The root is never shown (app.md, Inbox rows).
-const STANDING_ROOT: &str = "The standing topic between the owner and ";
-
 impl Unread {
-    /// The role whose Direct conversation this is: the read's `direct_role`, or for a server
-    /// without it, the role `yardd`'s root note names.
+    /// The role whose Direct conversation this is: the read's `direct_role`. `yardd` names a
+    /// standing topic by its role and places it "Direct" (t-1257); the app never reads its root.
     pub fn direct(&self) -> Option<String> {
-        if let Some(role) = self.direct_role.as_ref().filter(|r| !r.is_empty()) {
-            return Some(role.clone());
-        }
-        let rest = self.root_text.trim().strip_prefix(STANDING_ROOT)?;
-        let role = rest.split([' ', ':', '(']).next().unwrap_or_default();
-        (!role.is_empty()).then(|| role.to_owned())
+        self.direct_role.clone().filter(|r| !r.is_empty())
     }
 }
 
@@ -99,17 +107,18 @@ mod tests {
     }
 
     #[test]
-    fn a_standing_topic_is_known_by_its_role_or_by_yardds_root_note() {
+    fn a_standing_topic_is_known_by_its_role_alone() {
         let marked = unread(serde_json::json!({"direct_role": "design",
             "direct_thread": {"id": 9, "title": "The Inbox row"}, "last_id": 12}));
         assert_eq!(marked.direct().as_deref(), Some("design"));
         assert_eq!(marked.direct_thread.as_ref().map(|t| t.id), Some(9));
         assert_eq!(marked.last_id, Some(12));
-        let old = unread(serde_json::json!({"root_text":
+        // The root's words never make a thread Direct (t-1257).
+        let note = unread(serde_json::json!({"root_text":
             "The standing topic between the owner and design (roles.md section 10): notes."}));
-        assert_eq!(old.direct().as_deref(), Some("design"));
-        let plain = unread(serde_json::json!({"root_text": "The standing topic is fine."}));
-        assert_eq!(plain.direct(), None);
+        assert_eq!(note.direct(), None);
+        let empty = unread(serde_json::json!({"direct_role": ""}));
+        assert_eq!(empty.direct(), None);
     }
 
     #[test]

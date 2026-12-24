@@ -4,7 +4,8 @@
 //! Holds: `close_or_request` (`yard ticket close`: the request, and the close
 //! in the same transaction when nothing is on a host or GitHub to save or
 //! close; with `--into`, the target checked and a flake ticket's tests moved to
-//! it), `CloseDone`.
+//! it), `CloseDone`, and `withdrawn_line`, the line a close with no merge
+//! withdraws the owner's waiting questions with.
 //!
 //! Edit it for: What a close done in the command must find absent.
 
@@ -13,6 +14,19 @@ use serde_json::{Value, json};
 
 use super::{EventRow, Store, StoreError, Ticket, TicketState};
 use crate::types::TicketId;
+
+/// The line a question to the owner is withdrawn with when its ticket closes
+/// with no merge (console-api.md, Kinds, `question`): "Withdrawn: t-<n>
+/// closed: <reason>", the reason's first non-empty line, or "Withdrawn: t-<n>
+/// closed" with no reason.
+pub fn withdrawn_line(ticket: TicketId, reason: Option<&str>) -> String {
+    let reason =
+        reason.and_then(|reason| reason.lines().map(str::trim).find(|line| !line.is_empty()));
+    match reason {
+        Some(reason) => format!("Withdrawn: {ticket} closed: {reason}"),
+        None => format!("Withdrawn: {ticket} closed"),
+    }
+}
 
 /// What a close did.
 #[derive(Debug)]
@@ -90,6 +104,8 @@ impl Store {
         // As the close steps finish a ticket: the close rule fires all but
         // the `closed` commitments, which `after_merge.done` fires.
         let unblocked = self.close(id)?;
+        let reason = payload["reason"].as_str();
+        self.withdraw_questions(id, &withdrawn_line(id, reason))?;
         self.fire_on_close(id, true)?;
         self.append_event(
             id,

@@ -5,6 +5,8 @@
 mod closed_peer;
 #[path = "service/cpu.rs"]
 mod cpu;
+#[path = "support/freer.rs"]
+mod freer_support;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 #[path = "service/slot_measure.rs"]
@@ -36,7 +38,7 @@ use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState, Usage};
 use yard::service::server::{Request, Response, Server};
-use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass, run_pass_on};
+use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass, run_pass_reaching};
 use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
@@ -62,6 +64,10 @@ struct FakeLanes {
     /// The runner a pass's jobs go to in place of `jobs`: a remote lane
     /// worker's, once a test connects one (`remote_lane`).
     remote: Mutex<Option<yard::ports::job_runner::remote::RemoteJobRunner>>,
+    /// How many host checks a pass started on another, connected host.
+    far_checks: AtomicU32,
+    /// How many of those from now lose their host while the check runs.
+    far_losses: AtomicU32,
 }
 
 impl Lanes for FakeLanes {
@@ -91,14 +97,36 @@ impl Lanes for FakeLanes {
             git: &*git,
         };
         let host = shared.host_of(ticket, &self.config);
-        run_pass_on(
+        type OnHost = (Box<dyn yard::ports::git::Git>, Box<dyn JobRunner>);
+        // As yardd's own lanes: another host's ports only while its worker
+        // is connected, so accepted.
+        let other = |other: &str| -> Result<OnHost, yard::ports::PortError> {
+            if !yard::dispatcher::connected(&self.live.get(), shared, other) {
+                return Err(yard::ports::PortError::HostDown {
+                    host: other.to_string(),
+                });
+            }
+            self.far_checks.fetch_add(1, Ordering::SeqCst);
+            let jobs = FakeJobRunner::new();
+            if self.far_losses.load(Ordering::SeqCst) > 0 {
+                self.far_losses.fetch_sub(1, Ordering::SeqCst);
+                jobs.drop_host_after_waits(0);
+            }
+            Ok((Box::new(FakeGit::new()), Box::new(jobs)))
+        };
+        run_pass_reaching(
             ports,
             &self.live.get(),
             Some(&self.live),
             shared,
             &host,
             ticket,
+            Some(&other),
         )
+    }
+
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, yard::ports::PortError> {
+        Ok(Box::new(FakeJobRunner::new()))
     }
 
     fn main_ci(&self, _repo: &str) -> Result<BaseCi, ConductorError> {
@@ -326,6 +354,8 @@ impl World {
             stop_errors: AtomicU32::new(0),
             host_down: Mutex::new(None),
             remote: Mutex::new(None),
+            far_checks: AtomicU32::new(0),
+            far_losses: AtomicU32::new(0),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -516,9 +546,6 @@ use job_cap::job_world;
 #[path = "service/release_hold.rs"]
 mod release_hold;
 use release_hold::{to_flywheel, waits_with};
-
-#[path = "service/prompt.rs"]
-mod prompt;
 
 #[path = "service/run_mark.rs"]
 mod run_mark;

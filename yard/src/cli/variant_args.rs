@@ -108,7 +108,8 @@ pub struct AdoptArgs {
 /// The flags of `yard resolve`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ResolveArgs {
-    /// The thread's root, or any post in it.
+    /// The thread's root, or any post in it, `P-<n>` or `<n>`.
+    #[arg(value_parser = lessons::parse_post)]
     pub id: i64,
     /// Who resolves it: the role an alert was sent to, or a stand-up's
     /// chair. Checked against the caller's token: it must be the caller's
@@ -121,7 +122,7 @@ pub struct ResolveArgs {
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic`): the resolve is refused, exit 3, while a newer post
     /// by someone else is there.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     pub seen: Option<i64>,
 }
 
@@ -131,8 +132,8 @@ pub struct WaitArgs {
     /// The name waiting.
     #[arg(long = "for")]
     pub for_name: String,
-    /// Only posts with an id above this.
-    #[arg(long)]
+    /// Only posts with an id above this, `P-<n>` or `<n>`; 0 is the start.
+    #[arg(long, value_parser = lessons::parse_post_cursor)]
     pub after: i64,
     /// Seconds to wait. Default: none, so it blocks.
     #[arg(long)]
@@ -142,9 +143,9 @@ pub struct WaitArgs {
 /// The flags of `yard pause`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PauseArgs {
-    /// Why, in one line of at most 200 bytes. yardd holds it with the
-    /// pause, in memory, until a resume; a resume from the console asks
-    /// the owner to confirm while one is held.
+    /// Why, in one line of at most 200 bytes. yardd stores it with the
+    /// pause, and a restart keeps both, until a resume; a resume from the
+    /// console asks the owner to confirm while one is held.
     #[arg(long)]
     pub reason: Option<String>,
     /// Who paused. Under `enforce = "on"` it must be the caller's own
@@ -212,6 +213,19 @@ pub struct StatusArgs {
     /// Something the role waits on; repeat for each.
     #[arg(long, requires = "role")]
     pub waiting: Vec<String>,
+    /// `<owner/name>`: start the repo's status note now (roles.md section
+    /// 3): one `status` activation of the repo's role. Prints the
+    /// activation's id; it does not wait for the post. Refused, naming the
+    /// reason, when the repo has no role, the role has activations off, or a
+    /// note of the repo is queued or running.
+    #[arg(long, conflicts_with_all = ["role", "doing", "waiting"])]
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Who starts the note. Checked against the caller's token: it must be
+    /// the caller's own name. Default: the caller.
+    #[arg(long, requires = "note")]
+    #[serde(default)]
+    pub by: Option<String>,
 }
 
 /// The flags of `yard miss`.
@@ -248,7 +262,7 @@ pub struct ExportArgs {
     pub command: Option<ExportCommand>,
     /// Print this thread as Markdown: its root, or any post in it. A
     /// read, open to whoever may `yard read --topic` it.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
     pub topic: Option<i64>,
     /// With `--topic`: write the Markdown to this file, not stdout.
@@ -427,7 +441,7 @@ pub struct TicketCloseArgs {
     #[arg(long, value_parser = parse_ticket)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub into: Option<TicketId>,
-    /// Split a ticket parked `too_big` by hand: a JSON list of 2 or 3 slices,
+    /// Split a ticket parked `too_big` or `plan_review` by hand: a JSON list of 2 or 3 slices,
     /// each {"title", "body", "leaves"}. yardd files them in order, each
     /// blocked by the one before, makes whatever waited on this ticket wait on
     /// the last, and closes this one, all in one write. Only the park's
@@ -450,6 +464,17 @@ pub struct TicketTierArgs {
     #[arg(value_parser = parse_tier)]
     pub tier: Tier,
     /// The role setting the tier. Checked against the caller's token: it must be the caller's own name.
+    /// Default: the caller.
+    #[arg(long)]
+    pub by: Option<String>,
+}
+
+/// The flags of `yard ticket reopen`.
+#[derive(Debug, Clone, Args, Serialize, Deserialize)]
+pub struct TicketReopenArgs {
+    #[arg(value_parser = parse_ticket)]
+    pub ticket: TicketId,
+    /// The role reopening it. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]
     pub by: Option<String>,

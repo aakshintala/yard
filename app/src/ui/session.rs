@@ -1,22 +1,35 @@
 //! A session's run page (console-api.md, Sessions, `GET /api/sessions/{run}/events`): its header,
-//! the line of what ran it, and its events in order, each as plain text. It opens from a ticket's
-//! Sessions card, a failed step's Log, and a session hit in search, which opens it at the hit's
-//! event, scrolled to it and marked. While the run has not ended each refresh asks for the
-//! events after the last it holds and appends them; the list follows its end while the run goes.
+//! its totals (`totals`), the line of what ran it, and its events in order. Messages and opened
+//! instructions are drawn as a post's text is, by `links`; a command's input and output and the
+//! harness's own words are plain text. Instructions and commands (`command`) are each folded to one
+//! line, a button that opens them, and the commands between two other events to one line together
+//! (`group`). It opens from a ticket's Runs tab, a failed step's Log, and a session hit in search,
+//! which opens it at the hit's event, scrolled to it, unfolded and marked. While the run has not ended each refresh asks
+//! for the events after the last it holds and appends them; what was opened stays open, and the
+//! list follows its end while the end is in view.
 //!
 //! The session rows of search (console-api.md, Search, "A session's row") are drawn here too, with
 //! the read that adds them to search's results.
 
-use rune::{El, ScrollSpec, Span, Tx, col, row, text};
+use std::collections::{HashMap, HashSet};
+
+use rune::{El, ScrollSpec, Span, Tx, col, el, row, text};
 use rune_kit::{Button, Kit};
 use serde_json::Value;
 
 use super::settings::note;
-use super::{Device, Screen, State, home};
+use super::{Device, Fit, Screen, State, home, links};
+use crate::client::nav::Nav;
 use crate::client::search::{self, Found, Page, Query};
 use super::search::Sessions;
 use crate::client::sessions::{self as client, Event, Failed, Hit, Log};
 use crate::client::{Fetch, ReadError};
+
+mod command;
+mod group;
+mod totals;
+
+use group::Item;
 
 pub struct Session {
     pub run: i64,
@@ -28,6 +41,17 @@ pub struct Session {
     goto: Option<i64>,
     /// The event that hit is, marked.
     mark: Option<i64>,
+    /// The instructions and commands that are open, by event.
+    opened: HashSet<i64>,
+    /// The groups of commands that are open, by their first command.
+    groups: HashSet<i64>,
+    /// The text of each message and instructions with its references linked, by event: made once
+    /// as it lands, since a run can hold thousands.
+    linked: HashMap<i64, String>,
+    /// The words each command's row draws at its width, by event: its name for VoiceOver.
+    drawn: HashMap<i64, command::Drawn>,
+    /// The run had not ended when the page first read it, so its list follows its end.
+    live: bool,
     /// A read after the page was drawn failed: said above the events, which stay.
     notice: Option<Failed>,
 }
@@ -41,7 +65,20 @@ pub enum Read {
 /// Opens run `run`'s page over what is drawn, at event `at` when a search hit asks, and reads it.
 pub fn open(st: &mut State, run: i64, at: Option<i64>) {
     let Some(origin) = st.kept() else { return };
-    let page = Session { run, at: 0, origin, read: Read::Loading, goto: at, mark: at, notice: None };
+    let page = Session {
+        run,
+        at: 0,
+        origin,
+        read: Read::Loading,
+        goto: at,
+        mark: at,
+        opened: at.into_iter().collect(),
+        groups: HashSet::new(),
+        linked: HashMap::new(),
+        drawn: HashMap::new(),
+        live: false,
+        notice: None,
+    };
     super::push(st, Screen::Session(page));
     let id = *st.nav.top();
     if let Screen::Session(s) = st.top_mut() {
@@ -91,21 +128,40 @@ pub(super) fn tick(st: &mut State) -> bool {
 }
 
 fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
+    let linked = answer.as_ref().map(|new| link(new, home::nav_now(st))).unwrap_or_default();
     let Some(s) = find(st, at) else { return };
     match (answer, &mut s.read) {
         (Ok(new), Read::Ready(log)) => {
             let last = log.events.last().map_or(-1, |e| e.n);
+            let reading = group::lone(log).filter(|n| s.opened.contains(n));
             log.events.extend(new.events.into_iter().filter(|e| e.n > last));
+            // An open command that others joined stays in view, so their group is open.
+            if let Some(id) = reading.and_then(|n| group::holding(log, n)) {
+                s.groups.insert(id);
+                group::hold(id, tx);
+            }
             // A late answer from before the run ended does not take that back.
             if log.run.ended_at.is_none() || new.run.ended_at.is_some() {
                 log.run = new.run;
             }
+            s.linked.extend(linked);
             s.notice = None;
         }
         (Ok(log), _) => {
-            if let Some(n) = s.goto.take().filter(|n| log.events.iter().any(|e| e.n == *n)) {
-                tx.scroll_into_view(format!("event-{n}"));
+            if let Some(e) = s.goto.take().and_then(|n| log.events.iter().find(|e| e.n == n)) {
+                tx.scroll_into_view(format!("event-{}", e.n));
+                // One taller than the page shows from its line, not from its end.
+                match e.kind.as_str() {
+                    "told" => tx.scroll_into_view(format!("told-{}", e.n)),
+                    "tool" => {
+                        s.groups.extend(group::holding(&log, e.n));
+                        tx.scroll_into_view(format!("command-{}", e.n));
+                    }
+                    _ => {}
+                }
             }
+            s.live = log.run.ended_at.is_none();
+            s.linked = linked;
             s.read = Read::Ready(Box::new(log));
             s.notice = None;
         }
@@ -113,6 +169,25 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
         (Err(_), Read::Ready(log)) if log.run.ended_at.is_some() => s.notice = None,
         (Err(e), Read::Ready(_)) => s.notice = Some(e),
         (Err(e), _) => s.read = Read::Failed(e),
+    }
+}
+
+/// The messages and instructions of `log` with their references linked, as a post of the run's
+/// ticket has them.
+fn link(log: &Log, nav: Option<&Nav>) -> HashMap<i64, String> {
+    let known = links::Known::of(nav, log.run.repo.as_deref(), None);
+    let written = log.events.iter().filter(|e| matches!(e.kind.as_str(), "told" | "said"));
+    written.map(|e| (e.n, links::link(&e.text, &known))).collect()
+}
+
+/// Opens or folds the instructions or the command of event `n`, whose line stays where it is.
+fn toggle(at: u64, n: i64) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| {
+        let Some(s) = find(st, at) else { return };
+        if !s.opened.remove(&n) {
+            s.opened.insert(n);
+        }
+        tx.keep_on_screen(format!("event-{n}"));
     }
 }
 
@@ -152,7 +227,7 @@ fn notice(f: Failed, s: &Session, key: &str, k: &Kit) -> El {
     out
 }
 
-pub fn view(s: &Session, k: &Kit, back: bool, _: &Device) -> El {
+pub fn view(s: &Session, k: &Kit, back: bool, device: &Device) -> El {
     let page = col()
         .key("session")
         .w_full()
@@ -163,7 +238,11 @@ pub fn view(s: &Session, k: &Kit, back: bool, _: &Device) -> El {
         Read::Loading => return page.child(note("Reading", k)),
         Read::Failed(f) => return page.child(notice(*f, s, "session-error", k)),
     };
-    let mut body = col().w_full().px(16.0).pb(24.0).gap(12.0).child(facts(log, k));
+    let mut body = col().w_full().px(16.0).pb(24.0).gap(12.0);
+    if let Some(totals) = totals::line(log, (device.now)(), k) {
+        body = body.child(totals);
+    }
+    body = body.child(facts(log, k));
     if let Some(f) = s.notice {
         body = body.child(notice(f, s, "session-notice", k));
     }
@@ -171,12 +250,34 @@ pub fn view(s: &Session, k: &Kit, back: bool, _: &Device) -> El {
         let words = format!("Its events were deleted by age, {}.", super::when(at));
         body = body.child(text(words).font(k.ty.ui).color(k.c.text_muted).wrap().key("session-pruned"));
     } else {
-        for e in &log.events {
-            body = body.child(event(e, s.mark == Some(e.n), k));
+        // The last message so far, which the end's text often is again.
+        let mut last = "";
+        for item in group::items(&log.events) {
+            match item {
+                Item::One(e) => {
+                    if e.kind == "said" {
+                        last = e.text.trim();
+                    }
+                    body = body.child(event(s, e, last, k));
+                }
+                Item::Commands(g) => {
+                    let open = match g.line(s, &log.run, (device.now)(), k) {
+                        Some((line, open)) => {
+                            body = body.child(line);
+                            open
+                        }
+                        None => true,
+                    };
+                    if open {
+                        body = body.children(g.commands.iter().map(|e| event(s, e, last, k)));
+                    }
+                }
+            }
         }
     }
-    // While it runs the list follows its end, as a thread's does; an ended run opens at its top.
-    let scroll = if log.run.ended_at.is_none() { ScrollSpec::stick_bottom() } else { ScrollSpec::default() };
+    // While it runs the list follows its end, as a thread's does, and its last events are followed
+    // too; a run that had ended opens at its top.
+    let scroll = if s.live { ScrollSpec::stick_bottom() } else { ScrollSpec::default() };
     page.child(
         row().w_full().grow(1.0).min_h(0.0).justify_center().child(
             col()
@@ -191,7 +292,7 @@ pub fn view(s: &Session, k: &Kit, back: bool, _: &Device) -> El {
 }
 
 /// The line under the header: the ticket as a link or the role, the kind, the model and harness,
-/// when it started and ended, and the secrets removed.
+/// when it started and ended, how many events it holds, and the secrets removed.
 fn facts(log: &Log, k: &Kit) -> El {
     let r = &log.run;
     let mut out = row().key("session-facts").w_full().flex_wrap().gap(6.0).pt(4.0);
@@ -203,7 +304,7 @@ fn facts(log: &Log, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .role("link")
                 .label(format!("Ticket {t}"))
-                .on_press(move |st: &mut State| super::ticket::open(st, id.clone()))
+                .on_press(move |st: &mut State| super::ticket::open_runs(st, id.clone()))
                 .key("session-ticket"),
         );
     } else if let Some(role) = &r.role {
@@ -223,6 +324,7 @@ fn facts(log: &Log, k: &Kit) -> El {
         words.push(format!("started {}", super::when(at)));
     }
     words.push(r.ended_at.map_or("running".into(), |at| format!("ended {}", super::when(at))));
+    words.push(format!("{} event{}", r.events, if r.events == 1 { "" } else { "s" }));
     if r.removed > 0 {
         let plural = if r.removed == 1 { "" } else { "s" };
         words.push(format!("{} secret{plural} removed", r.removed));
@@ -241,8 +343,47 @@ fn number(meta: &Value, name: &str) -> Option<u64> {
     meta.get(name).and_then(Value::as_u64)
 }
 
-/// One event, with its time: its name, then its text whole, never as Markdown or a link.
-fn event(e: &Event, marked: bool, k: &Kit) -> El {
+/// Text as a post draws it: `shown` is already linked.
+fn drawn(shown: &str, k: &Kit) -> El {
+    el().w_full().min_w(0.0).child(super::theme::select_tree(links::drawn(shown).build(k), k))
+}
+
+/// The first line of instructions that has words, without a heading's marks.
+fn first_words(told: &str) -> &str {
+    told.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty()).unwrap_or("")
+}
+
+/// The line an event folds to, holding its time.
+fn line(key: String, e: &Event, k: &Kit) -> El {
+    let line = row().key(key).w_full().min_h(32.0).gap(8.0).center_y();
+    match e.at {
+        Some(at) => line.child(text(super::when(at)).font(k.ty.small).color(k.c.text_faint)),
+        None => line,
+    }
+}
+
+/// `line` as the button that opens and folds event `e`.
+fn folds(line: El, label: String, s: &Session, e: &Event, open: bool) -> El {
+    line.role("button").label(label).expanded(open).focusable(true).on_press(toggle(s.at, e.n))
+}
+
+fn arrow(open: bool, k: &Kit) -> El {
+    crate::ui::icons::fold(open, k.ty.ui.size, k.c.text_faint)
+}
+
+/// The line instructions fold to: "Instructions" and their first words, a button that opens them.
+fn fold(s: &Session, e: &Event, open: bool, k: &Kit) -> El {
+    const NAME: &str = "Instructions";
+    let first = first_words(&e.text);
+    let label = if first.is_empty() { NAME.to_owned() } else { format!("{NAME}: {first}") };
+    folds(line(format!("told-{}", e.n), e, k), label, s, e, open)
+        .child(text(NAME).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(text(first.to_owned()).font(k.ty.ui).color(k.c.text_muted).fit(k).grow(1.0).min_w(0.0))
+        .child(arrow(open, k))
+}
+
+/// One event, with its time. `last` is the last message up to it.
+fn event(s: &Session, e: &Event, last: &str, k: &Kit) -> El {
     let meta = &e.meta;
     let mut head = row().w_full().flex_wrap().gap(8.0);
     if let Some(at) = e.at {
@@ -251,44 +392,25 @@ fn event(e: &Event, marked: bool, k: &Kit) -> El {
     let name = |words: String| text(words).font(k.ty.ui_medium).color(k.c.text_base);
     let quiet = |words: String| text(words).font(k.ty.small).color(k.c.text_muted).wrap();
     let plain = |words: String| text(words).font(k.ty.ui).color(k.c.text_base).wrap_anywhere();
+    let shown = s.linked.get(&e.n).map_or(e.text.as_str(), String::as_str);
     let mut out = col().key(format!("event-{}", e.n)).w_full().gap(4.0);
     match e.kind.as_str() {
-        "told" | "said" => {
-            out = out.child(head.child(name(capital(&e.kind))));
-            out = out.child(plain(e.text.clone()));
-        }
-        "tool" => {
-            let tool = meta.get("name").and_then(Value::as_str).unwrap_or("Tool");
-            head = head.child(name(tool.to_owned()));
-            if meta.get("failed").and_then(Value::as_bool) == Some(true) {
-                head = head.child(text("failed").font(k.ty.ui).color(k.c.danger.fg));
-            }
-            out = out.child(head);
-            if !e.text.is_empty() {
-                let input = text(e.text.clone()).font(k.ty.mono).color(k.c.text_base).wrap_anywhere();
-                out = out.child(input);
-            }
-            if let Some(result) = meta.get("result").and_then(Value::as_str).filter(|r| !r.is_empty()) {
-                let result = text(result.to_owned()).font(k.ty.mono).color(k.c.text_muted).wrap_anywhere();
-                out = out.child(result.pl(12.0));
-            }
-            if let Some(n) = number(meta, "left_out").filter(|n| *n > 0) {
-                out = out.child(quiet(format!("{n} bytes left out")));
+        "told" => {
+            let open = s.opened.contains(&e.n);
+            out = out.child(fold(s, e, open, k));
+            if open {
+                out = out.child(drawn(shown, k));
             }
         }
+        "said" => out = out.child(head).child(drawn(shown, k)),
+        "tool" => out = out.child(command::view(s, e, s.opened.contains(&e.n), k)),
         "compacted" => {
-            out = out.child(head.child(name("Context compacted".into())));
+            let mut words = "Context compacted".to_owned();
             if let (Some(before), Some(after)) = (number(meta, "before"), number(meta, "after")) {
-                out = out.child(quiet(format!("{before} tokens before, {after} after")));
+                let (before, after) = (totals::grouped(before), totals::grouped(after));
+                words += &format!(" · {before} tokens before, {after} after");
             }
-        }
-        "usage" => {
-            let counts = [("input", "input"), ("output", "output"), ("cache_read", "cache read"), ("cache_write", "cache write")]
-                .into_iter()
-                .map(|(field, words)| format!("{} {words}", number(meta, field).unwrap_or(0)))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            out = out.child(head.child(quiet(format!("Tokens: {counts}")).grow(1.0).min_w(0.0)));
+            out = out.child(head.child(quiet(words).min_w(0.0)));
         }
         "end" => {
             let mut words = Vec::new();
@@ -308,7 +430,7 @@ fn event(e: &Event, marked: bool, k: &Kit) -> El {
                 head = head.child(text(words.join(" · ")).font(k.ty.ui).color(k.c.text_muted).wrap().min_w(0.0));
             }
             out = out.child(head);
-            if !e.text.is_empty() {
+            if !e.text.is_empty() && e.text.trim() != last {
                 out = out.child(plain(e.text.clone()));
             }
         }
@@ -319,7 +441,7 @@ fn event(e: &Event, marked: bool, k: &Kit) -> El {
             }
         }
     }
-    if marked {
+    if s.mark == Some(e.n) {
         out = out.fill(k.c.bg_deep).radius(6.0).padding(8.0);
     }
     out

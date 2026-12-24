@@ -3,8 +3,11 @@
 //! Each record carries the owner's words, the role that recorded it and when
 //! the owner said it. It counts as an owner answer, with the same weight as
 //! a console answer: on one subject the answer the owner gave later holds,
-//! whichever way it came. `yardd` reports each record to the owner, who can
-//! retract it from the console.
+//! whichever way it came. A record that counts at once writes the owner no
+//! post: the console lists it, where the owner can retract it. One that waits
+//! to be confirmed is its confirm card: a keep-list one that anyone but its
+//! recorder is to act on. A keep-list one for the recorder alone counts at
+//! once, for that role and nobody else.
 
 use rusqlite::params;
 use serde::Serialize;
@@ -34,6 +37,48 @@ pub struct OwnerSaid<'a> {
     pub text: &'a str,
     pub recorded_by: &'a str,
     pub said_at: Timestamp,
+}
+
+/// The `keep_list` question an answer answers, by who asked it. The greatest
+/// counts: a question another asked is acted on by another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum KeepAsk {
+    /// No question answered has `keep_list` set.
+    No,
+    /// The recorder asked every question answered.
+    ByRecorder,
+    /// Another role, a job or yardd asked one of them.
+    ByAnother,
+}
+
+impl KeepAsk {
+    /// What one answer to `posts`, recorded by `recorder`, answers.
+    fn of(posts: &[Post], recorder: &str) -> KeepAsk {
+        let questions = || posts.iter().filter(|post| post.kind == PostKind::Question);
+        if !questions()
+            .any(|post| super::QuestionBody::parse(&post.body).is_ok_and(|q| q.keep_list))
+        {
+            return KeepAsk::No;
+        }
+        match questions().all(|post| post.sender == recorder) {
+            true => KeepAsk::ByRecorder,
+            false => KeepAsk::ByAnother,
+        }
+    }
+}
+
+/// Whether `terms` name a role other than `recorder` to act on the record.
+fn for_another(terms: &super::Terms<'_>, recorder: &str) -> bool {
+    terms.for_roles.iter().any(|role| role != recorder)
+}
+
+/// What the board says of a recorder-only record: not the owner's words,
+/// which every role would read there.
+fn wordless(recorder: &str) -> String {
+    format!(
+        "{recorder} recorded your answer, {}. Settings shows its words.",
+        super::recorder_only_note(recorder)
+    )
 }
 
 /// An owner answer recorded in session, its life, its state, and whether
@@ -261,15 +306,17 @@ impl Store {
         found.into_iter().next().ok_or_else(missing)
     }
 
-    /// Record `said` with `yard decision record --owner-said`, and report it
-    /// to the owner, in one transaction.
+    /// Record `said` with `yard decision record --owner-said`, in one
+    /// transaction.
     pub fn record_owner_said(&self, said: &OwnerSaid<'_>) -> Result<Decision, StoreError> {
         self.record_owner_said_with(said, &super::Terms::default())
     }
 
     /// [`Store::record_owner_said`] with the record's terms: what was asked,
     /// what it covers, its life, and the keep-list item and roles it names.
-    /// With a title it opens a topic of its own, the record's subject. A
+    /// With a title it opens a topic of its own, the record's subject, which
+    /// subscribes the owner only when the record waits to be confirmed, and
+    /// carries no words of a record for its recorder alone. A
     /// record that is not pending alerts each role it is for now; a
     /// pending one does when the owner confirms it.
     pub fn record_owner_said_with(
@@ -286,6 +333,14 @@ impl Store {
                         "--title opens a topic: name no --ticket or --topic with it".into(),
                     ));
                 }
+                // Every role reads the board, and a recorder-only record's
+                // words are for its recorder.
+                let recorder_only =
+                    terms.keep_list.is_some() && !for_another(terms, said.recorded_by);
+                let body = match recorder_only {
+                    true => wordless(said.recorded_by),
+                    false => format!("The owner said: \"{}\"", said.text),
+                };
                 let root = self.new_post_headed(
                     &NewPost {
                         sender: said.recorded_by.to_string(),
@@ -293,14 +348,11 @@ impl Store {
                         kind: PostKind::Post,
                         ticket: None,
                         reply_to: None,
-                        body: format!("The owner said: \"{}\"", said.text),
+                        body,
                     },
                     &[],
                     title,
                 )?;
-                // The thread holds the owner's words to confirm: the owner
-                // is subscribed, so its record reaches them.
-                self.subscribe(root.id, super::OWNER)?;
                 titled = OwnerSaid {
                     topic: Some(root.id),
                     ..said.clone()
@@ -309,7 +361,7 @@ impl Store {
             }
             None => said,
         };
-        let decision = self.insert_owner_said_with(said, terms, false, false)?;
+        let decision = self.insert_owner_said_with(said, terms, false, KeepAsk::No)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -318,7 +370,11 @@ impl Store {
 
     /// `yard answer --owner-said`: as [`Store::record_answer`], but the
     /// decision is the owner's answer recorded in session, and it is marked
-    /// as having unparked its ticket, so a retraction parks it again.
+    /// as having unparked its ticket, so a retraction parks it again. An
+    /// answer to a `keep_list` question leaves the ticket parked: one the
+    /// recorder asked is for the recorder only, and any other is pending and
+    /// releases the park when the owner confirms it
+    /// ([`Store::confirm_decision`], D-1452-1).
     pub fn record_owner_answer(
         &self,
         said: &OwnerSaid<'_>,
@@ -332,47 +388,51 @@ impl Store {
         let rows = self.events(ticket)?;
         let before = before(&rows).map_err(|reason| StoreError::Refused { ticket, reason })?;
         // The question is what was asked, and its ticket bounds the answer.
-        let (asked, keep_list) = self.question_asked(ticket, said.topic, &rows)?;
+        let (asked, keep_ask) = self.question_asked(said, ticket, &rows)?;
         let covers = format!("the answer to that question, for {ticket} only");
         let terms = super::Terms {
             asked: Some(&asked),
             covers: Some(&covers),
             ..super::Terms::default()
         };
-        let decision = self.insert_owner_said_with(said, &terms, true, keep_list)?;
-        for (name, payload) in before.into_iter().chain(events(&decision)) {
-            self.append_event(ticket, &name, &payload)?;
+        let decision = self.insert_owner_said_with(said, &terms, true, keep_ask)?;
+        if !self.recorder_only(&decision)? {
+            let release: Vec<_> = before.into_iter().chain(events(&decision)).collect();
+            if self.answer_state(&decision)? == super::LifeState::Pending {
+                self.release_on_confirm(&decision, &rows, &release)?;
+            } else {
+                for (name, payload) in release {
+                    self.append_event(ticket, &name, &payload)?;
+                }
+            }
         }
         tx.commit()?;
         Ok(decision)
     }
 
     /// What an answer on `ticket` answers: the question's words, and
-    /// whether it has `keep_list` set (not asked of a topic, whose posts
-    /// [`Store::insert_owner_said_with`] reads itself). The topic's question
-    /// when `topic` names one (the post named when it is a question, else
+    /// whether it has `keep_list` set and who asked. The topic's question
+    /// when `said` names one (the post named when it is a question, else
     /// the topic's root); else a `question` park's job question, or the open question
     /// posts about the ticket.
     fn question_asked(
         &self,
+        said: &OwnerSaid<'_>,
         ticket: TicketId,
-        topic: Option<i64>,
         rows: &[EventRow],
-    ) -> Result<(String, bool), StoreError> {
+    ) -> Result<(String, KeepAsk), StoreError> {
         let mut asked: Vec<String> = Vec::new();
-        let mut keep_list = false;
+        let mut questions: Vec<Post> = Vec::new();
         let mut take = |post: &Post| {
             if post.kind == PostKind::Question {
+                questions.push(post.clone());
                 match super::QuestionBody::parse(&post.body) {
-                    Ok(question) => {
-                        keep_list |= question.keep_list;
-                        asked.push(question.title);
-                    }
+                    Ok(question) => asked.push(question.title),
                     Err(_) => asked.push(post.body.clone()),
                 }
             }
         };
-        if let Some(id) = topic {
+        if let Some(id) = said.topic {
             let named = self.post(id)?;
             let post = match named.kind == PostKind::Question {
                 true => named,
@@ -410,20 +470,20 @@ impl Store {
             true => format!("the open question on {ticket}"),
             false => asked.join("; "),
         };
-        Ok((asked, keep_list))
+        Ok((asked, KeepAsk::of(&questions, said.recorded_by)))
     }
 
-    /// Insert an `owner_session` decision and post the owner its report,
-    /// inside the caller's transaction. A topic is stored as its root, and
-    /// gives the ticket when none is named and its root names one.
-    /// `keep_list_question` says the question answered has `keep_list` set,
-    /// where the topic does not show it.
+    /// Insert an `owner_session` decision, inside the caller's transaction.
+    /// A topic is stored as its root, and gives the ticket when none is named
+    /// and its root names one. `keep_ask` is the keep-list question answered,
+    /// where the topic does not show it. `unparks` says the answer unparks
+    /// its ticket, which one to a keep-list question does not when written.
     fn insert_owner_said_with(
         &self,
         said: &OwnerSaid<'_>,
         terms: &super::Terms<'_>,
-        unparked: bool,
-        keep_list_question: bool,
+        unparks: bool,
+        keep_ask: KeepAsk,
     ) -> Result<Decision, StoreError> {
         // The words are kept exactly as given, spaces included.
         let text = said.text;
@@ -471,30 +531,28 @@ impl Store {
             _ => None,
         };
         // A record that names a keep-list item, or answers a keep-list
-        // question, approves nothing until the owner confirms it.
+        // question, approves nothing until the owner confirms it when
+        // another is to act on it: a role it is for, or whoever asked. Else
+        // it holds at once, for its recorder only.
         // The question may be a post inside a topic, not its root.
-        let asks_keep_list = |post: &Post| {
-            post.kind == PostKind::Question
-                && super::QuestionBody::parse(&post.body).is_ok_and(|q| q.keep_list)
-        };
-        let keep_list_question = keep_list_question
-            || root.as_ref().is_some_and(asks_keep_list)
-            || said
-                .topic
-                .map(|id| self.post(id))
-                .transpose()?
-                .as_ref()
-                .is_some_and(asks_keep_list);
-        let needs_confirm = terms.keep_list.is_some() || keep_list_question;
+        let mut posts: Vec<Post> = root.iter().cloned().collect();
+        posts.extend(said.topic.map(|id| self.post(id)).transpose()?);
+        let keep_ask = keep_ask.max(KeepAsk::of(&posts, said.recorded_by));
+        let keep_list = terms.keep_list.is_some() || keep_ask != KeepAsk::No;
+        let another = keep_ask == KeepAsk::ByAnother || for_another(terms, said.recorded_by);
+        let needs_confirm = keep_list && another;
+        let recorder_only = keep_list && !another;
+        let unparked = unparks && !keep_list;
         let for_roles = serde_json::to_string(&terms.for_roles)
             .map_err(|error| StoreError::OwnerSaid(error.to_string()))?;
         let n: i64 = self.conn.query_row(
             "INSERT INTO decisions
                  (ticket_id, topic, n, kind, text, at, after_seq, recorded_by, said_at, unparked,
-                  asked, covers, life, until_at, ends_when, keep_list, for_roles, needs_confirm)
+                  asked, covers, life, until_at, ends_when, keep_list, for_roles, needs_confirm,
+                  recorder_only)
              SELECT ?1, ?2, COALESCE(MAX(n), 0) + 1, 'owner_session', ?3, ?4,
                     (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?5, ?6, ?7,
-                    ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+                    ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16
              FROM decisions
              WHERE (?1 IS NOT NULL AND ticket_id = ?1)
                 OR (?1 IS NULL AND ticket_id IS NULL AND topic = ?2)
@@ -515,6 +573,7 @@ impl Store {
                 terms.keep_list.map(|item| item.word()),
                 for_roles,
                 needs_confirm,
+                recorder_only,
             ],
             |row| row.get(0),
         )?;
@@ -535,15 +594,24 @@ impl Store {
             reference: None,
             url: None,
         };
-        let mut card =
-            super::cards::recorded_answer_card(said.recorded_by, text, said.said_at, now);
-        card.detail = Some(decision.name());
-        self.write_card(PostKind::Post, super::posts::OWNER, ticket, None, &card)?;
+        // The owner subscribes to a record's own thread only when they are
+        // to confirm it (D-1451-1).
+        if let Some(root) = root
+            .as_ref()
+            .filter(|_| needs_confirm && terms.title.is_some())
+        {
+            self.subscribe(root.id, super::OWNER)?;
+        }
         if let Some(root) = &root {
-            let body = format!("{} recorded your answer: \"{text}\"", said.recorded_by);
+            let body = match recorder_only {
+                true => wordless(said.recorded_by),
+                false => format!("{} recorded your answer: \"{text}\"", said.recorded_by),
+            };
             self.topic_event(root, None, body)?;
         }
-        if !needs_confirm {
+        // A recorder-only record names no role but its recorder: nobody to
+        // tell.
+        if !needs_confirm && !recorder_only {
             let record = self.session_record(&decision)?;
             self.alert_for_roles(&decision, &record)?;
         }
@@ -572,8 +640,9 @@ impl Store {
             params![ticket, decision.topic, decision.n],
             |row| row.get(0),
         )?;
-        // Only a later record that is live replaces this one: when it stops
-        // holding, this one holds again.
+        // Only a later record that is live replaces this one, or one for its
+        // recorder only that the owner has not retracted: when it stops
+        // doing so, this one holds again.
         let later = self.select_decisions(
             "WHERE kind = 'owner_session' AND retracted_at IS NULL AND id != ?4
                AND (said_at > ?3 OR (said_at = ?3 AND id > ?4))
@@ -581,7 +650,7 @@ impl Store {
             params![ticket, decision.topic, said.0, own_id],
         )?;
         for later in later {
-            if self.answer_live(&later)? {
+            if self.replaces_earlier(&later)? {
                 return Ok(false);
             }
         }
@@ -672,7 +741,8 @@ impl Store {
     }
 
     /// The decisions of `ticket` that count: settled, and an owner answer
-    /// recorded in session only while it holds. With them, the console
+    /// recorded in session only while it holds. A recorder-only record is
+    /// left out: it gives a job or yardd nothing (D-1452-1). With them, the console
     /// answers that replaced a session answer, so what a reader sees names
     /// the answer that holds. An id minted for a decision post is left out:
     /// the post is the line that carries it.
@@ -698,7 +768,7 @@ impl Store {
                     }
                     continue;
                 }
-                if !self.owner_answer_holds(&decision)? {
+                if self.recorder_only(&decision)? || !self.owner_answer_holds(&decision)? {
                     continue;
                 }
             }
@@ -1016,38 +1086,119 @@ mod tests {
         assert_eq!(taken.recorded_by.as_deref(), Some("surveyor"));
     }
 
-    /// Each record is reported to the owner, with its name and the words.
+    /// A record that counts at once is in Settings and on its thread's
+    /// event line: it writes the owner no post, and its own thread does not
+    /// subscribe them (D-1451-1).
     #[test]
-    fn the_owner_gets_a_report_per_record() {
+    fn a_record_that_counts_at_once_gives_the_owner_no_post_or_thread() {
         let (store, _clock) = store();
-        let id = ticket(&store, "one", &[]).id;
+        let terms = crate::store::Terms {
+            title: Some("Install it"),
+            ..Default::default()
+        };
         let decision = store
-            .record_owner_said(&said(Some(id), None, store.now()))
+            .record_owner_said_with(&said(None, None, store.now()), &terms)
             .unwrap();
-        let reports = store.posts_since(Timestamp(0)).unwrap();
-        let report = reports.iter().find(|p| p.kind == PostKind::Post).unwrap();
-        assert_eq!(
-            (report.sender.as_str(), report.addressee.as_str()),
-            (YARDD, "owner")
-        );
-        // The controls open the detail and the record's name ends it.
-        let detail = report.detail.as_deref().unwrap();
-        assert!(detail.starts_with("Ask surveyor: "), "{detail}");
+        let root = decision.topic.unwrap();
+        let to_owner: Vec<String> = store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.kind == PostKind::Post && p.addressee == "owner")
+            .map(|p| p.body)
+            .collect();
+        let subscribed = store.is_subscribed(root, "owner").unwrap();
         assert!(
-            detail.ends_with(&format!("\n\n{}", decision.name())),
-            "{detail}"
+            to_owner.is_empty() && !subscribed,
+            "posts to the owner: {to_owner:?}; subscribed: {subscribed}"
         );
-        assert!(report.body.contains("\"Yes, install it.\""));
-        assert_eq!(report.topic, None);
-        assert_eq!(report.headline(), "Surveyor recorded an answer as yours");
     }
 
-    /// A question from surveyor to the owner, on `ticket`, and its id.
+    /// Retracting or ending a record in its own thread leaves the owner out
+    /// of it; a later post that tags them subscribes and reaches them.
+    #[test]
+    fn an_owners_retract_or_end_subscribes_no_one_and_a_tag_does() {
+        let (store, _clock) = store();
+        let record = |title| {
+            let terms = crate::store::Terms {
+                title: Some(title),
+                ..Default::default()
+            };
+            store
+                .record_owner_said_with(&said(None, None, store.now()), &terms)
+                .unwrap()
+        };
+        let (retracted, ended) = (record("Retracted"), record("Ended"));
+        store.retract_decision(&retracted.name(), "owner").unwrap();
+        store.end_decision(&ended.name(), "owner", "done").unwrap();
+        for root in [retracted.topic.unwrap(), ended.topic.unwrap()] {
+            assert!(!store.is_subscribed(root, "owner").unwrap());
+        }
+        let root = retracted.topic.unwrap();
+        store
+            .new_post_tagged(
+                &NewPost {
+                    sender: "surveyor".into(),
+                    addressee: None,
+                    kind: PostKind::Post,
+                    ticket: None,
+                    reply_to: Some(root),
+                    body: "Which box?".into(),
+                },
+                &["owner".to_string()],
+            )
+            .unwrap();
+        assert!(store.is_subscribed(root, "owner").unwrap());
+    }
+
+    /// A record with its own thread that waits to be confirmed subscribes
+    /// the owner to it.
+    #[test]
+    fn a_pending_record_subscribes_the_owner_to_its_thread() {
+        let (store, _clock) = store();
+        let terms = crate::store::Terms {
+            title: Some("Old backups"),
+            keep_list: Some(crate::store::KeepItem::Deletion),
+            for_roles: vec!["flywheel".into()],
+            ..Default::default()
+        };
+        let decision = store
+            .record_owner_said_with(&said(None, None, store.now()), &terms)
+            .unwrap();
+        assert!(
+            store
+                .is_subscribed(decision.topic.unwrap(), "owner")
+                .unwrap()
+        );
+    }
+
+    /// A record that waits to be confirmed is its confirm card in Needs
+    /// you, so no report says beside it that it counts.
+    #[test]
+    fn a_pending_record_writes_no_report_post() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let asked = question(&store, Some(id));
+        store
+            .record_owner_said(&said(Some(id), Some(asked), store.now()))
+            .unwrap();
+        assert_eq!(store.pending_answers().unwrap().len(), 1);
+        let reports: Vec<String> = store
+            .posts_since(Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.kind == PostKind::Post)
+            .map(|p| p.body)
+            .collect();
+        assert!(reports.is_empty(), "{reports:?}");
+    }
+
+    /// A question from switchyard to the owner, on `ticket`, and its id.
     fn question(store: &Store, ticket: Option<TicketId>) -> i64 {
         let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
         store
             .new_post(&NewPost {
-                sender: "surveyor".into(),
+                sender: "switchyard".into(),
                 addressee: Some("owner".into()),
                 kind: PostKind::Question,
                 ticket,
@@ -1335,7 +1486,7 @@ mod tests {
         }
     }
 
-    /// The words are stored and reported exactly as given.
+    /// The words are stored and listed exactly as given.
     #[test]
     fn the_owners_words_are_kept_exactly() {
         let (store, _clock) = store();
@@ -1345,8 +1496,8 @@ mod tests {
         let decision = store.record_owner_said(&words).unwrap();
         assert_eq!(decision.text, "  Yes, install it.\n");
         assert_eq!(store.decisions(id).unwrap()[0].text, decision.text);
-        let reports = store.posts_since(Timestamp(0)).unwrap();
-        assert!(reports[0].body.contains("\"Yes, install it.\""));
+        let listed = store.recorded_answers(Timestamp(0)).unwrap();
+        assert_eq!(listed[0].decision.text, decision.text);
         words.text = " \n";
         assert!(store.record_owner_said(&words).is_err());
     }
@@ -1459,7 +1610,7 @@ mod tests {
             [later.name()]
         );
         assert!(console.is_empty());
-        let answers = store.owner_answers("surveyor").unwrap();
+        let answers = store.owner_answers("switchyard").unwrap();
         assert_eq!(answers.len(), 1);
         assert!(!answers[0].holds);
         assert!(!store.console_answer_holds(&answers[0].post).unwrap());
@@ -1541,9 +1692,9 @@ mod tests {
         let mut words = said(Some(id), None, store.now());
         words.recorded_by = "flywheel";
         store.record_owner_said(&words).unwrap();
-        let seen = store.session_answers("surveyor").unwrap();
+        let seen = store.session_answers("switchyard").unwrap();
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].decision.recorded_by.as_deref(), Some("flywheel"));
-        assert!(store.session_answers("switchyard").unwrap().is_empty());
+        assert!(store.session_answers("coordinator").unwrap().is_empty());
     }
 }

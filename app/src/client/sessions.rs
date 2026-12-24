@@ -57,9 +57,18 @@ pub struct Run {
     /// When its events were deleted by age.
     #[serde(default)]
     pub pruned_at: Option<i64>,
+    /// `done`, `failed` or `stopped`; `None` while it runs and for an activation.
+    #[serde(default)]
+    pub outcome: Option<String>,
+    /// What its job cost, when yard has it.
+    #[serde(default)]
+    pub cost_usd: Option<f64>,
+    /// `<owner>/<name>` of its ticket, which a bare `PR #<n>` in its messages is of.
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
-/// One event: `told`, `said`, `tool`, `compacted`, `usage` or `end`.
+/// One event: `told`, `said`, `tool`, `compacted`, `usage`, `call1_usage` or `end`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Event {
     pub n: i64,

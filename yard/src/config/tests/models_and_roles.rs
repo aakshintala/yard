@@ -357,7 +357,7 @@ fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path()
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(
         config.jobs.path,
-        "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+        "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
     );
 }
 
@@ -451,6 +451,66 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
         error.to_string().contains("compact_window_tokens is 99999"),
         "{error}"
     );
+}
+
+/// `prompt_cache` is `"5m"` or `"1h"`, unset meaning `1h`, on a role with a
+/// model on Claude Code; another value, or a role with none, fails the load.
+#[test]
+fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
+    let full = testing::text("yard.db");
+    let claude = "model = { model = \"claude-role\", family = \"family-a\" }";
+    let table = |more: &str| format!("{full}\n[roles.flywheel]\n{claude}\n{more}");
+    let setting = |more: &str| {
+        Config::parse(&table(more), Path::new(""))
+            .unwrap()
+            .role("flywheel")
+            .prompt_cache_setting()
+    };
+    assert_eq!(setting(""), "1h");
+    assert_eq!(setting("prompt_cache = \"1h\"\n"), "1h");
+    assert_eq!(setting("prompt_cache = \"5m\"\n"), "5m");
+
+    let error = Config::parse(&table("prompt_cache = \"10m\"\n"), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[roles.flywheel] prompt_cache is \"10m\""),
+        "{error}"
+    );
+
+    // A role with a Fiber model and one Claude model: the key is accepted,
+    // since one entry runs on Claude Code.
+    let mixed = format!(
+        "{full}\n[roles.flywheel]\nmodel = [{{ model = \"fiber/role-model\", family = \"family-a\" }}, \
+         {{ model = \"claude-role\", family = \"family-a\" }}]\nprompt_cache = \"5m\"\n"
+    );
+    assert_eq!(
+        Config::parse(&mixed, Path::new(""))
+            .unwrap()
+            .role("flywheel")
+            .prompt_cache_setting(),
+        "5m"
+    );
+
+    // A role with no model on Claude Code refuses the key, whatever its value.
+    for value in ["5m", "1h"] {
+        let fiber_only = format!(
+            "{full}\n[roles.flywheel]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n\
+             prompt_cache = \"{value}\"\n"
+        );
+        let error = Config::parse(&fiber_only, Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("[roles.flywheel] prompt_cache is set, but no model of its model step runs on Claude Code"),
+            "{error}"
+        );
+    }
+    // Without the key, the same Fiber-only role loads.
+    let fiber_only = format!(
+        "{full}\n[roles.flywheel]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n"
+    );
+    Config::parse(&fiber_only, Path::new("")).unwrap();
 }
 
 #[test]
@@ -598,6 +658,7 @@ fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
 fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     let config = Config::load(Path::new("yard.example.toml")).unwrap();
     assert_eq!(config.jobs.resume_max_tokens, 100_000);
+    assert_eq!(config.jobs.role_resume_max_tokens, 40_000);
     assert_eq!(config.harness["claude"].cache_ttl_minutes, Some(60));
     let min = |minutes: u64| Duration::from_secs(minutes * 60);
     let mut unset = config.harness["claude"].clone();
@@ -611,9 +672,12 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     let text = testing::text("yard.db");
     let omitted: String = text
         .lines()
-        .filter(|line| !line.starts_with("resume_max_tokens"))
+        .filter(|line| {
+            !line.starts_with("resume_max_tokens") && !line.starts_with("role_resume_max_tokens")
+        })
         .map(|line| format!("{line}\n"))
         .collect();
     let config = Config::parse(&omitted, Path::new("")).unwrap();
     assert_eq!(config.jobs.resume_max_tokens, 100_000);
+    assert_eq!(config.jobs.role_resume_max_tokens, 40_000);
 }

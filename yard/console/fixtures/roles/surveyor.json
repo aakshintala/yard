@@ -1,4 +1,5 @@
 {
+  "cause": null,
   "commitments": [
     {
       "fired_at": null,
@@ -12,6 +13,7 @@
     }
   ],
   "doing": "triaging 4 new fiber issues",
+  "idle_since": 1796220900000,
   "lessons": [],
   "lessons_changed_7d": 0,
   "name": "surveyor",
@@ -47,8 +49,11 @@
       "ticket": "t-39"
     }
   ],
+  "queued": 0,
   "repo_decisions": [],
+  "running": [],
   "since": 1796221080000,
+  "state": "idle",
   "waiting": [
     "your answer to Q-1 (t-49)",
     "flywheel to ratify D-58-1"

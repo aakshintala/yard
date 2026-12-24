@@ -212,8 +212,15 @@ pub(super) fn missing_parts_note(
 /// A build's brief: the ticket's, then the confirmed cause's file, line and
 /// reproduction, which the build must make pass, then the diagnosis report's
 /// text, read here, so a build on another host does not need this host's
-/// files (review-rounds.md, section 2a).
-pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<String>) -> String {
+/// files (review-rounds.md, section 2a). With `ask_test`, the build of a
+/// `bug` ticket whose diagnosis wrote no test is told what commit holds the
+/// failing test (section 2e).
+pub(super) fn with_diagnosis(
+    brief: String,
+    facts: &Facts,
+    handoff: Option<String>,
+    ask_test: bool,
+) -> String {
     let Some(path) = &facts.diagnosis else {
         return brief;
     };
@@ -233,19 +240,37 @@ pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<Strin
             if let Some(command) = command {
                 lines.push(format!("Reproduction, a command: `{command}`"));
             }
-            lines.push(
-                "The reproduction above must pass when you are done; keep it as a test."
+            // A command shows the bug and is no test yet; whether one can
+            // be written is the build's to say.
+            let no_test = ask_test && test.is_none() && test_patch.is_none();
+            lines.push(match no_test {
+                true => "The reproduction above must pass when you are done.".to_string(),
+                false => "The reproduction above must pass when you are done; keep it as a test."
                     .to_string(),
-            );
+            });
             if let Some(patch) = test_patch {
                 lines.push(format!(
                     "\nThe diagnosis wrote this test and saw it fail. Keep it and make it \
-                     pass; do not weaken it.\n\n```diff\n{}\n```",
+                     pass; do not weaken it. It is committed already, by itself: your fix \
+                     goes on top.\n\n```diff\n{}\n```",
                     patch.trim_end()
                 ));
+            } else if no_test {
+                let seen = command
+                    .as_deref()
+                    .map(|command| format!(" `{command}` shows the bug."))
+                    .unwrap_or_default();
+                lines.push(format!("\n{}", ASK_TEST.replace("{seen}", &seen)));
+            } else if ask_test {
+                lines.push(
+                    "\nThe diagnosis says this test already fails, so make no commit for a \
+                     test alone."
+                        .to_string(),
+                );
             }
             format!("\n\n## Diagnosis\n\n{}", lines.join("\n"))
         }
+        _ if ask_test => format!("\n\n## Diagnosis\n\n{}", ASK_TEST.replace("{seen}", "")),
         _ => String::new(),
     };
     // The diagnosis's handoff; a diagnosis recorded before forms gave its
@@ -253,6 +278,15 @@ pub(super) fn with_diagnosis(brief: String, facts: &Facts, handoff: Option<Strin
     let report = handoff.unwrap_or_else(|| read_report(path));
     format!("{brief}{cause}\n\n## Diagnosis report\n\n{report}")
 }
+
+/// What a build is told when a bug's diagnosis wrote no test
+/// (review-rounds.md, section 2e); `{seen}` is how to see the bug.
+const ASK_TEST: &str = "The diagnosis wrote no test.{seen} Before any fix, write a test that \
+    fails because of the bug, run it and see it fail, then commit it alone with `git commit`: \
+    this one commit is yours to make, and the rest of your change stays uncommitted. If no test \
+    can show the bug, make no test commit and say why, in one or two sentences, on one line of \
+    your form's `left_out` that starts `Why no test:`. Never make an empty commit, or one of a \
+    test that does not fail without the fix, to fill the place.";
 
 /// The node of the author's job `spec` starts, whose form it ends with
 /// through `yard job end`: `repair` for a check repair and `merge` for a
@@ -272,6 +306,8 @@ pub(super) fn author_name(kind: JobKind, repair: bool, conflict: bool) -> Option
         JobKind::Fix => Some("fix"),
         JobKind::Diagnose => Some("diagnose"),
         JobKind::Questions => Some("questions"),
+        JobKind::Plan => Some("plan"),
+        JobKind::PlanVerify => Some("plan-verify"),
         _ => None,
     }
 }
@@ -374,6 +410,49 @@ pub(super) fn form_evidence(form: &serde_json::Value) -> Vec<(FindingId, String)
             Some((FindingId(id), text.as_str()?.trim_end().to_string()))
         })
         .collect()
+}
+
+/// A fix form's free `evidence`: one text, keyed by no finding (t-1237).
+pub(super) fn form_free_evidence(form: &serde_json::Value) -> Option<String> {
+    let text = form["evidence"].as_str()?.trim_end();
+    (!text.trim().is_empty()).then(|| text.to_string())
+}
+
+/// The verify brief's lines on a fix's free evidence, keyed by no finding,
+/// after its claims; nothing when no fix gave any (t-1237).
+pub(super) fn free_evidence_note(free: Option<&(JobId, String)>) -> String {
+    match free {
+        Some((job, text)) => format!(
+            "\n\nEvidence from fix job {job}, keyed by no finding, a claim to check:\n\n{}",
+            describe::quoted(text, "")
+        ),
+        None => String::new(),
+    }
+}
+
+/// The verify brief's section for a verify sent no finding: a role placed
+/// the ticket at fix under `decision` (its name and text) with none open,
+/// so the verify judges the fix against that decision and has no id to
+/// name (t-1237). Nothing when a finding was sent.
+pub(super) fn no_findings_note(sent_any: bool, decision: Option<(&str, &str)>) -> String {
+    if sent_any {
+        return String::new();
+    }
+    let placed = match decision {
+        Some((name, text)) => format!(
+            "A role placed the ticket at fix under decision {name}, with no finding open: \
+             {text}\n\nJudge the fix against that decision."
+        ),
+        None => "Judge the fix against the ticket and its decisions.".to_string(),
+    };
+    format!(
+        "\n\n## No finding was sent\n\nNo open finding was sent to this verify. {placed} \
+         There is no finding id to name: give `findings` as `{{}}`. When the fix does what \
+         was asked, end with `approved`: `{{\"findings\": {{}}}}`. When it does not, give \
+         each way it falls short in `new`, one string each, citing its `<path>:<line>` \
+         where there is one, and end with `findings`: \
+         `{{\"findings\": {{}}, \"new\": [\"...\"]}}`."
+    )
 }
 
 /// The open findings for a verify, each with the last fix's claim beside it,
@@ -479,27 +558,44 @@ pub(super) fn recorded_by(
 }
 
 /// Whether a `kind` job ends through `yard job end`, where its runner's jobs
-/// can run it: an author's job (build, fix, diagnose, questions, and the
-/// check and merge repairs that run as a build or fix) or a reviewer's. Its
+/// can run it: an author's job (build, fix, diagnose, questions, plan, plan
+/// verify, and the check and merge repairs that run as a build or fix) or a
+/// reviewer's. Its
 /// form is its result; its text is never read for a `STATUS:` line.
 pub fn ends_by_form(kind: JobKind) -> bool {
     is_reviewer(kind)
         || matches!(
             kind,
-            JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions
+            JobKind::Build
+                | JobKind::Fix
+                | JobKind::Diagnose
+                | JobKind::Questions
+                | JobKind::Plan
+                | JobKind::PlanVerify
         )
 }
 
 /// Whether a `kind` job gives its result only through `yard job end`, so a
 /// runner whose jobs cannot run it cannot give one.
 pub fn ends_only_through_tool(kind: JobKind) -> bool {
-    is_reviewer(kind) || kind == JobKind::Diagnose
+    is_reviewer(kind)
+        || matches!(
+            kind,
+            JobKind::Diagnose | JobKind::Plan | JobKind::PlanVerify
+        )
 }
 
 /// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
 /// verify, which ends with its findings in its form.
 pub fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+/// Whether a `kind` job's dirty worktree is discarded, not saved as WIP: a
+/// reviewer's, and a plan verify's, which leaves findings and no work for the
+/// build (t-1198).
+pub fn leaves_no_work(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::PlanVerify
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last

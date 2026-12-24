@@ -10,7 +10,7 @@ use crate::client::thread::Post;
 use crate::ui::post_actions::At;
 use crate::client::nav::Nav;
 use crate::client::topics::Row;
-use crate::ui::{Fit as _, State};
+use crate::ui::{Fit as _, State, about};
 
 /// "2 Dec", the day of `at` in the device's zone.
 pub(super) fn day(at: i64) -> String {
@@ -39,11 +39,27 @@ pub(in crate::ui) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -
     )
 }
 
-/// The line under an entry: the reply count, the marks of up to three roles that replied, the
-/// latest first, and the time of the last reply; bold with a dot when it holds new replies.
+/// The unread sign of post `id`, a dot with no number.
+fn sign(id: u64, k: &Kit) -> El {
+    el().key(format!("new-{id}"))
+        .w(6.0)
+        .h(6.0)
+        .radius(3.0)
+        .fill(k.c.text_base)
+}
+
+/// The sign alone, for a post with no reply that holds the owner's unread mark.
+pub(super) fn marked_sign(id: u64, k: &Kit) -> El {
+    row().child(sign(id, k).label("Unread"))
+}
+
+/// The line under an entry: the reply count, the marks of the first three subscribers in order
+/// of the name the app shows, "+<n>" for the rest, and the time of the last reply; bold with a
+/// dot when it holds new replies. With no reply there is no line but the sign of the owner's
+/// unread mark.
 fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     if r.replies == 0 {
-        return None;
+        return (r.marked && r.new_replies()).then(|| marked_sign(r.id, k));
     }
     let new = r.new_replies();
     let words = match r.replies {
@@ -52,22 +68,24 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     };
     let mut line = row().key(format!("replies-{}", r.id)).gap(6.0).center_y();
     if new {
-        line = line.child(
-            el().key(format!("new-{}", r.id))
-                .w(6.0)
-                .h(6.0)
-                .radius(3.0)
-                .fill(k.c.text_base)
-                .a11y_hidden(),
-        );
+        line = line.child(sign(r.id, k).a11y_hidden());
     }
     line = line.child(
         text(words)
             .font(if new { k.ty.small_medium } else { k.ty.small })
             .color(if new { k.c.text_base } else { k.c.text_muted }),
     );
-    for who in &r.repliers {
+    let mut marked: Vec<&String> = r.subscribers.iter().collect();
+    marked.sort_by_cached_key(|who| home::name(who).to_lowercase());
+    for who in marked.iter().take(3) {
         line = line.child(mark_of(nav, who, 16.0, k));
+    }
+    if marked.len() > 3 {
+        line = line.child(
+            text(format!("+{}", marked.len() - 3))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        );
     }
     Some(
         line.child(
@@ -87,8 +105,9 @@ pub(super) fn entry(
     origin: &str,
     nav: Option<&Nav>,
     k: &Kit,
+    phone: bool,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, None)
+    entry_with(r, whole, origin, nav, k, phone, None)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -103,11 +122,12 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         }
         c.whole.insert(id, None);
         let origin = c.origin.clone();
+        let named = c.rows.iter().find(|r| r.id == id).and_then(|r| r.text_post());
         let started = crate::ui::run(
             st,
             move |fetch| crate::client::thread::get(fetch, &origin, id),
             move |st, answer, tx| {
-                let root = answer.ok().and_then(|t| t.posts.into_iter().next());
+                let root = answer.ok().and_then(|t| t.entry_post(named));
                 let Some(c) = find(st) else { return };
                 if !c.whole.contains_key(&id) {
                     return;
@@ -129,14 +149,29 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
     }
 }
 
-/// [`entry`] with the root drawn as `root` when given: a Direct message with a thread keeps its
-/// Markdown and links (direct.rs), where a channel's root is plain text.
+/// The server cuts on a character boundary. Back up a partial final word for display only;
+/// keep a single long word and leave a cut at a Markdown marker to the renderer.
+fn cut_for_drawing(src: &str) -> String {
+    let end = if src.chars().last().is_some_and(char::is_alphanumeric) {
+        let prefix = src.char_indices().rev().find(|(_, c)| c.is_whitespace())
+            .map_or("", |(i, _)| &src[..i]);
+        prefix.split_whitespace().rev().find(|word| word.chars().any(char::is_alphanumeric))
+            .map_or(src.len(), |word| prefix.rfind(word).unwrap() + word.len())
+    } else {
+        src.len()
+    };
+    format!("{}…", src[..end].trim_end())
+}
+
+/// [`entry`] with the root drawn as `root` when given. Otherwise both the supplied excerpt and
+/// the loaded root use the thread's Markdown renderer; only the drawn excerpt is shortened.
 pub(super) fn entry_with(
     r: &Row,
     whole: Option<&Option<Post>>,
     origin: &str,
     nav: Option<&Nav>,
     k: &Kit,
+    phone: bool,
     root: Option<El>,
 ) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
@@ -170,23 +205,39 @@ pub(super) fn entry_with(
         })
     };
     let alone = r.replies == 0;
-    let files = crate::ui::image::on_post(origin, &r.root_files, k);
+    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+    let files = crate::ui::image::on_post(origin, at, &r.root_files, k);
     let opened = whole.and_then(Option::as_ref);
     let root = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.
         Some(p) => {
-            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
             super::direct::markdown(p, at, nav, k)
         }
-        None => text(r.root_text.clone()).font(k.ty.ui).color(k.c.text_base).wrap(),
+        None => {
+            let excerpt = if r.root_more { cut_for_drawing(&r.root_text) } else { r.root_text.clone() };
+            super::direct::markdown_text(&excerpt, None, at, nav, k)
+        },
     });
-    let root_is_foot = alone && !r.root_more && files.is_none();
+    let root_is_foot = alone && !r.root_more && !r.root_edited && files.is_none();
     let mut body = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .child(head)
+        .children(
+            about::words(r.ticket.as_deref(), r.ticket_title.as_deref())
+                .zip(r.ticket.clone())
+                .map(|(words, ticket)| {
+                    about::link(format!("about-{}", r.id), ticket, words, false, k, phone)
+                }),
+        )
         .child(if root_is_foot { foot(root) } else { root });
+    if r.root_edited {
+        let mark = crate::ui::thread::history::mark(r.id, r.id, k, phone);
+        // Under the text, so it is the foot of an entry that draws nothing lower.
+        let lowest = alone && !r.root_more && files.is_none();
+        body = body.child(if lowest { foot(mark) } else { mark });
+    }
     if r.root_more {
         let more = Button::new(if opened.is_some() { "Show less" } else { "Show more" })
             .variant(ButtonVariant::Ghost)
@@ -227,7 +278,12 @@ pub(super) fn entry_with(
                 c.rects.insert(id, rect);
             }
         })
-        .child(mark_of(nav, &from, 28.0, k))
+        .child(crate::ui::image::face::button(
+            mark_of(nav, &from, 28.0, k),
+            &from,
+            nav.and_then(|n| n.picture(&from)),
+            28.0,
+        ))
         .child(body);
     crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
 }
@@ -255,7 +311,7 @@ mod tests {
     use super::super::tests::{EVAL, channel, opened};
     use crate::fixtures::Fake;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, texts, until};
+    use crate::ui_tests::{PHONE, element, texts, until};
 
     /// The eval channel holding thread 500, its root cut to "The start", whose thread's root
     /// reads "The start and the rest".
@@ -283,6 +339,139 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_line_draws_the_owners_mark_when_only_the_owner_replied() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "flywheel".into();
+        row["replies"] = 1.into();
+        row["repliers"] = json!([]);
+        row["subscribers"] = json!(["flywheel", "owner"]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        assert!(crate::ui_tests::has(&rt, "replies-500"), "no reply line");
+        // The owner did not start the thread, so only the reply line can draw this mark.
+        assert!(crate::ui_tests::has(&rt, "mark-owner"), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn a_reply_line_draws_the_first_three_subscribers_by_name_then_the_rest() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "coordinator".into();
+        row["replies"] = 1.into();
+        row["repliers"] = json!(["zed"]);
+        row["subscribers"] = json!(["zed", "owner", "flywheel", "design", "review"]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        // Design, Flywheel, Review, You, Zed: the first three by name, then the other two.
+        let x = |role: &str| element(&rt, &format!("mark-{role}")).map(|e| e.rect[0]);
+        let (design, flywheel, review) = (x("design"), x("flywheel"), x("review"));
+        assert!(design.is_some() && design < flywheel && flywheel < review, "{:?}", texts(&rt));
+        assert_eq!((x("owner"), x("zed")), (None, None));
+        assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn a_reply_line_orders_marks_by_the_display_name_not_the_id() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["roles"]["zed"] = json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null, "name": "Abe"});
+        nav["roles"]["design"]["name"] = "Yves".into();
+        fake.serve("/api/nav", nav.to_string());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "coordinator".into();
+        row["replies"] = 1.into();
+        row["subscribers"] = json!(["design", "flywheel", "owner", "review", "zed"]);
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        // Abe (zed), Flywheel, Review, You, Yves (design): by id, design would lead and zed be cut.
+        let x = |role: &str| element(&rt, &format!("mark-{role}")).map(|e| e.rect[0]);
+        let (zed, flywheel, review) = (x("zed"), x("flywheel"), x("review"));
+        assert!(zed.is_some() && zed < flywheel && flywheel < review, "{:?}", texts(&rt));
+        assert_eq!((x("owner"), x("design")), (None, None));
+        assert!(texts(&rt).iter().any(|w| w == "+2"), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn cut_and_fitting_entries_draw_markdown_and_open_links() {
+        use rune::rune_a11y::Action;
+        for cut in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0].clone();
+            row["id"] = 500.into();
+            row["root_text"] = "## Heading\n\n- **bold** [ticket](yard-ticket:t-844)\n\n".into();
+            row["root_more"] = cut.into();
+            fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            let words = texts(&rt);
+            assert!(words.iter().any(|w| w.contains("Heading")), "{words:?}");
+            assert!(words.iter().any(|w| w.contains("bold")), "{words:?}");
+            assert!(!words.iter().any(|w| w.contains("**") || w.contains("##") || w.contains("](") || w.starts_with("- ")), "{words:?}");
+            let start = std::time::Instant::now();
+            while rt.accessibility_action_by_role("link", "ticket", Action::Click, None) != Ok(true) {
+                assert!(start.elapsed().as_secs() < 10, "no link: {words:?}");
+                rt.frame(1.0 / 60.0);
+            }
+            until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+        }
+    }
+
+    #[test]
+    fn cut_markers_words_and_multibyte_neighbours_render_without_panicking() {
+        for excerpt in ["A **", "A partial", "café él"] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0].clone();
+            row["id"] = 500.into();
+            row["root_text"] = excerpt.into();
+            row["root_more"] = true.into();
+            fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+            let rt = opened(&fake, PHONE, "channel-eval");
+            assert!(!texts(&rt).is_empty());
+        }
+    }
+
+    #[test]
+    fn excerpts_end_safely_at_words_and_markers() {
+        assert_eq!(super::cut_for_drawing("## Title\n\n- one\n- it"), "## Title\n\n- one…");
+        assert_eq!(super::cut_for_drawing("## Hea"), "## Hea…");
+        assert_eq!(super::cut_for_drawing("one - tw"), "one…");
+        assert_eq!(super::cut_for_drawing("café - él"), "café…");
+        assert_eq!(super::cut_for_drawing("hello wor"), "hello…");
+        assert_eq!(super::cut_for_drawing("longword"), "longword…");
+        assert_eq!(super::cut_for_drawing("café él"), "café…");
+        assert_eq!(super::cut_for_drawing("hello **"), "hello **…");
+        assert_eq!(super::cut_for_drawing(""), "…");
+    }
+
+    #[test]
+    fn an_unopened_channel_root_draws_markdown_not_its_markers() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["root_text"] = "A **bold** entry".into();
+        row["root_more"] = false.into();
+        fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        let words = texts(&rt);
+        assert!(!words.iter().any(|w| w.contains("**")), "Markdown markers drawn as typed: {words:?}");
+    }
+
+    #[test]
     fn the_whole_root_is_drawn_as_markdown_with_its_links_beyond_the_cut() {
         let mut rt = cut_root_whole("The start and **the** rest, see [the docs](https://example.com/docs)");
         rt.click("more-500");
@@ -298,10 +487,45 @@ mod tests {
     }
 
     #[test]
+    fn show_more_on_a_stand_ups_entry_draws_its_summary_not_its_root() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["root_text"] = "The summary".into();
+        row["root_more"] = true.into();
+        row["standup"] = json!({"post": 501});
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let posts = json!([
+            {"id": 500, "at": 1, "sender": "yardd", "kind": "post", "text": "The reports", "folded": true},
+            {"id": 501, "at": 2, "sender": "flywheel", "kind": "reply", "text": "The summary of the day"},
+            // One role to another after it, in words that start the same.
+            {"id": 502, "at": 3, "sender": "design", "kind": "reply", "text": "The summary left me out"},
+        ]);
+        let thread = json!({"id": 500, "title": "Stand-up", "state": "open", "members": ["flywheel"],
+            "standup": {"summary": {"id": 501, "unread": true}, "folded": 1}, "posts": posts});
+        fake.serve("/api/topics/500", thread.to_string());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.contains(&"The summary of the day".to_owned()), "{words:?}");
+        assert!(!words.contains(&"The reports".to_owned()));
+        assert!(!words.contains(&"The summary left me out".to_owned()));
+    }
+
+    #[test]
     fn show_more_on_a_cut_root_draws_it_whole_and_show_less_cuts_it_again() {
         let mut rt = cut_root();
         let words = texts(&rt);
-        assert!(words.contains(&"The start".to_owned()));
+        assert!(words.contains(&"The…".to_owned()));
         assert!(words.contains(&"Show more".to_owned()));
 
         rt.click("more-500");
@@ -329,7 +553,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
         let words = texts(&rt);
-        assert!(words.contains(&"The start".to_owned()));
+        assert!(words.contains(&"The…".to_owned()));
         assert!(words.contains(&"Show more".to_owned()));
         assert!(channel(&mut rt, |c| c.whole.is_empty()));
         let focused = rt

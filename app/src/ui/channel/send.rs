@@ -1,0 +1,272 @@
+//! Sending the box of a channel or a role's page: the upload and the new thread, what its answer
+//! does whether or not the channel is still open, and [`Unsure`], the send that got no answer,
+//! with the check that the read after it makes (D-298-1).
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Place, direct, find, keep, load};
+use crate::client::ReadError;
+use crate::client::picture::WriteError;
+use crate::client::thread::Post;
+use crate::client::topics::{self, Page, Row};
+use crate::ui::attach::{self, Target};
+use crate::ui::compose::{Draft, Names, Saved};
+use crate::ui::{State, home, signin};
+
+/// Whether a send that got no answer went through, as the read after it says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum Check {
+    /// No read has ended yet.
+    #[default]
+    Reading,
+    /// The last read failed; the next refresh reads again.
+    Failed,
+    /// A read found no such thread: the draft may be sent again.
+    Missing,
+}
+
+/// A send that got no answer: what was sent, when it started, and what the read after it found
+/// (D-298-1). It is kept with the app's settings too, so that leaving the channel while a send
+/// is out does not turn it back into a draft that Send offers again before a read has said
+/// whether it went through.
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Unsure {
+    pub(super) text: String,
+    /// The files the send carried: they leave the draft if it went.
+    #[serde(default)]
+    pub(super) files: Vec<u64>,
+    /// When the send started, in milliseconds since 1970 UTC.
+    pub(super) since: i64,
+    /// The read of the list that is out to check it.
+    #[serde(skip)]
+    pub(super) read: Option<u64>,
+    #[serde(skip)]
+    pub(super) check: Check,
+}
+
+impl Unsure {
+    /// `r` may be the thread this send started: the owner's, at or after the send.
+    fn mine(&self, r: &Row) -> bool {
+        r.from.as_deref().is_none_or(|f| f == "owner") && r.at >= self.since
+    }
+
+    /// The standing topic holds this send: a post of the owner's, at or after it, with its text.
+    pub(super) fn said(&self, posts: &Result<Vec<Post>, ReadError>) -> bool {
+        posts.as_ref().is_ok_and(|posts| {
+            posts
+                .iter()
+                .any(|p| p.sender == "owner" && p.at >= self.since && p.text == self.text)
+        })
+    }
+
+    /// `r` is the thread this send started: the owner's, at or after the send, with its text. A
+    /// row whose text was cut holds only the first 600 bytes, so it counts once `full` has read
+    /// its thread and found the whole text equal.
+    pub(super) fn sent(&self, r: &Row, full: &[u64]) -> bool {
+        self.mine(r)
+            && if r.root_more {
+                full.contains(&r.id)
+            } else {
+                r.root_text == self.text
+            }
+    }
+}
+
+/// What reading the threads of a cut row found: the ids whose whole root text is the draft's, and
+/// whether some such read failed.
+#[derive(Default)]
+pub(super) struct Proof {
+    pub(super) full: Vec<u64>,
+    pub(super) failed: bool,
+    /// On a role's page, its standing topic as read with the newest page.
+    pub(super) standing: Option<direct::Standing>,
+}
+
+/// Reads the thread of each row of `page` that may be the send `u` and whose text was cut.
+pub(super) fn prove(fetch: &dyn crate::client::Fetch, origin: &str, page: &Page, u: &Unsure) -> Proof {
+    let mut proof = Proof::default();
+    for r in page
+        .topics
+        .iter()
+        .filter(|r| r.root_more && u.mine(r) && u.text.starts_with(&r.root_text))
+    {
+        match crate::client::thread::get(fetch, origin, r.id) {
+            Ok(t) if t.posts.first().is_some_and(|p| p.text == u.text) => proof.full.push(r.id),
+            Ok(_) => {}
+            Err(_) => proof.failed = true,
+        }
+    }
+    proof
+}
+
+/// Now, in milliseconds since 1970 UTC.
+pub(super) fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Sends the box: uploads each file attached, then starts the thread its picks give with them
+/// once every upload has gone, then reads the list again. A failed upload leaves it unsent.
+pub(in crate::ui) fn send(st: &mut State) {
+    send_as(st, false);
+}
+
+/// Sends the box; `again` when it is the one sent by itself after sign-in, which is not sent a
+/// third time.
+fn send_as(st: &mut State, again: bool) {
+    let (Some(handle), Some(origin)) = (st.handle.clone(), st.kept()) else {
+        return;
+    };
+    let wake = attach::waker(Some(handle.clone()));
+    let dir = st.attached.clone();
+    super::rename(st);
+    let Some(c) = find(st) else {
+        return;
+    };
+    c.draft.finish(&c.names);
+    // With nothing written but the names picked, there is no message; after a send with no
+    // answer, Send waits for a read to say whether it went through.
+    if c.sending || c.draft.blank() || c.checking() {
+        return;
+    }
+    let mut new = c.draft.sending(&c.names);
+    c.sending = true;
+    c.line = None;
+    c.unsure = None;
+    c.draft.panel = None;
+    let place = c.place.clone();
+    let files = c.files.clone();
+    let _ = st.prefs.remove(&place.unsure_key());
+    let since = now_ms();
+    let fetch = Arc::clone(&st.fetch);
+    let text = new.text.clone();
+    let spawned = rune::task::spawn("new-thread", move || {
+        let up = attach::upload(&*fetch, &origin, dir.as_deref(), &files, since, &wake);
+        let sent = match &up.failed {
+            None => {
+                new.files = up.all();
+                Some(topics::start(&*fetch, &origin, &new))
+            }
+            Some(_) => None,
+        };
+        handle.update(move |st, _| sent_landed(st, &place, text, since, up, sent, again));
+    });
+    if spawned.is_err() {
+        // The box is read-only while it sends, so it still holds what was to be sent.
+        let held = find(st).map(|c| (c.place.clone(), c.draft.sending(&c.names).text));
+        if let Some((place, text)) = held {
+            let none = attach::Uploads {
+                at: since,
+                ids: Vec::new(),
+                failed: None,
+            };
+            let no = Some(Err(WriteError::NoAnswer));
+            sent_landed(st, &place, text, since, none, no, again);
+        }
+    }
+}
+
+fn sent_landed(
+    st: &mut State,
+    place: &Place,
+    text: String,
+    since: i64,
+    up: attach::Uploads,
+    sent: Option<Result<(), WriteError>>,
+    again: bool,
+) {
+    let Some(c) = find(st).filter(|c| c.place == *place) else {
+        return left(st, place, text, since, up, sent);
+    };
+    c.sending = false;
+    attach::uploaded(st, Target::NewThread, &up);
+    let Some(c) = find(st) else {
+        return;
+    };
+    match sent {
+        // An upload failed: its chip says why and offers Retry.
+        None => {}
+        Some(Ok(())) => {
+            c.draft = c.blank();
+            keep(st);
+            attach::sent(st, Target::NewThread, &up.all());
+            load(st, None);
+        }
+        // Nothing answered: the thread may be stored. Read the list to see (D-298-1).
+        Some(Err(WriteError::NoAnswer)) => {
+            let unsure = Unsure {
+                text,
+                files: up.all(),
+                since,
+                read: None,
+                check: Check::Reading,
+            };
+            c.unsure = Some(unsure.clone());
+            // A line put there while the send was out is replaced by what is said of the send.
+            c.line = None;
+            let _ = crate::prefs::set(&mut st.prefs, &place.unsure_key(), &unsure);
+            load(st, None);
+        }
+        // The write was refused for want of a session: sign in, then send it once more. What was
+        // uploaded stays, so the second send uploads nothing twice.
+        Some(Err(WriteError::SignIn)) if !again => {
+            let place = place.clone();
+            signin::refused(
+                st,
+                Box::new(move |st, signed| {
+                    if signed {
+                        send_as(st, true);
+                    } else if let Some(c) = find(st).filter(|c| c.place == place) {
+                        c.line = Some(WriteError::SignIn.line());
+                    }
+                }),
+            );
+        }
+        Some(Err(e)) => {
+            c.line = Some(e.line());
+            attach::forget_ids(st, Target::NewThread);
+        }
+    }
+}
+
+/// A send landed after its channel was left: what it gave is recorded against the draft kept for
+/// the box, so that opening the channel again neither sends it twice nor loses what an unanswered
+/// send must read back.
+fn left(
+    st: &mut State,
+    place: &Place,
+    text: String,
+    since: i64,
+    up: attach::Uploads,
+    sent: Option<Result<(), WriteError>>,
+) {
+    let draft = place.key();
+    attach::uploaded_closed(st, &draft, &up);
+    match sent {
+        None => {}
+        Some(Ok(())) => {
+            // The draft is done with, unless it was edited since.
+            let names = home::nav_now(st).map(Names::of).unwrap_or_default();
+            let same = crate::prefs::get::<Saved>(&st.prefs, &draft)
+                .is_none_or(|saved| Draft::restored(saved).sending(&names).text == text);
+            if same {
+                let _ = st.prefs.remove(&draft);
+            }
+            attach::sent_closed(st, &draft, &up.all());
+        }
+        Some(Err(WriteError::NoAnswer)) => {
+            let unsure = Unsure {
+                text,
+                files: up.all(),
+                since,
+                read: None,
+                check: Check::Reading,
+            };
+            let _ = crate::prefs::set(&mut st.prefs, &place.unsure_key(), &unsure);
+        }
+        Some(Err(_)) => attach::forget_ids_closed(st, &draft),
+    }
+}

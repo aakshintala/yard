@@ -1,103 +1,87 @@
-home "" 0 28 300 692 bg=#202020 ink=#e0e0e0
-home-title "Yard" 16 40 30 21 bg=#202020 ink=#e0e0e0
-home-health "" 54 44 14 14 bg=#60c080 ink=#202020 label="Yard running"
-- "✓" 57 45 10 12 bg=#60c080 ink=#202020
-side-search "" 16 69 268 32 bg=#202020 ink=#a0a0a0 label="Search"
-- "Search" 28 75 216 20 bg=#202020 ink=#a0a0a0
-- "⌘K" 254 79 18 12 bg=#202020 ink=#808080
-home-list "" 0 109 300 574 bg=#202020 ink=#e0e0e0
-needs-you "" 0 109 300 36 bg=#202020 ink=#e0e0e0 label="Inbox, 4"
-- "Inbox" 16 117 251 20 bg=#202020 ink=#e0e0e0
-- "4" 277 121 7 12 bg=#202020 ink=#e0a020
-- "Channels" 0 145 300 32 bg=#202020 ink=#808080
-- "#" 16 185 22 20 bg=#202020 ink=#808080
-- "General" 48 185 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 189 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 221 22 20 bg=#202020 ink=#808080
-- "Identities" 48 221 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 225 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 257 22 20 bg=#202020 ink=#808080
-- "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 261 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 293 22 20 bg=#202020 ink=#808080
-- "Fiber cutover" 48 293 236 20 bg=#202020 ink=#e0e0e0
-- "◇" 16 329 22 20 bg=#202020 ink=#808080
-- "Release notes" 48 329 236 20 bg=#202020 ink=#e0e0e0
-- "≈" 16 365 22 20 bg=#202020 ink=#808080
-- "Flaky tests" 48 365 236 20 bg=#202020 ink=#e0e0e0
-- "Direct" 0 393 300 32 bg=#202020 ink=#808080
-- "Coordinator" 48 434 236 20 bg=#202020 ink=#e0e0e0
-- "Surveyor" 48 472 236 20 bg=#202020 ink=#e0e0e0
-- "Flywheel" 48 510 236 20 bg=#202020 ink=#e0e0e0
-- "Switchyard" 48 548 236 20 bg=#202020 ink=#e0e0e0
-- "Design" 48 586 236 20 bg=#202020 ink=#e0e0e0
-- "Yard" 0 615 300 32 bg=#202020 ink=#808080
-home-tickets "" 0 647 300 36 bg=#202020 ink=#e0e0e0 label="Tickets"
-- "Tickets" 16 655 249 20 bg=#202020 ink=#e0e0e0
-- "11" 275 659 9 12 bg=#202020 ink=#a0a0a0
-home-system "" 0 683 300 36 bg=#202020 ink=#e0e0e0 label="System"
-- "System" 16 691 268 20 bg=#202020 ink=#e0e0e0
-home-reports "" 0 719 300 36 bg=#202020 ink=#202020 label="Reports"
+home "" 0 28 300 692 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+home-list "" 0 109 300 567 bg=#000000 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
+- "Identities" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0
+home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
+home-reports "" 0 719 300 36 bg=#000000 ink=#000000 label="Reports"
 - "Reports" 16 727 268 20 empty
-side-settings "" 0 684 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
-- "Settings" 16 692 50 20 bg=#202020 ink=#e0e0e0
-main "" 300 28 800 692 bg=#202020 ink=#e0e0e0
-back "" 316 40 44 44 bg=#202020 ink=#e0e0e0 label="Back"
-- "t-51" 368 52 31 21 bg=#202020 ink=#e0e0e0
-- "Blocked" 407 56 42 12 bg=#202020 ink=#808080
-ticket-put-shelf "" 1032 40 44 44 bg=#202020 ink=#e0e0e0 label="Put on shelf"
-- "Blocked" 324 89 504 21 bg=#202020 ink=#e0e0e0
-ticket-block "" 324 122 504 44 bg=#202020 ink=#e0e0e0
-- "⊖" 336 134 18 20 bg=#202020 ink=#a0a0a0 label="Blocked"
-- "Blocked by t-50" 364 134 452 20 bg=#202020 ink=#e0e0e0
-- "Problem" 324 194 55 21 bg=#202020 ink=#e0e0e0
-- "The lease is not renewed by \u{2066}\u{202f}\u{202f}\u{2066}yard wait\u{2069}\u{202f}\u{202f}\u{2069}. See \u{2066}t-38\u{2069} and the doc." 324 223 504 22 bg=#202020 ink=#e0e0e0
-- "•" 324 257 32 22 bg=#202020 ink=#a0a0a0
-- "a lane that stops" 356 257 472 22 bg=#202020 ink=#e0e0e0
-- "•" 324 284 32 22 bg=#202020 ink=#a0a0a0
-- "a lane that moves" 356 284 472 22 bg=#202020 ink=#e0e0e0
-- "read the lease" 356 310 472 22 bg=#202020 ink=#e0e0e0
-- "write the test" 356 337 472 22 bg=#202020 ink=#e0e0e0
-- "After this" 324 367 504 12 bg=#202020 ink=#a0a0a0
-- "A lease that lapses is back within a minute." 324 387 504 22 bg=#202020 ink=#e0e0e0
-- "Done when" 324 437 76 21 bg=#202020 ink=#e0e0e0
-- "0 of 2" 408 442 420 12 bg=#202020 ink=#a0a0a0
-- "☐" 324 466 9 22 bg=#202020 ink=#a0a0a0 label="Not done"
-- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 341 466 487 22 bg=#202020 ink=#e0e0e0
-- "☐" 324 497 9 22 bg=#202020 ink=#a0a0a0 label="Not done"
-- "t-39 says so" 341 497 487 22 bg=#202020 ink=#e0e0e0
-- "Activity" 324 547 51 21 bg=#202020 ink=#e0e0e0
-- "1 step, 0 failures" 383 552 445 12 bg=#202020 ink=#a0a0a0
-- "◉" 324 580 9 20 bg=#202020 ink=#e0e0e0 label="now"
-- "Filed" 341 580 30 20 bg=#202020 ink=#e0e0e0
-- "Blocked by t-50" 378 584 361 12 bg=#202020 ink=#a0a0a0
-- "2 Dec 05:40" 747 584 64 12 bg=#202020 ink=#808080
-- "▾" 819 580 9 20 bg=#202020 ink=#808080
-- "2 Dec 05:40" 348 612 64 20 bg=#202020 ink=#808080
-- "Filed" 420 612 408 20 bg=#202020 ink=#a0a0a0
-- "Decisions" 324 660 65 21 bg=#202020 ink=#e0e0e0
-- "1" 397 665 431 12 bg=#202020 ink=#a0a0a0
-- "D-51-1" 324 689 504 20 bg=#202020 ink=#e0e0e0
-- "Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 324 711 504 20 cut by the foot ink=#eff0f2ff
-- "Decided by Flywheel" 324 733 504 12 empty
-- "Sessions" 324 773 60 21 empty
-- "0" 392 778 436 12 empty
-- "No sessions yet." 324 802 504 20 empty
-- "Blocks" 324 850 45 21 empty
-- "1 open" 377 855 451 12 empty
-- "Waits on" 324 879 504 12 empty
-- "○" 324 903 12 20 empty label="Ready"
-- "t-50" 344 903 26 20 empty
-- "Copy mode" 378 903 450 20 empty
-- "✓" 324 939 12 20 empty label="Done"
-- "t-39" 344 939 26 20 empty
-- "Base-commit check" 377 939 451 20 empty
-ticket-rail "" 852 89 240 623 bg=#202020 ink=#e0e0e0
-- "State" 868 97 208 12 bg=#202020 ink=#a0a0a0
-- "⊖" 868 111 18 20 bg=#202020 ink=#a0a0a0 label="Blocked"
-- "Blocked" 892 111 49 20 bg=#202020 ink=#e0e0e0
-- "Filed" 868 143 208 12 bg=#202020 ink=#a0a0a0
-- "2 Dec 05:40" 868 157 208 20 bg=#202020 ink=#e0e0e0
-- "t-38" 627 223 28 23 bg=#202020 ink=#40a0e0 label="t-38"
-- "the doc" 687 223 50 23 bg=#202020 ink=#40a0e0 label="the doc"
-- "t-39" 341 497 28 23 bg=#202020 ink=#40a0e0 label="t-39"
+side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
+back "" 316 40 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "t-51" 368 52 31 21 bg=#000000 ink=#e0e0e0
+- "Blocked" 407 56 42 12 bg=#000000 ink=#c0c0c0
+ticket-put-shelf "" 1032 40 44 44 bg=#000000 ink=#e0e0e0 label="Put on shelf"
+- "Blocked" 340 89 712 29 bg=#000000 ink=#e0e0e0
+ticket-block "" 340 130 712 44 bg=#000000 ink=#e0e0e0
+- "Blocked by t-50" 375 142 665 20 bg=#000000 ink=#e0e0e0
+ticket-tabs "" 340 174 712 48 bg=#000000 ink=#e0e0e0 label="Ticket"
+ticket-tab-overview "" 340 182 70 32 bg=#000000 ink=#e0e0e0 label="Overview"
+- "Overview" 350 192 50 12 bg=#000000 ink=#e0e0e0
+ticket-tab-activity "" 414 182 69 32 bg=#000000 ink=#e0e0e0 label="Activity 1"
+- "Activity" 424 192 39 12 bg=#000000 ink=#e0e0e0
+- "1" 469 192 4 12 bg=#000000 ink=#e0e0e0
+ticket-tab-decisions "" 487 182 81 32 bg=#000000 ink=#e0e0e0 label="Decisions 1"
+- "Decisions" 497 192 51 12 bg=#000000 ink=#e0e0e0
+- "1" 554 192 4 12 bg=#000000 ink=#e0e0e0
+ticket-tab-runs "" 573 182 46 32 bg=#000000 ink=#e0e0e0 label="Runs"
+- "Runs" 583 192 26 12 bg=#000000 ink=#e0e0e0
+ticket-main "" 300 222 792 490 bg=#000000 ink=#e0e0e0
+- "What changes" 340 242 118 23 bg=#000000 ink=#e0e0e0
+- "A lease that lapses is back within a minute." 340 273 712 22 bg=#000000 ink=#e0e0e0
+- "Problem" 340 323 68 23 bg=#000000 ink=#e0e0e0
+- "The lease is not renewed by \u{2066}\u{202f}\u{202f}\u{2066}yard wait\u{2069}\u{202f}\u{202f}\u{2069}. See \u{2066}t-38\u{2069} and the doc." 340 354 712 22 bg=#000000 ink=#e0e0e0
+- "•" 340 388 32 22 bg=#000000 ink=#e0e0e0
+- "a lane that stops" 372 388 680 22 bg=#000000 ink=#e0e0e0
+- "•" 340 414 32 22 bg=#000000 ink=#e0e0e0
+- "a lane that moves" 372 414 680 22 bg=#000000 ink=#e0e0e0
+- "read the lease" 372 440 680 22 bg=#000000 ink=#e0e0e0
+- "write the test" 372 466 680 22 bg=#000000 ink=#e0e0e0
+- "Done when" 340 516 93 23 bg=#000000 ink=#e0e0e0
+- "0 of 2" 441 516 612 22 bg=#000000 ink=#e0e0e0
+- "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 363 547 689 22 bg=#000000 ink=#e0e0e0
+- "t-39 says so" 363 577 689 22 bg=#000000 ink=#e0e0e0
+- "Details" 340 627 56 23 bg=#000000 ink=#e0e0e0
+ticket-facts "" 340 658 712 150 bg=#000000 ink=#e0e0e0
+- "State" 340 667 112 22 bg=#000000 ink=#e0e0e0
+- "Blocked" 483 667 57 22 bg=#000000 ink=#e0e0e0
+- "Filed" 340 708 112 22 cut by the foot ink=#d4d4d4ff
+- "2 Dec 05:40" 464 708 588 22 cut by the foot ink=#feffffff
+- "Waits on" 340 749 112 50 empty
+- "t-50" 485 749 30 22 empty
+- "Copy mode" 523 749 529 22 empty
+- "t-39" 485 777 30 22 empty
+- "Base-commit check" 523 777 529 22 empty
+- "t-38" 664 354 30 22 bg=#000000 ink=#80c0e0 label="t-38"
+- "the doc" 729 354 53 22 bg=#000000 ink=#80c0e0 label="the doc"
+- "t-39" 363 577 30 22 bg=#000000 ink=#80c0e0 label="t-39"

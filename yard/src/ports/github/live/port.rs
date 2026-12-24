@@ -186,10 +186,32 @@ impl GitHub for LiveGitHub {
         Ok(())
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
         let pulls = self.pulls(repo, branch, "all")?;
-        let open = pulls.iter().find(|pull| pull.state == "open");
-        Ok(open.or(pulls.first()).map(|pull| PrNumber(pull.number)))
+        let mut eligible = Vec::new();
+        for pull in pulls {
+            if let Some(since) = created_since {
+                let stamp = pull
+                    .created_at
+                    .as_deref()
+                    .and_then(crate::store::parse_stamp)
+                    .ok_or_else(|| PortError::Failed {
+                        port: "GitHub",
+                        message: format!("PR #{} has no readable creation time", pull.number),
+                    })?;
+                if stamp.0 < since.0.div_euclid(1_000) * 1_000 {
+                    continue;
+                }
+            }
+            eligible.push(pull);
+        }
+        let open = eligible.iter().find(|pull| pull.state == "open");
+        Ok(open.or(eligible.first()).map(|pull| PrNumber(pull.number)))
     }
 
     /// Three calls: the PR, then the check runs and the commit statuses on
@@ -809,38 +831,22 @@ impl GitHub for LiveGitHub {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
-        #[derive(Deserialize)]
-        struct Login {
-            login: String,
-        }
-        #[derive(Deserialize)]
-        struct Listed {
-            body: Option<String>,
-            user: Option<Login>,
-            html_url: String,
-            #[serde(default)]
-            created_at: String,
-        }
-        let listed: Vec<Listed> = self.every_page(
+        let listed: Vec<ListedComment> = self.every_page(
             repo,
             "/repos/{owner}/{repo}/issues/{issue_number}/comments",
             &format!("/repos/{repo}/issues/{issue}/comments"),
             &format!("read the comments on #{issue}"),
-            |page: Vec<Listed>| page,
+            |page: Vec<ListedComment>| page,
         )?;
-        Ok(listed
-            .into_iter()
-            .map(|comment| IssueComment {
-                author: comment.user.map(|user| user.login).unwrap_or_default(),
-                body: comment.body.unwrap_or_default(),
-                url: comment.html_url,
-                // A time that does not read is read as the newest there is:
-                // the comment is taken as posted after anything it is
-                // compared with.
-                created_at: crate::store::parse_stamp(&comment.created_at)
-                    .unwrap_or(Timestamp(i64::MAX)),
-            })
-            .collect())
+        Ok(listed.into_iter().map(ListedComment::comment).collect())
+    }
+
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        self.comments_by_update(repo, instead_of)
     }
 
     /// A 410 (deleted) reads as closed. A 404 is an error, not a close: GitHub
@@ -947,6 +953,14 @@ impl GitHub for LiveGitHub {
         self.read_base_commits(repo, n)
     }
 
+    fn base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        self.read_base_commits_from(repo, commit)
+    }
+
     fn commit_ci(&self, repo: &str, commit: &str) -> Result<super::super::CommitCi, PortError> {
         self.read_commit_ci(repo, commit)
     }
@@ -958,6 +972,15 @@ impl GitHub for LiveGitHub {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.read_commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        self.read_commit_passed(repo, commit, counted)
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {

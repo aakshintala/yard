@@ -173,6 +173,13 @@ merge_uncounted = ["Cargo.lock"]
 # owner's (docs/design/pipeline.md, section 1).
 # pipeline = "default"
 
+# Optional: the repo's standing report on the app's Reports page. `owner`,
+# a configured role, writes it with `yard report write`; `title` is its name
+# there (docs/design/console-api.md, Standing reports).
+# [repos."example/widgets".report]
+# owner = "flywheel"
+# title = "Widgets"
+
 # Optional: the repo docs every model job's brief names, by file name, never
 # their text, in this order: `always`, the job kind's `by_step` list, the
 # lists of the labels the ticket carries, then, for a fix, review or verify,
@@ -282,7 +289,7 @@ check_env = []
 # looked up on. Required: nothing of yardd's own PATH reaches a job, and a
 # config without it does not load. Name every directory a check's programs
 # (cargo, gh) and the harnesses live in.
-path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
 # before it is stopped and fails, in seconds. Default 300.
 # idle_secs = 300
@@ -293,6 +300,12 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # fresh with a handoff (docs/design/pipeline.md, section 4, "The session-age
 # rule"). Default 100000.
 resume_max_tokens = 100000
+
+# Optional: the same limit for a role's session past its harness's cache TTL
+# (docs/design/roles.md, section 10). Over it, the activation starts fresh
+# with a handoff of its earlier final text and the ticket's open findings.
+# Default 40000. Lanes keep resume_max_tokens.
+role_resume_max_tokens = 40000
 
 # The program each model's jobs run in. Every model of every list, the
 # model steps below and the roles' own, is served by exactly one harness:
@@ -306,7 +319,8 @@ resume_max_tokens = 100000
 # caller's environment. Default true.
 # Optional: cache_ttl_minutes is how long the provider keeps a session's
 # prompt cache warm after its last turn: inside it a session is resumed,
-# past it only under [jobs] resume_max_tokens (docs/design/pipeline.md,
+# past it only under [jobs] resume_max_tokens for a lane or
+# [jobs] role_resume_max_tokens for a role (docs/design/pipeline.md,
 # section 4, "The session-age rule"). Unset, claude is 60, codex 30, and any
 # other harness (pi among them) 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
@@ -414,6 +428,11 @@ title_max = 80
 
 # yardd: the service that owns the database and runs passes.
 [service]
+# Optional. Which of [repos] is yard's own: the repo `yard deploy` reads.
+# With one repo served it is that one; with several, `yard deploy start` is
+# refused until this names it. A build from before this key refuses a config
+# that holds it.
+# own_repo = "example/widgets"
 # The Unix socket the CLI talks to yardd on.
 socket = "yardd.sock"
 # The host, from [hosts], yardd runs conductor passes on.
@@ -426,8 +445,8 @@ wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
-# Where yardd writes backups of the database (VACUUM INTO), each gzipped
-# as yard-<ms>.db.gz. To go back, gunzip the newest and restore it.
+# Where yardd writes backups of the database (VACUUM INTO), each compressed
+# as yard-<ms>.db.zst. To go back, unpack the newest (zstd -d) and restore it.
 backup_dir = "backups"
 # Optional: how often, in seconds. Default 3600.
 backup_secs = 3600
@@ -459,6 +478,10 @@ worker_lease_secs = 7200
 # Optional: how long a host's worker may be gone before yard status shows
 # it down and yardd logs an alert, in seconds. Default 3600.
 host_alert_secs = 3600
+# Optional: the longest `yard deploy start` waits for running jobs to end, in
+# minutes. Jobs still running then are stopped and picked up again after the
+# deploy. Default 45.
+deploy_drain_minutes = 45
 # Optional: how long a placed ticket waits for a lane on its host before
 # yardd moves it to a host with a free one, in seconds. 0 turns the move off;
 # otherwise 300 to 86400. An operating setting (yard set). Default 1800.
@@ -513,6 +536,10 @@ worker_token_days = 30
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"
+# The role that gets the app's report of a launch that ended badly, posted
+# by yardd. A configured role. Unset, yardd refuses the report and the app
+# keeps it. A role with no max_tokens_per_day is not started by it.
+# app_reports = "surveyor"
 # Tokens one thread summary may use: taken from the day's cap when the owner
 # presses Summarise, and the job's limit.
 # summary_reserve_tokens = 20000
@@ -632,7 +659,7 @@ worker_token_days = 30
 # lessons_always_max_bytes = 8000
 # commitments_max_bytes = 8000
 # lessons_matched_max_bytes = 8000
-# subject_max_bytes = 28000
+# subject_max_bytes = 27000
 # decisions_max_bytes = 6000
 # headlines_max_bytes = 3000
 # journal_max_bytes = 4000
@@ -697,6 +724,14 @@ github_call_days = 30
 stale_hours = 4
 absent_minutes = 30
 
+# Each repo's status note (docs/design/roles.md, section 3, The status
+# note): every every_hours, while the repo has had pipeline activity since
+# its last note, yardd starts one `status` activation for the repo's role,
+# when that role has activations on. 0 turns the schedule off; `yard status
+# --note <repo>` still starts one.
+[status]
+every_hours = 4
+
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first
 # takes the alert and the rest get a copy. The owner gets one when the role is
@@ -704,7 +739,8 @@ absent_minutes = 30
 # activation that can start), hands it on with `yard alert hand`, or has not
 # answered it for owner_after_minutes (at least 1). The keys after it route the
 # wait conditions' alerts (docs/design/parks.md, section 1); `fit` unset goes
-# to the role `host` names.
+# to the role `host` names. `main`, `release` and `check_outside_main` unset go
+# to the repo's role; set one only to send every repo's to the same roles.
 # [alerts]
 # host = "switchyard"
 # github_repo = "switchyard"
@@ -712,18 +748,15 @@ absent_minutes = 30
 # token_cap = "flywheel"
 # activation_failed = "switchyard"
 # owner_after_minutes = 60
-# main = "flywheel"
-# release = "flywheel"
 # quota = "flywheel"
 # ci = "switchyard"
 # fit = "switchyard"
 # github = ["switchyard", "flywheel"]
-# check_outside_main = "flywheel"
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
 # open PR with no event for 45 minutes, a ticket churning, a host's lanes idle
-# while tickets wait. Name the coordinator role here.
-# stall = "flywheel"
-# churn = "flywheel"
+# while tickets wait. `stall` and `churn` unset go to the role of the ticket's
+# repo; set one only to send every repo's to the same roles. `idle` unset goes
+# to the coordinator role when one is configured, else to flywheel.
 # idle = "flywheel"
 
 # Who takes a question park, by its kind (docs/design/pipeline.md, section 2).

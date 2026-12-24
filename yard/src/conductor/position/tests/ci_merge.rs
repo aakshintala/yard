@@ -185,6 +185,7 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert_eq!(facts.head, Some(sha("m1")));
@@ -464,6 +465,7 @@ fn a_merge_of_main_edited_by_hand_gets_a_resolution_review_whose_findings_are_fi
         Event::MainMergedBeforeRerun {
             commit: sha("h1"),
             failed: Vec::new(),
+            check_failed: Vec::new(),
         },
     ] {
         let mut events = up_to_review(&[]);
@@ -532,6 +534,7 @@ fn parked_after_an_unchanged_repair() -> Vec<Event> {
             tests: vec!["t".to_string()],
             log: "log-1".to_string(),
             running: None,
+            named: false,
         },
         Event::Parked(ParkReport {
             step: Step::Check,
@@ -757,6 +760,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     events.push(Event::CheckFailed {
         job: JobId(7),
@@ -764,6 +768,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         tests: Vec::new(),
         log: "logs/check.log".to_string(),
         running: None,
+        named: false,
     });
     events.push(Event::CheckRepaired {
         job: JobId(8),
@@ -959,6 +964,7 @@ fn merged_after_a_failure(tests: &[&str]) -> Vec<Event> {
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),
         failed: tests.iter().map(|test| test.to_string()).collect(),
+        check_failed: Vec::new(),
     });
     events
 }
@@ -1035,4 +1041,23 @@ fn a_merge_repaired_for_a_ci_failure_keeps_the_failure_and_one_for_no_failure_ha
     let mut green = events;
     green.push(Event::CiPassed { commit: sha("r1") });
     assert_eq!(ci_merged_failure(&green), None);
+}
+
+#[test]
+fn a_repaired_merge_naming_no_failure_keeps_the_earlier_ci_failure() {
+    let mut events = merged_after_a_failure(&["a::t"]);
+    let recorded = ci_merged_failure(&events);
+    events.push(Event::MergeRepairStarted {
+        main: sha("main1"),
+        files: vec!["docs/contracts.md".to_string()],
+        after_job: None,
+        failed: Vec::new(),
+    });
+    events.push(Event::MergeRepaired {
+        job: JobId(8),
+        commit: sha("r1"),
+        main: sha("main1"),
+        files: vec!["docs/contracts.md".to_string()],
+    });
+    assert_eq!(ci_merged_failure(&events), recorded);
 }

@@ -1,6 +1,9 @@
 //! The CLI's socket. One request per connection: a JSON line holding the
 //! parsed command and its stdin, answered by one JSON line.
 //!
+//! The one line that is not a command is [`BUILD_QUERY`], which asks a
+//! `yardd` that is up which build it is.
+//!
 //! A request is at most [`MAX_REQUEST`] bytes and must arrive within
 //! [`REQUEST_TIMEOUT`]. At most [`MAX_CONNECTIONS`] connections are open at
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
@@ -22,28 +25,33 @@ use super::owner::{owner_command, push_command};
 use super::tokens::token_command;
 use super::{Lanes, Shared};
 use crate::cli::{
-    BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand, JobCommand,
-    LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand, TicketCommand,
-    ToolsCommand, adopted, named, set_by, stop_jobs, variant_args::*,
+    BackupCommand, BuildCommand, CacheCommand, CliError, Command, ConfigCommand, HostCommand,
+    JobCommand, LaneCommand, Output, ParkCommand, RestartCommand, ReviewCommand, SlotCommand,
+    TicketCommand, ToolsCommand, UntilArg, adopted, named, set_by, stop_jobs, variant_args::*,
 };
 use crate::conductor::ParkReason;
 use crate::config::Enforce;
 use crate::ports::clock::Clock;
 use crate::store::{Store, StoreError};
-use crate::types::TicketId;
+use crate::types::{JobId, TicketId};
 
+mod backup;
 mod checks;
 mod client;
 mod commands;
+mod failure;
 mod status;
 
 pub use client::{ask, ask_url, ask_url_within, ask_within, park_bundle};
+pub use failure::{Failure, FailureCode};
 pub use status::{gh_token, settings, status};
 
+pub(super) use checks::deploying_text;
 use checks::{
-    adds_for_a_role, claimed_name, command_word, command_words, names_a_path, refuse_reserved,
-    uploads_a_file, wakes_dispatcher,
+    adds_for_a_role, claimed_name, command_word, command_words, names_a_path, needs_confirmed,
+    refuse_reserved, uploads_a_file, wakes_dispatcher,
 };
+use commands::waited_job;
 use status::record_gh_token;
 
 /// How a Unix-socket peer is named in the drop log before its token is read
@@ -92,8 +100,15 @@ impl std::fmt::Debug for Request {
 #[serde(rename_all = "snake_case")]
 pub enum Response {
     Ok(Output),
-    Error(String),
+    Error(Failure),
 }
+
+/// Asks which build runs, answered `{"build": "<12 hex>"}` (null for a build
+/// outside a git checkout). The deploy helper sends it as root, with no token,
+/// to learn whether the `yardd` it just started works
+/// (`docs/design/worker.md`, section 9a). A helper is never updated with
+/// `yardd`, so neither line may change.
+const BUILD_QUERY: &str = r#"{"build":true}"#;
 
 pub struct Server {
     pub config: crate::config::Live,
@@ -127,9 +142,9 @@ impl Server {
                 let reason = format!("{MAX_CONNECTIONS} connections are open; answered busy");
                 server.shared.drops.note(UNIX, &reason);
                 // A short line into a fresh socket's buffer does not block.
-                let busy = Response::Error(format!(
-                    "yardd has {MAX_CONNECTIONS} connections open; try again"
-                ));
+                let busy = Response::Error(
+                    format!("yardd has {MAX_CONNECTIONS} connections open; try again").into(),
+                );
                 let _ = serde_json::to_writer(&mut stream, &busy);
                 let _ = stream.write_all(b"\n");
                 continue;
@@ -143,6 +158,12 @@ impl Server {
     }
 
     fn connection(&self, stream: UnixStream) {
+        let uid = actor::peer_uid(&stream);
+        self.connection_of(stream, uid);
+    }
+
+    /// [`Server::connection`], of the peer whose uid is `uid`.
+    fn connection_of(&self, stream: UnixStream, uid: std::io::Result<u32>) {
         let deadline = Deadline {
             stream: &stream,
             until: Some(Instant::now() + self.request_timeout),
@@ -150,18 +171,22 @@ impl Server {
         let read = read_line_max(&mut BufReader::new(deadline), MAX_REQUEST);
         // The peer is named by its role once its token has been read.
         let mut peer = UNIX.to_string();
+        let mut read_job = None;
         let unread = |reason: String| {
             self.shared.drops.note(UNIX, &reason);
-            Response::Error(reason)
+            Response::Error(reason.into())
         };
         let response = match read {
-            Ok(line) => match (
-                serde_json::from_str::<Request>(&line),
-                actor::peer_uid(&stream),
-            ) {
+            Ok(line) if line.trim_end() == BUILD_QUERY => {
+                let build = super::deploy_pick::running_build();
+                self.send(&stream, &peer, &json!({ "build": build }));
+                return;
+            }
+            Ok(line) => match (serde_json::from_str::<Request>(&line), uid) {
                 (Ok(request), Ok(uid)) => {
                     let gone = &mut || peer_closed(&stream);
-                    let (response, name) = self.respond_named(&request, uid, gone);
+                    let (response, name, job) = self.respond_named(&request, uid, gone);
+                    read_job = job;
                     if let Some(name) = name {
                         peer = format!("{UNIX} ({name})");
                     }
@@ -178,13 +203,40 @@ impl Server {
             }
             Err(error) => unread(format!("reading the request: {error}")),
         };
-        let mut answer = serde_json::to_vec(&response).unwrap_or_default();
+        if self.send(&stream, &peer, &response) {
+            self.delivered(read_job);
+        }
+    }
+
+    /// The answer was written to its client: `read_job` is the helper job
+    /// whose end it told the job's own role ([`waited_job`]), read only now.
+    pub(super) fn delivered(&self, read_job: Option<JobId>) {
+        let Some(job) = read_job else {
+            return;
+        };
+        let read = Store::open_configured(&self.config.get(), self.clock.clone())
+            .map_err(|error| error.to_string())
+            .and_then(|store| crate::activations::helper_read(&store, job));
+        if let Err(error) = read {
+            eprintln!(
+                "yardd: recording that helper job {} was read: {error}",
+                job.0
+            );
+        }
+    }
+
+    /// Write one JSON line, or log why `peer` did not get it. Whether it was
+    /// written.
+    fn send(&self, stream: &UnixStream, peer: &str, answer: &impl Serialize) -> bool {
+        let mut answer = serde_json::to_vec(answer).unwrap_or_default();
         answer.push(b'\n');
-        if let Err(error) = write_by(&stream, &answer, Instant::now() + self.response_timeout) {
+        let written = write_by(stream, &answer, Instant::now() + self.response_timeout);
+        if let Err(error) = &written {
             // An OS failure cannot be made on demand: it logs through the limiter `drops::tests` tests.
             let reason = format!("its answer could not be written: {error}");
-            self.shared.drops.note(&peer, &reason);
+            self.shared.drops.note(peer, &reason);
         }
+        written.is_ok()
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
@@ -203,26 +255,31 @@ impl Server {
         self.respond_named(request, peer, gone).0
     }
 
-    /// [`Server::respond`], and the caller's name once its token is read.
+    /// [`Server::respond`], the caller's name once its token is read, and
+    /// what [`Server::delivered`] takes once the answer is written.
     fn respond_named(
         &self,
         request: &Request,
         peer: u32,
         gone: &mut dyn FnMut() -> bool,
-    ) -> (Response, Option<String>) {
+    ) -> (Response, Option<String>, Option<JobId>) {
         if let Some(released) = self.release(request, request.token.as_deref()) {
-            return (released, None);
+            return (released, None, None);
         }
         let caller = self.caller(request, peer);
         let name = caller.as_ref().ok().map(|caller| caller.actor.name());
-        (self.respond_as(request, caller, None, gone), name)
+        let waited = caller.as_ref().ok().and_then(|by| waited_job(request, by));
+        let response = self.respond_as(request, caller, None, gone);
+        let read_job = waited.filter(|_| matches!(response, Response::Ok(_)));
+        (response, name, read_job)
     }
 
     /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
     /// the `Authorization: Bearer` token, and `from` the peer's address.
     /// Only a live lane or worker token is accepted, whatever `enforce`
     /// says; anything else is `unauthorized`, with no detail about which.
-    /// The flag is whether the token was accepted.
+    /// The flag is whether the token was accepted, and the job is what
+    /// [`Server::delivered`] takes once the answer is written.
     ///
     /// `gone` tells a waiting command to stop once its client has left.
     pub fn answer_bearer(
@@ -231,9 +288,9 @@ impl Server {
         bearer: &str,
         from: &str,
         gone: &mut dyn FnMut() -> bool,
-    ) -> (bool, Response) {
+    ) -> (bool, Response, Option<JobId>) {
         if let Some(released) = self.release(request, Some(bearer)) {
-            return (true, released);
+            return (true, released, None);
         }
         let caller = self.authenticating(bearer, || {
             Store::open_configured(&self.config.get(), self.clock.clone())
@@ -244,16 +301,19 @@ impl Server {
             Ok(None) => {
                 let reason = "refused: its bearer token is not a live lane or worker token";
                 self.shared.drops.note(from_ip(from), reason);
-                return (false, Response::Error("unauthorized".to_string()));
+                return (false, Response::Error("unauthorized".into()), None);
             }
-            Err(error) => return (true, Response::Error(error.to_string())),
+            Err(error) => return (true, Response::Error(error.to_string().into()), None),
         };
         let word = command_word(&request.command);
         eprintln!(
             "yardd: {word} from {} over the network",
             caller.actor.name()
         );
-        (true, self.respond_as(request, Ok(caller), Some(from), gone))
+        let waited = waited_job(request, &caller);
+        let response = self.respond_as(request, Ok(caller), Some(from), gone);
+        let read_job = waited.filter(|_| matches!(response, Response::Ok(_)));
+        (true, response, read_job)
     }
 
     /// `from` is the network peer's address; `None` for the socket.
@@ -280,6 +340,9 @@ impl Server {
             }) => token.activation_id,
             _ => None,
         };
+        // A refusal for an unconfirmed deploy is recorded nowhere: the
+        // command is as if never sent (worker.md, section 9a).
+        let mut deploying = false;
         let result = caller.and_then(|caller| {
             // A refusal is logged with the caller's name, and where from.
             let refused = |refusal: &CliError| {
@@ -293,7 +356,7 @@ impl Server {
                     .drops
                     .note(&peer, &format!("refused {word}: {refusal}"));
             };
-            refuse_reserved(&request.command).inspect_err(&refused)?;
+            refuse_reserved(&request.command).inspect_err(refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
                 refused(&refusal);
                 // `gh-token` writes a row for every request, admission's
@@ -302,6 +365,13 @@ impl Server {
                     let _ = record_gh_token(&self.config.get(), &caller.actor, repo, "refused");
                 }
                 return Err(refusal);
+            }
+            if needs_confirmed(&request.command) {
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                if let Some(deploy) = store.unconfirmed_deploy()? {
+                    deploying = true;
+                    return Err(CliError::Deploying(deploying_text(&deploy)));
+                }
             }
             // The record names the actor, never a name the caller typed.
             let mut request = request.clone();
@@ -315,7 +385,10 @@ impl Server {
                 }
             );
             let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
-            set_by(&mut request.command, &caller.actor.name(), files && !typed);
+            // `work edit` takes no `--by`: a request carrying one is
+            // overwritten too.
+            let overwrite = (files && !typed) || authz::edits_a_channel(&request.command);
+            set_by(&mut request.command, &caller.actor.name(), overwrite);
             if let Command::Claim(ClaimArgs { holder, .. }) = &mut request.command
                 && holder.is_none()
             {
@@ -339,8 +412,8 @@ impl Server {
         match result {
             Ok(output) => Response::Ok(output),
             Err(error) => {
-                let error = error.to_string();
-                if let Some(activation) = activation {
+                let error = Failure::from(&error);
+                if let Some(activation) = activation.filter(|_| !deploying) {
                     let recorded = Store::open_configured(&self.config.get(), self.clock.clone())
                         .and_then(|store| {
                             store.record_refusal(
@@ -374,7 +447,8 @@ impl Server {
         let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let row = store.token_by_hash(&actor::hash(token?)).ok()??;
         let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
-            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_)) => {
+            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_))
+            | (Some(actor::Kind::Helper), None) => {
                 super::slot::caller(&row.identity, Some(&row.scope), free).ok()?
             }
             _ => return None,
@@ -390,7 +464,7 @@ impl Server {
                 *peak_mem_mb,
             ) {
                 Ok(output) => Response::Ok(output),
-                Err(error) => Response::Error(error.to_string()),
+                Err(error) => Response::Error((&error).into()),
             },
         )
     }
@@ -443,6 +517,7 @@ impl Server {
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
                             && !token.starts_with("yard_reviewer_")
+                            && !token.starts_with("yard_helper_")
                             && self.config.get().identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -478,20 +553,31 @@ impl Server {
         }
         // An `improve` activation's token permits only the run's reads and
         // writes (roles.md section 4).
-        if on
+        if !name.starts_with("helper:")
             && let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
         {
             let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             let row = store.activation(activation)?;
-            if row.subject == "improve"
+            if on
+                && row.subject == "improve"
                 && let Some(refusal) = crate::improve::refusal(&store, &name, command, stdin)
+            {
+                return Err(CliError::Service(refusal));
+            }
+            // A `status` activation's token permits its reads and its note
+            // (roles.md section 3).
+            if let Ok(subject) = crate::store::Subject::parse(&row.subject)
+                && subject.kind == crate::store::SubjectKind::Status
+                && let Some(refusal) =
+                    crate::status_note::refusal(&store, subject.id.unwrap_or_default(), command)
             {
                 return Err(CliError::Service(refusal));
             }
             // A `standup` activation's token permits a reply in its topic,
             // and the chair's the ledger, the summary and the close.
-            if row.subject != "improve"
+            if on
+                && row.subject != "improve"
                 && let Some(standup) = row.standup
                 && let Some(refusal) = crate::standup::refusal(&store, &name, standup, command)
             {
@@ -501,7 +587,20 @@ impl Server {
         // A reviewer job's token ends its own job and runs its builds, and
         // nothing else, under every `enforce` value (pipeline.md, section 2).
         if name.starts_with("reviewer:") && !authz::reviewer_may(command) {
-            let only = authz::REVIEWER_ONLY;
+            // It is told who may edit a channel (console-api.md, Channels).
+            let why = match authz::edits_a_channel(command) {
+                true => authz::CHANNEL_EDITORS,
+                false => authz::REVIEWER_ONLY,
+            };
+            return Err(CliError::Service(format!("{name} may not {why}")));
+        }
+        // The owner token runs its own helper jobs and a role's reads, and
+        // nothing else, under every `enforce` value (identities.md, section
+        // 1). Not the console's passkey owner, who is `Actor::Owner`.
+        if matches!(&caller.actor, actor::Actor::Identity(identity) if identity == actor::OWNER_IDENTITY)
+            && !authz::owner_token_may(command)
+        {
+            let only = authz::OWNER_TOKEN_ONLY;
             return Err(CliError::Service(format!("{name} may not {only}")));
         }
         // A lane sets no priority, whatever `--by` it types, under every
@@ -549,7 +648,7 @@ impl Server {
                 // its `--file` uploads are made as (t-837, D-837-1).
                 .filter(|claimed| {
                     !(name == "admin"
-                        && matches!(command, Command::Post(_))
+                        && matches!(command, Command::Post(_) | Command::Edit(_))
                         && *claimed != crate::store::OWNER)
                 })
                 // A role whose session shares yardd's uid reaches the socket
@@ -561,10 +660,11 @@ impl Server {
                         && self.config.get().grants(claimed).is_some())
                 })
                 // So does its entry write (roles.md, section 2d): the store
-                // holds the named role to the write rule.
+                // holds the named role to the write rule. And its standing
+                // report, which the config's owner check then holds.
                 .filter(|claimed| {
                     !(name == "admin"
-                        && matches!(command, Command::Entry { .. })
+                        && matches!(command, Command::Entry { .. } | Command::Report { .. })
                         && self.config.get().grants(claimed).is_some())
                 })
                 .map(|claimed| {
@@ -574,7 +674,7 @@ impl Server {
                 }),
         ];
         for refusal in refusals.into_iter().flatten() {
-            if on || authz::always_applied(command) {
+            if on || name.starts_with("helper:") || authz::always_applied(command) {
                 return Err(CliError::Service(refusal.to_string()));
             }
             eprintln!("yardd: not enforced: {word} from {name}: {refusal}");
@@ -594,6 +694,18 @@ impl Server {
             return Err(CliError::Service(format!(
                 "{field} names a path; yardd takes content only: send the text as stdin"
             )));
+        }
+        // What a `ci_ended` or `main:` wait needs from GitHub, before it is
+        // written: whether it has happened already.
+        if let Some(when) = crate::cli::awaited_trigger(&request.command) {
+            let config = self.config.get();
+            let store = Store::open_configured(&config, self.clock.clone())?;
+            crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
+                Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
+            })?;
+            crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
+                Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
+            })?;
         }
         match &request.command {
             Command::Token { command } => {
@@ -684,7 +796,11 @@ impl Server {
             Command::Pause(_) => self.pause_command(&request.command),
             Command::Resume(_) => self.resume_command(&request.command, caller),
             Command::Caps(_) => self.caps_command(&request.command),
-            Command::Status(StatusArgs { role: None, .. }) => self.status(),
+            Command::Status(StatusArgs {
+                role: None,
+                note: None,
+                ..
+            }) => self.status(),
             Command::Job {
                 command: JobCommand::End { .. },
             } => self.job_end(&request.command, request, caller),
@@ -695,13 +811,79 @@ impl Server {
                 command: CacheCommand::Clear { repo, host },
             }) => super::slot::clear_cache(&self.config.get(), &self.shared, repo, host.as_deref()),
             Command::Job {
-                command: JobCommand::Run { model, cwd, .. },
-            } => self.job_run(model, cwd.as_deref(), request, caller),
+                command:
+                    JobCommand::Run {
+                        model,
+                        cwd,
+                        slot,
+                        output,
+                        keep,
+                        edit,
+                        repo,
+                        base,
+                        gate,
+                        ..
+                    },
+            } => {
+                if *output && !*slot {
+                    return Err(CliError::Usage(
+                        "yard job run --output needs --slot".to_string(),
+                    ));
+                }
+                if *keep && *edit {
+                    return Err(CliError::Usage(
+                        "yard job run --keep conflicts with --edit".to_string(),
+                    ));
+                }
+                if *slot && *edit {
+                    return Err(CliError::Usage(
+                        "yard job run --slot conflicts with --edit".to_string(),
+                    ));
+                }
+                if repo.is_some() && !*slot && !*edit {
+                    return Err(CliError::Usage(
+                        "yard job run --repo needs --slot or --edit".to_string(),
+                    ));
+                }
+                let edit = match (edit, repo) {
+                    (false, _) => None,
+                    (true, Some(repo)) => Some(crate::activations::EditAsk {
+                        repo: repo.clone(),
+                        base: base.clone(),
+                        gate: gate.clone(),
+                    }),
+                    (true, None) => {
+                        return Err(CliError::Usage(
+                            "yard job run --edit needs --repo <owner/name>".to_string(),
+                        ));
+                    }
+                };
+                self.job_run(
+                    model,
+                    cwd.as_deref(),
+                    slot.then_some(repo.as_deref()),
+                    edit.as_ref(),
+                    request,
+                    caller,
+                )
+            }
             Command::Job {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),
             Command::Job {
-                command: JobCommand::Stop { ticket, by, why },
+                command: JobCommand::Output { job, file },
+            } => self.job_output(*job, file.as_deref(), caller),
+            Command::Job {
+                command: JobCommand::Kill { job },
+            } => self.job_kill(*job, caller),
+            Command::Job {
+                command:
+                    JobCommand::Stop {
+                        ticket,
+                        by,
+                        why,
+                        until,
+                    },
             } => {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 // What the worktree held, read before anything is stopped. A
@@ -722,14 +904,24 @@ impl Server {
                     }
                 };
                 let now = self.clock.now().0;
-                stop_jobs(&store, *ticket, by, why, state, &|key| {
+                let hosts: Vec<String> = self.config.get().hosts.keys().cloned().collect();
+                let until = UntilArg {
+                    trigger: until.as_deref(),
+                    hosts: &hosts,
+                };
+                // No start of the ticket runs between the stop of a job and
+                // its record, so a job waiting for a slot cannot slip by.
+                let _fence = self.shared.starts.stop(*ticket);
+                let output = stop_jobs(&store, *ticket, by, why, until, state, &|key| {
                     super::hosts::stop_or_lease(
                         self.lanes.stop_job(*ticket, key),
                         &self.config.get(),
                         &self.shared,
                         now,
                     )
-                })
+                });
+                super::pass::dequeue_stopped(&store, &self.shared, *ticket)?;
+                output
             }
             Command::Job {
                 command: JobCommand::Retool { job, to, why, by },
@@ -751,6 +943,9 @@ impl Server {
                 let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
                 super::tools::show(&store, crate::types::JobId(*job))
             }
+            Command::Backup {
+                command: BackupCommand::Now,
+            } => backup::now(&self.config.get(), self.clock.clone(), &self.shared),
             Command::Tools {
                 command: ToolsCommand::Deploy { sha, by },
             } => {
@@ -764,6 +959,7 @@ impl Server {
                 let (_, github) = self.lanes.move_ports(&repo)?;
                 super::deploy_pick::run(&*github, &repo, sha.as_deref())
             }
+            Command::Deploy { command } => self.deploy_command(command, &caller.actor),
             Command::Review {
                 command: ReviewCommand::AutoMerge,
             } => {
@@ -1019,6 +1215,24 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod deploy_start_tests;
+#[cfg(test)]
+mod deploy_tests;
+#[cfg(test)]
+mod kept_tests;
+#[cfg(test)]
+mod merge_hold_until_tests;
+#[cfg(test)]
+mod output_tests;
+#[cfg(test)]
+mod own_stop_tests;
+#[cfg(test)]
+mod park_until_tests;
+#[cfg(test)]
+mod post_edit_tests;
+#[cfg(test)]
 mod reserve_tests;
+#[cfg(test)]
+mod slot_host_tests;
 #[cfg(test)]
 pub(crate) mod tests;

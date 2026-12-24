@@ -693,6 +693,34 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
     assert_eq!(world.store.ticket(other).unwrap().title, "Plain");
 }
 
+#[test]
+fn api_system_is_draining_only_at_a_deploys_drain_step() {
+    use crate::store::DeployStep;
+    let world = world("system-draining", Duration::from_secs(5));
+    let draining = || json_of(&world, "/api/system")["draining"].clone();
+    let ticket = ticket(&world, "Work", &[]);
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    // A check holds a build slot and no job slot, and a review may run on a
+    // review worker that `hosts` leaves out: the drain waits for both.
+    for kind in [JobKind::Check, JobKind::Review] {
+        let job = world.store.new_job(run, ticket, kind).unwrap();
+        world.store.set_job_handle(job.id, &job.key).unwrap();
+    }
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    assert_eq!(draining(), Value::Null, "with no deploy");
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    for (step, expected) in [
+        (DeployStep::Fetch, Value::Null),
+        (DeployStep::Drain, json!({"jobs": 2})),
+        (DeployStep::Yardd, Value::Null),
+        (DeployStep::Workers, Value::Null),
+        (DeployStep::Caps, Value::Null),
+    ] {
+        assert!(world.store.deploy_step(deploy.id, step).unwrap());
+        assert_eq!(draining(), expected, "{step:?}");
+    }
+}
+
 /// The System fixtures hold the states the page draws: quiet, paused, every
 /// trouble with a host not connected and a silent role, a host with tickets
 /// waiting for a lane, and a subscription that runs out before its reset; each has the
@@ -1418,7 +1446,7 @@ fn api_system_counts_stuck_jobs_by_the_stuck_minutes_in_force() {
 fn api_system_errors_when_the_stored_settings_cannot_be_read() {
     let world = world("system-settings-unread", Duration::from_secs(5));
     assert_eq!(
-        status(&get(world.addr, "/api/system")),
+        status(&owner_get(&world, "/api/system")),
         "200",
         "readable at first"
     );
@@ -1426,7 +1454,7 @@ fn api_system_errors_when_the_stored_settings_cannot_be_read() {
         .unwrap()
         .execute_batch("ALTER TABLE settings RENAME TO settings_gone")
         .unwrap();
-    assert_eq!(status(&get(world.addr, "/api/system")), "500");
+    assert_eq!(status(&owner_get(&world, "/api/system")), "500");
 }
 
 /// A review worker yardd refused is listed in System as not connected, with

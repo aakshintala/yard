@@ -41,6 +41,23 @@ impl Nav {
         })
     }
 
+    /// Every configured role, by id: those with a Direct row and those with only a mark.
+    pub fn role_ids(&self) -> std::collections::BTreeSet<&str> {
+        self.direct
+            .iter()
+            .map(|d| d.role.as_str())
+            .chain(self.roles.keys().map(String::as_str))
+            .collect()
+    }
+
+    /// Each role with a display name: its id and the name.
+    pub fn display_names(&self) -> std::collections::BTreeMap<String, String> {
+        self.roles
+            .iter()
+            .filter_map(|(id, r)| Some((id.clone(), r.name.clone()?)))
+            .collect()
+    }
+
     /// The content hash of the picture of `name`, a role or `owner`, when it has one.
     pub fn picture(&self, name: &str) -> Option<&str> {
         match name {
@@ -65,6 +82,12 @@ impl Nav {
 pub struct Work {
     pub slug: String,
     pub name: String,
+    /// What belongs in it, in one line.
+    #[serde(default)]
+    pub scope: String,
+    /// The role that keeps it, if any.
+    #[serde(default)]
+    pub keeper: Option<String>,
     /// `work` or `stream`.
     pub kind: String,
     pub open: u32,
@@ -103,9 +126,28 @@ pub struct Direct {
     pub last_at: Option<i64>,
     #[serde(default)]
     pub mark: Option<Mark>,
-    /// `working`, `has_it`, or none.
+    /// What the role's jobs say of it; none for a role not run as jobs.
     #[serde(default)]
-    pub activity: Option<String>,
+    pub state: Option<RoleState>,
+}
+
+/// A role's state under Direct (console-api.md, `direct[].state`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoleState {
+    Working,
+    Idle,
+    Stuck,
+}
+
+impl RoleState {
+    pub fn word(self) -> &'static str {
+        match self {
+            RoleState::Working => "working",
+            RoleState::Idle => "idle",
+            RoleState::Stuck => "stuck",
+        }
+    }
 }
 
 /// A role's mark: a glyph and a colour, by name, from the console's `marks.json`.
@@ -117,6 +159,9 @@ pub struct Mark {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Role {
+    /// The display name, when the role has set one (console-api.md, Display names).
+    #[serde(default)]
+    pub name: Option<String>,
     pub mark: Mark,
     /// The content hash of the role's picture (Amendment 2026-12-05 (6)).
     #[serde(default)]

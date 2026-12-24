@@ -66,9 +66,9 @@ What the order does not touch:
 - A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane, its place at a build slot, its model entries and its turn to merge, whatever starts after it.
 - One exception, for a ticket that is not running (ci-throughput.md section 6). When a red main's fix cannot start because no host that can run it has a free lane, yardd parks one ticket on such a host with reason `evicted` to free a lane: a ticket in `wait_ci` with no job running, the last of them in this order, never another `fixes_main` ticket. It keeps its claim, takes no lane while parked, and is unparked when a lane frees on that host or when the fix merges or closes. The park records `ticket.evicted` {`by`, `for`}. A running ticket is never evicted.
 - Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4, unless the repo sets `red_main_holds_merges = false`; it holds no start.
-- A hold (move.md section 3) and a blocker keep a ticket off the ready list. Priority orders the list; it puts nothing on it.
+- A hold (move.md section 3) keeps a ticket off the ready list. A blocker keeps a ticket without a pushed head off it, but a ticket with a pushed head continues its passes; its merge waits until every blocker closes (DECISION-t-1318-1). Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
-- Model quota, CI runners and merges are not ordered by priority. Build slots are not either, with two exceptions: a red main's fix (section 4, The fix of a red main goes first for a build slot, which also goes first at a CI runner), and a started ticket's build, which goes ahead of an unstarted ticket's (worker.md section 6, Slot order), so work with an open PR finishes before new work takes the slots.
+- Model quota, CI runners and merges are not ordered by priority. Build slots are not either, with one exception: a red main's fix (section 4, The fix of a red main goes first for a build slot, which also goes first at a CI runner). Among equals they go by first wait (worker.md section 6, Slot order); a started ticket's build has no rank there, so the started rule is for job slots only.
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
 
@@ -83,7 +83,7 @@ A host that takes unmarked work (`only_marked = false`) serves its marked ticket
 
 ### Open pull requests limit new starts
 
-No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened.
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened. Yardd also refreshes the GitHub state at startup and once a minute; a PR reported closed does not count, and a reopened one counts again (pipeline.md, "The watch").
 
 A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does.
 
@@ -321,6 +321,6 @@ Two larger designs were weighed and left until the data asks for them:
 | Amendment 2026-12-12 (main's known failing tests, inline in section 4) | Section 4, Main's known failing tests |
 | Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round | Section 4, The fix of a red main goes first for a build slot |
 | Amendment 2026-12-12: whether a red main holds merges is the repo's | Section 4, Whether a red main holds merges |
-| Amendment 2026-12-15: a started ticket's build goes ahead of an unstarted one's at a build slot | Section 3, What the order does not touch |
+| Amendment 2026-12-15: a started ticket's build goes ahead of an unstarted one's at a build slot (withdrawn 2026-12-23, D-1509-1: the rule is for job slots only) | Section 3, What the order does not touch |
 | Amendment 2026-12-16: open pull requests limit new starts | Section 3, Open pull requests limit new starts |
 | Amendment 2026-12-12 (2): upkeep has its own milestone | Section 7 |

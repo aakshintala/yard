@@ -54,6 +54,9 @@ pub enum Up {
 pub struct Attached {
     pub name: String,
     pub size: u64,
+    /// The owner gave it no name: `name` is the app's, as for a pasted image.
+    #[serde(default)]
+    unnamed: bool,
     /// The name of its copy in the folder of attached files.
     kept: String,
     /// What Yard named it once uploaded: a retry does not upload it again while the id is fresh.
@@ -81,6 +84,7 @@ impl Attached {
         Self {
             name: name.into(),
             size: 3,
+            unnamed: false,
             kept: name.into(),
             id: None,
             at: 0,
@@ -176,9 +180,19 @@ pub fn notice(st: &mut State, line: impl Into<String>, tx: &mut Tx) {
     tx.wake_at(until);
 }
 
+/// Whether `to`'s box holds an edit, which changes text only and takes no files.
+fn editing(st: &mut State, to: Target) -> bool {
+    matches!(to, Target::Reply(id) if thread::edit::active(st, id))
+}
+
 /// Attaches `picked` to `to`, as many as the limit leaves room for, each copied onto the device.
 pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut Tx) {
-    if picked.is_empty() || busy(st, to) {
+    attach(st, to, picked, 0, tx);
+}
+
+/// [`add`], the first `unnamed` of `picked` having no name of the owner's.
+fn attach(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, unnamed: usize, tx: &mut Tx) {
+    if picked.is_empty() || busy(st, to) || editing(st, to) {
         return;
     }
     let folder = st.attached.clone();
@@ -188,7 +202,7 @@ pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut 
     let room = MOST.saturating_sub(list.len());
     let over = picked.len() > room;
     let mut lost = Vec::new();
-    for (name, bytes) in picked.into_iter().take(room) {
+    for (at, (name, bytes)) in picked.into_iter().take(room).enumerate() {
         let kept = unique();
         if let Some(d) = &folder
             && std::fs::create_dir_all(d)
@@ -203,6 +217,7 @@ pub fn add(st: &mut State, to: Target, picked: Vec<(String, Vec<u8>)>, tx: &mut 
         list.push(Attached {
             name,
             size: bytes.len() as u64,
+            unnamed: at < unnamed,
             kept,
             id: None,
             at: 0,
@@ -263,6 +278,9 @@ pub fn remove(st: &mut State, to: Target, kept: &str) {
 /// What was pasted into `to`'s box: an image is attached as `pasted-<n>.png`, copied files as
 /// themselves. Returns whether the paste was taken; plain text is left to the box.
 pub fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx) -> bool {
+    if editing(st, to) {
+        return content.image().is_some() || !content.files().is_empty();
+    }
     let mut got = Vec::new();
     if let Some(image) = content.image() {
         let n = match pasted_so_far(st, to) {
@@ -271,6 +289,7 @@ pub fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx
         };
         got.push((format!("pasted-{}.png", n + 1), image.png().to_vec()));
     }
+    let unnamed = got.len();
     if !content.files().is_empty() {
         // One past the limit, so that `add` says the rest were left off.
         match platform::read_all(content.files(), MOST + 1) {
@@ -281,7 +300,7 @@ pub fn paste(st: &mut State, to: Target, content: &ClipboardContent, tx: &mut Tx
     if got.is_empty() {
         return content.image().is_some() || !content.files().is_empty();
     }
-    add(st, to, got, tx);
+    attach(st, to, got, unnamed, tx);
     true
 }
 
@@ -310,6 +329,9 @@ pub fn dropped(st: &mut State, to: Option<Target>, paths: &[PathBuf], tx: &mut T
     let Some(to) = to else {
         return notice(st, NO_BOX, tx);
     };
+    if editing(st, to) {
+        return;
+    }
     let room = match slot(st, to) {
         Some((_, list)) => MOST.saturating_sub(list.len()),
         None => return notice(st, NO_BOX, tx),
@@ -368,7 +390,7 @@ pub fn upload(
             Ok(bytes) => {
                 let shown = AtomicU64::new(0);
                 let size = bytes.len().max(1) as u64;
-                files::upload(fetch, origin, &a.name, &bytes, &|n| {
+                files::upload(fetch, origin, &a.name, a.unnamed, &bytes, &|n| {
                     a.set(Up::Going(n));
                     // A redraw for each hundredth that goes, not each chunk.
                     let pct = n * 100 / size;
@@ -676,6 +698,7 @@ mod tests {
         Attached {
             name: name.into(),
             size: 3,
+            unnamed: false,
             kept: name.into(),
             id,
             at,
@@ -708,6 +731,9 @@ mod tests {
         );
         let names: Vec<_> = fake.uploads().into_iter().map(|u| u.1).collect();
         assert_eq!(names, ["stale", "unstamped", "new"]);
+        // Each has a name of the owner's, so the upload says nothing of that.
+        let urls = fake.uploads().into_iter().map(|u| u.0);
+        assert!(urls.into_iter().all(|u| u.ends_with("/api/files")));
         files.iter_mut().for_each(|a| record(a, &got));
         // A reused id keeps the time it was given; a new one takes the send's.
         assert_eq!((files[1].id, files[1].at), (Some(8), now - 1000));

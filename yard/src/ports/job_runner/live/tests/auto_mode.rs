@@ -24,6 +24,7 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
         kind,
         brief: "## Subject\n\nTicket t-5 parked.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            outputs: None,
             id: 9,
             model: "example/role".to_string(),
             timeout_ms: 60_000,
@@ -32,8 +33,9 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
                 _ => "role-token-for-9".to_string(),
             },
             compact_window_tokens: 0,
-            permission_wait_secs: None,
+            prompt_cache: None,
             auto_mode_settings: settings,
+            owner_messages: Vec::new(),
         }),
         ..setup.spec(kind)
     }

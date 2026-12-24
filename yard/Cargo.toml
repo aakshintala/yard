@@ -14,18 +14,23 @@ default-members = [".", "harness"]
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
 libc = "0.2"
+pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"
 harness = { path = "harness" }
 ring = "0.17"
 # `hooks`: the authorizer and progress handler `yard query` runs under.
-rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+# `backup`: a test store in memory is restored from a template; here too so
+# `cargo build` resolves rusqlite as `cargo test` does.
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 url = "2"
 ureq = { version = "3", features = ["json"] }
-# Backup copies are gzipped (contracts.md, the store); ureq already brings it.
+# Backup copies are zstd, on two worker threads; copies from before are gzip,
+# which ureq already brings (contracts.md, the store).
+zstd = { version = "0.13", features = ["zstdmt"] }
 flate2 = "1"
 # One reaction is one extended grapheme cluster (console-api.md Amendment 22, D-448-1).
 unicode-segmentation = "1.13"
@@ -55,7 +60,7 @@ lazy_static = { version = "1", features = ["spin_no_std"] }
 num-traits = { version = "0.2", features = ["libm"] }
 
 [dev-dependencies]
-rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks", "backup"] }
 rsa = { version = "0.9", features = ["pem"] }
 
 # Builders read test output, panics and logs, which need only file and

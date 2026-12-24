@@ -60,6 +60,10 @@ pub struct Page {
     /// Pass as `before` for the page of older threads; none on the last.
     #[serde(default)]
     pub next_before: Option<i64>,
+    /// Every thread the owner shares with a role, on every page: only on
+    /// `?state=any&role=<name>`.
+    #[serde(default)]
+    pub total: Option<u64>,
     /// On a role's Direct page, the standing topic with the owner (console-api.md, `GET
     /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
     #[serde(default)]
@@ -72,6 +76,10 @@ pub struct Page {
     /// (console-api.md, `GET /api/direct/{role}`, D-998-1). Empty on a channel.
     #[serde(default)]
     pub threads: Vec<DmThread>,
+    /// On a role's Direct page, the messages that hold the owner's unread mark, one with no
+    /// reply too. Empty on a channel.
+    #[serde(default)]
+    pub marked: Vec<u64>,
 }
 
 /// A thread inside the Direct conversation, rooted at one of its messages.
@@ -87,6 +95,9 @@ pub struct DmThread {
     /// Its posts the owner has not seen.
     #[serde(default)]
     pub unread: u32,
+    /// It holds the owner's unread mark.
+    #[serde(default)]
+    pub marked: bool,
 }
 
 /// The unread threads of a whole channel: how many, and the root of the oldest.
@@ -120,17 +131,53 @@ pub struct Row {
     pub root_text: String,
     #[serde(default)]
     pub root_more: bool,
+    /// The root has been edited (console-api.md, `topics[].root_edited`).
+    #[serde(default)]
+    pub root_edited: bool,
     /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
     #[serde(default)]
     pub root_files: Vec<super::files::File>,
-    /// Up to three roles that replied, the latest first.
+    /// Who is subscribed to the thread, the owner included: the marks of its reply line.
     #[serde(default)]
-    pub repliers: Vec<String>,
+    pub subscribers: Vec<String>,
     #[serde(default)]
     pub unread: bool,
+    /// It holds the owner's unread mark, which reading it on screen never clears.
+    #[serde(default)]
+    pub marked: bool,
+    /// The newest post's id, which Mark read sends as seen.
+    #[serde(default)]
+    pub last_id: Option<u64>,
+    /// Where the thread is placed, as the thread read's `place` (console-api.md, `topics[].place`);
+    /// `Direct` for a Direct conversation itself, `Direct · <role>` for a thread inside one.
+    #[serde(default)]
+    pub place: Option<String>,
+    /// On a stand-up's thread, where its text is from (console-api.md, Stand-ups).
+    #[serde(default)]
+    pub standup: Option<RowStandup>,
+    /// The ticket its root is about.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    /// The current title of the root's ticket; none without a ticket the console can read.
+    #[serde(default)]
+    pub ticket_title: Option<String>,
+}
+
+/// The `standup` of a stand-up's entry.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RowStandup {
+    /// The post `root_text` is from; none while it is a fixed line.
+    #[serde(default)]
+    pub post: Option<u64>,
 }
 
 impl Row {
+    /// The post its text is from, when the read names one: a stand-up's entry does, and any
+    /// other's is its thread's first.
+    pub fn text_post(&self) -> Option<u64> {
+        self.standup.as_ref().and_then(|s| s.post)
+    }
+
     /// The owner owes in it.
     pub fn needs_you(&self) -> bool {
         self.owes.iter().any(|o| o == "owner")
@@ -147,6 +194,19 @@ impl Row {
 pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
     let url = format!("{origin}/api/seen?in={}", escape(within));
     picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
+}
+
+/// `POST <origin>/api/seen?in=inbox`: marks every thread of the Inbox's Unread list read, up
+/// to the post `through`. `mark` is the Inbox read's: unread marks made since that read stay.
+pub fn seen_inbox(
+    fetch: &dyn Fetch,
+    origin: &str,
+    through: u64,
+    mark: u64,
+) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in=inbox");
+    let body = serde_json::json!({ "through": through, "mark": mark }).to_string();
+    picture::write(fetch, Method::Json, &url, body.as_bytes()).map(|_| ())
 }
 
 /// `to` of a new thread: one role, or several.

@@ -14,6 +14,8 @@
 # It prints one line per choice, sorted and unique:
 #   all                  every test of yard's crates (yard and harness)
 #   lib <module>::       yard's lib tests under that top-level module
+#                        (every change under yard/src also chooses
+#                        `lib base_branch::`: its scan reads all of src, t-1590)
 #   test <name>          yard's integration test binary tests/<name>.rs or tests/<name>/main.rs
 #   harness              the harness crate's tests
 #   build-script         the test binaries that include build.rs
@@ -61,6 +63,9 @@ map_yard() {
     yard/src/lib.rs | yard/src/main.rs | yard/src/bin/* | yard/src/testing.rs | yard/src/testing/* | yard/src/test_wait.rs)
       choose all ;;
     yard/src/*)
+      # base_branch's literal-"main" scan reads every file under src (t-1590),
+      # so any source change runs it beside its own module's tests.
+      choose "lib base_branch::"
       rest="${path#yard/src/}"
       mod="${rest%%/*}"
       mod="${mod%.rs}"

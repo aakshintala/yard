@@ -15,7 +15,7 @@ use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
     Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState, format_at,
+    Spent, Store, StoreError, Ticket, TicketKind, TicketState, UNKNOWN_FILER, format_at,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -106,7 +106,7 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
             _ => Some(Group::Flight),
         }
-    } else if ready.contains(&ticket.id) {
+    } else if blockers.is_empty() && ready.contains(&ticket.id) {
         Some(Group::Ready)
     } else if facts.close_reason.is_some() {
         // A close request drops the claim, and the closing pass is in flight.
@@ -134,35 +134,80 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
     })
 }
 
-/// The reads for every ticket, open or closed (D-713-1), newest first within
-/// each group: flight, parked, ready, then those blocked or held, then done
-/// by close time.
-fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
+/// The closed tickets one `GET /api/tickets?state=closed` page holds.
+pub const CLOSED_PAGE: usize = 50;
+
+/// What `GET /api/tickets` lists: the open tickets, or one page of the
+/// closed ones newest closed first, from after `before` (D-1189-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    Open,
+    Closed { before: Option<TicketId> },
+}
+
+impl Filter {
+    /// The filter of a query string: none, `state=open`, or `state=closed`
+    /// with an optional `before=t-<n>`. `None` for any other key or value.
+    pub fn parse(query: &str) -> Option<Filter> {
+        let (mut state, mut before) = (None, None);
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            match pair.split_once('=')? {
+                ("state", "open") if state.is_none() => state = Some(false),
+                ("state", "closed") if state.is_none() => state = Some(true),
+                ("before", id) if before.is_none() => before = Some(id.parse().ok()?),
+                _ => return None,
+            }
+        }
+        match (state, before) {
+            (Some(true), before) => Some(Filter::Closed { before }),
+            (_, Some(_)) => None,
+            _ => Some(Filter::Open),
+        }
+    }
+}
+
+/// The reads for every open ticket, newest first within each group: flight,
+/// parked, ready, then those blocked or held.
+fn read_open(store: &Store) -> Result<Vec<Read>, StoreError> {
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
-    for ticket in store.list_tickets()? {
+    for ticket in store.open_tickets()? {
         reads.push(read(store, ticket, &ready)?);
     }
     reads.sort_by_key(|read| {
-        let at = read.closed_at.filter(|_| read.group == Some(Group::Done));
-        // Blocked and held tickets come after ready and before done.
-        let segment = read.group.map_or(3, |group| match group {
-            Group::Done => 4,
-            group => group as u8,
-        });
-        (segment, Reverse(at), Reverse(read.ticket.id.0))
+        // Blocked and held tickets come after ready.
+        let segment = read.group.map_or(3, |group| group as u8);
+        (segment, Reverse(read.ticket.id.0))
     });
     Ok(reads)
 }
 
-/// `GET /api/tickets`: every ticket, open or closed, with the fields the
-/// Tickets place filters and sorts by (D-713-1).
-pub fn list(store: &Store) -> Result<Value, StoreError> {
+/// `GET /api/tickets`: the open tickets, or one page of the closed ones,
+/// with the fields the Tickets place draws, filters and sorts by (D-713-1,
+/// D-1189-1). A closed page carries `next_before`, the cursor of the page
+/// after it, null on the last. `None` when `before` names no closed ticket.
+pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> {
+    let (reads, next_before) = match filter {
+        Filter::Open => (read_open(store)?, None),
+        Filter::Closed { before } => {
+            let Some(page) = store.closed_page(before, CLOSED_PAGE)? else {
+                return Ok(None);
+            };
+            let next = (page.len() == CLOSED_PAGE)
+                .then(|| page.last().map(|ticket| ticket.id.to_string()))
+                .flatten();
+            let mut reads = Vec::new();
+            for ticket in page {
+                reads.push(read(store, ticket, &[])?);
+            }
+            (reads, next)
+        }
+    };
     let effective = store.effective_priorities()?;
     let ranks: BTreeMap<(String, String), i64> = store
-        .milestone_list(None)?
+        .milestone_ranks()?
         .into_iter()
-        .map(|m| ((m.repo, m.name), m.rank))
+        .map(|(repo, name, rank)| ((repo, name), rank))
         .collect();
     // Each parked ticket's open park, for the row's taker, cause and age.
     let mut parks: BTreeMap<TicketId, crate::store::Park> = BTreeMap::new();
@@ -170,7 +215,7 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         parks.entry(park.ticket).or_insert(park);
     }
     let mut tickets = Vec::new();
-    for read in read_all(store)? {
+    for read in reads {
         let mut row = summary(&read, &effective);
         let ticket = &read.ticket;
         let open = ticket.state != TicketState::Closed;
@@ -218,7 +263,10 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         }
         tickets.push(row);
     }
-    Ok(json!({ "tickets": tickets }))
+    Ok(Some(match filter {
+        Filter::Open => json!({ "tickets": tickets }),
+        Filter::Closed { .. } => json!({ "tickets": tickets, "next_before": next_before }),
+    }))
 }
 
 /// A list row's `state`: its group's, and for an open ticket in none, blocked
@@ -248,7 +296,9 @@ pub(super) fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, St
 /// their head (`waiting`): every review approves, as after a merge of main.
 pub fn merging(store: &Store) -> Result<Value, StoreError> {
     let (mut now, mut waiting) = (0, 0);
-    for read in read_all(store)?
+    // Open tickets only: a closed one is never in flight, and reading every
+    // closed ticket's history was most of `GET /api/system` (t-1189).
+    for read in read_open(store)?
         .iter()
         .filter(|read| read.group == Some(Group::Flight))
     {
@@ -332,7 +382,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
             Some(json!({ "reason": words, "cause": park.cause })),
         ));
     }
-    for ticket in store.list_tickets()? {
+    for ticket in store.open_tickets()? {
         if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
             continue;
         }
@@ -355,7 +405,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         .map(|wait| (wait.ticket, wait))
         .collect();
     for ticket in store.ready_list()? {
-        if parked.contains(&ticket.id) {
+        if parked.contains(&ticket.id) || !store.open_blockers(ticket.id)?.is_empty() {
             continue;
         }
         let wait = waits.get(&ticket.id);
@@ -517,6 +567,7 @@ fn detail(
         .map(|post| post.id);
     // Nothing records that one decision replaces another yet: `replaced_by`
     // is null until it does.
+    let asked = store.asked_texts(ticket.id)?;
     let decisions: Vec<Value> = store
         .decisions(ticket.id)?
         .iter()
@@ -529,10 +580,12 @@ fn detail(
                 "ratified_by": decision.ratified_by,
                 "at": decision.at.0,
                 "replaced_by": null,
+                "asked": asked.get(&decision.n),
             })
         })
         .collect();
     let (findings, round_causes) = rounds(store, read)?;
+    let without_session = store.jobs_without_session(ticket.id)?;
     let fields = json!({
         "host": host,
         "pr": pr,
@@ -542,6 +595,8 @@ fn detail(
         "problem": section(&ticket.body, "problem"),
         "after": section(&ticket.body, "after this"),
         "intro": intro(&ticket.body),
+        "sections": other_sections(&ticket.body),
+        "filed_by": (ticket.filed_by != UNKNOWN_FILER).then_some(&ticket.filed_by),
         "revision": ticket.revision,
         "review": review(store, models, read)?,
         "rounds": read.facts.fixes,
@@ -549,6 +604,9 @@ fn detail(
         "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
+        // Whether the heading is there: with no list under it, `done_when` is
+        // empty as it is with no heading.
+        "has_done_when": section(&ticket.body, "done when").is_some(),
         "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
         // When it closed: its last `after_merge.done` or `close.requested`.
         "closed_at": read.closed_at.map(|at| at.0),
@@ -561,6 +619,11 @@ fn detail(
         // The shelves it is on (console-api.md, The channel's shelf).
         "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
+        "jobs_without_session": without_session.len(),
+        "checks_without_session": without_session
+            .iter()
+            .filter(|job| job.kind == JobKind::Check)
+            .count(),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
         // Why it waits now (worker.md section 6b), or null.
@@ -583,16 +646,11 @@ fn detail(
 /// 22, "Channels are not tied to tickets"), oldest first: each one's root,
 /// title and place, which is `#<slug>` for a channel, the role's name for a
 /// Direct thread, else `General` (the topic endpoints' rule, `Thread::place`).
-fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
+pub(super) fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
     let mut threads = Vec::new();
     for root in store.topics_naming(ticket)? {
-        let topic = store.topic(root)?;
-        // A permission request's thread is shown nowhere (D-1184-1).
-        if topic.root.kind == PostKind::Permission {
-            continue;
-        }
-        let place = super::topics::place_of(store, root)?;
-        threads.push(json!({ "topic": root, "title": topic.title(), "place": place }));
+        let (title, place) = super::topics::title_and_place(store, root)?;
+        threads.push(json!({ "topic": root, "title": title, "place": place }));
     }
     Ok(threads)
 }
@@ -744,7 +802,7 @@ fn rounds(store: &Store, read: &Read) -> Result<(Value, Value), StoreError> {
 
 /// The body's text before its `## Done when` heading, all of it without
 /// one; `None` when that is blank. The page shows it when the body has
-/// neither a Problem nor an After this.
+/// no Problem, After this or Done when heading.
 pub fn intro(body: &str) -> Option<String> {
     let text: Vec<&str> = body
         .lines()
@@ -768,10 +826,89 @@ pub fn section(body: &str, name: &str) -> Option<String> {
             .strip_prefix("## ")
             .is_some_and(|title| title.trim().eq_ignore_ascii_case(name))
     })?;
-    let text: Vec<&str> = lines
-        .take_while(|line| !(line.starts_with("# ") || line.starts_with("## ")))
-        .collect();
+    let text: Vec<&str> = lines.take_while(|line| heading(line).is_none()).collect();
     Some(text.join("\n").trim().to_string())
+}
+
+/// The line from its `#` on when it is a first or second level heading, which
+/// Markdown lets stand behind up to three spaces.
+pub fn heading(line: &str) -> Option<&str> {
+    let text = line.trim_start_matches(' ');
+    let opens = text.starts_with("# ") || text.starts_with("## ");
+    (opens && line.len() - text.len() <= 3).then_some(text)
+}
+
+/// An open code fence: its character, how many of them opened it, and how
+/// far the line was indented.
+struct Fence {
+    mark: char,
+    length: usize,
+    indent: usize,
+}
+
+impl Fence {
+    /// The fence `line` opens: three or more backticks or tildes. After
+    /// backticks, another backtick makes the line inline code, not a fence.
+    fn opened_by(line: &str) -> Option<Self> {
+        let text = line.trim_start();
+        let mark = text.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let info = text.trim_start_matches(mark);
+        let length = text.len() - info.len();
+        (length >= 3 && !(mark == '`' && info.contains('`'))).then_some(Self {
+            mark,
+            length,
+            indent: line.len() - text.len(),
+        })
+    }
+
+    /// Whether `line` closes it: the same character, at least as many of
+    /// them, nothing after, and not indented four or more past the opening.
+    fn closed_by(&self, line: &str) -> bool {
+        let text = line.trim_start();
+        let rest = text.trim_start_matches(self.mark);
+        text.len() - rest.len() >= self.length
+            && rest.trim().is_empty()
+            && line.len() - text.len() < self.indent + 4
+    }
+}
+
+/// The body's `## ` sections the read gives no field of its own, in the
+/// body's order, as `{title, text}`: all but Problem, After this and Done
+/// when. A line inside a code fence is text, whatever it starts with.
+fn other_sections(body: &str) -> Vec<Value> {
+    let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+    // Whether the lines read now belong to the last section.
+    let mut open = false;
+    let mut fence: Option<Fence> = None;
+    for line in body.lines() {
+        match (&fence, Fence::opened_by(line)) {
+            (Some(within), _) => {
+                if within.closed_by(line) {
+                    fence = None;
+                }
+            }
+            (None, Some(opened)) => fence = Some(opened),
+            (None, None) if heading(line).is_some_and(|text| text.starts_with("## ")) => {
+                let title = line.trim_start()[3..].trim();
+                open = !["problem", "after this", "done when"]
+                    .iter()
+                    .any(|own| title.eq_ignore_ascii_case(own));
+                if open {
+                    sections.push((title, Vec::new()));
+                }
+                continue;
+            }
+            (None, None) if heading(line).is_some() => open = false,
+            _ => {}
+        }
+        if let (true, Some((_, text))) = (open, sections.last_mut()) {
+            text.push(line);
+        }
+    }
+    sections
+        .into_iter()
+        .map(|(title, text)| json!({ "title": title, "text": text.join("\n").trim() }))
+        .collect()
 }
 
 /// The items of the body's `## Done when` list, checkboxes dropped. The list
@@ -861,6 +998,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::PipelineChanged => "its pipeline changed: a role places it at a node",
         ParkReason::Evicted => "its lane went to the fix of a red main",
         ParkReason::TooBig => "its change is too big: split it or rule it whole",
+        ParkReason::PlanReview => "its plan waits on the role's review",
     }
 }
 
@@ -876,6 +1014,7 @@ fn edge(reason: ParkReason) -> bool {
             | ParkReason::NoCiJob
             | ParkReason::Question
             | ParkReason::PipelineChanged
+            | ParkReason::PlanReview
     )
 }
 
@@ -956,6 +1095,8 @@ fn doing(read: &Read) -> String {
         Step::Verify => format!("review round {}", facts.fixes),
         Step::Merge => "merging".to_string(),
         Step::AfterMerge => "closing".to_string(),
+        Step::Plan => "planning".to_string(),
+        Step::PlanVerify => "verifying the plan".to_string(),
     }
 }
 
@@ -1003,6 +1144,11 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::TicketReopened { .. } => "Reopened by a sighting after a quiet close".to_string(),
         Event::IssueReopened { issue } => format!("Issue #{issue} reopened"),
         Event::Built { .. } => "Built".to_string(),
+        Event::Planned { .. } => "Planned".to_string(),
+        Event::PlanVerified { findings, .. } if findings.is_empty() => "Plan verified".to_string(),
+        Event::PlanVerified { findings, .. } => {
+            format!("Plan sent back with {} finding(s)", findings.len())
+        }
         Event::Checked {
             receipt: Some(job), ..
         } => format!("Checked locally: passed before on the same files (check job {job})"),
@@ -1076,6 +1222,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
+        Event::BuildMainRefreshed { .. } => "Preparing main for the build".to_string(),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MergeRepairStarted { files, .. } => {
             format!(
@@ -1120,6 +1267,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
         Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
+        Event::FixEvidence { .. } => "Evidence given for the fix".to_string(),
         Event::PipelineSmell { finding, .. } => {
             format!("Fix answered finding {finding} without quoting the verify's reason")
         }
@@ -1242,6 +1390,8 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::WorktreeRemoved { .. }
         | Event::CheckWorktreeMade { .. }
         | Event::CheckWorktreeRemoved { .. }
+        | Event::HostCheckLost { .. }
+        | Event::HostCheckCompleted { .. }
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
@@ -1320,7 +1470,7 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             .open_park(read.ticket.id)?
             .map_or(Value::Null, |topic| json!(topic.addressee)))
     };
-    Ok(match stop(read) {
+    let mut park = match stop(read) {
         Some(Event::Parked(ParkReport {
             step, reason, seen, ..
         })) => json!({
@@ -1336,7 +1486,13 @@ fn park(store: &Store, read: &Read) -> Result<Value, StoreError> {
             "who": who()?,
         }),
         _ => Value::Null,
-    })
+    };
+    // Null but on a park a `yard job stop --until` holds.
+    if park.is_object() {
+        let until = store.pending_until(read.ticket.id)?;
+        park["unparks"] = json!(until.map(|trigger| format!("unparks when {trigger}")));
+    }
+    Ok(park)
 }
 
 /// `blocked_by[]` or `blocks[]`: each ticket as `{ticket, title, state}`,
@@ -1476,6 +1632,29 @@ mod tests {
         ] {
             assert_eq!(title_group(title), None, "{title}");
         }
+    }
+
+    #[test]
+    fn blocked_started_ticket_is_not_ready_or_duplicated_in_waiting() {
+        let (store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "started", &[]).id;
+        let blocker = crate::store::testing::ticket(&store, "blocker", &[]).id;
+        store
+            .append_event(id, "push.done", &json!({"head": "abc"}))
+            .unwrap();
+        store.block(id, blocker).unwrap();
+        assert!(store.ready_list().unwrap().iter().any(|t| t.id == id));
+        assert_eq!(
+            state_of(&store, store.ticket(id).unwrap()).unwrap(),
+            "blocked"
+        );
+        let rows = waiting(&store).unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row["ticket"] == id.to_string())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["kind"], "blocker");
     }
 
     #[test]

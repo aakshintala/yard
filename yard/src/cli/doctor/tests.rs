@@ -91,7 +91,8 @@ pub(super) fn install(dir: &Path) -> PathBuf {
 }
 
 /// The example's `[jobs] path` line, which [`install`] replaces.
-const EXAMPLE_PATH: &str = "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin\"";
+const EXAMPLE_PATH: &str =
+    "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin\"";
 
 fn problems(checks: &[Check]) -> Vec<&str> {
     checks
@@ -1341,4 +1342,197 @@ fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
     assert!(opened.contains("worker and runner users"), "{opened}");
     assert!(opened.contains("worker token directory"), "{opened}");
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The push key is checked against the running `yardd` (D-1422-1): a key it
+/// refused fails with yardd's reason; a loaded one passes; with yardd down, or
+/// an older one that does not say, it passes and says it cannot check; with
+/// `[console] apns_key_file` unset, push is off and it passes.
+#[test]
+fn the_push_key_fails_when_yardd_refused_it() {
+    let reason = "Push to the app is off: [console] apns_key_file can be read by its group or \
+                  others: make it readable by yardd alone (chmod 600)";
+    let answer = |off: serde_json::Value, refused: bool| {
+        Ok(serde_json::json!({"keys": [], "push": {"off": off, "key_refused": refused}}))
+    };
+    let refused = push_check(true, &answer(serde_json::json!(reason), true));
+    assert_eq!(refused.problem.as_deref(), Some(reason));
+    let loaded = push_check(true, &answer(serde_json::Value::Null, false));
+    assert!(
+        loaded.problem.is_none() && loaded.note.is_none(),
+        "{loaded:?}"
+    );
+    let other = push_check(true, &answer(serde_json::json!("set apns_key_id"), false));
+    assert!(other.problem.is_none(), "{other:?}");
+    let down = push_check(true, &Err("yardd is not answering".to_string()));
+    assert!(down.problem.is_none());
+    assert_eq!(
+        down.note.as_deref(),
+        Some("cannot check: yardd is not answering")
+    );
+    let older = push_check(true, &Ok(serde_json::json!({"keys": []})));
+    assert!(older.problem.is_none());
+    assert!(older.note.unwrap().starts_with("cannot check"));
+    let unset = push_check(false, &answer(serde_json::json!(reason), true));
+    assert!(unset.problem.is_none());
+    assert!(unset.note.unwrap().contains("is not set"));
+}
+
+/// `yard doctor` against a running `yardd`, from its start to its answer over
+/// the socket (D-1422-1): a refused key fails with yardd's reason, whether or
+/// not the other settings are set; once the key is fixed or the config
+/// reloaded, the next ask says so with no restart. The answer holds neither
+/// the key nor its path.
+#[test]
+fn the_push_key_check_asks_the_running_yardd() {
+    use base64::Engine as _;
+    const NAME: &str = "[console] apns_key_file";
+    let dir = temp_dir("push");
+    let path = install(&dir);
+    let mut config = Config::load(&path).unwrap();
+    config.service.socket = dir.join("yardd.sock");
+    let key = dir.join("AuthKey.p8");
+    let der = ring::signature::EcdsaKeyPair::generate_pkcs8(
+        &ring::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
+        &ring::rand::SystemRandom::new(),
+    )
+    .unwrap();
+    let secret = base64::engine::general_purpose::STANDARD.encode(der.as_ref());
+    let pem = format!("-----BEGIN PRIVATE KEY-----\n{secret}\n-----END PRIVATE KEY-----\n");
+    fs::write(&key, pem).unwrap();
+    let mode = |mode| fs::set_permissions(&key, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o640);
+    let console = config.console.as_mut().unwrap();
+    console.apns_key_file = Some(key.clone());
+    console.apns_key_id = Some("KEY123".into());
+    console.apns_team_id = Some("TEAM456".into());
+    console.apns_topic = Some("dev.yard.app".into());
+
+    let clock = std::sync::Arc::new(crate::ports::clock::SystemClock);
+    let store = crate::store::Store::open_configured(&config, clock).unwrap();
+    let live: crate::config::Live = config.clone().into();
+    let mut server = crate::service::reload::tests::server(&live);
+    server.request_timeout = Duration::from_secs(30);
+    server.response_timeout = Duration::from_secs(30);
+    server.shared = crate::service::started(&config, &store, Vec::new()).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&config.service.socket).unwrap();
+    std::thread::spawn(move || server.serve(listener));
+
+    let check = |config: &Config| {
+        let mut checks = all_checks(config);
+        let at = checks.iter().position(|check| check.name == NAME).unwrap();
+        checks.swap_remove(at)
+    };
+    let reason = "Push to the app is off: [console] apns_key_file can be read by its group or \
+                  others: make it readable by yardd alone (chmod 600)";
+    assert_eq!(check(&config).problem.as_deref(), Some(reason));
+    let answer = yardd_status(&config).unwrap().to_string();
+    assert!(answer.contains(reason), "{answer}");
+    assert!(!answer.contains(&secret), "{answer}");
+    assert!(!answer.contains("AuthKey.p8"), "{answer}");
+
+    mode(0o600);
+    let loaded = check(&config);
+    assert!(
+        loaded.problem.is_none() && loaded.note.is_none(),
+        "{loaded:?}"
+    );
+
+    // Another setting is unset by a reload: the key is still tried.
+    config.console.as_mut().unwrap().apns_topic = None;
+    live.replace(config.clone(), toml::Table::new());
+    let unset = check(&config);
+    assert!(unset.problem.is_none(), "{unset:?}");
+    assert!(unset.note.unwrap().contains("set apns_topic"));
+    mode(0o640);
+    assert_eq!(check(&config).problem.as_deref(), Some(reason));
+
+    config.console.as_mut().unwrap().apns_key_file = None;
+    live.replace(config.clone(), toml::Table::new());
+    let off = check(&config);
+    assert!(off.problem.is_none(), "{off:?}");
+    assert!(off.note.unwrap().contains("is not set"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_subshells_parentheses_are_not_part_of_its_programs() {
+    assert_eq!(programs("(cd app && cargo test)"), ["cd", "cargo"]);
+}
+
+#[test]
+fn a_subshell_names_the_programs_inside_it_nested_or_not() {
+    assert_eq!(
+        programs("if a; then (b; if c; then d; fi); fi"),
+        ["a", "b", "c", "d"]
+    );
+    assert_eq!(
+        programs("( (cd app && make) && cargo test )"),
+        ["cd", "make", "cargo"]
+    );
+    // A missing program inside a subshell is still named.
+    assert_eq!(
+        programs("(yard-no-such-program x) && cargo"),
+        ["yard-no-such-program", "cargo"]
+    );
+}
+
+#[test]
+fn a_quoted_parenthesis_is_part_of_its_word() {
+    assert_eq!(programs("echo \"(\" && cargo"), ["echo", "cargo"]);
+    assert_eq!(programs("echo ')' && make"), ["echo", "make"]);
+    assert_eq!(programs("\"(\" x"), ["("]);
+}
+
+#[test]
+fn a_case_is_skipped_through_its_esac_and_its_nested_ones() {
+    assert_eq!(
+        programs("case $x in (a) cargo;; b|c) make | tee;; esac && yard-x"),
+        ["yard-x"]
+    );
+    assert_eq!(
+        programs("case a in x) case b in y) cargo;; esac;; z) make;; esac; ls"),
+        ["ls"]
+    );
+}
+
+#[test]
+fn a_substitution_is_unread_and_its_parentheses_match() {
+    assert_eq!(programs("echo $(cd x && make) && cargo"), ["echo", "cargo"]);
+    assert_eq!(
+        programs("echo $(echo $((1+2)) (x)) && cargo"),
+        ["echo", "cargo"]
+    );
+    assert_eq!(programs("echo $(echo \")\") && cargo"), ["echo", "cargo"]);
+    // A word that starts with a substitution names no program.
+    assert_eq!(programs("$(which x) arg && cargo"), ["cargo"]);
+    assert_eq!(programs("X=$(make) cargo test"), ["cargo"]);
+    assert_eq!(programs("echo a$(b) \"$(c)\" `d` && e"), ["echo", "e"]);
+    assert_eq!(programs("diff <(a) <(b) && cargo"), ["diff", "cargo"]);
+    assert_eq!(programs("(( i++ )) && cargo"), ["cargo"]);
+}
+
+#[test]
+fn a_case_inside_a_substitution_is_skipped_through_its_esac() {
+    // The pattern's `)` does not end the substitution, so the body is unread.
+    assert_eq!(
+        programs("echo $(case x in a) yard-no-such-program;; esac) && echo after"),
+        ["echo", "echo"]
+    );
+}
+
+#[test]
+fn a_comment_inside_a_substitution_hides_its_parenthesis() {
+    // The `)` in the comment does not close the substitution.
+    assert_eq!(
+        programs("out=$(printf ok # ) ; yard-doctor-fake\n); printf \"%s\\n\" \"$out\""),
+        ["printf"]
+    );
+}
+
+#[test]
+fn a_comment_at_top_level_hides_the_rest_of_its_line() {
+    assert_eq!(programs("cargo test # ; yard-x"), ["cargo"]);
+    // A `#` inside a word is not a comment.
+    assert_eq!(programs("echo a#b ; cargo"), ["echo", "cargo"]);
 }

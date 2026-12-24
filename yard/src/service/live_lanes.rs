@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::cli::{LivePorts, live_ports as direct_ports};
-use crate::conductor::{ConductorError, Report};
+use crate::conductor::{ConductorError, MainSince, Report};
 use crate::config::Config;
 use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
@@ -77,6 +77,43 @@ impl Lanes for LiveLanes {
     fn move_ports(&self, repo: &str) -> Result<MovePorts, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok((Box::new(live.git), Box::new(live.github)))
+    }
+
+    fn edit_git(&self, repo: &str) -> Result<Box<dyn Git>, ConductorError> {
+        Ok(self.git_on(&self.config.get().service.host, repo)?)
+    }
+
+    fn ticket_pr_state(
+        &self,
+        repo: &str,
+        pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(Some(live.github.fetch_pr(repo, pr)?.state))
+    }
+
+    fn ticket_pr_snapshot(
+        &self,
+        repo: &str,
+        pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrSnapshot>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(Some(live.github.fetch_pr(repo, pr)?))
+    }
+
+    fn main_since(
+        &self,
+        repo: &str,
+        shas: &[&str],
+        counted: &[String],
+    ) -> Result<Vec<MainSince>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(crate::conductor::main_since(
+            &live.github,
+            repo,
+            shas,
+            counted,
+        )?)
     }
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
@@ -199,9 +236,29 @@ impl Lanes for LiveLanes {
         Ok(live.git.exists_on_base(repo, path)?)
     }
 
+    fn base_dir(
+        &self,
+        repo: &str,
+        dir: &str,
+    ) -> Result<Vec<crate::ports::git::DirFile>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.base_dir(repo, dir)?)
+    }
+
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.git.commit_on_base(repo, commit)?)
+    }
+
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.paths_between(repo, from, to, paths)?)
     }
 
     fn branch_head(
@@ -260,14 +317,83 @@ impl Lanes for LiveLanes {
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
-        let live =
-            live_ports(&self.config.get(), &self.yard, None, &self.tokens).map_err(|error| {
-                PortError::Failed {
-                    port: "job_runner",
-                    message: error.to_string(),
-                }
+        let failed = |error: StoreError| PortError::Failed {
+            port: "job_runner",
+            message: error.to_string(),
+        };
+        let runner = |host: &str| {
+            let live =
+                live_ports(&self.config.get(), &self.yard, None, &self.tokens).map_err(failed)?;
+            self.jobs(host, live.jobs)
+        };
+        // Roles need the owner's harness login and folders, even when this
+        // host's lanes use a confined worker. Never select the lane runner.
+        let config = self.config.get();
+        let live = live_ports(&config, &self.yard, None, &self.tokens).map_err(failed)?;
+        let home: Box<dyn JobRunner> = Box::new(
+            live.jobs
+                .with_send_mid_run(crate::config::Host::sends_mid_run(
+                    &config,
+                    &config.service.host,
+                ))
+                .with_test_threads(crate::config::Host::test_threads_of(
+                    &config,
+                    &config.service.host,
+                ))
+                .with_build_threads(crate::config::Host::build_threads_of(
+                    &config,
+                    &config.service.host,
+                )),
+        );
+        // A `--slot` helper runs on the host it was placed on, so every call
+        // about it goes there (harness.md, section 1).
+        let store =
+            Store::open_configured(&self.config.get(), Arc::new(SystemClock)).map_err(failed)?;
+        let helpers = store.running_slot_helpers().map_err(failed)?;
+        if helpers.is_empty() {
+            return Ok(home);
+        }
+        let mut placed = Vec::new();
+        for helper in helpers {
+            placed.push((helper.key, runner(&helper.host)?));
+        }
+        Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
+            home,
+            placed,
+        }))
+    }
+
+    fn slot_helper_place(
+        &self,
+        host: &str,
+        repo: &str,
+        ticket: TicketId,
+        commit: &crate::types::CommitSha,
+    ) -> Result<(std::path::PathBuf, Box<dyn JobRunner>), PortError> {
+        let worktree = self
+            .git_on(host, repo)?
+            .scratch_checkout(repo, ticket, commit)?
+            .ok_or_else(|| PortError::Failed {
+                port: "git",
+                message: format!("{repo}'s remote does not hold {commit}"),
             })?;
-        self.jobs(&self.config.get().service.host, live.jobs)
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens).map_err(
+            |error| PortError::Failed {
+                port: "job_runner",
+                message: error.to_string(),
+            },
+        )?;
+        Ok((worktree.path, self.jobs(host, live.jobs)?))
+    }
+
+    fn base_head(&self, repo: &str) -> Result<Option<crate::types::CommitSha>, PortError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens).map_err(
+            |error| PortError::Failed {
+                port: "github",
+                message: error.to_string(),
+            },
+        )?;
+        live.github.base_head(repo)
     }
 
     fn worktree_state(
@@ -552,6 +678,7 @@ impl LiveLanes {
             None => &*jobs,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             command: None,
             ticket: ticket.id,
@@ -583,14 +710,13 @@ impl LiveLanes {
         jobs.pick(&spec)
     }
 
-    /// The store a pass writes through. An alert it raises (GitHub down, a
-    /// check queued too long) is routed by whether the job runner on
-    /// `[service] host` is connected, so it is told as the dispatcher's is.
+    /// The store a pass writes through. Role activations use yardd's local
+    /// runner, independently of the confined lane worker's connection.
     pub(super) fn pass_store(&self, config: &Config, shared: &Shared) -> Result<Store, StoreError> {
         let store = Store::open_configured(config, Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone())
             .with_only_marked(dispatcher::only_marked_hosts(config, shared));
-        store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
+        store.set_runner_up(true);
         Ok(store)
     }
 

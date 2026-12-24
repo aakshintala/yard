@@ -10,7 +10,7 @@ use super::cards::Stop;
 use super::events::EventRow;
 use super::handoffs::Handoff;
 use super::parks::park_headline;
-use super::{Store, StoreError};
+use super::{Labels, Store, StoreError};
 use crate::types::{JobId, TicketId};
 
 /// The most bytes a `blocked` or `question` form's `summary` holds.
@@ -49,12 +49,17 @@ impl Store {
     /// stop's record, and the Cause (the stopping job's `summary`, else the
     /// built cause, else the reason's headline). The one place the Cause is
     /// worked out: the notice and `GET /api/system`'s Parked row both read it.
-    fn stop_basis(&self, row: &EventRow, reason: &str) -> Result<StopBasis, StoreError> {
+    fn stop_basis(
+        &self,
+        row: &EventRow,
+        reason: &str,
+        labels: &Labels,
+    ) -> Result<StopBasis, StoreError> {
         let events = self.events(row.ticket)?;
         let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
         let job = self.stopping_handoff(&before)?;
         let branch = self.ticket(row.ticket)?.branch;
-        let built = reason_cause(reason, row, &before, branch.as_deref());
+        let built = reason_cause(reason, row, &before, branch.as_deref(), labels);
         let summary = job
             .as_ref()
             .map(|job| job.text("summary").trim().to_string())
@@ -67,13 +72,18 @@ impl Store {
 
     /// The park alert's Cause of the stop `row`, a park with `reason`.
     pub(super) fn stop_cause(&self, row: &EventRow, reason: &str) -> Result<String, StoreError> {
-        Ok(self.stop_basis(row, reason)?.2)
+        Ok(self.stop_basis(row, reason, &Labels::default())?.2)
     }
 
     /// The notice of the stop `row`, a park with `reason`.
-    pub(super) fn stop_notice(&self, row: &EventRow, reason: &str) -> Result<Stop, StoreError> {
+    pub(super) fn stop_notice(
+        &self,
+        row: &EventRow,
+        reason: &str,
+        labels: &Labels,
+    ) -> Result<Stop, StoreError> {
         let title = self.ticket(row.ticket)?.title;
-        let (job, built, cause) = self.stop_basis(row, reason)?;
+        let (job, built, cause) = self.stop_basis(row, reason, labels)?;
         let happened = match &job {
             Some(job) => {
                 let said = match job.outcome.as_str() {
@@ -172,6 +182,7 @@ fn reason_cause(
     row: &EventRow,
     before: &[&EventRow],
     branch: Option<&str>,
+    labels: &Labels,
 ) -> Option<(String, String)> {
     let seen = row.payload["seen"].as_str().unwrap_or_default();
     let fixed = |cause: &str| Some((cause.to_string(), String::new()));
@@ -223,12 +234,12 @@ fn reason_cause(
             let first = why.lines().map(str::trim).find(|line| !line.is_empty());
             Some(match first {
                 Some(first) => (
-                    format!("stopped by {by}: {first}"),
-                    format!("{} stopped its job: {why}", super::cards::cap(by)),
+                    format!("stopped by {}: {first}", labels.label(by)),
+                    format!("{} stopped its job: {why}", labels.start(by)),
                 ),
                 None => (
-                    format!("stopped by {by}"),
-                    format!("{} stopped its job.", super::cards::cap(by)),
+                    format!("stopped by {}", labels.label(by)),
+                    format!("{} stopped its job.", labels.start(by)),
                 ),
             })
         }
@@ -392,6 +403,11 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
         "too_big" => format!(
             "Next: split it into tickets and close it, or rule that it stays whole \
              (yard unpark {id} --ruling <text>)."
+        ),
+        "plan_review" => format!(
+            "Next: accept the plan (yard unpark {id}), rule on it (yard unpark {id} --ruling \
+             <text>), split it (yard ticket close {id} --split <json>) or replan (yard ticket \
+             place {id} plan --decision <D>)."
         ),
         "questions" | "question" => format!("Next: answer it (yard answer {id} --text <text>)."),
         "environment" => {

@@ -145,6 +145,12 @@ impl Server {
                     Some(host) => self.file_marked(&store, new, host, stdin, &guard, &on_base)?,
                 };
                 crate::cli::with_issue(&store, new, made, || {
+                    if let Some(deploy) = store
+                        .unconfirmed_deploy()
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err(format!("{deploy} is not finished"));
+                    }
                     self.lanes
                         .sync_issues(&new.repo, false)
                         .map_err(|error| error.to_string())
@@ -382,6 +388,46 @@ impl Server {
         Ok((self.configured_repo(repo.trim())?, held))
     }
 
+    /// `yard deploy start`, `status`, `stop` and `rollback`; `pick` opens no store.
+    pub(super) fn deploy_command(
+        &self,
+        command: &crate::cli::DeployCommand,
+        caller: &crate::service::actor::Actor,
+    ) -> Result<Output, CliError> {
+        use crate::cli::DeployCommand;
+        use crate::service::deploy;
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        match command {
+            DeployCommand::Start {
+                sha,
+                without,
+                units_by_hand,
+            } => {
+                let asked = deploy::Start {
+                    sha: sha.as_deref(),
+                    without,
+                    units_by_hand: *units_by_hand,
+                };
+                deploy::start(&config, &store, &self.shared, &*self.lanes, &asked)
+            }
+            DeployCommand::Status => deploy::status(&config, &store, &self.shared, &*self.clock),
+            DeployCommand::Stop => deploy::stop(&config, &store, &self.shared, &caller.name()),
+            DeployCommand::Rollback {
+                without,
+                units_by_hand,
+            } => {
+                let asked = deploy::Rollback {
+                    without,
+                    units_by_hand: *units_by_hand,
+                };
+                let (shared, lanes) = (&self.shared, &*self.lanes);
+                deploy::rollback(&config, &store, shared, lanes, &*self.clock, &asked)
+            }
+            DeployCommand::Pick { .. } => Err(CliError::NeedsService("deploy pick")),
+        }
+    }
+
     pub(super) fn caps_command(&self, command: &Command) -> Result<Output, CliError> {
         let Command::Caps(CapsArgs {
             host: on,
@@ -505,15 +551,19 @@ impl Server {
         let lane = super::super::slot::caller(&caller.actor.name(), scope, command)?;
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         match command {
-            SlotCommand::Take { job, wait_ms } => super::super::slot::take(
+            SlotCommand::Take { job, wait_ms, run } => super::super::slot::take_run(
                 &self.config.get(),
                 &store,
                 &self.shared,
                 lane,
                 job,
+                run.as_deref(),
                 super::super::slot::take_wait(*wait_ms),
                 gone,
             ),
+            SlotCommand::Waited { job, cause } => {
+                super::super::slot::waited(&store, lane, job, cause)
+            }
             SlotCommand::Claim { key, pid } => {
                 super::super::slot::claim(&self.config.get(), &store, &self.shared, lane, key, *pid)
             }
@@ -532,42 +582,227 @@ impl Server {
     }
 
     /// [`Self::execute`]'s `job run` arm, in its own frame (t-470).
+    /// The repo and host a `yard job run --slot` helper is placed on
+    /// (`docs/design/harness.md`, section 1): `repo`, or the one repo the
+    /// config names, on a connected host with build slots that serves it
+    /// and takes unmarked work, as a lane's would be (`only_marked` and the
+    /// host's repos apply). Refused with the reason when none does.
+    pub(super) fn slot_host(
+        &self,
+        config: &crate::config::Config,
+        repo: Option<&str>,
+    ) -> Result<(String, String), CliError> {
+        let repo = match repo {
+            Some(repo) if config.repos.contains_key(repo) => repo.to_string(),
+            Some(repo) => {
+                return Err(CliError::Service(format!(
+                    "{repo} is not a repo in the config"
+                )));
+            }
+            None => match config.repos.keys().collect::<Vec<_>>()[..] {
+                [repo] => repo.clone(),
+                _ => {
+                    return Err(CliError::Service(
+                        "the config names more than one repo: say which with --repo".to_string(),
+                    ));
+                }
+            },
+        };
+        let shared = &self.shared;
+        let store = Store::open_configured(config, self.clock.clone())?;
+        let mut host = None;
+        for name in config.hosts.keys() {
+            if crate::dispatcher::connected(config, shared, name)
+                && crate::dispatcher::serves(config, shared, name, &repo)
+                && !crate::dispatcher::only_marked(config, shared, name)
+                && crate::dispatcher::caps(&store, config, shared, name)?.builds > 0
+            {
+                host = Some(name);
+                break;
+            }
+        }
+        let host = host.ok_or_else(|| {
+            CliError::Service(format!(
+                "no connected host with build slots builds {repo} and takes unmarked \
+                     work, so a --slot helper has nowhere to run"
+            ))
+        })?;
+        Ok((repo, host.clone()))
+    }
+
     pub(super) fn job_run(
         &self,
         model: &str,
         cwd: Option<&std::path::Path>,
+        slot: Option<Option<&str>>,
+        edit: Option<&crate::activations::EditAsk>,
         request: &Request,
         caller: &Caller,
     ) -> Result<Output, CliError> {
-        let mut store = Store::open_configured(&self.config.get(), self.clock.clone())?
-            .with_caller(&caller.actor.name());
-        // Only the activation behind the token starts one: a lane's
-        // token, and a role's of no activation, carry none.
-        if let Presented::Valid(token) = &caller.token
-            && let Some(activation) = token.activation_id
-        {
-            let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
-            store = store.with_activation(activation, role);
+        let config = self.config.get();
+        let output = matches!(
+            &request.command,
+            Command::Job {
+                command: JobCommand::Run { output: true, .. }
+            }
+        );
+        let keep = matches!(
+            &request.command,
+            Command::Job {
+                command: JobCommand::Run { keep: true, .. }
+            }
+        );
+        let named = match helper_caller(caller) {
+            HelperCaller::Named(name) => Some(name),
+            _ => None,
+        };
+        if keep && let Some(name) = &named {
+            return Err(CliError::Service(format!(
+                "yard job run --keep is for an activation: a job {name} runs already outlives \
+                 the command. Run it without --keep"
+            )));
         }
+        // Edit mode is the chief's and the owner token's alone (harness.md,
+        // Edit mode): an activation, a lane, any other identity and admin
+        // are refused it.
+        if let Some(edit) = edit {
+            let Some(name) = named else {
+                return Err(CliError::Service(format!(
+                    "{} may not run yard job run --edit: only the chief and the owner token do",
+                    caller.actor.name()
+                )));
+            };
+            let store = Store::open_configured(&config, self.clock.clone())?
+                .with_caller(&caller.actor.name());
+            let jobs = self
+                .lanes
+                .activation_jobs()
+                .map_err(|error| CliError::Service(error.to_string()))?;
+            // The caller's admission comes first, so a refused caller makes
+            // no worktree; git and jobs run on the same service host.
+            if !crate::activations::may_run_as_caller(&config, &name) {
+                return Err(CliError::Service(format!(
+                    "{name} may not run yard job run --edit: only the chief and the owner token do"
+                )));
+            }
+            let git = self
+                .lanes
+                .edit_git(&edit.repo)
+                .map_err(|error| CliError::Service(error.to_string()))?;
+            let helper = crate::activations::run_edit_helper(
+                &store,
+                &config,
+                &*jobs,
+                &*git,
+                &name,
+                model,
+                &request.stdin,
+                edit,
+            )
+            .map_err(CliError::Service)?;
+            return Ok(Output {
+                value: serde_json::to_value(&helper)?,
+                text: helper.id.0.to_string(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            });
+        }
+        let mut store =
+            Store::open_configured(&config, self.clock.clone())?.with_caller(&caller.actor.name());
         let jobs = self
             .lanes
             .activation_jobs()
             .map_err(|error| CliError::Service(error.to_string()))?;
-        let helper = crate::activations::run_helper(
-            &store,
-            &self.config.get(),
-            &*jobs,
-            model,
-            &request.stdin,
-            cwd,
-        )
+        let helper = match helper_caller(caller) {
+            // The chief's role token or the owner token, outside any
+            // activation (t-1211): the job is the caller's.
+            HelperCaller::Named(name) => crate::activations::run_caller_helper(
+                &store,
+                &config,
+                &*jobs,
+                &name,
+                model,
+                &request.stdin,
+                cwd,
+                slot.is_some(),
+            ),
+            // Otherwise only the activation behind the token starts one: a
+            // lane's token carries none, and the store refuses it.
+            HelperCaller::Activation(activation, role) => {
+                store = store.with_activation(activation, &role);
+                if let Some(repo) = slot {
+                    let (repo, host) = self.slot_host(&config, repo)?;
+                    let commit = self
+                        .lanes
+                        .base_head(&repo)
+                        .map_err(|error| CliError::Service(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliError::Service(format!(
+                                "{repo}'s base branch has no head to check out for a --slot helper"
+                            ))
+                        })?;
+                    let ready = |ticket| {
+                        self.lanes
+                            .slot_helper_place(&host, &repo, ticket, &commit)
+                            .map_err(|error| error.to_string())
+                    };
+                    let place = crate::activations::SlotPlace {
+                        repo: repo.clone(),
+                        host: host.clone(),
+                        ready: &ready,
+                        outputs: output.then(|| crate::ports::job_runner::live::OutputLimits {
+                            files: config.jobs.output_max_files,
+                            mb: config.jobs.output_max_mb,
+                            total_mb: config.jobs.output_total_mb,
+                        }),
+                    };
+                    crate::activations::run_slot_helper(
+                        &store,
+                        &config,
+                        &place,
+                        model,
+                        &request.stdin,
+                        keep,
+                    )
+                } else {
+                    crate::activations::run_helper(
+                        &store,
+                        &config,
+                        &*jobs,
+                        model,
+                        &request.stdin,
+                        cwd,
+                        keep,
+                    )
+                }
+            }
+            HelperCaller::Admin | HelperCaller::None => crate::activations::run_helper(
+                &store,
+                &config,
+                &*jobs,
+                model,
+                &request.stdin,
+                cwd,
+                keep,
+            ),
+        }
         .map_err(CliError::Service)?;
+        let notes = match store.kept_commitment(helper.id)? {
+            Some(commitment) => vec![format!(
+                "C-{} is recorded: when job {} ends, it starts you on {} again. You can end now",
+                commitment.id,
+                helper.id.0,
+                commitment.subject.unwrap_or_default()
+            )],
+            None => Vec::new(),
+        };
         Ok(Output {
             value: serde_json::to_value(&helper)?,
             text: helper.id.0.to_string(),
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -579,21 +814,143 @@ impl Server {
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
         let name = caller.actor.name();
-        // Only an activation waits (harness.md, section 1): a role's
-        // token of no activation is refused, as `job run` refuses it.
-        let role = match (&caller.actor, &caller.token) {
-            (actor::Actor::Identity(identity), Presented::Valid(token))
-                if token.activation_id.is_some() =>
+        // Only the caller that started it, or admin, waits (harness.md,
+        // section 1): a role's token of no activation that is not the
+        // chief's is refused, as `job run` refuses it.
+        let role = match helper_caller(caller) {
+            HelperCaller::Named(role)
+                if !crate::activations::may_run_as_caller(&self.config.get(), &role) =>
             {
-                actor::role_of(identity)
+                return Err(CliError::Service(format!(
+                    "{name} may not wait for a helper job outside an activation: use the \
+                     activation's own token"
+                )));
             }
-            _ => None,
+            HelperCaller::Activation(_, role) | HelperCaller::Named(role) => Some(role),
+            HelperCaller::Admin => None,
+            HelperCaller::None => {
+                return Err(CliError::Service(format!(
+                    "{name} may not wait for a helper job: only the activation, chief or owner \
+                     token that started it does, or admin"
+                )));
+            }
         };
-        let Some(role) = role else {
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        let jobs = self
+            .lanes
+            .activation_jobs()
+            .map_err(|error| CliError::Service(error.to_string()))?;
+        let helper = crate::activations::wait_helper(
+            &store,
+            &*jobs,
+            crate::types::JobId(job),
+            role.as_deref(),
+            gone,
+        )
+        .map_err(CliError::Service)?;
+        // An edit job is waited for until yardd has run its gate and pushed
+        // its branch (harness.md, Edit mode).
+        if let (Some(_), _) = store.job_edit(helper.id)? {
+            let result = crate::activations::wait_edit(&store, helper.id, gone)
+                .map_err(CliError::Service)?;
+            return crate::activations::edit_output(&helper, &result).map_err(CliError::Service);
+        }
+        crate::activations::helper_output(&helper).map_err(CliError::Service)
+    }
+
+    /// Read the staged manifest or one manifest-listed file for an authorized caller.
+    pub(super) fn job_output(
+        &self,
+        job: i64,
+        file: Option<&str>,
+        caller: &Caller,
+    ) -> Result<Output, CliError> {
+        use crate::ports::job_runner::live::outputs::{Manifest, safe_output_name};
+        use base64::Engine as _;
+        let role = match helper_caller(caller) {
+            HelperCaller::Named(role)
+                if !crate::activations::may_run_as_caller(&self.config.get(), &role) =>
+            {
+                return Err(CliError::Service(
+                    "only an activation, chief, owner or admin may read helper outputs".into(),
+                ));
+            }
+            HelperCaller::Activation(_, role) | HelperCaller::Named(role) => Some(role),
+            HelperCaller::Admin => None,
+            HelperCaller::None => {
+                return Err(CliError::Service(
+                    "only an activation, chief, owner or admin may read helper outputs".into(),
+                ));
+            }
+        };
+        let config = self.config.get();
+        let store = Store::open_configured(&config, self.clock.clone())?;
+        let helper = store.helper(crate::types::JobId(job))?;
+        if role.as_ref().is_some_and(|role| role != &helper.role) {
             return Err(CliError::Service(format!(
-                "{name} may not wait for a helper job: only the activation of the role \
-                 that started it does, with the activation's own token"
+                "helper job {job} is {}'s",
+                helper.role
             )));
+        }
+        let job_dir = config.jobs.state.join(&helper.key);
+        let dir = job_dir.join("outputs");
+        let (manifest_bytes, local) = match std::fs::read(dir.join("outputs.json")) {
+            Ok(bytes) => (bytes, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+                    .map_err(|e| CliError::Service(format!("helper output manifest: {e}")))?,
+                true,
+            ),
+            Err(e) => return Err(CliError::Service(format!("helper output manifest: {e}"))),
+        };
+        let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
+        if let Some(name) = file {
+            if !safe_output_name(name) || !manifest.kept.iter().any(|entry| entry.name == name) {
+                return Err(CliError::Service(format!("no kept output named {name:?}")));
+            }
+            let bytes = if local {
+                crate::ports::job_runner::live::outputs::read_local(&job_dir, name)
+            } else {
+                std::fs::read(dir.join("files").join(name))
+            }
+            .map_err(|e| CliError::Service(format!("helper output: {e}")))?;
+            return Ok(Output {
+                value: json!({"output_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
+                text: String::new(),
+                code: 0,
+                raw: true,
+                notes: Vec::new(),
+            });
+        }
+        let mut lines = Vec::new();
+        for entry in &manifest.kept {
+            lines.push(format!("{}\t{}", entry.name, entry.size));
+        }
+        for entry in &manifest.skipped {
+            lines.push(format!("{}\t{}", entry.name, entry.reason));
+        }
+        Ok(Output {
+            value: serde_json::to_value(&manifest)?,
+            text: lines.join("\n"),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
+    }
+
+    /// [`Self::execute`]'s `job kill` arm: cancel a helper job, for its
+    /// caller or admin (harness.md, section 1).
+    pub(super) fn job_kill(&self, job: i64, caller: &Caller) -> Result<Output, CliError> {
+        let name = caller.actor.name();
+        let (by, admin) = match helper_caller(caller) {
+            HelperCaller::Activation(_, role) | HelperCaller::Named(role) => (role, false),
+            HelperCaller::Admin => (name, true),
+            HelperCaller::None => {
+                return Err(CliError::Service(format!(
+                    "{name} may not kill a helper job: only the caller that started it does, \
+                     or admin"
+                )));
+            }
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let jobs = self
@@ -601,9 +958,15 @@ impl Server {
             .activation_jobs()
             .map_err(|error| CliError::Service(error.to_string()))?;
         let helper =
-            crate::activations::wait_helper(&store, &*jobs, crate::types::JobId(job), role, gone)
+            crate::activations::cancel_helper(&store, &*jobs, crate::types::JobId(job), &by, admin)
                 .map_err(CliError::Service)?;
-        crate::activations::helper_output(&helper).map_err(CliError::Service)
+        Ok(Output {
+            value: serde_json::to_value(&helper)?,
+            text: format!("cancelled helper job {job}"),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
     }
 
     pub(super) fn job_end(
@@ -639,6 +1002,16 @@ impl Server {
             _ => None,
         };
         let handoff = store.end_job_with_form(lane, token_job, job, outcome, &request.stdin)?;
+        // A split's slices are held to their two parts at the form; their
+        // length and any code in them are only said (descriptions.md).
+        let slices = handoff.form["split"].as_array().into_iter().flatten();
+        let notes: Vec<String> = slices
+            .enumerate()
+            .flat_map(|(n, slice)| {
+                let body = slice["body"].as_str().unwrap_or_default();
+                crate::ticket_body::warnings(&format!("slice {}", n + 1), body)
+            })
+            .collect();
         Ok(Output {
             value: serde_json::json!({
                 "job": handoff.job.0,
@@ -648,7 +1021,7 @@ impl Server {
             text: "recorded".to_string(),
             code: 0,
             raw: false,
-            notes: Vec::new(),
+            notes,
         })
     }
 
@@ -1071,5 +1444,53 @@ impl Server {
             raw: false,
             notes: Vec::new(),
         })
+    }
+}
+
+/// The helper job `request` waits for, when `caller` is a role: an answer
+/// that says how it ended is that role's read of it, and admin's is nobody's.
+pub(super) fn waited_job(request: &Request, caller: &Caller) -> Option<JobId> {
+    let Command::Job {
+        command: JobCommand::Wait { job },
+    } = &request.command
+    else {
+        return None;
+    };
+    matches!(
+        helper_caller(caller),
+        HelperCaller::Activation(..) | HelperCaller::Named(_)
+    )
+    .then_some(JobId(*job))
+}
+
+/// Who a helper job command comes from (harness.md, section 1).
+enum HelperCaller {
+    /// A running activation's token: its id and role.
+    Activation(i64, String),
+    /// The chief's role token or the owner token, of no activation: the
+    /// caller a job is named for (t-1211).
+    Named(String),
+    Admin,
+    /// Anyone else: a lane, a worker, a role that is not the chief.
+    None,
+}
+
+fn helper_caller(caller: &Caller) -> HelperCaller {
+    match (&caller.actor, &caller.token) {
+        (actor::Actor::Admin, _) => HelperCaller::Admin,
+        (actor::Actor::Identity(identity), Presented::Valid(token)) => {
+            let role = actor::role_of(identity);
+            match (token.activation_id, role) {
+                (Some(activation), Some(role)) => {
+                    HelperCaller::Activation(activation, role.to_string())
+                }
+                (None, Some(role)) => HelperCaller::Named(role.to_string()),
+                (None, None) if identity == actor::OWNER_IDENTITY => {
+                    HelperCaller::Named(identity.clone())
+                }
+                _ => HelperCaller::None,
+            }
+        }
+        _ => HelperCaller::None,
     }
 }

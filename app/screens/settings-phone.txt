@@ -9,29 +9,32 @@ settings-list "" 0 48 390 657 bg=#e0e0e0 ink=#202020
 - "Last used 2 Dec 13:43" 231 134 115 12 bg=#e0e0e0 ink=#606060
 - "Add a device" 16 170 330 20 bg=#e0e0e0 ink=#202020
 - "What you see" 0 200 390 32 bg=#e0e0e0 ink=#808080
-- "Text size" 16 242 293 20 bg=#e0e0e0 ink=#202020
-- "100%" 317 246 29 12 bg=#e0e0e0 ink=#606060
-- "Notifications" 16 282 330 20 bg=#e0e0e0 ink=#202020
-- "Hidden channels" 16 322 330 20 bg=#e0e0e0 ink=#202020
-settings-picture "" 0 352 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
-- "Your picture" 16 362 330 20 bg=#e0e0e0 ink=#202020
-- "How Yard runs" 0 392 390 32 bg=#e0e0e0 ink=#808080
-- "Models" 16 434 271 20 bg=#e0e0e0 ink=#202020
-- "5 settings" 295 438 51 12 bg=#e0e0e0 ink=#606060
-- "Limits and timeouts" 16 474 266 20 bg=#e0e0e0 ink=#202020
-- "16 settings" 290 478 56 12 bg=#e0e0e0 ink=#606060
-- "Files" 16 514 201 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 4.7 GB used" 225 518 121 12 bg=#e0e0e0 ink=#606060
-- "Roles" 16 554 330 20 bg=#e0e0e0 ink=#202020
-- "The record" 0 584 390 32 bg=#e0e0e0 ink=#808080
-- "Answers recorded for you" 16 626 315 20 bg=#e0e0e0 ink=#202020
-- "4" 339 630 7 12 bg=#e0e0e0 ink=#606060
-- "Backups" 16 666 235 20 bg=#e0e0e0 ink=#202020
-- "Last 2 Dec 14:00" 259 670 87 12 bg=#e0e0e0 ink=#606060
-- "Stopping things" 0 696 390 32 bg=#e0e0e0 ink=#202020
-- "Restart a role" 16 738 330 20 bg=#e0e0e0 ink=#202020
-- "Stop a lane" 16 778 330 20 under the bar
-- "Restart the workers" 16 818 330 20 under the bar
+- "Theme" 16 246 141 20 bg=#e0e0e0 ink=#202020
+- "System" 177 250 46 13 bg=#e0e0e0 ink=#202020
+- "Light" 254 250 30 13 bg=#e0e0e0 ink=#606060
+- "Dark" 325 250 29 13 bg=#e0e0e0 ink=#606060
+- "Text size" 16 290 293 20 bg=#e0e0e0 ink=#202020
+- "100%" 317 294 29 12 bg=#e0e0e0 ink=#606060
+- "Notifications" 16 330 330 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 16 370 330 20 bg=#e0e0e0 ink=#202020
+settings-picture "" 0 400 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 16 410 330 20 bg=#e0e0e0 ink=#202020
+- "How Yard runs" 0 440 390 32 bg=#e0e0e0 ink=#808080
+- "Models" 16 482 271 20 bg=#e0e0e0 ink=#202020
+- "5 settings" 295 486 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 16 522 266 20 bg=#e0e0e0 ink=#202020
+- "16 settings" 290 526 56 12 bg=#e0e0e0 ink=#606060
+- "Files" 16 562 201 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 225 566 121 12 bg=#e0e0e0 ink=#606060
+- "The record" 0 592 390 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 16 634 315 20 bg=#e0e0e0 ink=#202020
+- "4" 339 638 7 12 bg=#e0e0e0 ink=#606060
+- "Backups" 16 674 235 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 259 678 87 12 bg=#e0e0e0 ink=#606060
+- "Stopping things" 0 704 390 32 bg=#e0e0e0 ink=#202020
+- "Restart a role" 16 746 330 20 bg=#e0e0e0 ink=#202020
+- "Stop a lane" 16 786 330 20 under the bar
+- "Restart the workers" 16 826 330 20 under the bar
 settings-foot "" 0 706 390 72 bg=#e0e0e0 ink=#202020
 settings-version "" 16 714 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 28 716 61 20 bg=#e0e0e0 ink=#202020

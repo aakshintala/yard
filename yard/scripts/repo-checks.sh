@@ -12,8 +12,9 @@
 #                then scripts/merge-check.sh's clippy on the merged tree when
 #                main has moved (its header has the rule; CARGO names its cargo)
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
-#   deploy       the systemd units and deploy/INSTALL.md say what yardd and
-#                the workers need, and no launchd plist ships
+#   deploy       the systemd units, the Mac's launchd plists and
+#                deploy/INSTALL.md say what yardd and the workers need
+#   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
 #   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
@@ -27,7 +28,8 @@
 #                crate above it. The fix: turn the feature on in
 #                [dependencies] too.
 # It prints each failure as `<file>:<line>: <what>`, then each check's result
-# and time, and exits 1 naming the checks that failed (2 on a usage error).
+# and time, and exits 1 naming each check that failed as `scan:<check>` on its
+# last line, which yardd reads as the failure's name (2 on a usage error).
 #
 # `leak_scan` and `migration_clashes` are functions here, which
 # harness/scripts/leak-scan.sh and scripts/merge-check.sh source (with
@@ -184,7 +186,7 @@ if [ ! -d yard/scripts ]; then
   exit 2
 fi
 
-all="merge-check leak-scan deploy briefs fixtures hermetic features"
+all="merge-check leak-scan deploy release briefs fixtures hermetic features toolchain"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -443,11 +445,6 @@ check_leak_scan() {
 
 check_deploy() {
   deploy_status=0
-  # The Mac's worker and runner are started by hand (INSTALL.md section 11,
-  # worker.md W7): no launchd plist ships.
-  if grep '^yard/deploy/.*\.plist$' "$list" | sed 's/$/:1: a launchd plist ships; the Mac is started by hand (INSTALL.md section 11)/' | grep .; then
-    deploy_status=1
-  fi
   run_rules <<'EOF' || deploy_status=1
 = yard/deploy/systemd/yardd.service
 # systemd stops the whole unit when the kernel kills one process of it for
@@ -500,6 +497,60 @@ check_deploy() {
 [Service];;line;;SupplementaryGroups=yard-clients
 [Service];;lacks;;TOKEN
 [Service];;lacks;;token
+
+= yard/deploy/launchd/dev.yard.runner.plist
+# The Mac's runner, as yard-lane in the worker's group, outlives no job
+# (t-1254): the launchd form of yard-runner.service, with no secret in a file
+# every user reads; the harness credentials come from yard-lane's own file.
+*;;has;;<string>yard-lane</string>
+*;;has;;<key>GroupName</key>
+*;;has;;<key>AbandonProcessGroup</key>
+*;;has;;exec /usr/local/bin/yard runner --confined
+*;;has;;then /usr/local/sbin/yard-update --gate || exit 1; fi;
+*;;has;;/var/lib/yard-lane/.config/yard/harness.env
+*;;has;;/var/lib/yard-lane/.cargo/bin
+*;;lacks;;TOKEN
+*;;lacks;;token
+
+= yard/deploy/launchd/dev.yard.worker.plist
+*;;has;;<key>UserName</key>
+*;;has;;<string>yard-worker</string>
+*;;has;;<string>/etc/yard/worker.toml</string>
+*;;has;;<string>worker</string>
+*;;has;;then /usr/local/sbin/yard-update --gate || exit 1; fi; exec /usr/local/bin/yard
+*;;lacks;;yard-lane</string>
+
+# The update helper on a Mac: launchd orders no jobs, so both daemons ask its
+# gate before anything else (docs/design/worker.md, section 9a, D-1358-1).
+= yard/deploy/launchd/dev.yard.update.plist
+*;;has;;<string>/usr/local/sbin/yard-update</string>
+*;;has;;<string>/private/var/lib/yard-update/request</string>
+*;;has;;<key>RunAtLoad</key>
+*;;lacks;;<key>UserName</key>
+
+= yard/deploy/systemd/yard-update-gate.conf
+# The gate is a check at each start. Requires= or Wants= on the boot unit would
+# start it from inside a helper that starts yardd, while that holds the lock.
+[Unit];;line;;After=yard-update-boot.service
+[Unit];;noprefix;;Requires
+[Unit];;noprefix;;Wants
+[Service];;line;;ExecStartPre=+/usr/local/sbin/yard-update --gate
+
+= yard/deploy/systemd/yard-update-boot.service
+[Service];;line;;Type=oneshot
+[Service];;line;;ExecStart=/usr/local/sbin/yard-update --boot
+[Service];;line;;TimeoutStartSec=infinity
+[Install];;line;;WantedBy=multi-user.target
+
+= yard/deploy/systemd/yard-update.path
+[Path];;line;;PathExists=/var/lib/yard-update/request/request.json
+[Path];;line;;Unit=yard-update.service
+
+= yard/deploy/systemd/yard-update.service
+[Unit];;inlist;;After=;;yard-update-boot.service
+[Unit];;line;;StartLimitIntervalSec=0
+[Service];;line;;ExecStart=/usr/local/sbin/yard-update
+[Service];;line;;TimeoutStartSec=infinity
 
 = yard/deploy/systemd/yard-lanes.slice
 [Slice];;exactly;;MemoryHigh=70%|MemoryMax=80%|CPUWeight=50
@@ -676,14 +727,17 @@ upto:## How to end;;words<;;150
 = yard/briefs/questions-task.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
-# The activation preamble's Replies: post only when you add something, and
-# a reply starts every subscribed role, so it asks one question
+# The activation preamble's Replies: post only when you add something;
+# `--ask` is for a role that must act or answer, else `--fyi`; a reply to a
+# role's question reaches it unnamed; ask one question
 # (console-api.md, the board).
 = yard/briefs/activation.md
 para:## Replies;;lines;;2
 para:## Replies;;starts;;1;;Post only when you add something.
 para:## Replies;;contains;;1;;Do not acknowledge
-para:## Replies;;contains;;2;;starts every role subscribed to the thread
+para:## Replies;;contains;;2;;`--ask` a role only to act or answer
+para:## Replies;;contains;;2;;else `--fyi`
+para:## Replies;;contains;;2;;a reply to a role's question reaches it unnamed
 para:## Replies;;contains;;2;;one question
 EOF
 }
@@ -756,6 +810,18 @@ check_features() {
   return "$features_status"
 }
 
+# yard pins the Rust version the app pins (docs/design/app.md, The toolkit).
+check_toolchain() {
+  channel_of() {
+    sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1"
+  }
+  yard_channel=$(channel_of yard/rust-toolchain.toml)
+  app_channel=$(channel_of app/rust-toolchain.toml)
+  [ -n "$app_channel" ] && [ "$yard_channel" = "$app_channel" ] && return 0
+  echo "yard/rust-toolchain.toml:1: channel is [$yard_channel], app/rust-toolchain.toml's is [$app_channel]; pin both to one version"
+  return 1
+}
+
 failed=""
 for name in $checks; do
   start=$(now_ms)
@@ -764,16 +830,18 @@ for name in $checks; do
     merge-check) check_merge_check || status=$? ;;
     leak-scan) check_leak_scan || status=$? ;;
     deploy) check_deploy || status=$? ;;
+    release) python3 yard/scripts/check-release-workflow.py .github/workflows/yard.yml || status=$? ;;
     briefs) check_briefs || status=$? ;;
     fixtures) check_fixtures || status=$? ;;
     hermetic) check_hermetic || status=$? ;;
     features) check_features || status=$? ;;
+    toolchain) check_toolchain || status=$? ;;
   esac
   ms=$(($(now_ms) - start))
   result=ok
   if [ "$status" -ne 0 ]; then
     result="FAILED (exit $status)"
-    failed="$failed $name"
+    failed="$failed scan:$name"
   fi
   printf 'repo-checks.sh: %s: %s, %d.%02d s\n' "$name" "$result" $((ms / 1000)) $((ms % 1000 / 10))
 done

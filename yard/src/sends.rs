@@ -56,7 +56,11 @@ can be read back from the store by its id.";
 /// is never queued.
 pub fn queue_ticket_sends(store: &Store) -> Result<(), StoreError> {
     for job in store.running_ticket_jobs()? {
-        for item in crate::conductor::amendment_items(store, job.ticket)? {
+        let mut items = Vec::new();
+        for source in store.decision_sources(job.ticket)? {
+            items.extend(crate::conductor::amendment_items(store, source)?);
+        }
+        for item in items {
             if item.in_force_at < job.briefed_at {
                 continue;
             }
@@ -158,6 +162,11 @@ impl Deliverer {
     /// messages waiting and none on its way.
     pub fn tick(&self) -> Result<(), StoreError> {
         let store = Self::store(&self.config.get(), &self.clock)?;
+        // A message sent to a job now would be sent again by a store restored
+        // from before the deploy (docs/design/worker.md, section 9a).
+        if store.unconfirmed_deploy()?.is_some() {
+            return Ok(());
+        }
         if let Err(error) = store.send_reactions() {
             eprintln!("yardd: sending reaction items: {error}");
         }
@@ -230,6 +239,82 @@ mod tests {
         job
     }
 
+    /// Lanes that note what is sent to a job.
+    struct Noting(std::sync::mpsc::Sender<String>);
+
+    impl crate::service::Lanes for Noting {
+        fn pass(
+            &self,
+            _: TicketId,
+            _: &crate::service::Shared,
+        ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+            unreachable!("no pass in this test")
+        }
+
+        fn main_ci(
+            &self,
+            _: &str,
+        ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+            unreachable!("no pass in this test")
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+
+        fn send(
+            &self,
+            _: Option<TicketId>,
+            _: &JobHandle,
+            text: &str,
+        ) -> Result<harness::Sent, crate::ports::PortError> {
+            self.0.send(text.to_string()).unwrap();
+            Ok(harness::Sent::Sent)
+        }
+    }
+
+    /// A message sent in a deploy would be sent again by a restored store
+    /// (docs/design/worker.md, section 9a).
+    #[test]
+    fn a_running_job_is_sent_nothing_until_the_deploy_is_confirmed() {
+        let dir = crate::testing::temp_path("yard-sends-deploy");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&config, clock.clone()).unwrap();
+        let ticket = ticket(&store, "Build the widget", &[]).id;
+        running(&store, ticket, JobKind::Build);
+        store.new_post(&note(ticket, "Use the blue one.")).unwrap();
+        let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        store
+            .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+            .unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let deliverer = Deliverer {
+            config: config.into(),
+            clock,
+            lanes: Arc::new(Noting(sent)),
+            busy: Default::default(),
+        };
+
+        deliverer.tick().unwrap();
+        let early = received.recv_timeout(Duration::from_millis(300));
+        assert!(early.is_err(), "{early:?}");
+
+        store.confirm_deploy(deploy.id).unwrap();
+        deliverer.tick().unwrap();
+        let text = received.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(text.contains("Use the blue one."), "{text}");
+    }
+
     fn decision(ticket: TicketId, body: &str) -> NewPost {
         NewPost {
             sender: "surveyor".to_string(),
@@ -262,6 +347,91 @@ mod tests {
         })
         .unwrap();
         sent.into_inner()
+    }
+
+    #[test]
+    fn a_later_parent_decision_reaches_a_running_slice() {
+        let (store, clock) = store();
+        let parent = ticket(&store, "parent", &[]).id;
+        let slice = ticket(&store, "slice", &[]).id;
+        store
+            .append_event(
+                slice,
+                crate::store::TICKET_SPLIT,
+                &serde_json::json!({"parent": parent, "slices": [slice], "estimate": 900}),
+            )
+            .unwrap();
+        let job = running(&store, slice, JobKind::Build);
+        clock.advance(Duration::from_secs(1));
+        store
+            .record_decision(
+                parent,
+                DecisionKind::Owner,
+                "Parent ruling",
+                None,
+                Some("owner"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.sends_for(&job.key).unwrap().len(), 1);
+        queue_ticket_sends(&store).unwrap();
+        let sent = deliver(&store, &job, harness::Sent::Sent);
+        assert!(
+            sent.iter()
+                .any(|text| text.contains("D-1-1") && text.contains("Parent ruling")),
+            "{sent:?}"
+        );
+        assert_eq!(sent.len(), 1);
+        let delivered = store.events(slice).unwrap();
+        assert!(delivered.iter().any(|row| row.name == MESSAGE_DELIVERED));
+    }
+
+    #[test]
+    fn the_poll_recovers_parent_decisions_and_posts_for_a_slice() {
+        let (store, clock) = store();
+        let parent = ticket(&store, "parent", &[]).id;
+        let slice = ticket(&store, "slice", &[]).id;
+        let unrelated = ticket(&store, "unrelated", &[]).id;
+        store
+            .append_event(
+                slice,
+                crate::store::TICKET_SPLIT,
+                &serde_json::json!({"parent": parent, "slices": [slice], "estimate": 900}),
+            )
+            .unwrap();
+        let job = running(&store, slice, JobKind::Build);
+        let other = running(&store, unrelated, JobKind::Build);
+        clock.advance(Duration::from_secs(1));
+        store
+            .record_decision(
+                parent,
+                DecisionKind::Owner,
+                "Parent ruling",
+                None,
+                Some("owner"),
+                None,
+            )
+            .unwrap();
+        let post = store
+            .new_post(&decision(parent, "Parent decision post"))
+            .unwrap();
+        assert_eq!(store.sends_for(&job.key).unwrap().len(), 2);
+        // Simulate a queue missed by the immediate write path: the poll
+        // must recover the same items without sending them to other jobs.
+        execute(&store, "DELETE FROM sends", []);
+        queue_ticket_sends(&store).unwrap();
+        let sent = deliver(&store, &job, harness::Sent::Sent);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent.iter()
+                .any(|text| text.contains("D-1-1") && text.contains("Parent ruling"))
+        );
+        assert!(
+            sent.iter()
+                .any(|text| text.contains(&format!("P-{}", post.id))
+                    && text.contains("Parent decision post"))
+        );
+        assert!(deliver(&store, &other, harness::Sent::Sent).is_empty());
     }
 
     /// A decision that replaces another reaches a running fix job as the

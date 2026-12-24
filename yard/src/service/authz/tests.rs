@@ -105,6 +105,12 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
     );
 }
 
+#[test]
+fn only_owner_and_admin_resume_the_activation_host() {
+    row(&["activation", "resume"], &Fixed::default(), "yy-------");
+    assert!(always_applied(&command(&["activation", "resume"])));
+}
+
 /// Facts under which a lane's and a worker's conditions hold for t-1.
 fn holding() -> Fixed {
     Fixed {
@@ -114,6 +120,18 @@ fn holding() -> Fixed {
         broken: false,
         review: false,
     }
+}
+
+#[test]
+fn status_note_is_restricted_to_roles_owner_and_admin() {
+    let note = command(&["status", "--note", "example/widgets"]);
+    row(
+        &["status", "--note", "example/widgets"],
+        &holding(),
+        "yyyyy----",
+    );
+    assert!(always_applied(&note));
+    assert!(!always_applied(&command(&["status"])));
 }
 
 /// Only a role records an owner answer given in its session: the
@@ -209,12 +227,75 @@ fn activation_start_and_stop_are_refused_to_a_lane_and_hold_under_every_enforce(
 fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
     let facts = holding();
     let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+    let edit = [
+        "job",
+        "run",
+        "--model",
+        "model-a",
+        "--prompt-file",
+        "p.md",
+        "--edit",
+        "--repo",
+        "example/widgets",
+    ];
     let wait = ["job", "wait", "7"];
+    let output = ["job", "output", "7"];
+    let kill = ["job", "kill", "7"];
+    // A start is a role's here; yardd holds it to an activation or the
+    // chief, and `--edit` to the chief (t-1211). A wait or kill is its
+    // caller's or admin's, and yardd holds a role to its own jobs.
     //                      oasfslwru
     row(&run, &facts, "--yyy----");
-    row(&wait, &facts, "--yyy----");
-    assert!(always_applied(&command(&run)));
-    assert!(always_applied(&command(&wait)));
+    row(&edit, &facts, "--yyy----");
+    row(&wait, &facts, "-yyyy----");
+    row(&output, &facts, "-yyyy----");
+    row(&kill, &facts, "-yyyy----");
+    for args in [&run[..], &edit, &wait, &output, &kill] {
+        assert!(always_applied(&command(args)));
+    }
+}
+
+/// D-1211-1, 1: the owner-held token runs, waits for and cancels its own
+/// helper jobs, edit jobs too, rotates itself and reads; every write is
+/// refused it, as is every other job command.
+#[test]
+fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
+    let facts = holding();
+    let owner = Actor::Identity("owner".to_string());
+    let may = |args: &[&str]| authorize(&owner, &command(args), &facts, config()).is_ok();
+    for args in [
+        &["job", "run", "--model", "m", "--prompt-file", "p.md"][..],
+        &[
+            "job",
+            "run",
+            "--model",
+            "m",
+            "--prompt-file",
+            "p.md",
+            "--edit",
+            "--repo",
+            "example/widgets",
+            "--gate",
+            "cargo test",
+        ],
+        &["job", "wait", "7"],
+        &["job", "output", "7"],
+        &["job", "output", "7", "--file", "stdout"],
+        &["job", "kill", "7"],
+        &["token", "rotate"],
+        &["ticket", "show", "t-1"],
+        &["status"],
+    ] {
+        assert!(may(args), "{args:?}");
+    }
+    for args in [
+        &["note", "t-1", "--text", "hi"][..],
+        &["activation", "stop", "3"],
+        &["status", "--note", "example/widgets"],
+        &["token", "issue", "--identity", "owner"],
+    ] {
+        assert!(!may(args), "{args:?}");
+    }
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the
@@ -240,7 +321,7 @@ fn every_post_is_refused_to_a_lane_under_every_enforce() {
     row(&note, &facts, "yyyyy----");
     assert!(always_applied(&command(&note)));
     let other = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
+        "post", "--from", "surveyor", "--ask", "flywheel", "--kind", "post", "--text", "x",
     ];
     row(&other, &facts, "yyyyy----");
     // A post to a role is a lane's refusal alone, which `Server::refuse`
@@ -379,6 +460,7 @@ fn every_row_of_the_table_for_every_column() {
         "-yyyy-y--",
     );
     row(&["ticket", "tier", "t-1", "deep"], &facts, "-yyyy----");
+    row(&["ticket", "reopen", "t-1"], &facts, "-yyyy----");
     // Order O1: any role sets any level; a lane sets none, at creation
     // or after.
     for level in ["urgent", "normal", "low"] {
@@ -542,6 +624,11 @@ fn every_row_of_the_table_for_every_column() {
     assert!(always_applied(&command(&["tools", "deploy", "abc123"])));
     row(&["deploy", "pick"], &facts, "-yyyy----");
     assert!(always_applied(&command(&["deploy", "pick"])));
+    row(&["deploy", "status"], &facts, "-yyyy----");
+    // The chief too: `only_admin_and_the_chief_change_a_deploy`.
+    row(&["deploy", "start"], &facts, "-y-------");
+    row(&["deploy", "stop"], &facts, "-y-------");
+    row(&["deploy", "rollback"], &facts, "-y-------");
     assert!(always_applied(&command(&[
         "job", "stop", "t-1", "--why", "W"
     ])));
@@ -578,6 +665,19 @@ fn every_row_of_the_table_for_every_column() {
     row(&open, &facts, "yyyyy----");
     let kept = [&open[..], &["--keeper", "flywheel"]].concat();
     row(&kept, &facts, "yyyyy----");
+    let edit = ["work", "edit", "n", "--name", "M"];
+    row(&edit, &facts, "yyyyy----");
+    assert!(always_applied(&command(&edit)));
+    // A job or a worker is told who may.
+    for name in ["lane:t-1", "reviewer:t-1", "helper:t-1", "worker:review"] {
+        let actor = Actor::Identity(name.to_string());
+        let refusal = authorize(&actor, &command(&edit), &facts, config()).unwrap_err();
+        assert!(
+            refusal.0.contains("a role that opened or keeps it"),
+            "{name}: {}",
+            refusal.0
+        );
+    }
     row(&["topic", "place", "1", "--work", "n"], &facts, "yyyyy----");
     row(&["topic", "place", "1", "--general"], &facts, "yyyyy----");
     row(
@@ -794,6 +894,24 @@ fn a_role_sets_only_its_own_picture() {
     assert!(always_applied(&set("flywheel")));
 }
 
+/// A role sets its own display name and no one else's, as its picture.
+#[test]
+fn a_role_sets_only_its_own_name() {
+    let facts = holding();
+    let flywheel = Actor::Identity("role:flywheel".to_string());
+    let set = |by: &str| command(&["role", "name", "Lantern", "--by", by]);
+    assert_eq!(
+        authorize(&flywheel, &set("flywheel"), &facts, config()),
+        Ok(())
+    );
+    let refused = authorize(&flywheel, &set("surveyor"), &facts, config()).unwrap_err();
+    assert!(refused.0.contains("another role's name"), "{refused}");
+    for actor in [Actor::Owner, Actor::Admin] {
+        assert!(authorize(&actor, &set("surveyor"), &facts, config()).is_err());
+    }
+    assert!(always_applied(&set("flywheel")));
+}
+
 /// `own role`: a role is refused another role's `lesson add` and
 /// `commitment drop`, and admin is not.
 #[test]
@@ -884,6 +1002,7 @@ fn a_read_only_token_is_contents_read_for_every_actor_that_gets_a_token() {
         Actor::Identity("lane:t-1".to_string()),
         Actor::Identity("worker:mac".to_string()),
         Actor::Identity("worker:review".to_string()),
+        Actor::Identity("role:surveyor".to_string()),
     ] {
         assert_eq!(
             gh_token_permissions(&actor, false, true, config),
@@ -943,7 +1062,7 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
     row(
         &["gh-token", "--repo", "o/r", "--workflows"],
         &facts,
-        "----y----",
+        "---------",
     );
     let config = config();
     let switchyard = Actor::Identity("role:switchyard".to_string());
@@ -953,7 +1072,9 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
     assert!(held.get("administration").is_none());
     assert_eq!(
         gh_token_permissions(&switchyard, false, false, config),
-        None
+        Some(
+            serde_json::json!({"contents":"write", "pull_requests":"write", "issues":"write", "actions":"write", "checks":"read", "statuses":"read"})
+        )
     );
     for actor in [
         Actor::Admin,
@@ -971,6 +1092,129 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
                 .is_none_or(|set| set.get("workflows").is_none())
         );
     }
+}
+
+#[test]
+fn only_admin_and_the_chief_change_a_deploy() {
+    let mut config = config().clone();
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    let asked = |identity: &str, verb: &str| {
+        let actor = Actor::Identity(identity.to_string());
+        authorize(&actor, &command(&["deploy", verb]), &holding(), &config)
+    };
+    for verb in ["start", "stop", "rollback"] {
+        assert_eq!(asked("role:chief", verb), Ok(()), "{verb}");
+        assert!(asked("role:surveyor", verb).is_err(), "{verb}");
+    }
+    assert_eq!(asked("role:surveyor", "status"), Ok(()));
+}
+
+#[test]
+fn role_github_tokens_are_scoped_to_named_repos_and_the_chief() {
+    let mut config = config().clone();
+    let template = config.repos.values().next().unwrap().clone();
+    config.repos.clear();
+    let mut repo = template.clone();
+    repo.role = Some("surveyor".into());
+    repo.import.triage = Some("flywheel".into());
+    repo.second_review = Some(crate::config::SecondReview {
+        role: "switchyard".into(),
+        paths: vec![],
+        check_paths: vec![],
+    });
+    config.repos.insert("o/named".into(), repo);
+    let mut other = template;
+    other.role = None;
+    other.import.triage = None;
+    other.second_review = None;
+    config.repos.insert("o/other".into(), other);
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    let exact = serde_json::json!({"contents":"write", "pull_requests":"write", "issues":"write", "actions":"write", "checks":"read", "statuses":"read"});
+    for role in ["surveyor", "flywheel", "switchyard"] {
+        let actor = Actor::Identity(format!("role:{role}"));
+        assert_eq!(
+            authorize(
+                &actor,
+                &command(&["gh-token", "--repo", "o/named"]),
+                &holding(),
+                &config
+            ),
+            Ok(())
+        );
+        let error = authorize(
+            &actor,
+            &command(&["gh-token", "--repo", "o/other"]),
+            &holding(),
+            &config,
+        )
+        .unwrap_err();
+        assert!(error.0.contains("o/other"));
+        assert_eq!(
+            gh_token_permissions(&actor, false, false, &config),
+            Some(exact.clone())
+        );
+        assert_eq!(
+            gh_token_permissions(&actor, false, true, &config),
+            Some(serde_json::json!({"contents":"read"}))
+        );
+    }
+    let chief = Actor::Identity("role:chief".into());
+    assert_eq!(
+        authorize(
+            &chief,
+            &command(&["gh-token", "--repo", "o/other"]),
+            &holding(),
+            &config
+        ),
+        Ok(())
+    );
+    assert!(
+        authorize(
+            &chief,
+            &command(&["gh-token", "--repo", "o/missing"]),
+            &holding(),
+            &config
+        )
+        .is_err()
+    );
+    let holder = Actor::Identity("role:switchyard".into());
+    assert_eq!(
+        authorize(
+            &holder,
+            &command(&["gh-token", "--repo", "o/named", "--workflows"]),
+            &holding(),
+            &config
+        ),
+        Ok(())
+    );
+    assert!(
+        authorize(
+            &holder,
+            &command(&["gh-token", "--repo", "o/other", "--workflows"]),
+            &holding(),
+            &config
+        )
+        .is_err()
+    );
+    assert!(
+        authorize(
+            &chief,
+            &command(&["gh-token", "--repo", "o/other", "--workflows"]),
+            &holding(),
+            &config
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1415,6 +1659,102 @@ fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
     assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
 }
 
+/// A role or admin writes a standing report; the command holds it to the
+/// repo's report owner. Its row holds under every `enforce` value.
+#[test]
+fn only_a_role_or_admin_writes_a_standing_report() {
+    let args = &[
+        "report", "write", "--repo", "a/b", "--file", "-", "--from", "flywheel",
+    ][..];
+    row(args, &holding(), "-yyyy----");
+    assert!(always_applied(&command(args)));
+}
+
+/// A `--slot` helper job's token (t-1224) runs `yard slot run` and reads,
+/// and makes no write: no ticket, post or claim.
+#[test]
+fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
+    let helper = Actor::Identity("helper:t-0-helper-1-2".to_string());
+    let may = |args: &[&str]| authorize(&helper, &command(args), &holding(), config()).is_ok();
+    assert!(may(&[
+        "slot",
+        "run",
+        "--job",
+        "t-0-helper-1-2",
+        "--",
+        "true"
+    ]));
+    for args in [
+        &["ticket", "show", "t-1"][..],
+        &["ticket", "template"][..],
+        &["ticket", "ready"][..],
+        &["milestone", "list"][..],
+        &["lesson", "list"][..],
+        &["card", "check", "card.json"][..],
+        &["flake", "list"][..],
+        &["role", "mark", "--list"][..],
+    ] {
+        assert!(may(args), "helper may read {args:?}");
+    }
+    for args in [
+        &["read", "--id", "1"][..],
+        &["wait", "--for", "x", "--after", "0"][..],
+        &["session", "list"][..],
+        &["session", "show", "3", "--kind", "tool"][..],
+        &["session", "search", "flake"][..],
+        &["search", "flake"][..],
+        &["query", "SELECT 1"][..],
+        &["journal", "list"][..],
+        &["journal", "show", "J-1"][..],
+        &["ledger", "list"][..],
+        &["activation", "list"][..],
+        &[
+            "activation",
+            "brief",
+            "--role",
+            "surveyor",
+            "--subject",
+            "improve",
+        ][..],
+        &["activation", "show", "1"][..],
+        &["activation", "cost", "--days", "1"][..],
+        &["file", "read", "1", "--offset", "0", "--length", "1"][..],
+        &["job", "wait", "7"][..],
+        &["job", "output", "7"][..],
+        &["owner", "list"][..],
+        &["pipeline", "check", "p.toml"][..],
+        &["topic", "list", "--between", "roles"][..],
+        &["job", "show", "7"][..],
+        &["file", "get", "1", "--out", "file"][..],
+        &["token", "list"][..],
+        &["export", "--topic", "1"][..],
+    ] {
+        assert!(!may(args), "helper must be refused {args:?}");
+    }
+    for args in [
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--title",
+            "T",
+            "--summary",
+            "S",
+        ][..],
+        &[
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
+        ][..],
+        &["activation", "restored", "--shown-seq", "1"][..],
+        &["file", "rm", "1"][..],
+        &["claim", "t-1", "--lease-secs", "60"][..],
+    ] {
+        let refused = authorize(&helper, &command(args), &holding(), config());
+        assert!(refused.is_err(), "{args:?}");
+        assert!(refused.unwrap_err().0.contains(HELPER_ONLY), "{args:?}");
+    }
+}
+
 /// Anyone reads an entry; a role writes one in `all`, in its own scope and
 /// in its repo's, the owner and admin in any (roles.md, section 2d). Its
 /// rows hold under every `enforce` value.
@@ -1445,5 +1785,39 @@ fn an_entry_is_written_by_its_scopes_role_or_the_owner_and_read_by_anyone() {
             row(&args, &facts, allowed);
             assert!(always_applied(&command(&args)), "{args:?}");
         }
+    }
+}
+
+#[test]
+fn post_edits_are_author_writes_under_every_enforcement_mode() {
+    let args = [
+        "edit", "1", "--at", "1", "--by", "surveyor", "--text", "changed",
+    ];
+    row(&args, &Fixed::default(), "yyyyy----");
+    assert!(always_applied(&command(&args)));
+}
+
+/// identities.md, `backup now`: admin and the chief's role, under every
+/// `enforce` value.
+#[test]
+fn only_admin_and_the_chiefs_role_back_the_store_up() {
+    let mut config = config().clone();
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    let backup = command(&["backup", "now"]);
+    assert!(always_applied(&backup));
+    for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
+        assert_eq!(authorize(&actor, &backup, &holding(), &config), Ok(()));
+    }
+    for identity in ["role:surveyor", "lane:t-1", "worker:mac"] {
+        let actor = Actor::Identity(identity.into());
+        assert!(
+            authorize(&actor, &backup, &holding(), &config).is_err(),
+            "{identity}"
+        );
     }
 }

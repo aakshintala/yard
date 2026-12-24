@@ -48,6 +48,12 @@ pub enum Step {
     Merge,
     /// Close the ticket and list what it unblocks.
     AfterMerge,
+    /// A `plan` node: the plan of the change, posted on the ticket
+    /// (`docs/design/pipeline.md`, section 1).
+    Plan,
+    /// A `plan_verify` node: the plan read against the ticket and the docs,
+    /// on a family other than the planner's.
+    PlanVerify,
 }
 
 impl fmt::Display for Step {
@@ -82,6 +88,9 @@ pub enum Wait {
     /// would start unpinned. Like `HostDown`, not a failure; a
     /// `yard tools deploy` ends it.
     NoTools(String),
+    /// A job ended while every build slot on this host was taken. Its
+    /// saved work and session continue when a slot is free, within bounds.
+    BuildSlot(String),
     /// Another pass over the ticket holds its pass lock on this host.
     PassRunning,
     /// CI was asked to rerun the failed jobs, and the PR still shows the
@@ -123,6 +132,9 @@ pub enum Wait {
         host: String,
         detail: String,
     },
+    /// Open blocker tickets prevent the merge, but not the preceding work.
+    /// The ticket gives its lane up until the blockers close.
+    Blockers(String),
     /// Merging main conflicts in files an open ticket ahead also changes:
     /// no repair starts until it merges, closes or parks, or
     /// `overlap_wait_minutes` passes. Holds `waits for t-A (files)`. A merge
@@ -180,8 +192,8 @@ pub enum ParkReason {
     /// The last `limits.no_progress` events of the record are the same
     /// event: a step that runs and changes nothing.
     NoProgress,
-    /// A build job left the branch with no commit main lacks: nothing to
-    /// push or review.
+    /// A build left no changed files and its head did not advance from its
+    /// starting head; an older job without a baseline left no commit main lacks.
     NothingBuilt,
     /// A finding the last two verifies in a row left open: a third fix on the
     /// same brief will not close it, so a role decides.
@@ -266,12 +278,19 @@ pub enum ParkReason {
     /// ticket"). The park's taker splits the ticket, or rules with `yard
     /// unpark --ruling` that it stays whole, and the PR goes on.
     TooBig,
+    /// A `plan_review` park node of the pipeline, after `plan_verify`: a
+    /// planned stop, not a failure (pipeline.md, "Planning"). `seen` holds
+    /// the plan as posted and `plan_verify`'s last result. The repo's role
+    /// accepts with a plain `yard unpark`, rules with `--ruling`, splits
+    /// with `yard ticket close --split`, or replans with `yard ticket
+    /// place <t> plan --decision <D>`.
+    PlanReview,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 32] = [
+    pub const ALL: [ParkReason; 33] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -304,6 +323,7 @@ impl ParkReason {
         ParkReason::NoIssue,
         ParkReason::MergeWorkflow,
         ParkReason::TooBig,
+        ParkReason::PlanReview,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

@@ -272,7 +272,7 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
         let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
         assert_eq!(value["ok"], false);
 
-        let get = get(world.addr, path);
+        let get = owner_get(&world, path);
         assert_eq!(status(&get), "405", "{path}");
         assert_eq!(header(&get, "allow"), Some("POST"));
     }
@@ -598,7 +598,7 @@ fn two_submissions_of_one_signed_answer_at_once_answer_once() {
 
 #[test]
 fn a_note_goes_only_to_a_role_the_config_names() {
-    use super::super::writes::{Target, run};
+    use super::super::writes::{By, Target, run};
     let (store, _) = crate::store::testing::store();
     let roles = ["coordinator"];
     let note = |name: &str| {
@@ -608,7 +608,11 @@ fn a_note_goes_only_to_a_role_the_config_names() {
             "coordinator",
             &Target::Note(name.to_string()),
             br#"{"text": "hi"}"#,
-            false,
+            By {
+                label: "phone",
+                signed: false,
+                signed_writes: false,
+            },
             crate::store::SummaryLimits {
                 reserve: 1,
                 per_day: 1,
@@ -675,6 +679,7 @@ fn a_confirmation_is_a_one_use_write_that_makes_a_pending_record_approve() {
                 asked: Some("May I push the workflow change?"),
                 covers: Some("the one push"),
                 keep_list: Some(KeepItem::Permissions),
+                for_roles: vec!["coordinator".into()],
                 ..Terms::default()
             },
         )
@@ -821,6 +826,7 @@ fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
                 asked: Some("May I rotate the key?"),
                 covers: Some("rotating the deploy key"),
                 keep_list: Some(KeepItem::Credentials),
+                for_roles: vec!["coordinator".into()],
                 ..Terms::default()
             },
         )
@@ -863,6 +869,76 @@ fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
         refused(world.addr, &phone, "/api/decisions/D-9-9/end", "{}"),
         "404"
     );
+}
+
+/// The ids of the owner's unread threads, as `GET /api/inbox` gives them.
+fn unread_ids(world: &World, phone: &Authenticator) -> Vec<i64> {
+    let answer = request(
+        world.addr,
+        Some(&phone.session),
+        "GET",
+        "/api/inbox",
+        "",
+        None,
+    );
+    assert_eq!(status(&answer), "200", "{answer}");
+    let page: Value = serde_json::from_str(body(&answer)).unwrap();
+    let unread = page["unread"].as_array().unwrap();
+    unread.iter().map(|e| e["id"].as_i64().unwrap()).collect()
+}
+
+/// A record with its own thread that counts at once is not unread for the
+/// owner, nor is it after their own "Not what I said" or End, or a role's
+/// reply that does not tag them; a reply that tags them is (D-1451-1).
+#[test]
+fn a_record_that_counts_at_once_is_unread_only_once_a_reply_tags_the_owner() {
+    let (world, phone) = enrolled("w-record-unread");
+    let record = |title| {
+        world
+            .store
+            .record_owner_said_with(
+                &crate::store::OwnerSaid {
+                    ticket: None,
+                    topic: None,
+                    text: "Yes, install it.",
+                    recorded_by: "surveyor",
+                    said_at: world.store.now(),
+                },
+                &crate::store::Terms {
+                    title: Some(title),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let none = Vec::<i64>::new();
+    let (retracted, ended) = (record("Retracted"), record("Ended"));
+    assert_eq!(unread_ids(&world, &phone), none, "after the records");
+
+    for (decision, write) in [(&retracted, "retract"), (&ended, "end")] {
+        let path = format!("/api/decisions/{}/{write}", decision.name());
+        let (code, value) = post_json(world.addr, &phone, &path, "{}");
+        assert_eq!(code, "200", "{value}");
+        assert_eq!(unread_ids(&world, &phone), none, "after {write}");
+    }
+
+    let root = ended.topic.unwrap();
+    let reply = |tags: &[String]| {
+        let post = NewPost {
+            sender: "surveyor".into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(root),
+            body: "Which box?".into(),
+        };
+        world.store.new_post_tagged(&post, tags).unwrap();
+    };
+    world.store.subscribe_topic(root, "flywheel").unwrap();
+    reply(&[]);
+    assert_eq!(unread_ids(&world, &phone), none, "after an untagged reply");
+    reply(&["owner".to_string()]);
+    assert_eq!(unread_ids(&world, &phone), [root], "after a tag");
 }
 
 /// A one-use challenge for `path` and `body` in `phone`'s session, with
@@ -922,7 +998,7 @@ fn with_signed_writes_off_a_session_and_a_challenge_answer_a_keep_list_question_
     );
     assert_eq!(code, "200", "{value}");
     assert!(world.shared.lock().paused);
-    let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+    let system: Value = serde_json::from_str(body(&owner_get(&world, "/api/system"))).unwrap();
     assert_eq!(system["launching"]["on"], false, "{system}");
     assert_eq!(system["launching"]["reason"], "box upgrade", "{system}");
     // The press is stored, so a restarted yardd is still paused.
@@ -1151,7 +1227,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     let body = r#"{"reason": "box upgrade"}"#;
     let (code, value) = press(&world, &phone, "/api/actions/pause", body);
     assert_eq!(code, "200", "{value}");
-    let system = json_of(&get(world.addr, "/api/system"));
+    let system = json_of(&owner_get(&world, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
     assert_eq!(
         system["launching"]["since"],
@@ -1169,7 +1245,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         r#"{"confirm": true}"#,
     );
     assert_eq!(code, "200", "{value}");
-    let system = json_of(&get(world.addr, "/api/system"));
+    let system = json_of(&owner_get(&world, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
     assert_eq!(system["launching"]["since"], Value::Null, "{system}");
 
@@ -1186,7 +1262,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         );
         assert_eq!((post.ticket, post.topic, post.reply_to), (None, None, None));
     }
-    let activity = json_of(&get(world.addr, "/api/activity"));
+    let activity = json_of(&owner_get(&world, "/api/activity"));
     let texts: Vec<&Value> = activity["items"]
         .as_array()
         .unwrap()
@@ -1255,6 +1331,27 @@ fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
         "{text}"
     );
     assert_eq!(world.lanes.stopped(), [running]);
+}
+
+/// A stop revokes the lane's token, so it waits for the deploy, as `yard
+/// lane stop` does (worker.md, section 9a).
+#[test]
+fn stop_lane_is_refused_while_a_deploy_is_not_confirmed() {
+    let (world, phone) = enrolled_with("w-action-deploy", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+        .unwrap();
+    let body = json!({"ticket": id.to_string(), "why": "wrong approach"}).to_string();
+
+    let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body);
+
+    assert_eq!(code, "409", "{value}");
+    assert!(value.to_string().contains(&deploy.name()), "{value}");
+    assert!(world.lanes.stopped().is_empty());
+    assert!(world.store.parks().unwrap().is_empty());
 }
 
 #[test]
@@ -1503,6 +1600,49 @@ fn restart_workers_sends_nothing_when_the_commit_fails() {
     assert!(actions(&world).is_empty());
 }
 
+/// A restart orders the workers, so it waits for the deploy, as `yard restart
+/// workers` does (worker.md, section 9a).
+#[test]
+fn restart_workers_is_refused_while_a_deploy_is_not_confirmed() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-deploy",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut far = std::io::BufReader::new(listener.accept().unwrap().0);
+    let connection = Arc::new(Connection::new("lane-b", near));
+    assert!(world.shared.workers.insert(connection));
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+        .unwrap();
+
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+
+    assert_eq!(code, "409", "{value}");
+    assert!(value.to_string().contains(&deploy.name()), "{value}");
+    far.get_ref().set_nonblocking(true).unwrap();
+    let mut line = String::new();
+    let nothing = far.read_line(&mut line).unwrap_err();
+    assert_eq!(nothing.kind(), std::io::ErrorKind::WouldBlock, "{line}");
+    assert!(actions(&world).is_empty());
+
+    world.store.confirm_deploy(deploy.id).unwrap();
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    far.get_ref().set_nonblocking(false).unwrap();
+    far.read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"type\":\"restart\"}\n");
+}
+
 #[test]
 fn a_stop_whose_job_stop_fails_is_retried_and_says_so() {
     let (world, phone) = enrolled_with("w-action-stop-fail", false);
@@ -1729,7 +1869,7 @@ fn a_cli_pause_by_an_actor_is_an_action_post_and_an_activity_line_naming_them() 
         .store
         .action_post("flywheel", None, "Paused launching: maintenance")
         .unwrap();
-    let activity = json_of(&get(world.addr, "/api/activity"));
+    let activity = json_of(&owner_get(&world, "/api/activity"));
     let texts: Vec<&Value> = activity["items"]
         .as_array()
         .unwrap()
@@ -1897,6 +2037,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
     let clock: Arc<dyn Clock> = world.clock.clone();
     let shared = world.shared.clone();
     let spec = move |kind| JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

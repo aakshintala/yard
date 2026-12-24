@@ -33,7 +33,8 @@ fn job_sessions(world: &World, ticket: TicketId) -> Vec<(JobKind, String)> {
 /// session another job had.
 #[test]
 fn a_fix_after_a_build_is_one_session_with_two_jobs() {
-    let world = World::new("lane-one");
+    let mut world = World::new("lane-one");
+    world.fix_window = Some(123_456);
     let ticket = world.ticket();
     world.jobs.resumable();
     world.jobs.use_model(JobKind::Build, "example/a-1", "a");
@@ -86,7 +87,7 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
         restore.contains("the fourth item is still dropped"),
         "{restore}"
     );
-    assert_eq!(spec.lane.compact_window_tokens, Some(150_000));
+    assert_eq!(spec.lane.compact_window_tokens, Some(123_456));
     let lane = world.store.lane_session(ticket).unwrap().unwrap();
     assert_eq!(lane.job, fix.handle);
     // Its last turn is the fix's, a resume inside the cache TTL.
@@ -429,4 +430,35 @@ fn a_failed_check_resumes_the_authors_session() {
             ("resumed".to_string(), None)
         ]
     );
+}
+
+/// roles.md section 10 and pipeline.md section 4: `[jobs] role_resume_max_tokens`
+/// (40,000) is a role's limit only. A lane past the cache's lifetime with a
+/// transcript between that and `[jobs] resume_max_tokens` (100,000) still
+/// resumes, where a role's session of that size would start fresh.
+#[test]
+fn a_fix_past_the_cache_ttl_between_the_role_and_the_lane_limits_resumes() {
+    let world = World::new("lane-between");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    world.jobs.use_usage(Usage {
+        last_context: Some(60_000),
+        ..Usage::default()
+    });
+    let clock = world.clock.clone();
+    world.jobs.on_start(JobKind::Review, move |_| {
+        clock.advance(Duration::from_secs(6 * 60));
+    });
+
+    build_then_fix(&world, ticket);
+
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("resumed".to_string(), None)]
+    );
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    let size = lane.transcript.unwrap();
+    assert_eq!((size.tokens, size.estimated), (60_000, false));
 }

@@ -17,7 +17,10 @@ pub const CURRENT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 /// The name the console gives the channel of threads with no work; no work
 /// it names can be hidden.
-const GENERAL: &str = "general";
+pub(super) const GENERAL: &str = "general";
+/// `POST /api/seen?in=inbox` is the Inbox's, so no channel is opened with this slug. A store
+/// may hold one from before it was refused.
+const INBOX: &str = "inbox";
 
 /// The most bytes a name or scope may have.
 pub const LINE_MAX_BYTES: usize = 140;
@@ -60,8 +63,8 @@ pub struct NewWork {
 }
 
 const COLUMNS: &str = "w.id, w.slug, w.name, w.scope, w.opened_by, w.keeper, w.at, \
-     w.last_at, (SELECT COUNT(*) FROM posts r WHERE r.work = w.id AND r.topic IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})), w.hidden";
+     w.last_at, (SELECT COUNT(*) FROM topic_last l INDEXED BY topic_page_work_open WHERE l.work = w.id \
+       AND l.closed_id IS NULL), w.hidden";
 
 fn columns() -> String {
     COLUMNS.replace("{CLOSES}", CLOSES)
@@ -99,7 +102,7 @@ fn check_slug(slug: &str) -> Result<(), StoreError> {
 }
 
 /// A name or scope is one line, not blank, of at most 140 bytes.
-fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
+pub(super) fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
     let why = if text.trim().is_empty() {
         "is blank"
     } else if text.contains(['\n', '\r']) {
@@ -119,7 +122,8 @@ impl Store {
 
     /// Open a channel, with or without a keeper. Any configured role or
     /// the owner opens one; a keeper must be a configured role. Fails,
-    /// writing nothing, on a bad slug, name or scope, and on a slug in use.
+    /// writing nothing, on a bad slug, name or scope, on a name another
+    /// place shows, and on a slug in use.
     pub fn open_work(&self, new: &NewWork) -> Result<Work, StoreError> {
         let by = new.by.as_str();
         if by != OWNER && !self.is_role(by) {
@@ -132,20 +136,26 @@ impl Store {
                 "--keeper {keeper} is not a configured role"
             )));
         }
+        check_line("name", &new.name)?;
+        check_line("scope", &new.scope)?;
+        let tx = self.join()?;
+        // Before the slug: a slug made from a shown name may be a bad one, and
+        // the refusal names the place that shows it.
+        self.check_shown_name(&new.name, None)?;
         check_slug(&new.slug)?;
         if new.slug == GENERAL {
             return Err(StoreError::Board(format!("{GENERAL} is General's name")));
         }
-        check_line("name", &new.name)?;
-        check_line("scope", &new.scope)?;
-        let tx = self.join()?;
+        if new.slug == INBOX {
+            return Err(StoreError::Board(format!("{INBOX} is the Inbox's name")));
+        }
         let taken: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM works WHERE slug = ?1)",
             [&new.slug],
             |row| row.get(0),
         )?;
         if taken {
-            return Err(StoreError::Board(format!(
+            return Err(StoreError::Taken(format!(
                 "slug {} is taken: a channel has it",
                 new.slug
             )));
@@ -172,15 +182,22 @@ impl Store {
 
     /// The channel with `slug`, current or finished.
     pub fn work(&self, slug: &str) -> Result<Work, StoreError> {
+        self.find_work(slug)?
+            .ok_or_else(|| StoreError::Board(format!("no channel has slug {slug}")))
+    }
+
+    /// [`Store::work`], or `None` when no channel has `slug`: an error is
+    /// always a failed read.
+    pub fn find_work(&self, slug: &str) -> Result<Option<Work>, StoreError> {
         let now = self.now();
-        self.conn
+        Ok(self
+            .conn
             .query_row(
                 &format!("SELECT {} FROM works w WHERE w.slug = ?1", columns()),
                 [slug],
                 |row| row_work(row, now),
             )
-            .optional()?
-            .ok_or_else(|| StoreError::Board(format!("no channel has slug {slug}")))
+            .optional()?)
     }
 
     fn work_by_id(&self, id: i64) -> Result<Work, StoreError> {
@@ -394,6 +411,11 @@ impl Store {
             )));
         }
         check_name(by)?;
+        if let Some(role) = self.standing_role(id)? {
+            return Err(StoreError::Board(format!(
+                "this is {role}'s Direct conversation; place one of its messages instead"
+            )));
+        }
         let tx = self.join()?;
         // A thread inside a Direct conversation leaves it first (D-998-1).
         self.split_dm_thread(id, by)?;
@@ -408,6 +430,24 @@ impl Store {
                  may, or any role for a thread in a channel with a keeper",
                 root.id
             )));
+        }
+        // General has no effect on an already unchannelled Direct split.
+        if from.is_none() && to.is_none() && self.split_direct_role(root.id)?.is_some() {
+            let event = self
+                .topic(root.id)?
+                .replies
+                .into_iter()
+                .find(|post| {
+                    post.kind == PostKind::Event
+                        && post
+                            .body
+                            .starts_with("Split out of the Direct conversation by ")
+                })
+                .ok_or_else(|| StoreError::Board("split event missing".into()))?;
+            if let Some(tx) = tx {
+                tx.commit()?;
+            }
+            return Ok(event);
         }
         // A thread never placed is in no place yet, so `--general` places it
         // (console-api.md ticket 16, D-125-1).
@@ -434,9 +474,16 @@ impl Store {
         if let Some(to) = &to {
             self.touch_work(to.id)?;
         }
+        let direct = self.split_direct_role(root.id)?;
         let name = |work: &Option<Work>| {
-            work.as_ref()
-                .map_or("General".to_string(), |work| work.name.clone())
+            work.as_ref().map_or_else(
+                || {
+                    direct
+                        .as_ref()
+                        .map_or("General".to_string(), |role| format!("Direct · {role}"))
+                },
+                |work| work.name.clone(),
+            )
         };
         let body = match placed {
             false => format!("{PLACED_PREFIX}{} by {by}", name(&to)),
@@ -454,11 +501,18 @@ impl Store {
             body,
             topic: Some(root.id),
             tags: Vec::new(),
+            fyi: Vec::new(),
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
         })?;
+        // The thread's shelf items go with it (console-api.md, The channel's
+        // shelf).
+        self.move_topic_shelf(root.id)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -570,8 +624,13 @@ mod tests {
 
         refused(
             store.open_work(&work("design", "owner")),
-            "slug design is taken",
+            "The design is already a channel",
         );
+        let renamed = NewWork {
+            name: "Another".to_string(),
+            ..work("design", "owner")
+        };
+        refused(store.open_work(&renamed), "slug design is taken");
         refused(
             store.open_work(&work("Bad", "owner")),
             "is not [a-z][a-z0-9-]*",
@@ -957,6 +1016,16 @@ mod tests {
             "general is General's name",
         );
         assert!(store.work("general").is_err(), "nothing was written");
+    }
+
+    #[test]
+    fn opening_a_channel_with_the_slug_inbox_is_refused() {
+        let (store, _clock) = store();
+        refused(
+            store.open_work(&work("inbox", "flywheel")),
+            "inbox is the Inbox's name",
+        );
+        assert!(store.work("inbox").is_err(), "nothing was written");
     }
 
     #[test]

@@ -140,6 +140,81 @@ fn a_post_can_name_a_ticket_and_an_unknown_one_is_refused() {
 }
 
 #[test]
+fn a_reply_cannot_claim_another_threads_ticket() {
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]).id;
+    let second = ticket(&store, "second", &[]).id;
+    let root = store
+        .new_post(&NewPost {
+            ticket: Some(first),
+            ..post("owner", "all", PostKind::Post, "root")
+        })
+        .unwrap();
+    let result = store.new_post(&NewPost {
+        ticket: Some(second),
+        ..reply("owner", root.id, "reply")
+    });
+    assert!(result.is_err(), "mismatched reply was accepted: {result:?}");
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains(&first.to_string()), "{error}");
+    assert!(error.contains(&second.to_string()), "{error}");
+    assert_eq!(store.read_posts(&filter("all")).unwrap().len(), 1);
+}
+
+#[test]
+fn a_reply_can_name_its_roots_ticket_or_omit_it() {
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]).id;
+    let second = ticket(&store, "second", &[]).id;
+    let root = store
+        .new_post(&NewPost {
+            ticket: Some(first),
+            ..post("owner", "all", PostKind::Post, "root")
+        })
+        .unwrap();
+    let matching = store
+        .new_post(&NewPost {
+            ticket: Some(first),
+            ..reply("owner", root.id, "matching")
+        })
+        .unwrap();
+    assert_eq!(matching.ticket, Some(first));
+    assert_eq!(matching.topic, Some(root.id));
+    let omitted = store
+        .new_post(&reply("owner", matching.id, "omitted"))
+        .unwrap();
+    assert_eq!(omitted.ticket, None);
+    assert_eq!(omitted.topic, Some(root.id));
+    let error = store
+        .new_post(&NewPost {
+            ticket: Some(second),
+            ..reply("owner", omitted.id, "nested mismatch")
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&first.to_string()), "{error}");
+    assert!(error.contains(&second.to_string()), "{error}");
+}
+
+#[test]
+fn a_reply_cannot_add_a_ticket_to_a_thread_without_one() {
+    let (store, _) = store();
+    let t = ticket(&store, "first", &[]).id;
+    let root = store
+        .new_post(&post("owner", "all", PostKind::Post, "root"))
+        .unwrap();
+    let error = store
+        .new_post(&NewPost {
+            ticket: Some(t),
+            ..reply("owner", root.id, "mismatch")
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&t.to_string()), "{error}");
+    assert!(error.contains("no ticket"), "{error}");
+}
+
+#[test]
 fn names_must_be_lowercase_words_and_all_cannot_send() {
     let (store, _) = store();
     for bad in ["", "Owner", "1st", "-x", "_x", "a b", "lane t-12"] {
@@ -756,7 +831,9 @@ fn a_post_outside_a_reply_serialises_without_a_topic_field() {
         .unwrap();
     let json = serde_json::to_value(&root).unwrap();
     // The card members stay as null, so a reader tells absent from null.
-    assert_eq!(json.as_object().unwrap().len(), 11, "{json}");
+    assert_eq!(json.as_object().unwrap().len(), 13, "{json}");
+    assert_eq!(json["revision"], 1);
+    assert_eq!(json["edited"], false);
     assert!(!json.as_object().unwrap().contains_key("topic"), "{json}");
     for key in ["card", "card_text", "card_answer"] {
         assert!(json[key].is_null() && json.as_object().unwrap().contains_key(key));
@@ -874,6 +951,46 @@ fn a_topic_for_all_takes_a_reply_from_anyone() {
 }
 
 #[test]
+fn removing_or_changing_a_settling_post_restores_the_live_root() {
+    let (store, _) = store();
+    let root = store
+        .new_post(&post("surveyor", "owner", PostKind::Question, "one?"))
+        .unwrap();
+    store.conn.execute("INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic, detail) VALUES (0, 'yardd', 'all', 'event', ?1, 'Resolved', ?1, 'card resolved')", [root.id]).unwrap();
+    let settled = store.conn.last_insert_rowid();
+    for delete in [false, true] {
+        store
+            .conn
+            .execute("DELETE FROM live_roots WHERE root = ?1", [root.id])
+            .unwrap();
+        if delete {
+            store
+                .conn
+                .execute("DELETE FROM posts WHERE id = ?1", [settled])
+                .unwrap();
+        } else {
+            store
+                .conn
+                .execute(
+                    "UPDATE posts SET detail = 'changed' WHERE id = ?1",
+                    [settled],
+                )
+                .unwrap();
+        }
+        assert_eq!(store.open_topics("owner").unwrap().len(), 1);
+        if !delete {
+            store
+                .conn
+                .execute(
+                    "UPDATE posts SET detail = 'card resolved' WHERE id = ?1",
+                    [settled],
+                )
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -915,6 +1032,7 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     let total = calls.load(Ordering::SeqCst);
     assert!(total > 1);
     for k in 1..=total {
+        fire_at.store(usize::MAX, Ordering::SeqCst);
         store
             .conn
             .execute("DELETE FROM posts WHERE kind = 'event'", [])
@@ -1163,4 +1281,44 @@ fn posts_in_one_millisecond_are_ordered_by_id() {
         .unwrap();
     clock2.advance(minute * 200);
     assert_eq!(store2.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+#[test]
+fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
+    let (store, _) = store();
+    let root = store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+        .unwrap()
+        .id;
+    store
+        .resolve_topic(root, crate::store::YARDD, None)
+        .unwrap();
+    let reply = store
+        .new_post(&reply("flywheel", root, "Later"))
+        .unwrap()
+        .id;
+    assert!(
+        store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == root)
+    );
+    store.mark_read(root, reply).unwrap();
+    assert!(
+        !store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == root)
+    );
+    let count: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM live_roots WHERE root = ?1",
+            [root],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
 }

@@ -520,6 +520,31 @@ fn a_shelf_write_names_its_actor_with_by_and_a_read_names_none() {
     assert_eq!(claimed_name(&claim(&["ls", "kiln"])), None);
 }
 
+#[test]
+fn a_report_write_is_held_to_its_from_and_admin_may_name_a_role() {
+    let args = [
+        "yard", "--config", "c", "report", "write", "--repo", "a/b", "--file", "-", "--from",
+        "flywheel",
+    ];
+    let command = crate::cli::Cli::try_parse_from(args).unwrap().command;
+    assert_eq!(claimed_name(&command), Some("flywheel"));
+    let dir = crate::testing::TempDir::new("server", "report-admit");
+    let mut server = quiet_server();
+    server.config = Config::parse(&crate::config::testing::text("yard.db"), &dir)
+        .unwrap()
+        .into();
+    let caller = |actor| actor::Caller {
+        actor,
+        token: actor::Presented::None,
+    };
+    let role = |name: &str| caller(actor::Actor::Identity(format!("role:{name}")));
+    let admit = |who: actor::Caller| server.admit(&command, "", &who);
+    assert!(admit(role("flywheel")).is_ok());
+    assert!(admit(caller(actor::Actor::Admin)).is_ok());
+    assert!(admit(role("surveyor")).is_err());
+    assert!(admit(caller(actor::Actor::Identity("lane:t-1".into()))).is_err());
+}
+
 /// A server on the test config that runs no pass and has no store to read.
 fn quiet_server() -> Server {
     use crate::conductor::ConductorError;
@@ -559,6 +584,108 @@ fn quiet_server() -> Server {
     }
 }
 
+#[test]
+fn helper_reads_are_held_to_the_table_under_every_enforce_mode() {
+    let caller = actor::Caller {
+        actor: actor::Actor::Identity("helper:t-0-helper-1-2".to_string()),
+        token: Presented::None,
+    };
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let mut server = quiet_server();
+        let mut config = server.config.get().as_ref().clone();
+        config.identity.enforce = enforce;
+        server.config = config.into();
+        for args in [
+            &["token", "list"][..],
+            &["session", "list"][..],
+            &["ledger", "list"][..],
+        ] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            assert!(
+                server.admit(&command, "", &caller).is_err(),
+                "{enforce:?} {args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn status_activation_token_is_held_to_its_note_by_the_server() {
+    use crate::store::Activating;
+    use crate::types::Timestamp;
+
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let dir = crate::testing::temp_path("status-token-server");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        config.identity.enforce = enforce;
+        let mut server = quiet_server();
+        server.config = config.clone().into();
+        let store = Store::open_configured(&config, server.clock.clone()).unwrap();
+        let mut routing = crate::store::testing::routing();
+        routing.activating.insert(
+            "flywheel".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 4,
+                max_minutes: 60,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let activation = store.note_status("example/widgets", "owner").unwrap();
+        crate::store::testing::execute(
+            &store,
+            "UPDATE activations SET state = 'running' WHERE id = ?1",
+            [activation],
+        );
+        let token = "yard_role_status_server_test";
+        store
+            .issue_activation_token(
+                activation,
+                "flywheel",
+                &actor::hash(token),
+                Timestamp(i64::MAX),
+            )
+            .unwrap();
+
+        let send = |words: &str| {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(words.split_whitespace()),
+            )
+            .unwrap()
+            .command;
+            server.answer(&Request {
+                command,
+                stdin: String::new(),
+                token: Some(token.to_string()),
+            })
+        };
+        let read = send("read --for flywheel");
+        assert!(matches!(read, Response::Ok(_)), "{read:?}");
+        for words in [
+            "post --from flywheel --to owner --kind post --work yard-status --text x",
+            "ticket new --repo example/widgets --title x --summary x",
+        ] {
+            let response = send(words);
+            assert!(
+                matches!(&response, Response::Error(error) if error.contains("a status activation only reads")),
+                "{words}: {response:?}"
+            );
+        }
+        let post =
+            send("post --from flywheel --to owner --kind post --work widgets-status --text x");
+        assert!(matches!(post, Response::Ok(_)), "{post:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// t-825: a request that is not JSON is answered with the error and logged
 /// as from `unix`, the peer's name before any token is read.
 #[test]
@@ -579,6 +706,25 @@ fn a_bad_request_on_the_socket_is_answered_and_logged() {
         lines[0].starts_with("yardd: dropped unix: bad request: "),
         "{lines:?}"
     );
+}
+
+/// t-1357: the deploy helper asks for the running build with no token, in the
+/// exact line an installed helper sends, and it is no dropped request.
+#[test]
+fn the_build_query_is_answered_with_the_running_build() {
+    use std::io::Write;
+    let server = quiet_server();
+    let (mut client, ours) = UnixStream::pair().unwrap();
+    client.write_all(b"{\"build\":true}\n").unwrap();
+    server.connection(ours);
+    let mut answer = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut answer)
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let build = crate::service::deploy_pick::running_build();
+    assert_eq!(answer, serde_json::json!({ "build": build }));
+    assert!(server.shared.drops.lines().is_empty());
 }
 
 /// t-825: a command admission refuses is logged with the caller's name,
@@ -718,6 +864,33 @@ fn a_connect_error_other_than_a_refusal_is_not_retried() {
     assert_eq!(calls, 1);
 }
 
+/// Set the five-second read timeout on a client socket. The peer may already
+/// have written its answer and closed; on macOS a timeout set then fails with
+/// EINVAL, which is `InvalidInput`, while the answer is still there to read
+/// (t-1573). The read returns at once, so that error needs no timeout and is
+/// let through. Any other error fails the test.
+fn set_client_read_timeout(client: &UnixStream) {
+    match client.set_read_timeout(Some(Duration::from_secs(5))) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidInput => {}
+        Err(error) => panic!("set_read_timeout: {error}"),
+    }
+}
+
+/// t-1573: a read timeout set after the peer has written and closed does not
+/// fail, and the text it wrote is read in full on macOS and Linux.
+#[test]
+fn a_read_timeout_set_after_the_peer_closed_still_reads_what_it_wrote() {
+    use std::io::{Read, Write};
+    let (mut client, mut peer) = UnixStream::pair().unwrap();
+    peer.write_all(b"busy; try again\n").unwrap();
+    drop(peer);
+    set_client_read_timeout(&client);
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert_eq!(answer, "busy; try again\n");
+}
+
 /// t-825: a connection past the cap on the socket is answered busy and
 /// logged, once a window.
 #[test]
@@ -740,7 +913,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     // cap is answered, the others are open.
     for _ in 0..2 {
         let mut over = connect_retrying(&path);
-        over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        set_client_read_timeout(&over);
         let mut answer = String::new();
         over.read_to_string(&mut answer).unwrap();
         assert!(answer.contains("connections open; try again"), "{answer}");
@@ -753,7 +926,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     );
     shared.drops.skip(crate::service::drops::WINDOW);
     let mut over = connect_retrying(&path);
-    over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    set_client_read_timeout(&over);
     let mut answer = String::new();
     over.read_to_string(&mut answer).unwrap();
     let lines = shared.drops.lines();
@@ -899,6 +1072,13 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     let shared = Shared::new(1);
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert_eq!(value["dropped_events"], 0);
+    // `yard doctor` prints these (`cli::doctor::memory`).
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(
+        value["memory"]["now_bytes"].as_u64() > Some(0)
+            && value["memory"]["peak_bytes"].as_u64() > Some(0),
+        "{value}"
+    );
     assert!(!text.contains("dropped unparseable"), "{text}");
 
     let id = crate::store::testing::ticket(&store, "bad", &[]).id;
@@ -917,6 +1097,54 @@ fn status_shows_dropped_events_only_when_there_are_some() {
         row.seq
     );
     assert!(text.contains(&line), "{text}");
+}
+
+/// `yard status` lists each quarantine entry on a repo's main that names a
+/// closed ticket, under its repo, as the merge step last recorded it
+/// (repos.md section 2, t-1228).
+#[test]
+fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+    let dir = crate::testing::temp_path("status-stale-quarantine");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"], serde_json::json!([]));
+    assert!(!text.contains("quarantine names closed"), "{text}");
+
+    let new = crate::store::NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "Fix the flaky tests".to_string(),
+        body: String::new(),
+        kind: crate::store::TicketKind::Task,
+        internal: false,
+        tier: crate::types::Tier::Normal,
+        blocked_by: vec![],
+    };
+    let fixing = store.new_ticket(&new).unwrap().id;
+    let path = "yard/scripts/quarantine/app/ui::tests::a_test";
+    store
+        .set_stale_quarantine("example/widgets", &[(path.to_string(), fixing)])
+        .unwrap();
+    // Named, but its ticket is open: not listed.
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"], serde_json::json!([]));
+    assert!(!text.contains("quarantine names closed"), "{text}");
+    // Closed with no merge check since: listed.
+    store.close_ticket(fixing).unwrap();
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"][0]["path"], path);
+    assert_eq!(value["stale_quarantine"][0]["repo"], "example/widgets");
+    let repo = text.find("repo example/widgets:").expect("repo heading");
+    let line = format!("\n  quarantine names closed {fixing}: {path}\n");
+    assert!(text[repo..].contains(&line), "{text}");
 }
 
 /// A command that changes what a tick acts on raises the dispatcher's wake
@@ -962,6 +1190,60 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     }
     for args in [&["status"][..], &["ticket", "show", "t-1"]] {
         assert!(!wakes_dispatcher(&parse(args)), "{args:?}");
+    }
+}
+
+/// Gates reach normal edit admission even on a worker-backed service host.
+#[test]
+fn edit_mode_on_a_worker_backed_service_host_accepts_a_gate() {
+    use crate::activations::EditAsk;
+    use crate::service::actor::{Actor, Caller, Presented};
+    let dir = crate::testing::TempDir::new("server", "edit-service-gate");
+    let mut server = quiet_server();
+    let mut config = (*server.config.get()).clone();
+    config.database = dir.join("yard.db");
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("keys/worker.token".into());
+    server.config = config.into();
+    let request = Request {
+        command: crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+            .unwrap()
+            .command,
+        stdin: "Edit it.".to_string(),
+        token: None,
+    };
+    let caller = Caller {
+        actor: Actor::Identity(crate::service::actor::OWNER_IDENTITY.to_string()),
+        token: Presented::Valid(Box::new(crate::store::Token {
+            id: 1,
+            identity: crate::service::actor::OWNER_IDENTITY.to_string(),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            created_at: crate::types::Timestamp(0),
+            expires_at: None,
+            revoked_at: None,
+            revoked_by: None,
+            last_used_at: None,
+            last_used_from: None,
+            replaces: None,
+            activation_id: None,
+        })),
+    };
+    let mut edit = EditAsk {
+        repo: "example/widgets".to_string(),
+        base: None,
+        gate: Some("cargo test".to_string()),
+    };
+    // This quiet server has no live adapters, so admission stops later.
+    for gate in [None, Some("  ".to_string()), Some("cargo test".to_string())] {
+        edit.gate = gate;
+        let error = server
+            .job_run("model-a", None, None, Some(&edit), &request, &caller)
+            .unwrap_err();
+        assert!(!error.to_string().contains("t-1280"), "{error}");
+        assert!(!error.to_string().contains("through a worker"), "{error}");
     }
 }
 
@@ -1042,4 +1324,44 @@ fn an_entry_write_as_admin_naming_a_role_is_held_to_that_roles_scope() {
             "{enforce}: a role as itself"
         );
     }
+}
+
+/// t-1436: the chief has no activation, and writes its journal with its role
+/// token; every other role still needs one.
+#[test]
+fn only_the_chiefs_role_token_writes_a_journal_line_outside_an_activation() {
+    let command = |args: &[&str]| {
+        let args = ["yard", "--config", "c", "journal"].iter().chain(args);
+        crate::cli::Cli::try_parse_from(args).unwrap().command
+    };
+    let dir = crate::testing::temp_path("chief-journal");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!(
+        "{}\n[roles.chief]\nactivations = false\nchief = true\n",
+        crate::config::testing::text("yard.db")
+    );
+    let mut server = quiet_server();
+    server.config = Config::parse(&text, &dir).unwrap().into();
+    let run = |args: &[&str], role: &str| {
+        let caller = actor::Caller {
+            actor: actor::Actor::Identity(format!("role:{role}")),
+            token: actor::Presented::None,
+        };
+        let request = Request {
+            command: command(args),
+            stdin: String::new(),
+            token: None,
+        };
+        server.respond_as(&request, Ok(caller), None, &mut || false)
+    };
+    let added = run(&["add", "--text", "running state"], "chief");
+    assert!(matches!(added, Response::Ok(_)), "{added:?}");
+    let closed = run(&["add", "--text", "done", "--closes", "J-1"], "chief");
+    assert!(matches!(closed, Response::Ok(_)), "{closed:?}");
+    let refused = run(&["add", "--text", "x"], "surveyor");
+    assert!(
+        matches!(&refused, Response::Error(e) if e.contains("runs only from an activation")),
+        "{refused:?}"
+    );
 }

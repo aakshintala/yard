@@ -61,27 +61,42 @@ impl Store {
     /// as the replies, and the standing topic's subscribers. The root reads
     /// with no `reply_to`, as it continues nothing. `None` for any other post.
     pub fn dm_thread(&self, id: i64) -> Result<Option<Topic>, StoreError> {
-        let post = self.post(id)?;
-        let Some(standing) = post.topic else {
+        let Some((standing, top)) = self.dm_top(id)? else {
+            return Ok(None);
+        };
+        let mut root = self.post(top)?;
+        root.reply_to = None;
+        let replies = self.thread_replies(standing, top)?;
+        let titles = self.ticket_titles(root.ticket.map(|t| t.0).as_slice())?;
+        let ticket_title = root.ticket.and_then(|t| titles.get(&t.0).cloned());
+        let mut topic = Topic::new(root, replies, self.subscriptions(standing)?);
+        topic.ticket_title = ticket_title;
+        Ok(Some(topic))
+    }
+
+    /// The standing topic that holds post `id` and the top-level message of
+    /// its thread, `id` itself when it is one. `None` for any other post.
+    pub(in crate::store) fn dm_top(&self, id: i64) -> Result<Option<(i64, i64)>, StoreError> {
+        let Some(standing) = self.post(id)?.topic else {
             return Ok(None);
         };
         if !self.is_standing_topic(standing)? {
             return Ok(None);
         }
-        let replies = self.topic_replies(standing)?;
-        let tops = thread_tops(standing, &replies);
-        let top = tops.get(&id).copied().unwrap_or(id);
-        let mut root = self.post(top)?;
-        root.reply_to = None;
-        let replies = replies
-            .into_iter()
-            .filter(|post| tops.get(&post.id) == Some(&top))
-            .collect();
-        Ok(Some(Topic::new(
-            root,
-            replies,
-            self.subscriptions(standing)?,
-        )))
+        // Only this thread's posts are read: up `reply_to` to its top-level
+        // message.
+        let top = self.conn.query_row(
+            "WITH RECURSIVE up(id) AS (
+                 VALUES (?1)
+                 UNION ALL
+                 SELECT q.id FROM up CROSS JOIN posts c ON c.id = up.id
+                 CROSS JOIN posts q ON q.id = c.reply_to
+                 WHERE q.topic = c.topic AND q.kind <> 'closed' AND c.kind <> 'closed')
+             SELECT min(id) FROM up",
+            [id],
+            |row| row.get(0),
+        )?;
+        Ok(Some((standing, top)))
     }
 
     /// Keep of `posts`, the posts of topic `root` with its root, only those
@@ -166,6 +181,9 @@ impl Store {
         let tx = self.join()?;
         let top = thread.root.id;
         let standing = self.post(id)?.topic.unwrap_or(top);
+        let role = self.standing_role(standing)?.ok_or_else(|| {
+            StoreError::Board(format!("topic {standing} is not a Direct conversation"))
+        })?;
         self.conn
             .execute("UPDATE posts SET topic = NULL WHERE id = ?1", params![top])?;
         for post in &thread.replies {
@@ -176,12 +194,19 @@ impl Store {
         }
         self.conn
             .execute("INSERT INTO topic_roots (root) VALUES (?1)", [top])?;
+        for post in thread.replies.iter().chain([&thread.root]) {
+            self.note_names(post.id)?;
+        }
         for (name, since) in self.subscriptions(standing)? {
             self.conn.execute(
                 "INSERT INTO subscriptions (topic, name, since) VALUES (?1, ?2, ?3)",
                 params![top, name, since.0],
             )?;
         }
+        self.conn.execute(
+            "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
+            params![top, role],
+        )?;
         let root = self.post(top)?;
         let who = match by {
             YARDD => "yardd".to_string(),

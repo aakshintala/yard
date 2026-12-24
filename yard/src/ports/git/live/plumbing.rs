@@ -76,7 +76,7 @@ impl LiveGit {
 
     /// The git credential helper for GitHub in a lane's worktree. On a host
     /// that reaches `yardd` by URL it takes no config: `YARD_URL` names it.
-    pub(super) fn credential_helper(&self) -> String {
+    pub(crate) fn credential_helper(&self) -> String {
         let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
         let yard = self.yard.as_deref().map_or("yard".to_string(), quote);
         match (&self.url, &self.credential_config) {
@@ -107,12 +107,16 @@ impl LiveGit {
     /// removes the name. When the file cannot be written this is an error: nothing
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
-        let file = self.clones.join(GLOBAL_CONFIG);
-        write_global_config(&file, &self.credential_helper(), &self.identity)
+        self.env_at(&self.clones.join(GLOBAL_CONFIG))
+    }
+
+    /// Write the same isolated configuration at a job-specific path.
+    pub fn env_at(&self, file: &Path) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
+        write_global_config(file, &self.credential_helper(), &self.identity)
             .map_err(|error| failed(format!("{}: {error}", file.display())))?;
         let mut env = vec![
             ("GIT_CONFIG_NOSYSTEM", Some(OsString::from("1"))),
-            ("GIT_CONFIG_GLOBAL", Some(file.into_os_string())),
+            ("GIT_CONFIG_GLOBAL", Some(file.as_os_str().to_os_string())),
             (
                 "GIT_ALLOW_PROTOCOL",
                 Some(OsString::from(ALLOWED_PROTOCOLS)),
@@ -1144,7 +1148,9 @@ impl LiveGit {
     /// without touching its index (the merge's resolution). A path the merge
     /// has not touched takes the saved file; a path it has touched keeps the
     /// merge's, and the saved file comes beside it as `<path>.yard-saved`
-    /// (`.yard-saved-deleted` for a deletion).
+    /// (`.yard-saved-deleted` for a deletion), unless the merge left the path
+    /// just as the save has it: a save of this merge, stopped before its
+    /// commit, holds all main changed.
     pub(super) fn lay_beside_merge(&self, dir: &Path, tree: &str) -> Result<(), PortError> {
         let listed = self.git(
             dir,
@@ -1187,6 +1193,7 @@ impl LiveGit {
                     let source = format!("--source={tree}");
                     self.git(dir, &["restore", &source, "--worktree", "--", path])?;
                 }
+                (true, true) if fs::symlink_metadata(dir.join(path)).is_err() => {}
                 (true, true) => {
                     let note = self.deleted_note(dir)?;
                     let name =
@@ -1195,6 +1202,10 @@ impl LiveGit {
                 }
                 (false, true) => {
                     let blob = self.git(dir, &["rev-parse", &format!("{tree}:{path}")])?;
+                    let is_file = fs::symlink_metadata(dir.join(path)).is_ok_and(|at| at.is_file());
+                    if is_file && self.git(dir, &["hash-object", "--", path])? == blob {
+                        continue;
+                    }
                     let name =
                         self.beside_name(dir, &["HEAD", tree], &beside, path, ".yard-saved")?;
                     beside.push((name, blob));

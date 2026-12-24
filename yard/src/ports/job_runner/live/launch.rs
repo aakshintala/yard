@@ -36,13 +36,15 @@ impl LiveJobRunner {
         Ok(order)
     }
 
-    pub(super) fn prepare_order(
+    pub(crate) fn prepare_order(
         &self,
         spec: &JobSpec,
         refused: &[String],
     ) -> Result<Order, PortError> {
         let mut order = Order {
+            outputs: None,
             kind: spec.kind,
+            edit: spec.edit,
             ticket: (spec.ticket.0 > 0).then_some(spec.ticket),
             worktree: spec.worktree.clone(),
             findings: spec.findings.iter().map(|finding| finding.id.0).collect(),
@@ -64,12 +66,12 @@ impl LiveJobRunner {
             session_keep_days: None,
             slot: None,
             head: None,
-            permission: None,
             format: None,
             ending: None,
             every_job: None,
             system: None,
             auto_mode_settings: None,
+            owner_messages: Vec::new(),
             token_limit: spec.token_limit,
             measure_build: false,
         };
@@ -114,6 +116,7 @@ impl LiveJobRunner {
             order.system = system;
             order.prompt = Some(prompt);
             order.auto_mode_settings = job.auto_mode_settings.clone();
+            order.owner_messages = job.owner_messages.clone();
             order.job_timeout_ms = Some(job.timeout_ms);
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
@@ -123,12 +126,13 @@ impl LiveJobRunner {
                     job.compact_window_tokens.to_string(),
                 ),
             ];
-            order.permission = job.permission_wait_secs.map(|wait_secs| {
-                Box::new(super::super::permission::PermissionOrder {
-                    wait_secs,
-                    ask: None,
-                })
-            });
+            // The five-minute cache is set for this run only; `1h` is Claude Code's
+            // own default and sets nothing (roles.md section 1).
+            if job.prompt_cache.as_deref() == Some("5m") {
+                order
+                    .env
+                    .push(("FORCE_PROMPT_CACHING_5M".to_string(), "1".to_string()));
+            }
             return Ok(order);
         }
         // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
@@ -143,7 +147,10 @@ impl LiveJobRunner {
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
-        // every write.
+        // every write. A helper started with `--slot` keeps the token its
+        // activation minted for it, which runs its own job's builds and
+        // nothing else (t-1224); the marker in its environment tells the
+        // launch, which reads the recorded order, to set its job key.
         if spec.kind == JobKind::Helper {
             let job = spec
                 .activation
@@ -152,8 +159,11 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
-            order.token = None;
+            order.outputs = job.outputs.clone();
             order.env = helper_env(job.id);
+            if order.token.is_some() {
+                order.env.push((SLOT_HELPER.to_string(), "1".to_string()));
+            }
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
@@ -217,7 +227,13 @@ impl LiveJobRunner {
             let output = check_output(&self.config.state, &failure.log);
             let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
             let (rules, details) = split_static(repair.trim_end(), REPAIR_FAILURE);
-            let details = repair_section(details, failure, &output);
+            // A placed repair on an unchecked head with no failed check on
+            // record has none to show (t-1534).
+            let none = failure.log.is_empty() && failure.tests.is_empty();
+            let details = match none && failure.running.is_none() {
+                true => String::new(),
+                false => repair_section(details, failure, &output),
+            };
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.
@@ -280,6 +296,19 @@ impl LiveJobRunner {
                 self.resumable_id(from)?;
             }
             self.write_order(key, order)?;
+            if order.kind == JobKind::Helper {
+                let policy = match &order.outputs {
+                    Some(limits) => Some((
+                        outputs::root_identity(&dir).map_err(io_failed(&dir))?,
+                        limits.clone(),
+                    )),
+                    None => None,
+                };
+                self.output_roots
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(dir.clone(), policy);
+            }
         }
         // The inputs on disk decide, whoever wrote them: the order a job dir
         // recorded is the one that runs, so the settings the worker reads back
@@ -295,7 +324,7 @@ impl LiveJobRunner {
         let order = recorded.as_ref().unwrap_or(order);
         refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
-        let command = match (kind, &order.check) {
+        let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
                 let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
@@ -313,6 +342,10 @@ impl LiveJobRunner {
                 self.model_command(kind, &dir, order)?
             }
         };
+        command.env_remove("YARD_OUTPUT_DIR");
+        if kind == JobKind::Helper && order.outputs.is_some() {
+            command.env("YARD_OUTPUT_DIR", dir.join("out"));
+        }
         // Only a check's token is kept, for its base run; a model job's runs
         // with it in its environment and nothing remembers it.
         if let (JobKind::Check, Some(token)) = (kind, &token) {
@@ -333,6 +366,24 @@ impl LiveJobRunner {
             // A helper holds no token, whatever the host's or the order's,
             // and nothing in its order's environment can give it one; nor a
             // job key, since it ends no ticket's job.
+            // A helper started with `--slot` holds the token minted for its
+            // own job, its key as `YARD_JOB` for `yard slot run`, and a git
+            // that has no yard-issued push credential (t-1224).
+            JobKind::Helper if slot_helper(order) => {
+                let token = token.as_ref().ok_or_else(|| {
+                    failed(format!("helper {key} started with --slot has no token"))
+                })?;
+                let mut command = self.with_lane_token(command, Some(token))?;
+                for (name, value) in helper_env_of(order) {
+                    command.env(name, value);
+                }
+                for (name, value) in NO_PUSH {
+                    command.env(name, value);
+                }
+                command.env("YARD_JOB", key);
+                command.env("YARD_WORKTREE", &order.worktree);
+                command
+            }
             JobKind::Helper => {
                 let mut command = self.with_lane_token(command, None)?;
                 command.env_remove("YARD_JOB");
@@ -515,7 +566,8 @@ impl LiveJobRunner {
     /// ended some other way gets neither. One that names no test, a build
     /// error for one, or that has no `check_tests` fails with no base run.
     /// Such a check also stops any base run left from before, so none keeps
-    /// running or holds a checkout.
+    /// running or holds a checkout. A failed scan the log names counts as a
+    /// name too, and scans alone get their base run on any branch.
     pub(super) fn wait_check(
         &self,
         key: &str,
@@ -546,7 +598,7 @@ impl LiveJobRunner {
             };
             // A rerun that passed without running a failed test (a
             // `check_tests` that matches none of them) leaves it failed.
-            let failed = self.after_rerun(key)?.0;
+            let failed = self.after_rerun(key)?.failed;
             if check_state(&again) == JobState::Succeeded && failed.is_empty() {
                 self.stop_base(key)?;
                 return Ok(Some(JobState::Succeeded));
@@ -556,6 +608,10 @@ impl LiveJobRunner {
             let (failed, running) = self.check_named(key)?;
             failed.into_iter().chain(running).collect()
         };
+        // A failed scan goes to the base run by name too (t-1531).
+        let scans_only = failed.is_empty();
+        let mut failed = failed;
+        failed.extend(self.check_scans(key)?);
         let no_base = self.config.check_tests.is_none();
         let ran = matches!(end, CheckEnd::Failed | CheckEnd::TimedOut);
         if failed.is_empty() || no_base || !ran {
@@ -565,10 +621,13 @@ impl LiveJobRunner {
         // A branch that lacks main's head is stale whatever failed: the
         // conductor merges main in and checks again before any base verdict,
         // so no base run is made for it (D-241-1).
+        // Scans alone run on the base all the same: they take seconds, and a
+        // repeat on the merge of main is repaired unless main fails it.
         let lane = self.lane(key)?;
-        if self
-            .git_for(key)
-            .lacks_base(&lane, &self.config.base_branch)?
+        if !scans_only
+            && self
+                .git_for(key)
+                .lacks_base(&lane, &self.config.base_branch)?
         {
             self.stop_base(key)?;
             return Ok(Some(JobState::Failed));

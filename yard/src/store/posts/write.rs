@@ -81,11 +81,15 @@ impl Store {
             body: new.body.clone(),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
         })?;
         if let Some(ticket) = post.ticket {
             // The notice is a line on the ticket's Activity too
@@ -177,7 +181,8 @@ impl Store {
     /// Write a post that tags the names in `tags`, opens the topic placed
     /// in the channel `work` names (with `key` when it has one), and, on a decision, has the reach `asked`, and return it
     /// with its id. Fails, writing nothing, on a bad name, a blank body, a
-    /// first line over 140 bytes ([`check_headline`]), an unknown ticket or
+    /// role's or lane's question title over 140 bytes
+    /// ([`check_question_title`]), an unknown ticket or
     /// post, a reply, answer or question that the topic rules refuse (a
     /// reply given `--to`, a question that is not a root to the owner, an
     /// answer with an addressee other than its question's writer), a tag
@@ -232,14 +237,35 @@ impl Store {
         seen: Option<i64>,
         files: &[i64],
     ) -> Result<Post, StoreError> {
+        self.write_post_fyi(new, tags, &[], (work, key), asked, seen, files)
+    }
+
+    /// [`Store::write_post_seen`] marking the roles `fyi` names (`yard post
+    /// --fyi`, contracts.md, Board): each is subscribed to the thread and
+    /// sent the post, and the post starts no run of them. Refused, writing
+    /// nothing, on a name that is no configured role, one the post is also
+    /// to, and on a post that is neither a topic root nor a reply.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_post_fyi(
+        &self,
+        new: &NewPost,
+        tags: &[String],
+        fyi: &[String],
+        (work, key): (Option<&str>, Option<&str>),
+        asked: Option<&super::super::reach::NewReach>,
+        seen: Option<i64>,
+        files: &[i64],
+    ) -> Result<Post, StoreError> {
+        let fyi = self.check_fyi(new, tags, fyi)?;
         check_sender(&new.sender)?;
-        // The owner's leading blank lines carry nothing: dropped, so the
-        // first non-blank line is the headline (D-996-1, 2).
-        let owners = (new.sender == OWNER).then(|| NewPost {
-            body: without_leading_blank_lines(&new.body).to_string(),
+        // Leading blank lines carry nothing: dropped, so the first
+        // non-blank line is the headline (D-996-1, 2; t-1489).
+        let led = without_leading_blank_lines(&new.body);
+        let led = (led != new.body).then(|| NewPost {
+            body: led.to_string(),
             ..new.clone()
         });
-        let new = owners.as_ref().unwrap_or(new);
+        let new = led.as_ref().unwrap_or(new);
         // A removed role's name is no addressee (roles.md, Amendment
         // 2026-12-09); checked before the standing rewrite clears it.
         // A reply in a role's standing topic is stored to that role whatever
@@ -249,7 +275,10 @@ impl Store {
                 if !(new.sender == super::super::commitments::YARDD && new.addressee.is_some()) =>
             {
                 match self.topic_root(id) {
-                    Ok(root) => self.standing_role(root.id)?.is_some(),
+                    Ok(root) => {
+                        self.standing_role(root.id)?.is_some()
+                            || self.split_direct_role(root.id)?.is_some()
+                    }
                     Err(StoreError::NotInTopic(_)) => false,
                     Err(error) => return Err(error),
                 }
@@ -268,7 +297,13 @@ impl Store {
         }
         // The owner's plain note to a role is a reply in its standing topic
         // (roles.md section 10, D-208-1).
-        let standing = self.standing_post(new, tags, work)?;
+        // A note that marks a name `fyi` opens its own topic, as one with a
+        // second `--to` does: the standing topic is the owner's and the
+        // role's alone.
+        let standing = match fyi.is_empty() {
+            true => self.standing_post(new, tags, work)?,
+            false => None,
+        };
         let standing_role = self.standing_owed(new, tags, standing.is_some())?;
         let new = standing.as_ref().unwrap_or(new);
         // A decision's `Read at` line, whether it is major and who ratifies
@@ -281,6 +316,16 @@ impl Store {
             _ => (None, false),
         };
         let new = decided.as_ref().unwrap_or(new);
+        // A major decision with no `--to` goes to its default ratifier,
+        // which `check_fyi` above could not see: it has to be started.
+        if let Some(ratifier) = &new.addressee
+            && fyi.contains(ratifier)
+        {
+            return Err(StoreError::Board(format!(
+                "{ratifier} ratifies this decision, so the post is to it, and --fyi would keep \
+                 it from starting: drop --fyi {ratifier}, or name another ratifier with --to"
+            )));
+        }
         let mut verdict = None;
         let mut tagged = tags.to_vec();
         // The owner's line in a standing topic tags its role: it is sent
@@ -298,15 +343,14 @@ impl Store {
         if new.body.trim().is_empty() && files.is_empty() {
             return Err(StoreError::BlankPost);
         }
-        // The first line is the headline (console-api.md, Headlines);
-        // `yardd`'s templates fit theirs, and the owner's is fitted on read
-        // (D-996-1), so only a role's or a lane's is held to it. A post of
-        // files alone has none.
-        if new.sender != super::super::commitments::YARDD
+        // A first line of any length is stored and fitted on read
+        // (console-api.md, Headlines). A question's title is what its card
+        // asks, so a role's or a lane's is held to 140 bytes.
+        if new.kind == PostKind::Question
+            && new.sender != super::super::commitments::YARDD
             && new.sender != OWNER
-            && !new.body.trim().is_empty()
         {
-            check_headline(new.kind, &new.body).map_err(StoreError::Board)?;
+            check_question_title(&new.body).map_err(StoreError::Board)?;
         }
         self.check_lane_note(new, tags)?;
         let tx = self.join()?;
@@ -328,11 +372,39 @@ impl Store {
             },
             _ => None,
         };
+        if let Some(root) = &thread
+            && let Some(ticket) = new.ticket
+            && Some(ticket) != root.ticket
+        {
+            let root_ticket = root
+                .ticket
+                .map_or_else(|| "no ticket".to_string(), |ticket| ticket.to_string());
+            return Err(StoreError::Board(format!(
+                "reply names ticket {ticket}, but the thread's root names {root_ticket}: \
+                 drop --ticket or match the root's ticket"
+            )));
+        }
         let standup = match &thread {
             Some(root) => self.standup_of_topic(root.id)?,
             None => None,
         };
-        let standup_word = standup.and_then(|_| super::super::standup::standup_line(&new.body));
+        // The chair's reply to the owner there: one that tags `owner` (a
+        // reply's `--to` is a tag) or replies to a post of the owner's.
+        let chair_to_owner = standup.is_some()
+            && new.kind == PostKind::Post
+            && new.sender == self.standup_chair()
+            && (tags.iter().any(|name| name == OWNER)
+                || match new.reply_to {
+                    Some(id) => self.post(id)?.sender == OWNER,
+                    None => false,
+                });
+        // What a stand-up turn or a session writes there counts for the
+        // stand-up; an ordinary run's reply does not (D-1511-1).
+        let counted = match &thread {
+            Some(root) if !self.ordinary_run_on(&new.sender, root.id)? => standup,
+            _ => None,
+        };
+        let standup_word = counted.and_then(|_| super::super::standup::standup_line(&new.body));
         // A post in a role's standing topic (kind `dm`) is stored as
         // addressed to that role, whatever the client sent, so no other
         // role's `post:<kind>` wake matches it; the role's own post there
@@ -341,6 +413,7 @@ impl Store {
         let dm = match &thread {
             Some(root) => self
                 .standing_role(root.id)?
+                .or(self.split_direct_role(root.id)?)
                 .map(|role| match new.sender == role {
                     true => OWNER.to_string(),
                     false => role,
@@ -348,7 +421,10 @@ impl Store {
             None => None,
         };
         // The chair's summary of a stand-up.
-        let summary = self.check_summary(new)?;
+        let summary = match counted.filter(|_| chair_to_owner) {
+            Some(standup) => self.check_summary(standup, new)?,
+            None => None,
+        };
         let given = work.is_some();
         let work = match work {
             Some(slug) => Some(self.work(slug)?),
@@ -365,7 +441,6 @@ impl Store {
                     "only yardd writes a post of kind event, inside a topic".into(),
                 ));
             }
-            (PostKind::Permission, _) => return Err(StoreError::PermissionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id, seen)?;
@@ -404,6 +479,8 @@ impl Store {
             }
             (PostKind::Post, Some(_))
                 if let Some(root) = &thread
+                    // A note that closes a question approves nothing.
+                    && self.closing_note.borrow().is_none()
                     && let Some(said) = super::super::major::verdict_line(&new.body) =>
             {
                 let said = said.map_err(StoreError::Board)?;
@@ -424,6 +501,9 @@ impl Store {
             }
             (PostKind::Post, Some(_)) if let Some(root) = &thread => {
                 self.given_seen(root.id, seen)?;
+                if dm.is_none() && tagged.is_empty() && fyi.is_empty() {
+                    self.check_reaches_someone(&new.sender, root)?;
+                }
                 // `yardd` reads nothing: the owner's post in its thread is
                 // sent to a role as a tag (console-api.md Amendment 14, "A
                 // reply to yardd").
@@ -436,10 +516,9 @@ impl Store {
                         tagged.push(reader);
                     }
                 }
-                (
-                    dm.clone().unwrap_or_else(|| "all".to_string()),
-                    Some(root.id),
-                )
+                // The note that closes a question is to its asker.
+                let to = dm.clone().or_else(|| self.closing_note.borrow().clone());
+                (to.unwrap_or_else(|| "all".to_string()), Some(root.id))
             }
             (_, reply_to) => {
                 if let Some(id) = reply_to {
@@ -450,11 +529,23 @@ impl Store {
                         return Err(StoreError::NotInTopic(id));
                     }
                 }
-                let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
+                let addressee = match &new.addressee {
+                    Some(addressee) => addressee.clone(),
+                    // A role's root that only informs is to nobody: nothing
+                    // waits on a role it names with `--fyi` (t-1466).
+                    None if new.kind == PostKind::Post
+                        && !fyi.is_empty()
+                        && self.is_role(&new.sender) =>
+                    {
+                        String::new()
+                    }
+                    None => return Err(StoreError::NoAddressee),
+                };
                 (addressee, None)
             }
         };
         let tags = tagged.as_slice();
+        let fyi = fyi.as_slice();
         let reach = match new.kind {
             PostKind::Decision => Some(super::super::reach::Reach {
                 major,
@@ -477,31 +568,27 @@ impl Store {
             PostKind::Decision => self.decision_at()?,
             _ => self.now(),
         };
-        // A standup's summary asks nothing, so it opens no thread.
-        let insert = match summary {
-            Some(_) => Self::insert_unrooted,
-            None => Self::insert_post,
-        };
-        let post = insert(
-            self,
-            Post {
-                id: 0,
-                at,
-                sender: new.sender.clone(),
-                addressee,
-                kind: new.kind,
-                ticket: new.ticket,
-                reply_to: new.reply_to,
-                body: new.body.clone(),
-                topic,
-                tags: tags.to_vec(),
-                decision: reach,
-                detail: None,
-                card: None,
-                card_text: None,
-                card_answer: None,
-            },
-        )?;
+        let post = self.insert_post(Post {
+            id: 0,
+            at,
+            sender: new.sender.clone(),
+            addressee,
+            kind: new.kind,
+            ticket: new.ticket,
+            reply_to: new.reply_to,
+            body: new.body.clone(),
+            topic,
+            tags: tags.to_vec(),
+            fyi: fyi.to_vec(),
+            decision: reach,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
+        })?;
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;
@@ -543,6 +630,11 @@ impl Store {
                 }
                 false => {}
             }
+        }
+        if !fyi.is_empty() && post.topic.is_none() && !self.is_root(&post)? {
+            return Err(StoreError::Board(
+                "--fyi is valid only on a topic root or a reply".into(),
+            ));
         }
         // The names this write brought in are among the post's recipients
         // (D-891-1, 2).
@@ -676,12 +768,16 @@ impl Store {
 
     /// The role that reads the owner's reply in a thread `yardd` started:
     /// the role that handed the card on when one did (console-api.md
-    /// Amendment 15); else the taker of the open park of the thread's
+    /// Amendment 15); else, for the app's report, the role it was posted
+    /// to; else the taker of the open park of the thread's
     /// ticket when that is a role; else `[console] yardd_replies_to`, else
     /// `unknown_filer`.
-    fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
+    pub(in crate::store) fn yardd_reader(&self, root: &Post) -> Result<String, StoreError> {
         if let Some(role) = self.handed_by(root.id)? {
             return Ok(role);
+        }
+        if self.is_app_report(root.id)? {
+            return Ok(root.addressee.clone());
         }
         if let Some(ticket) = root.ticket
             && let Some(park) = self.open_park(ticket)?
@@ -705,13 +801,13 @@ impl Store {
         let by = post.sender.as_str();
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name}: only a role or the owner may name it in --to"
+                "{by} may not tag {name}: only a role or the owner may name it in --to or --ask"
             )));
         }
         self.check_known(name)?;
         if by != OWNER && self.routing.unbudgeted.iter().any(|role| role == name) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name} with --to: role {name} starts activations and has no \
+                "{by} may not tag {name} with --to or --ask: role {name} starts activations and has no \
                  max_tokens_per_day; set max_tokens_per_day in [roles.{name}]"
             )));
         }
@@ -731,7 +827,7 @@ impl Store {
 
 /// `body` from its first line that is not blank; the whole of it when every
 /// line is blank.
-fn without_leading_blank_lines(body: &str) -> &str {
+pub(super) fn without_leading_blank_lines(body: &str) -> &str {
     let mut rest = body;
     while let Some((line, after)) = rest.split_once('\n') {
         if !line.trim().is_empty() {

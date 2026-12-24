@@ -2,7 +2,8 @@
 //! 4a): what was asked, what it covers, how long it holds, the keep-list
 //! item it approves, the roles it is for, and the events that use, end or
 //! confirm it. A record's state is read, never stored: it follows from its
-//! life, its events, its subject and the clock.
+//! life, its events, its subject and the clock. It also holds who may act on
+//! and read a recorder-only record.
 
 use rusqlite::params;
 use serde::Serialize;
@@ -132,8 +133,9 @@ impl KeepItem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LifeState {
-    /// It names a keep-list item, or answers a keep-list question, and the
-    /// owner has not confirmed it: it approves nothing.
+    /// It names a keep-list item, or answers a keep-list question, another
+    /// role is to act on it, and the owner has not confirmed it: it approves
+    /// nothing.
     Pending,
     Holds,
     /// A `once` record every role it is for has used.
@@ -219,6 +221,9 @@ pub struct SessionRecord {
     pub keep_list: Option<KeepItem>,
     pub for_roles: Vec<String>,
     pub needs_confirm: bool,
+    /// A keep-list record that only the role that recorded it acts on: it
+    /// gives nothing to another role, a job or yardd (D-1452-1).
+    pub recorder_only: bool,
     pub confirmed: bool,
     /// The roles that used it, in order.
     pub used_by: Vec<String>,
@@ -265,6 +270,52 @@ impl SessionRecord {
     }
 }
 
+/// Why nobody but `recorder` acts on a recorder-only record: the words of
+/// every refusal, and of the line that stands for the record in a read.
+pub fn recorder_only_note(recorder: &str) -> String {
+    format!("for {recorder} only; another role needs a confirmed record")
+}
+
+/// What a caller that may not act on a recorder-only record reads of it, in
+/// every form of a read: no words (D-1452-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Withheld {
+    pub id: String,
+    pub recorded_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ticket: Option<TicketId>,
+    /// The root of the topic it answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub topic: Option<i64>,
+    /// [`recorder_only_note`].
+    pub note: String,
+}
+
+impl Withheld {
+    pub fn of(decision: &Decision) -> Withheld {
+        let recorded_by = decision.recorded_by.clone().unwrap_or_default();
+        Withheld {
+            id: decision.name(),
+            ticket: decision.ticket,
+            topic: decision.topic,
+            note: recorder_only_note(&recorded_by),
+            recorded_by,
+        }
+    }
+
+    /// `- <id> recorded by <role>, on <ticket or topic>: <note>`.
+    pub fn line(&self) -> String {
+        let subject = match (self.ticket, self.topic) {
+            (Some(ticket), _) => ticket.to_string(),
+            (None, topic) => format!("topic {}", topic.unwrap_or_default()),
+        };
+        format!(
+            "- {} recorded by {}, on {subject}: {}",
+            self.id, self.recorded_by, self.note
+        )
+    }
+}
+
 /// What `use`, `end` or `confirm` did.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LifeEvent {
@@ -283,7 +334,7 @@ impl Store {
     pub fn session_record(&self, decision: &Decision) -> Result<SessionRecord, StoreError> {
         let row = self.conn.query_row(
             "SELECT id, asked, covers, life, until_at, ends_when, keep_list, for_roles,
-                    needs_confirm
+                    needs_confirm, recorder_only
              FROM decisions WHERE ticket_id IS ?1 AND topic IS ?2 AND n = ?3",
             params![decision.ticket.map(|t| t.0), decision.topic, decision.n],
             |row| {
@@ -297,10 +348,22 @@ impl Store {
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, String>(7)?,
                     row.get::<_, bool>(8)?,
+                    row.get::<_, bool>(9)?,
                 ))
             },
         )?;
-        let (id, asked, covers, life, until, ends_when, keep_list, for_roles, needs_confirm) = row;
+        let (
+            id,
+            asked,
+            covers,
+            life,
+            until,
+            ends_when,
+            keep_list,
+            for_roles,
+            needs_confirm,
+            recorder_only,
+        ) = row;
         let mut statement = self
             .conn
             .prepare("SELECT name, actor FROM decision_events WHERE decision = ?1 ORDER BY id")?;
@@ -318,6 +381,7 @@ impl Store {
             keep_list: keep_list.and_then(|word| KeepItem::parse(&word).ok()),
             for_roles: serde_json::from_str(&for_roles).unwrap_or_default(),
             needs_confirm,
+            recorder_only,
             confirmed: events.iter().any(|(name, _)| name == DECISION_CONFIRMED),
             used_by: events
                 .iter()
@@ -377,14 +441,59 @@ impl Store {
     }
 
     /// Whether `decision` is an owner answer that can hold: recorded in
-    /// session, and not retracted, ended, pending, used or expired. Only a
-    /// live record replaces an earlier answer.
+    /// session, and not retracted, ended, pending, used or expired.
     pub fn answer_live(&self, decision: &Decision) -> Result<bool, StoreError> {
         if decision.kind != DecisionKind::OwnerSession {
             return Ok(true);
         }
         let record = self.session_record(decision)?;
         Ok(self.own_state(decision, &record)?.is_none())
+    }
+
+    /// Whether the later record `decision` stops the earlier answers on its
+    /// subject: while it is live, and a recorder-only one until the owner
+    /// retracts it, so no earlier answer comes back when it is used, ended
+    /// or expired (D-1452-1).
+    pub(super) fn replaces_earlier(&self, decision: &Decision) -> Result<bool, StoreError> {
+        let stays = decision.retracted_at.is_none() && self.recorder_only(decision)?;
+        Ok(stays || self.answer_live(decision)?)
+    }
+
+    /// Whether `decision` is a keep-list record for its recorder alone.
+    pub fn recorder_only(&self, decision: &Decision) -> Result<bool, StoreError> {
+        Ok(decision.kind == DecisionKind::OwnerSession
+            && self.session_record(decision)?.recorder_only)
+    }
+
+    /// Why no ticket moves on `decision`, when it is a recorder-only record:
+    /// jobs and yardd are not its recorder (D-1452-1).
+    pub fn not_for_a_ticket(&self, decision: &Decision) -> Result<Option<String>, StoreError> {
+        if !self.recorder_only(decision)? {
+            return Ok(None);
+        }
+        Ok(Some(format!(
+            "{} is {}",
+            decision.name(),
+            recorder_only_note(decision.recorded_by.as_deref().unwrap_or_default())
+        )))
+    }
+
+    /// Whether the caller reads the whole of a recorder-only record that
+    /// `recorder` wrote: its recorder, the owner and admin do. A store with
+    /// no caller is the CLI's own, opened by admin.
+    fn reads_whole(&self, recorder: Option<&str>) -> bool {
+        match self.caller.as_deref() {
+            None | Some(super::OWNER | super::ADMIN) => true,
+            caller => caller == recorder,
+        }
+    }
+
+    /// What the caller reads of `answer` in place of it, when it is a
+    /// recorder-only record another role wrote.
+    pub fn withheld(&self, answer: &super::SessionAnswer) -> Option<Withheld> {
+        let hidden = answer.record.recorder_only
+            && !self.reads_whole(answer.decision.recorded_by.as_deref());
+        hidden.then(|| Withheld::of(&answer.decision))
     }
 
     /// The state of the `owner_session` record `decision` now.
@@ -407,8 +516,8 @@ impl Store {
         })
     }
 
-    /// Whether a live owner answer recorded in session on the subject
-    /// (`ticket` or `topic`) was said after `at`, or at it when
+    /// Whether an owner answer recorded in session on the subject (`ticket`
+    /// or `topic`) that replaces earlier ones was said after `at`, or at it when
     /// `inclusive`.
     pub(super) fn live_said_after(
         &self,
@@ -424,7 +533,7 @@ impl Store {
             params![ticket, topic, at.0, inclusive],
         )?;
         for decision in later {
-            if self.answer_live(&decision)? {
+            if self.replaces_earlier(&decision)? {
                 return Ok(true);
             }
         }
@@ -433,7 +542,9 @@ impl Store {
 
     /// Whether a record approves an action on `subject` that needs the
     /// keep-list `item`: it holds, is confirmed, names `item`, and is on
-    /// `subject`. Every consumer asks here; none reads a record's words.
+    /// `subject`. A recorder-only record approves nothing: a consumer is
+    /// not its recorder. Every consumer asks here; none reads a record's
+    /// words.
     pub fn approves(&self, subject: AnswerSubject, item: KeepItem) -> Result<bool, StoreError> {
         let (clause, value) = match subject {
             AnswerSubject::Ticket(ticket) => ("ticket_id = ?1", ticket.0),
@@ -449,6 +560,7 @@ impl Store {
         for decision in found {
             let record = self.session_record(&decision)?;
             if record.keep_list == Some(item)
+                && !record.recorder_only
                 && (!record.needs_confirm || record.confirmed)
                 && self.state_of(&decision, &record)? == LifeState::Holds
             {
@@ -502,15 +614,22 @@ impl Store {
 
     /// `yard decision use <id> --did <text>`: `role` ran the `once` record
     /// `name`. Refused for another life, for a role it is not for when it
-    /// names roles, for a second use by one role, and for a record that
-    /// does not hold.
+    /// names roles, for any role but the recorder of a recorder-only record,
+    /// for a second use by one role, and for a record that does not hold.
     pub fn use_decision(&self, name: &str, role: &str, did: &str) -> Result<LifeEvent, StoreError> {
         if did.trim().is_empty() {
             return Err(StoreError::OwnerSaid("say what you did, with --did".into()));
         }
         let tx = self.join()?;
         let (decision, record) = self.session_named(name)?;
-        // The state first: a record that does not hold is refused as what it
+        if record.recorder_only && decision.recorded_by.as_deref() != Some(role) {
+            let recorder = decision.recorded_by.as_deref().unwrap_or_default();
+            return Err(StoreError::OwnerSaid(format!(
+                "{name} is {}",
+                recorder_only_note(recorder)
+            )));
+        }
+        // Then the state: a record that does not hold is refused as what it
         // is, whatever its life.
         let state = self.state_of(&decision, &record)?;
         if state != LifeState::Holds {
@@ -584,7 +703,8 @@ impl Store {
 
     /// `POST /api/decisions/{id}/confirm`: the owner confirms the pending
     /// record `name`, which then approves what it names, and each role it
-    /// is for is alerted.
+    /// is for is alerted. An answer that holds then releases the park it
+    /// answered, when the ticket is still on it.
     pub fn confirm_decision(&self, name: &str, by: &str) -> Result<LifeEvent, StoreError> {
         let tx = self.join()?;
         let (decision, record) = self.session_named(name)?;
@@ -598,6 +718,9 @@ impl Store {
         self.life_event(&decision, &record, DECISION_CONFIRMED, by, json!({}))?;
         self.alert_for_roles(&decision, &record)?;
         let state = self.answer_state(&decision)?;
+        if state == LifeState::Holds {
+            self.release_confirmed(&decision, &record)?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -605,6 +728,60 @@ impl Store {
             decision: name.to_string(),
             state,
         })
+    }
+
+    /// Keep with the pending answer `decision` the `release` events that
+    /// free the open park of its ticket's `rows`, for its confirmation.
+    pub(super) fn release_on_confirm(
+        &self,
+        decision: &Decision,
+        rows: &[super::EventRow],
+        release: &[(String, serde_json::Value)],
+    ) -> Result<(), StoreError> {
+        let Some(at) = super::open_stop(rows) else {
+            return Ok(());
+        };
+        let kept = json!({ "park": rows[at].seq, "events": release }).to_string();
+        self.conn.execute(
+            "UPDATE decisions SET on_confirm = ?2 WHERE id = ?1",
+            params![self.session_record(decision)?.row, kept],
+        )?;
+        Ok(())
+    }
+
+    /// Append what [`Store::release_on_confirm`] kept with `decision`, and
+    /// mark it as having unparked its ticket. Nothing when the ticket has
+    /// left that park since: a later park asks something else.
+    fn release_confirmed(
+        &self,
+        decision: &Decision,
+        record: &SessionRecord,
+    ) -> Result<(), StoreError> {
+        let kept: Option<String> = self.conn.query_row(
+            "SELECT on_confirm FROM decisions WHERE id = ?1",
+            [record.row],
+            |row| row.get(0),
+        )?;
+        let (Some(kept), Some(ticket)) = (kept, decision.ticket) else {
+            return Ok(());
+        };
+        let unread = |error: serde_json::Error| StoreError::OwnerSaid(error.to_string());
+        let mut kept: serde_json::Value = serde_json::from_str(&kept).map_err(unread)?;
+        let rows = self.events(ticket)?;
+        let open = super::open_stop(&rows).map(|at| json!(rows[at].seq));
+        if open.as_ref() != Some(&kept["park"]) {
+            return Ok(());
+        }
+        let release: Vec<(String, serde_json::Value)> =
+            serde_json::from_value(kept["events"].take()).map_err(unread)?;
+        for (name, payload) in release {
+            self.append_event(ticket, &name, &payload)?;
+        }
+        self.conn.execute(
+            "UPDATE decisions SET unparked = 1 WHERE id = ?1",
+            [record.row],
+        )?;
+        Ok(())
     }
 
     /// One alert from `yardd` to each role the record is for.
@@ -785,6 +962,7 @@ mod tests {
             id,
             &Terms {
                 keep_list: Some(KeepItem::Permissions),
+                for_roles: vec!["flywheel".into()],
                 ..terms(Life::Once)
             },
         );
@@ -819,7 +997,7 @@ mod tests {
         let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [{"key": "A", "label": "Yes", "recommended": true, "for": [], "against": []}], "recommendation": "A."}"#;
         let asked = store
             .new_post(&NewPost {
-                sender: "surveyor".into(),
+                sender: "flywheel".into(),
                 addressee: Some("owner".into()),
                 kind: PostKind::Question,
                 ticket: Some(id),
@@ -850,12 +1028,13 @@ mod tests {
             id,
             &Terms {
                 keep_list: Some(KeepItem::Permissions),
+                for_roles: vec!["flywheel".into()],
                 ..terms(Life::Once)
             },
         );
         store.confirm_decision(&named.name(), "owner").unwrap();
         let used = store
-            .use_decision(&named.name(), "surveyor", "pushed the workflow change")
+            .use_decision(&named.name(), "flywheel", "pushed the workflow change")
             .unwrap();
         assert_eq!(used.state, LifeState::Used);
         assert!(
@@ -1185,6 +1364,7 @@ mod tests {
                 id,
                 &Terms {
                     keep_list: Some(KeepItem::Spend),
+                    for_roles: vec!["flywheel".into()],
                     until,
                     ..terms(life)
                 },
@@ -1232,7 +1412,7 @@ mod tests {
         let body = r#"{"topic": "t", "keep_list": true, "title": "May I lift the cap?", "context": [], "options": [], "recommendation": "A."}"#;
         store
             .new_post(&NewPost {
-                sender: "surveyor".into(),
+                sender: "flywheel".into(),
                 addressee: Some("owner".into()),
                 kind: PostKind::Question,
                 ticket: Some(id),
@@ -1279,7 +1459,7 @@ mod tests {
         // A question inside a thread, as one written before t-695 stands.
         let inner = store
             .insert_old_post(&NewPost {
-                sender: "surveyor".into(),
+                sender: "flywheel".into(),
                 addressee: Some("owner".into()),
                 kind: PostKind::Question,
                 ticket: None,
@@ -1298,5 +1478,266 @@ mod tests {
         assert_eq!(state(&store, &answer(inner.id)), LifeState::Pending);
         // The same words on the note itself are not an answer to it.
         assert_eq!(state(&store, &answer(root.id)), LifeState::Holds);
+    }
+
+    /// A keep-list record on `ticket`, for `roles`.
+    fn keep(store: &Store, ticket: TicketId, life: Life, roles: &[&str]) -> Decision {
+        let terms = Terms {
+            keep_list: Some(KeepItem::Permissions),
+            for_roles: roles.iter().map(|role| role.to_string()).collect(),
+            ..terms(life)
+        };
+        record(store, ticket, &terms)
+    }
+
+    /// t-1452: a keep-list record waits for the owner only when `--for`
+    /// names a role other than its recorder.
+    #[test]
+    fn a_keep_list_record_is_pending_only_when_another_role_acts_on_it() {
+        let (store, _clock) = store();
+        let cases: [(&[&str], LifeState); 4] = [
+            (&[], LifeState::Holds),
+            (&["surveyor"], LifeState::Holds),
+            (&["flywheel"], LifeState::Pending),
+            (&["surveyor", "flywheel"], LifeState::Pending),
+        ];
+        for (roles, expected) in cases {
+            let id = ticket(&store, "one", &[]).id;
+            let named = keep(&store, id, Life::Once, roles);
+            assert_eq!(state(&store, &named), expected, "{roles:?}");
+            let alone = expected == LifeState::Holds;
+            assert_eq!(store.recorder_only(&named).unwrap(), alone, "{roles:?}");
+            // Neither approves anything for yardd, and only a pending one is
+            // a card in Needs you; Settings lists both.
+            let subject = AnswerSubject::Ticket(id);
+            assert!(!store.approves(subject, KeepItem::Permissions).unwrap());
+            let listed = |answers: Vec<crate::store::SessionAnswer>| {
+                answers.iter().any(|a| a.decision.name() == named.name())
+            };
+            assert_eq!(listed(store.pending_answers().unwrap()), !alone);
+            assert!(listed(store.recorded_answers(Timestamp(0)).unwrap()));
+            // A job's brief takes its decisions from here.
+            assert!(store.holding_decisions(id).unwrap().0.is_empty());
+            // A recorder-only record tells nobody.
+            assert!(alerts(&store, FOR_HEADLINE).is_empty(), "{roles:?}");
+        }
+    }
+
+    /// Another role is refused a recorder-only record; its recorder uses it.
+    #[test]
+    fn only_its_recorder_uses_a_recorder_only_record() {
+        let (store, _clock) = store();
+        for roles in [&[][..], &["surveyor"]] {
+            let id = ticket(&store, "one", &[]).id;
+            let name = keep(&store, id, Life::Once, roles).name();
+            let refused = store.use_decision(&name, "flywheel", "pushed");
+            let why = format!("{name} is for surveyor only; another role needs a confirmed record");
+            assert!(
+                matches!(refused, Err(StoreError::OwnerSaid(ref r)) if *r == why),
+                "{refused:?}"
+            );
+            let used = store.use_decision(&name, "surveyor", "pushed").unwrap();
+            assert_eq!(used.state, LifeState::Used);
+        }
+    }
+
+    /// D-1452-1, point 3: a recorder-only record stops the earlier answer for
+    /// good when it is used or ended, and gives it back only when the owner
+    /// retracts it.
+    #[test]
+    fn a_recorder_only_record_gives_the_earlier_answer_back_only_when_retracted() {
+        let (store, clock) = store();
+        let pair = || {
+            let id = ticket(&store, "one", &[]).id;
+            let earlier = keep(&store, id, Life::Standing, &["flywheel"]);
+            store.confirm_decision(&earlier.name(), "owner").unwrap();
+            clock.advance(Duration::from_secs(60));
+            let later = keep(&store, id, Life::Once, &[]);
+            assert_eq!(state(&store, &earlier), LifeState::Replaced);
+            (AnswerSubject::Ticket(id), earlier, later.name())
+        };
+        let approved = |subject| store.approves(subject, KeepItem::Permissions).unwrap();
+
+        let (subject, earlier, later) = pair();
+        store.use_decision(&later, "surveyor", "pushed").unwrap();
+        assert_eq!(state(&store, &earlier), LifeState::Replaced);
+        assert!(!approved(subject));
+
+        let (subject, earlier, later) = pair();
+        store.end_decision(&later, "owner", "over").unwrap();
+        assert_eq!(state(&store, &earlier), LifeState::Replaced);
+        assert!(!approved(subject));
+        assert!(
+            store
+                .owner_rulings(true)
+                .unwrap()
+                .iter()
+                .any(|r| r.id == earlier.name() && r.state == LifeState::Replaced)
+        );
+
+        let (subject, earlier, later) = pair();
+        store.retract_decision(&later, "owner").unwrap();
+        assert_eq!(
+            state(&store, &store.decision_named(&later).unwrap()),
+            LifeState::Retracted
+        );
+        assert_eq!(state(&store, &earlier), LifeState::Holds);
+        assert!(approved(subject));
+        // The recorder may no longer act on it either.
+        assert!(store.use_decision(&later, "surveyor", "pushed").is_err());
+    }
+
+    /// A record written `pending` before t-1452, with no other role named,
+    /// still waits for the owner and approves its item once confirmed.
+    #[test]
+    fn a_record_already_pending_stays_pending() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let old = keep(&store, id, Life::Once, &[]);
+        store
+            .conn
+            .execute(
+                "UPDATE decisions SET needs_confirm = 1, recorder_only = 0",
+                [],
+            )
+            .unwrap();
+        assert_eq!(state(&store, &old), LifeState::Pending);
+        store.confirm_decision(&old.name(), "owner").unwrap();
+        let subject = AnswerSubject::Ticket(id);
+        assert!(store.approves(subject, KeepItem::Permissions).unwrap());
+    }
+
+    /// A ticket parked on a keep-list question `sender` asked the owner, and
+    /// the answer surveyor recorded to it.
+    fn answered(sender: &str) -> (Store, TicketId, Decision) {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [], "recommendation": "A."}"#;
+        store
+            .new_post(&NewPost {
+                sender: sender.into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(id),
+                reply_to: None,
+                body: body.into(),
+            })
+            .unwrap();
+        park(&store, id);
+        let decision = store
+            .record_owner_answer(
+                &said(Some(id), store.now()),
+                |_| Ok(vec![]),
+                |_| {
+                    vec![
+                        ("questions.done".to_string(), json!({"by": "surveyor"})),
+                        ("unparked".to_string(), json!({"by": "surveyor"})),
+                    ]
+                },
+            )
+            .unwrap();
+        (store, id, decision)
+    }
+
+    fn park(store: &Store, id: TicketId) {
+        let park = json!({"step": "questions", "reason": "questions", "seen": "q", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+    }
+
+    /// The names of the ticket's events that answer or release its park.
+    fn releases(store: &Store, id: TicketId) -> Vec<String> {
+        let rows = store.events(id).unwrap();
+        rows.into_iter()
+            .map(|row| row.name)
+            .filter(|name| ["questions.done", "unparked"].contains(&name.as_str()))
+            .collect()
+    }
+
+    /// `yard answer --owner-said` on a keep-list question: pending when
+    /// anyone but the recorder asked it, a job or yardd included, and the
+    /// ticket stays parked until the owner confirms it; else for the recorder
+    /// only, and the ticket stays parked for good.
+    #[test]
+    fn an_answer_to_a_keep_list_question_unparks_only_once_confirmed() {
+        for (sender, expected) in [
+            ("surveyor", LifeState::Holds),
+            ("flywheel", LifeState::Pending),
+            (YARDD, LifeState::Pending),
+        ] {
+            let (store, id, decision) = answered(sender);
+            assert_eq!(state(&store, &decision), expected, "{sender}");
+            let alone = expected == LifeState::Holds;
+            assert_eq!(store.recorder_only(&decision).unwrap(), alone, "{sender}");
+            assert!(releases(&store, id).is_empty(), "{sender}");
+            let rows = store.events(id).unwrap();
+            assert!(super::super::open_stop(&rows).is_some(), "{sender}");
+            let confirmed = store.confirm_decision(&decision.name(), "owner");
+            if alone {
+                assert!(confirmed.is_err());
+                assert!(releases(&store, id).is_empty());
+                continue;
+            }
+            assert_eq!(confirmed.unwrap().state, LifeState::Holds, "{sender}");
+            assert_eq!(releases(&store, id), ["questions.done", "unparked"]);
+            let rows = store.events(id).unwrap();
+            assert!(super::super::open_stop(&rows).is_none(), "{sender}");
+            // It unparked the ticket, so its retraction parks it again.
+            let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+            assert_eq!(retraction.reparked, Some(id), "{sender}");
+        }
+    }
+
+    /// "Not what I said" on a pending answer releases nothing, and a
+    /// confirmation frees only the park the answer was given on.
+    #[test]
+    fn a_pending_answer_releases_no_other_park() {
+        let (store, id, decision) = answered("flywheel");
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
+        assert!(releases(&store, id).is_empty());
+
+        let (store, id, decision) = answered("flywheel");
+        let by = json!({"by": "design"});
+        store.append_event(id, "unparked", &by).unwrap();
+        park(&store, id);
+        let confirmed = store.confirm_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(confirmed.state, LifeState::Holds);
+        assert_eq!(releases(&store, id), ["unparked"]);
+        let retraction = store.retract_decision(&decision.name(), "owner").unwrap();
+        assert_eq!(retraction.reparked, None);
+    }
+
+    /// No unpark goes through on a recorder-only record, in its reason or in
+    /// its ruling: the job's brief would lack it.
+    #[test]
+    fn an_unpark_that_cites_a_recorder_only_record_is_refused() {
+        let (store, _clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let park = json!({"step": "check", "reason": "job_failed", "seen": "s", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let name = keep(&store, id, Life::Once, &[]).name();
+        let words = format!("The owner said yes ({name}).");
+        let bare = store.unpark_why(id, "surveyor", false, Some(&words), || Ok(()));
+        let ruled = store.unpark_with_ruling(
+            id,
+            DecisionKind::Role,
+            "surveyor",
+            &words,
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        );
+        for refused in [bare.map(|_| ()), ruled.map(|_| ())] {
+            assert!(
+                matches!(refused, Err(StoreError::Refused { ref reason, .. })
+                    if reason.contains("for surveyor only")),
+                "{refused:?}"
+            );
+        }
+        store
+            .unpark_why(id, "surveyor", false, Some("CI was down"), || Ok(()))
+            .unwrap();
     }
 }

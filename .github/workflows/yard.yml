@@ -20,16 +20,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    # SQLite's memory statistics take one process-wide mutex on every
-    # allocation, which serializes every thread that touches any connection:
-    # the lib tests ran several times slower in parallel than on one thread.
-    # Nothing in yard reads those statistics. Set here, for CI's builds only:
-    # a release build keeps SQLite's default.
-    env:
-      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+  release-linux:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: yard
@@ -37,19 +31,122 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release --target x86_64-unknown-linux-gnu --bin yard --bin yardd
+      # The build is glibc, as the tests are, and must run on the oldest host
+      # we support: no symbol version above GLIBC_2.35 (this runner's glibc).
+      # readelf lists every glibc version each ELF needs; fail closed on the
+      # first one newer than 2.35, naming it, and verify the build stamp. It
+      # also fails when no version is found, or readelf itself fails: GitHub
+      # runs this step with bash -e, so a failed readelf stops it.
+      - run: |
+          for binary in yard yardd; do
+            file="target/x86_64-unknown-linux-gnu/release/$binary"
+            readelf -W --version-info "$file" > "$RUNNER_TEMP/version-info"
+            versions="$(sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' "$RUNNER_TEMP/version-info")"
+            if [ -z "$versions" ]; then
+              echo "$binary: readelf found no GLIBC version" >&2
+              exit 1
+            fi
+            for version in $versions; do
+              if [ "$(printf '%s\n%s\n' "$version" 2.35 | sort -V | tail -n 1)" != 2.35 ]; then
+                echo "$binary needs GLIBC_$version, newer than GLIBC_2.35" >&2
+                exit 1
+              fi
+            done
+            "$file" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/x86_64-unknown-linux-gnu/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-linux
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  release-macos:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && cargo build --locked --release --bin yard --bin yardd
+      - run: |
+          for binary in yard yardd; do
+            "target/release/$binary" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-macos
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35  # 12-23: tests passed in 1165s; job cancelled at 25m
+    # SQLite's memory statistics take one process-wide mutex on every
+    # allocation, which serializes every thread that touches any connection:
+    # the lib tests ran several times slower in parallel than on one thread.
+    # Nothing in yard reads those statistics. Set here, for CI's builds only:
+    # a release build keeps SQLite's default.
+    env:
+      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+      JOB_LIMIT_MINUTES: "35"  # this job's timeout-minutes, for the warning
+    # Each step's script runs under slow-job-warning.py (t-1530), which warns
+    # with the ten slowest tests the moment the job passes 80% of its limit,
+    # inside whatever step is running. Its path is relative to the step's
+    # directory, so a step elsewhere, or before the checkout, names its shell.
+    # An action (`uses:`) has no shell to warn from. Each has a time limit
+    # shorter than the last 20% of the job's, so one that hangs across the mark
+    # ends, failed, while the script step after it can still warn.
+    defaults:
+      run:
+        working-directory: yard
+        shell: python3 scripts/slow-job-warning.py --run {0}
+    steps:
+      # For the slow-job warning.
+      - working-directory: .
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
-      # the job still runs and reports, so the required check is never missing.
+      # A PR whose every changed file is documentation skips the Rust steps: the
+      # job still runs and reports, so the required check is never missing.
+      # Documentation: Markdown at the repo root, docs/ (its images), LICENSE, any
+      # AGENTS.md or CLAUDE.md, and yard/docs/. A file a yard test or build reads
+      # is never documentation here, so a PR that changes it runs the suite.
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
+        shell: python3 yard/scripts/slow-job-warning.py --run {0}
         env:
           EVENT: ${{ github.event_name }}
         run: |
+          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
+          # Documentation that a test or build reads, so never skipped: settings.md
+          # (include_str! in yard/src/settings.rs, its test). A new reader adds its path.
+          read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+          # --no-renames lists a moved file under its old path too: moving a file the
+          # build reads out of yard/briefs/ into docs/ then runs the suite (t-1445).
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] \
+            && ! grep -qvE "$docs" <<< "$files" \
+            && ! grep -qE "$read_by_build" <<< "$files"; then
             docs_only=true
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -68,6 +165,7 @@ jobs:
         run: rustup toolchain install && cargo --version
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           workspaces: yard
           save-if: ${{ github.event_name == 'push' }}
@@ -85,11 +183,12 @@ jobs:
       # skips the lint, which builds.
       - if: ${{ !cancelled() }}
         working-directory: .
+        shell: python3 yard/scripts/slow-job-warning.py --run {0}
         env:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
           if [ "$DOCS_ONLY" = true ]; then
-            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy briefs fixtures hermetic
+            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy release briefs fixtures hermetic toolchain
           else
             sh yard/scripts/repo-checks.sh
           fi
@@ -112,6 +211,7 @@ jobs:
       # cargo-nextest, a pinned release whose checksum install-action checks.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        timeout-minutes: 5
         with:
           tool: cargo-nextest@0.9.152
       # The suite runs under cargo-nextest, one process per test, with the
@@ -148,6 +248,7 @@ jobs:
           printf '%s' '{"rust-build-meta": {}, "test-count": 0, "rust-suites": {}}' > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
         with:
           name: yard-junit-linux
           path: |
@@ -209,6 +310,10 @@ jobs:
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
             "$lib" --exact --nocapture \
             worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment
+      # Past 80% of the limit, the warning again with the job's whole time.
+      - if: ${{ always() }}
+        shell: bash
+        run: python3 scripts/slow-job-warning.py
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
@@ -217,30 +322,58 @@ jobs:
     # macOS runs on main only, after merge (owner, 12-14); main fixes forward.
     if: github.event_name == 'push'
     runs-on: macos-latest
-    timeout-minutes: 35  # 12-17: 4 of 7 main runs hit 20m; passes take 16-18m
+    # 12-17: 4 of 7 main runs hit 20m; passes take 16-18m. 12-23: the suite now
+    # takes 27-35m on main, and 35m cancelled two of the last six runs with
+    # 7131 of 7148 tests passing (t-1538). A cancelled run gives no verdict.
+    timeout-minutes: 50
     # As in `check`: SQLite's memory statistics off, for CI's builds only.
     env:
       LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+      JOB_LIMIT_MINUTES: "50"  # this job's timeout-minutes, for the warning
+    # Each step's script runs under slow-job-warning.py (t-1530), which warns
+    # with the ten slowest tests the moment the job passes 80% of its limit,
+    # inside whatever step is running. Its path is relative to the step's
+    # directory, so a step elsewhere, or before the checkout, names its shell.
+    # An action (`uses:`) has no shell to warn from. Each has a time limit
+    # shorter than the last 20% of the job's, so one that hangs across the mark
+    # ends, failed, while the script step after it can still warn.
     defaults:
       run:
         working-directory: yard
+        shell: python3 scripts/slow-job-warning.py --run {0}
     steps:
+      # For the slow-job warning.
+      - working-directory: .
+        shell: bash
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        timeout-minutes: 5
         with:
           persist-credentials: false
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
-      # A PR whose every changed file is under yard/docs/ skips the Rust steps:
-      # the job still runs and reports, so the required check is never missing.
+      # A PR whose every changed file is documentation skips the Rust steps: the
+      # job still runs and reports, so the required check is never missing.
+      # Documentation: Markdown at the repo root, docs/ (its images), LICENSE, any
+      # AGENTS.md or CLAUDE.md, and yard/docs/. A file a yard test or build reads
+      # is never documentation here, so a PR that changes it runs the suite.
       # console/fixtures/ is outside docs: cargo test compares served fields with it.
       - id: scope
         working-directory: .
+        shell: python3 yard/scripts/slow-job-warning.py --run {0}
         env:
           EVENT: ${{ github.event_name }}
         run: |
+          docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
+          # Documentation that a test or build reads, so never skipped: settings.md
+          # (include_str! in yard/src/settings.rs, its test). A new reader adds its path.
+          read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qv '^yard/docs/'; then
+          # --no-renames lists a moved file under its old path too: moving a file the
+          # build reads out of yard/briefs/ into docs/ then runs the suite (t-1445).
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] \
+            && ! grep -qvE "$docs" <<< "$files" \
+            && ! grep -qE "$read_by_build" <<< "$files"; then
             docs_only=true
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -249,6 +382,7 @@ jobs:
         run: rustup toolchain install && cargo --version
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        timeout-minutes: 5
         with:
           workspaces: yard
           save-if: ${{ github.event_name == 'push' }}
@@ -272,6 +406,7 @@ jobs:
           echo "CHROME_HEADLESS_SHELL=$RUNNER_TEMP/chrome-headless-shell-$platform/chrome-headless-shell" >> "$GITHUB_ENV"
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        timeout-minutes: 5
         with:
           tool: cargo-nextest@0.9.152
       # As in `check`: cargo-nextest with the `ci` profile, and its JUnit report.
@@ -287,8 +422,13 @@ jobs:
         run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)" --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        timeout-minutes: 5
         with:
           name: yard-junit-macos
           path: |
             yard/target/nextest/ci/junit.xml
             yard/target/nextest/ci/binaries.json
+      # Past 80% of the limit, the warning again with the job's whole time.
+      - if: ${{ always() }}
+        shell: bash
+        run: python3 scripts/slow-job-warning.py

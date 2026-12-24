@@ -131,7 +131,7 @@ pub(super) fn ask_socket(socket: &Path, request: &Request) -> Result<Output, Cli
     }
     match serde_json::from_str(&line)? {
         Response::Ok(output) => Ok(output),
-        Response::Error(error) => Err(CliError::Service(error)),
+        Response::Error(error) => Err(error.into()),
     }
 }
 
@@ -144,7 +144,8 @@ pub fn ask_url(url: &str, request: &Request) -> Result<Output, CliError> {
 
 /// [`ask_url`], giving up on an answer that takes longer than `within`:
 /// [`CliError::Unreachable`] when it was still connecting, else
-/// [`CliError::TimedOut`].
+/// [`CliError::TimedOut`]. A 502, 503 or 504 that carries no yard answer is
+/// [`CliError::Unreachable`] too, whatever its body.
 pub fn ask_url_within(
     url: &str,
     request: &Request,
@@ -213,18 +214,26 @@ pub fn ask_url_within(
         .send(serde_json::to_vec(&body)?)
         .map_err(unreachable)?;
     let status = answer.status();
-    let text = answer
+    // A proxy says with these that it got no answer of `yardd`'s to pass on.
+    let gateway = matches!(status.as_u16(), 502..=504);
+    let limit = response_limit(&request.command);
+    let text = match answer
         .body_mut()
         .with_config()
-        .limit(MAX_REQUEST * 64)
+        .limit(limit)
         .read_to_string()
-        .map_err(unreachable)?;
+    {
+        Ok(text) => text,
+        // Nor is a gateway's page that cannot be read one of `yardd`'s.
+        Err(_) if gateway => String::new(),
+        Err(error) => return Err(unreachable(error)),
+    };
     match serde_json::from_str(&text) {
         Ok(Response::Ok(output)) => Ok(output),
-        Ok(Response::Error(error)) => Err(CliError::Service(error)),
-        // An empty answer is not `yardd`'s: it did not answer, as when it
-        // restarts behind a proxy.
-        Err(_) if text.trim().is_empty() => Err(CliError::Unreachable(format!(
+        Ok(Response::Error(error)) => Err(error.into()),
+        // An empty answer is not `yardd`'s, nor is a gateway's page: it did
+        // not answer, as when it restarts behind a proxy.
+        Err(_) if gateway || text.trim().is_empty() => Err(CliError::Unreachable(format!(
             "{url} answered {status} with no yard answer"
         ))),
         Err(_) => Err(CliError::Service(format!(
@@ -270,9 +279,97 @@ fn only_test_url(url: &str) -> bool {
         .any(|own| host == *own || host.strip_prefix(own).is_some_and(|r| r.starts_with(':')))
 }
 
+fn response_limit(command: &Command) -> u64 {
+    if matches!(
+        command,
+        Command::Job {
+            command: JobCommand::Output { file: Some(_), .. }
+        }
+    ) {
+        // Yardd's configured output file limit bounds this response; base64
+        // also expands the bytes beyond that limit in transit.
+        u64::MAX
+    } else {
+        MAX_REQUEST * 64
+    }
+}
+
 #[cfg(test)]
 mod guard {
     use super::*;
+
+    #[test]
+    fn output_file_responses_are_not_cut_by_the_ordinary_response_limit() {
+        let output = |file| Command::Job {
+            command: JobCommand::Output { job: 1, file },
+        };
+        assert_eq!(response_limit(&output(Some("image".into()))), u64::MAX);
+        assert_eq!(response_limit(&output(None)), MAX_REQUEST * 64);
+    }
+
+    /// What the client makes of an HTTP answer of `status` with `body`.
+    fn answered(status: u16, body: &'static [u8]) -> Result<Output, CliError> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(listener.accept().unwrap().0);
+            let mut length = 0;
+            let mut line = String::new();
+            while reader.read_line(&mut line).unwrap() > 0 && line != "\r\n" {
+                let lower = line.to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                line.clear();
+            }
+            std::io::Read::read_exact(&mut reader, &mut vec![0; length]).unwrap();
+            let head = format!(
+                "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let stream = reader.get_mut();
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(body).unwrap();
+        });
+        let request = Request {
+            command: crate::cli::Command::Review {
+                command: crate::cli::ReviewCommand::AutoMerge,
+            },
+            stdin: String::new(),
+            token: Some("t".into()),
+        };
+        ask_url(&url, &request)
+    }
+
+    #[test]
+    fn a_gateway_status_with_no_yard_answer_is_unreachable_whatever_its_body() {
+        for status in [502, 503, 504] {
+            for body in [&b""[..], b"<html>Bad Gateway</html>", b"\xff\xfe"] {
+                let error = answered(status, body).unwrap_err();
+                assert!(
+                    matches!(error, CliError::Unreachable(_)),
+                    "{status} {body:?}: {error:?}"
+                );
+            }
+        }
+        // Another status's page is not a gateway's.
+        let error = answered(500, b"<html>Server Error</html>").unwrap_err();
+        assert!(matches!(error, CliError::Service(_)), "{error:?}");
+    }
+
+    #[test]
+    fn an_error_yardd_answers_stays_its_error_under_a_gateway_status() {
+        let body: &[u8] = serde_json::to_vec(&Response::Error("unauthorized".into()))
+            .unwrap()
+            .leak();
+        for status in [401, 503] {
+            let error = answered(status, body).unwrap_err();
+            assert!(
+                matches!(&error, CliError::Service(why) if why == "unauthorized"),
+                "{status}: {error:?}"
+            );
+        }
+    }
 
     #[test]
     fn a_test_client_refuses_an_address_that_is_not_its_own() {

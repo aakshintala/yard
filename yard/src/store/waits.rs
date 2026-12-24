@@ -309,19 +309,22 @@ impl Store {
 
     /// Start a run of `yardd` running `version`: end every open row at the
     /// last run's `last_seen_at`, never before the row started, and write
-    /// the new run's row with its version, in one transaction.
+    /// the new run's row with its version, and fire the commitments a new
+    /// run fires (`deploy:done`, `live:`), in one transaction.
     pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
         self.seen_running.borrow_mut().clear();
         self.joined(|| {
-            let last: Option<i64> = self
+            self.resume_activations()?;
+            let last: Option<(i64, Option<String>)> = self
                 .conn
                 .query_row(
-                    "SELECT last_seen_at FROM yardd_runs ORDER BY id DESC LIMIT 1",
+                    "SELECT last_seen_at, version FROM yardd_runs ORDER BY id DESC LIMIT 1",
                     [],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            if let Some(last) = last {
+            let last_version = last.as_ref().map(|(_, version)| version.clone());
+            if let Some((last, _)) = last {
                 self.conn.execute(
                     "UPDATE ticket_waits SET ended_at = MAX(started_at, ?1) WHERE ended_at IS NULL",
                     [last],
@@ -340,7 +343,7 @@ impl Store {
                 "INSERT INTO yardd_runs (started_at, last_seen_at, version) VALUES (?1, ?1, ?2)",
                 params![now, version],
             )?;
-            Ok(())
+            self.fire_on_yardd_run(last_version, version)
         })
     }
 

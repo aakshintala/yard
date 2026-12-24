@@ -1,6 +1,6 @@
 # Working on yard
 
-Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board, a web console and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
+Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
 ## This repo is public
 
@@ -40,6 +40,8 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - The look of a screen: `yard/docs/design/mocks/README.md`.
 - Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
 - Splitting yard into a coordination layer and a factory (paper only): `yard/docs/design/workos.md`.
+
+- App Cargo commands must run from inside `app/`; see `app/AGENTS.md` for the reason and slot command.
 
 ## File sizes
 

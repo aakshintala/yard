@@ -14,10 +14,10 @@ yard post --from <you> --kind post --reply-to 43 --text "Repeats P-41: continue 
 3. Tag who should answer, in one reply that says so in one line:
 
 ```
-yard post --from <you> --kind post --reply-to 41 --to flywheel --text "Brought in flywheel to say when the merge can run"
+yard post --from <you> --kind post --reply-to 41 --ask flywheel --text "Brought in flywheel to say when the merge can run"
 ```
 
-The line and its `--to` are one post: `--to` on a reply subscribes the role, so it gets this post and every later one in the thread. Never post the line alone and tag after.
+The line and its `--ask` are one post: `--ask` on a reply subscribes the role, so it gets this post and every later one in the thread. Never post the line alone and tag after.
 
 4. When the answer is yours to give, you may tag yourself in that line (a role with no daily budget is refused a tag, itself included: leave it off). A post never starts an activation for its own writer, so give the answer in this activation, in a second reply right after the line.
 5. A role marked "no daily budget" cannot be tagged by a role. In the same reply, tag the owner and ask it to tag the role:

@@ -14,13 +14,18 @@ use crate::ui_tests::{KEPT, MAC, PHONE, has, rect, texts, until};
 
 /// 12 threads as `many` makes them, each changed by `f`, in eval on a phone, laid out.
 fn eval_with(f: impl Fn(&mut Value)) -> (Arc<Fake>, Runtime<State>) {
+    eval_sized(PHONE, f)
+}
+
+/// [`eval_with`] in a window of `size`.
+fn eval_sized(size: (f32, f32), f: impl Fn(&mut Value)) -> (Arc<Fake>, Runtime<State>) {
     let mut body: Value = serde_json::from_str(&many(12)).unwrap();
     for t in body["topics"].as_array_mut().unwrap() {
         f(t);
     }
     let fake = Arc::new(Fake::console());
     fake.serve(EVAL, crate::fixtures::topics::page(&body.to_string(), "work=eval"));
-    let mut rt = opened(&fake, PHONE, "channel-eval");
+    let mut rt = opened(&fake, size, "channel-eval");
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -87,7 +92,7 @@ fn the_count_stays_at_every_offset() {
     let mut steps = 0;
     loop {
         assert_eq!(channel(&mut rt, Channel::unseen), vec![2, 6, 11]);
-        assert!(texts(&rt).contains(&"↑ 3 unread threads".to_owned()), "{:?}", texts(&rt));
+        assert!(texts(&rt).contains(&"3 unread threads".to_owned()), "{:?}", texts(&rt));
         if side(&mut rt, 1) == 0 {
             break;
         }
@@ -111,7 +116,8 @@ fn the_pill_stays_while_the_only_unread_entry_is_below_the_view_and_steps_to_it(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(side(&mut rt, 12), 1, "the only unread entry is below the view");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
+    crate::ui::icons::assert_up_arrow(&mut rt, "new-replies");
     // Not `rt.click`: its settle pins the list back to its end before the press.
     let [x, y, w, h] = rect(&rt, "new-replies");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
@@ -141,7 +147,7 @@ fn a_thread_with_no_reply_is_read_after_its_foot_is_on_screen_for_a_second() {
     until(&mut rt, |_| !seen_sent(&fake).is_empty());
     assert_eq!(
         seen_sent(&fake),
-        vec![(format!("{KEPT}/api/topics/12/seen"), json!({ "post": 12 }))]
+        vec![(format!("{KEPT}/api/topics/12/seen"), json!({ "post": 12, "mark": 0 }))]
     );
     assert!(channel(&mut rt, Channel::unseen).is_empty());
     assert!(!has(&rt, "new-replies"));
@@ -187,7 +193,7 @@ fn a_cut_thread_with_no_reply_is_read_once_show_more_is_on_screen_for_a_second()
 
 #[test]
 fn an_entry_taller_than_the_view_is_read_once_its_foot_has_shown_for_a_second() {
-    let tall: String = (1..=80).map(|i| format!("Line {i}\n")).collect();
+    let tall: String = (1..=80).map(|i| format!("Line {i}\n\n")).collect();
     let (fake, mut rt) = eval_with(move |t| {
         let id = t["id"].as_i64().unwrap();
         t["unread"] = (id == 11).into();
@@ -525,7 +531,7 @@ fn the_count_covers_older_pages_not_yet_loaded_and_does_not_move_as_they_load() 
     }
     assert_eq!(channel(&mut rt, |c| c.rows.len()), 30);
     assert_eq!(channel(&mut rt, Channel::unread), 35);
-    assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"35 unread threads".to_owned()), "{:?}", texts(&rt));
     // The oldest unread are not loaded: the step goes to the top, which reads their page.
     press_as_pointer(&mut rt, "new-replies");
     until(&mut rt, |_| fake.asked().iter().any(|u| u.ends_with("before=6")));
@@ -535,7 +541,7 @@ fn the_count_covers_older_pages_not_yet_loaded_and_does_not_move_as_they_load() 
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
     });
     assert_eq!(channel(&mut rt, Channel::unread), 35, "the count did not move as the page loaded");
-    assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"35 unread threads".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -554,7 +560,7 @@ fn a_failed_tell_leaves_the_thread_unread_and_the_count_and_pill_stay() {
             .iter()
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen() == vec![12]))
     });
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
     assert!(has(&rt, "new-replies"));
 }
 
@@ -598,7 +604,7 @@ fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
     until(&mut rt, |st| {
         st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1))
     });
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -666,13 +672,13 @@ fn mark_all_read_keeps_an_unread_thread_on_a_page_not_loaded_when_a_refresh_land
     fake.release_writes();
     until(&mut rt, |_| newest_asked(&fake) > before);
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)), "the answer did not erase it");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
     fake.release_reads();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)));
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -713,7 +719,7 @@ fn mark_all_read_does_not_hide_a_new_reply_when_a_refresh_leaves_stale_rows_behi
     fake.release_writes();
     until(&mut rt, |_| newest_asked(&fake) > before);
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(35)), "not taken twice from the count");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
     fake.release_reads();
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -751,7 +757,7 @@ fn a_failed_tell_is_undone_though_a_refresh_landed_that_leaves_the_thread_behind
         st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen() == vec![12]))
     });
     assert_eq!(channel(&mut rt, Channel::unread), 1, "the console's count, not counted twice");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -780,7 +786,7 @@ fn a_failed_tell_is_undone_though_a_refresh_started_and_failed_meanwhile() {
         st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1))
     });
     assert_eq!(channel(&mut rt, Channel::unseen), vec![12]);
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -885,4 +891,105 @@ fn an_older_thread_that_gained_a_post_before_the_press_read_stays_unread() {
     });
     assert_eq!(channel(&mut rt, Channel::unseen), vec![3]);
     fake.release_writes();
+}
+
+#[test]
+fn a_marked_thread_with_no_reply_stays_marked_after_its_channel_is_scrolled_past() {
+    let (fake, mut rt) = eval_with(|t| {
+        t["unread"] = (t["id"] == 12).into();
+        if t["id"] == 12 {
+            t["replies"] = 0.into();
+            t["marked"] = true.into();
+        }
+    });
+    assert!(foot_shown(&mut rt, 12));
+    rt.frame(1.1);
+    rt.frame(1.0 / 60.0);
+    scroll_up(&mut rt, 600.0);
+    rt.frame(2.0);
+    assert!(seen_sent(&fake).is_empty(), "{:?}", seen_sent(&fake));
+    assert_eq!(channel(&mut rt, Channel::unseen), vec![12]);
+    assert!(has(&rt, "new-replies"));
+}
+
+#[test]
+fn the_fold_shows_a_mark_alone_as_the_sign_and_keeps_new_replies_as_they_are() {
+    let (_, rt) = eval_with(|t| {
+        let id = t["id"].as_i64().unwrap();
+        t["unread"] = (id >= 11).into();
+        t["marked"] = (id >= 11).into();
+        t["replies"] = (if id == 11 { 2 } else { 0 }).into();
+    });
+    let label = |key: &str| crate::ui_tests::element(&rt, key).and_then(|e| e.accessible_name);
+    assert_eq!(label("new-12").as_deref(), Some("Unread"), "a mark alone");
+    assert!(!has(&rt, "replies-12"), "no line of replies, and no number");
+    assert!(has(&rt, "replies-11") && has(&rt, "new-11"));
+    assert!(texts(&rt).contains(&"2 replies".to_owned()), "{:?}", texts(&rt));
+}
+
+/// Opens the menu of what is drawn at `key`: a long press on a phone, a right click on the Mac.
+fn row_menu(rt: &mut Runtime<State>, key: &str, phone: bool) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    if phone {
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        for _ in 0..45 {
+            rt.frame(1.0 / 60.0);
+        }
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    } else {
+        rt.secondary_down(x, y);
+        rt.secondary_up(x, y);
+    }
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_channel_rows_menu_marks_its_thread_unread_and_read() {
+    for size in [PHONE, MAC] {
+        let change = |t: &mut Value| {
+            t["unread"] = (t["id"] == 11).into();
+            t["last_id"] = (t["id"].as_i64().unwrap() + 500).into();
+        };
+        let (fake, mut rt) = eval_sized(size, change);
+        let mut marked: Value = serde_json::from_str(&many(12)).unwrap();
+        for t in marked["topics"].as_array_mut().unwrap() {
+            change(t);
+            if t["id"] == 12 {
+                t["unread"] = true.into();
+                t["marked"] = true.into();
+                t["replies"] = 0.into();
+            }
+        }
+        fake.after_write(
+            "POST /api/topics/12/unread",
+            EVAL,
+            crate::fixtures::topics::page(&marked.to_string(), "work=eval"),
+        );
+        row_menu(&mut rt, "acts-entry-12-row", size == PHONE);
+        assert!(has(&rt, "menu-unread") && !has(&rt, "menu-read"), "{:?}", texts(&rt));
+        crate::ui_tests::tap(&mut rt, "menu-unread");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 12 && r.marked))
+            })
+        });
+        assert!(fake.written().iter().any(|(_, url, _)| url.ends_with("/api/topics/12/unread")));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(has(&rt, "new-12"), "the row shows unread");
+        // Thread 11 is unread by its posts.
+        row_menu(&mut rt, "acts-entry-11-row", size == PHONE);
+        assert!(has(&rt, "menu-read") && !has(&rt, "menu-unread"), "{:?}", texts(&rt));
+        crate::ui_tests::tap(&mut rt, "menu-read");
+        until(&mut rt, |_| seen_sent(&fake).iter().any(|(url, _)| url.ends_with("/11/seen")));
+        let told = seen_sent(&fake);
+        assert!(
+            told.contains(&(format!("{KEPT}/api/topics/11/seen"), json!({"post": 511}))),
+            "{told:?}"
+        );
+    }
 }

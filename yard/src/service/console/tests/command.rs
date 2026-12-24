@@ -64,6 +64,7 @@ fn host_reports(world: &World) {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
@@ -107,7 +108,7 @@ fn by_http(world: &World, argv: &[&str], token: &str) -> Response {
     request.token = Some(token.to_string());
     match crate::service::server::ask_url(&url(world), &request) {
         Ok(output) => Response::Ok(output),
-        Err(CliError::Service(error)) => Response::Error(error),
+        Err(CliError::Service(error)) => Response::Error(error.into()),
         Err(other) => panic!("{argv:?}: {other}"),
     }
 }
@@ -127,9 +128,12 @@ fn same(socket: &Response, http: &Response) -> bool {
 }
 
 /// An answer as [`same`] compares it: its JSON, with each run of 13 digits
-/// or more as `#`.
+/// or more as `#`, and no figure of the process's own memory, which `status`
+/// reads anew at each ask.
 fn flat(response: &Response) -> String {
-    let text = serde_json::to_string(response).unwrap();
+    let mut json = serde_json::to_value(response).unwrap();
+    hide_memory(&mut json);
+    let text = json.to_string();
     let mut flat = String::new();
     let mut run = String::new();
     for c in text.chars().chain(std::iter::once(' ')) {
@@ -147,6 +151,19 @@ fn flat(response: &Response) -> String {
     }
     flat.pop();
     flat
+}
+
+fn hide_memory(json: &mut Value) {
+    match json {
+        Value::Object(fields) => {
+            if fields.contains_key("now_bytes") {
+                fields.clear();
+            }
+            fields.values_mut().for_each(hide_memory);
+        }
+        Value::Array(items) => items.iter_mut().for_each(hide_memory),
+        _ => {}
+    }
 }
 
 /// When the two answers to `at` are not [`same`], what a failure prints to
@@ -211,8 +228,9 @@ fn compare_to(
 #[test]
 #[should_panic(expected = "[\"status\"] as lane: socket")]
 fn a_command_answered_differently_prints_both_answers_and_fails() {
-    let text =
-        |tail: &str| Response::Error(format!("{}{tail}{}", "a".repeat(100), "z".repeat(100)));
+    let text = |tail: &str| {
+        Response::Error(format!("{}{tail}{}", "a".repeat(100), "z".repeat(100)).into())
+    };
     let (socket, http) = (text("socket"), text("http"));
     let at = "[\"status\"] as lane";
     let report = mismatch(at, &socket, &http).unwrap();
@@ -250,11 +268,8 @@ fn a_command_answered_differently_prints_both_answers_and_fails() {
 #[test]
 fn the_context_around_a_difference_keeps_whole_characters() {
     let text = |tail: &str| {
-        Response::Error(format!(
-            "{}{tail}{}",
-            "é".repeat(60),
-            "x".to_string() + &"ü".repeat(60)
-        ))
+        let ends = ("é".repeat(60), "x".to_string() + &"ü".repeat(60));
+        Response::Error(format!("{}{tail}{}", ends.0, ends.1).into())
     };
     let report = mismatch("x", &text("a"), &text("b")).unwrap();
     assert!(!report.contains('\u{fffd}'), "{report}");
@@ -262,10 +277,10 @@ fn the_context_around_a_difference_keeps_whole_characters() {
 
 #[test]
 fn only_clock_values_are_the_same_with_other_digits() {
-    let refused = |who: &str| Response::Error(format!("lane:{who} may not do that"));
+    let refused = |who: &str| Response::Error(format!("lane:{who} may not do that").into());
     assert!(same(&refused("t-1"), &refused("t-1")));
     assert!(!same(&refused("t-1"), &refused("t-2")));
-    let down = |ms: u64| Response::Error(format!("down since {ms} by lane:t-1"));
+    let down = |ms: u64| Response::Error(format!("down since {ms} by lane:t-1").into());
     assert!(same(&down(1_700_000_000_000), &down(1_800_000_000_000)));
     assert!(!same(&down(1_700_000_000_000), &down(12)));
 }
@@ -601,7 +616,7 @@ fn the_network_api_answers_each_command_body() {
         prep(running, row(&["job", "cancel", "t-1", "--why", "W"], No, No, Writes("stopped build job"))),
         row(&["caps", "--host", "lane-host", "--lanes", "3"], No, No, Writes("lanes 3")),
         row(&["commitment", "add", "--role", "surveyor", "--when", "post:post", "--then", "T"], No, No, Writes("C-1")),
-        row(&["commitment", "add", "--role", "surveyor", "--when", "in:2h", "--then", "T"], No, No, Writes("C-2")),
+        row(&["commitment", "add", "--role", "surveyor", "--when", "in:2h", "--then", "T", "--no-event", "E"], No, No, Writes("C-2")),
         row(&["commitment", "list"], Reads("C-2"), Reads("C-2"), Reads("C-2")),
         row(&["commitment", "done", "1", "--text", "D"], No, No, Writes("done")),
         row(&["commitment", "drop", "2", "--why", "W"], No, No, Writes("dropped")),
@@ -693,7 +708,7 @@ fn the_network_api_answers_each_command_body() {
                 // twin takes the same command from the socket, so the stores
                 // go on moving alike.
                 let b = by_http(&http, argv, token);
-                if !matches!(&b, Response::Error(error) if error == "unauthorized") {
+                if !matches!(&b, Response::Error(error) if error.text == "unauthorized") {
                     wrong.push(format!("{at}: over HTTP {b:?}, not unauthorized"));
                 }
                 by_socket(&http, argv, token)
@@ -1111,6 +1126,59 @@ fn a_running_activations_token_is_accepted_over_the_network() {
     );
 }
 
+/// Over the network too, `yard job wait` is a kept helper's read only once
+/// its client got the answer (t-1446): not when the client left first, nor
+/// when the job's text cannot be read.
+#[test]
+fn a_kept_helper_is_read_over_the_network_only_by_a_client_that_got_the_answer() {
+    use crate::store::CommitmentState::{Done, Open};
+    for (name, text, leaves, state) in [
+        ("kept-read", true, false, Done),
+        ("kept-missing", false, false, Open),
+        ("kept-left", true, true, Open),
+    ] {
+        let world = world_from(name, Duration::from_secs(5), None, None, &enforced());
+        let log = world.dir.join("text");
+        if text {
+            std::fs::write(&log, "The result.").unwrap();
+        }
+        let token = "yard_role_keptoverthenetwork";
+        let (store, job) =
+            crate::store::testing::ended_kept_helper(world.store, "surveyor", token, &log);
+        let body = serde_json::to_string(&command(&["job", "wait", &job.0.to_string()])).unwrap();
+        let request = format!(
+            "POST /v1/command HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {token}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            world.addr,
+            body.len()
+        );
+        // Answered on this thread, so the client has left before the read.
+        let console = Console {
+            config: world.live.clone(),
+            clock: world.clock.clone(),
+            shared: world.shared.clone(),
+            lanes: world.lanes.clone(),
+            timeout: Duration::from_secs(5),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let stream = listener.accept().unwrap().0;
+        client.write_all(request.as_bytes()).unwrap();
+        let mut client = (!leaves).then_some(client);
+        let names = Names::new(world.addr, None, None);
+        console.connection(&stream, &names, &AtomicUsize::new(0), &mut Slot(None));
+        drop(stream);
+        if let Some(client) = &mut client {
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).unwrap();
+            assert_eq!(answer.contains("The result."), text, "{answer}");
+            assert_eq!(answer.contains("cannot be read"), !text, "{answer}");
+        }
+        let commitment = store.kept_commitment(job).unwrap().unwrap();
+        assert_eq!(commitment.state, state, "{name}");
+    }
+}
+
 /// The Mac's worker token (INSTALL.md, section 11) is one string in two
 /// places: `yardd`'s `worker_token` file, which a registration is checked
 /// against, and the store, which the network API checks. Issued by `yardd`,
@@ -1326,7 +1394,7 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     assert_eq!(status(&over), "503", "{over}");
     assert!(body(&over).contains("retry"), "{over}");
     // The console, and a command that does not wait, still answer.
-    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/system")), "200");
     let status_cmd = serde_json::to_string(&command(&["ticket", "list"])).unwrap();
     let quick = post(
         &world,
@@ -1338,76 +1406,4 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     );
     assert_eq!(status(&quick), "200", "{quick}");
     drop(clients);
-}
-
-/// `yard activation permission ask` over the network with a running activation's
-/// token stores a request and waits; the owner's answer ends the wait with
-/// the request's state. A lane's token asks nothing (harness.md, H12).
-#[test]
-fn an_activation_asks_the_owner_and_waits_for_the_answer() {
-    let world = world_from(
-        "command-permission",
-        Duration::from_secs(5),
-        None,
-        None,
-        &enforced(),
-    );
-    tokens(&world);
-    let activation = crate::store::testing::running_activation(&world.store, "surveyor");
-    let token = "yard_role_activationtokenforpermission";
-    world
-        .store
-        .issue_activation_token(
-            activation,
-            "surveyor",
-            &actor::hash(token),
-            Timestamp(i64::MAX),
-        )
-        .unwrap();
-    let request = r#"{"tool":"Bash","input":"{\"command\":\"git push\"}","removed":0,"reason":"to ship","input_hash":"h"}"#;
-
-    let out = yard_by_url(
-        &world,
-        LANE,
-        &["activation", "permission", "ask", "--json"],
-        request,
-    );
-    assert!(!out.status.success());
-    assert!(world.store.permission_request(1).is_err());
-
-    let mut asking = crate::testing::command(crate::testing::yard_binary())
-        .args(["activation", "permission", "ask", "--json"])
-        .env("YARD_URL", url(&world))
-        .env("YARD_TOKEN", token)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        use std::io::Write as _;
-        let mut stdin = asking.stdin.take().unwrap();
-        stdin.write_all(request.as_bytes()).unwrap();
-    }
-    wait_until("the request is stored", || {
-        world.store.permission_request(1).is_ok()
-    });
-    let waiting = world.store.permission_request(1).unwrap();
-    assert_eq!(
-        (waiting.activation, waiting.state.as_str()),
-        (activation, "waiting")
-    );
-    assert_eq!(waiting.reason, "to ship");
-    world
-        .store
-        .answer_permission(1, true, None, "owner")
-        .unwrap();
-    let asked = asking.wait_with_output().unwrap();
-    assert!(
-        asked.status.success(),
-        "{}",
-        String::from_utf8_lossy(&asked.stderr)
-    );
-    let value: Value = serde_json::from_slice(&asked.stdout).unwrap();
-    assert_eq!(value["state"], "allowed", "{value}");
 }

@@ -13,6 +13,9 @@
 //! - `prompt.md`: the prompt a model job is started with.
 //! - `findings`: the ids of the findings the job was sent, as a JSON list. A
 //!   verify job may only report these as open.
+//! - Opted-in helpers get `out/`. Its identity is held in memory only.
+//!   At completion `output-manifest.json` records kept names and
+//!   sizes and skipped names and reasons; output transfer is separate.
 //!
 //! The supervisor writes `lock`, `stdout`, `stderr` and `exit` (see
 //! [`supervise`]); its own errors go to `supervise.log`. A model job's
@@ -26,7 +29,8 @@
 //! as a run is run again once in `<key>-rerun`, in the lane worktree on the
 //! same head: its failed tests with `check_tests`, or the whole check when it
 //! names none or the repo has no `check_tests` (D-424-1). Only the tests that
-//! fail again go on to the base run.
+//! fail again go on to the base run. When none does yet the rerun failed, the
+//! rerun's failed tests go on and its `stdout` is the check's log (t-1386).
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
@@ -53,11 +57,12 @@ use serde_json::Value;
 use super::builtin;
 use super::compactions;
 use super::reading::host_reading;
+use super::scans::{failed_scans, scan_output};
 use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Regenerate, Usage,
+    JobState, LaneToken, Pick, QuotaView, Regenerate, SessionStop, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -377,11 +382,42 @@ pub struct LiveConfig {
 /// The environment of a helper job of activation `activation`
 /// (`docs/design/harness.md`, section 1): its parent's id and the mark that
 /// makes the `yard` it runs refuse every write. It never holds `YARD_TOKEN`.
+/// A job a caller ran outside any activation (t-1211) comes as id 0 and
+/// gets the mark alone.
 pub fn helper_env(activation: i64) -> Vec<(String, String)> {
-    vec![
-        ("YARD_ACTIVATION".to_string(), activation.to_string()),
-        ("YARD_DELEGATED".to_string(), "1".to_string()),
-    ]
+    let mut env = Vec::new();
+    if activation != 0 {
+        env.push(("YARD_ACTIVATION".to_string(), activation.to_string()));
+    }
+    env.push(("YARD_DELEGATED".to_string(), "1".to_string()));
+    env
+}
+
+/// The mark in a helper's order that it was started with `--slot`: it holds
+/// a token for its own job's builds and runs with its key (t-1224).
+pub const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
+
+/// Default git settings for a `--slot` helper: ordinary pushes to `origin`
+/// are redirected, but a job can change or clear these settings. The
+/// credential boundary, not this configuration, prevents GitHub writes.
+pub const NO_PUSH: [(&str, &str); 7] = [
+    ("GIT_CONFIG_COUNT", "3"),
+    (
+        "GIT_CONFIG_KEY_0",
+        "url./yard-helper-may-not-push.pushInsteadOf",
+    ),
+    ("GIT_CONFIG_VALUE_0", ""),
+    // `pushInsteadOf` is ignored by a remote with an explicit `pushurl`, so
+    // `origin`'s list is emptied and pointed at nothing too.
+    ("GIT_CONFIG_KEY_1", "remote.origin.pushurl"),
+    ("GIT_CONFIG_VALUE_1", ""),
+    ("GIT_CONFIG_KEY_2", "remote.origin.pushurl"),
+    ("GIT_CONFIG_VALUE_2", "/yard-helper-may-not-push"),
+];
+
+/// Whether `order` is a helper's started with `--slot`.
+pub fn slot_helper(order: &Order) -> bool {
+    order.kind == JobKind::Helper && order.env.iter().any(|(name, _)| name == SLOT_HELPER)
 }
 
 /// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
@@ -481,7 +517,13 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 /// reads the check's settings from there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
+    /// Resolved bounded helper output limits; absent unless opted in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<OutputLimits>,
     pub kind: JobKind,
+    /// Whether this is an edit job, absent on orders from older senders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit: bool,
     /// The job's ticket. `None` (`null`) for a job with no ticket, such as
     /// an activation, whose key starts `t-0-`: `TicketId` refuses `t-0`.
     #[serde(default)]
@@ -568,10 +610,6 @@ pub struct Order {
     /// The commit a check checks: its slot's checkout is checked out there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<crate::types::CommitSha>,
-    /// An activation's permission prompts (harness.md, H12). `None` for
-    /// every other job: a lane is never given a prompt tool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission: Option<Box<super::permission::PermissionOrder>>,
     /// A build or fix job's repo `format` command: its supervisor runs it
     /// with `/bin/sh -c` in the worktree once the model's session ends, and
     /// before yard commits the job's change, so the change is committed
@@ -610,6 +648,10 @@ pub struct Order {
     /// launch"). `None` for every other job: a lane or a job never ratifies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_mode_settings: Option<String>,
+    /// An activation's owner messages
+    /// ([`super::ActivationJob::owner_messages`]), given after the prompt.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub owner_messages: Vec<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.
@@ -651,6 +693,25 @@ pub const BASE_SUFFIX: &str = "-base";
 
 /// The suffix of a failed check's rerun's job dir: `<check key>-rerun`.
 pub const RERUN_SUFFIX: &str = "-rerun";
+
+/// Whether `log`, a check result's log, is its rerun's and not its own: the
+/// runner's `<check key>-rerun/stdout`, or yardd's copy of a worker's,
+/// `<check key>/rerun/stdout`. The result's failed tests are then the
+/// rerun's, and its flaky ones are not failed in that log (t-1386).
+pub fn is_rerun_log(log: &str) -> bool {
+    let dir = Path::new(log).parent().and_then(Path::file_name);
+    dir.and_then(|name| name.to_str())
+        .is_some_and(|name| name == "rerun" || name.ends_with(RERUN_SUFFIX))
+}
+
+/// What a failed check leaves after its rerun
+/// ([`LiveJobRunner::after_rerun`]).
+struct AfterRerun {
+    failed: Vec<String>,
+    flaky: Vec<String>,
+    /// The log that says `failed` failed.
+    log: PathBuf,
+}
 
 /// The commit a review runner fetches, and from where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -904,6 +965,8 @@ pub struct LiveJobRunner {
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    /// Original output directories, shared by this worker's live runners.
+    output_roots: OutputRoots,
     /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
     /// whose jobs get a lane token. A `--direct` run has no service to take
     /// the call.
@@ -928,6 +991,10 @@ pub struct LiveJobRunner {
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
+/// Output policy and identities are never persisted in job-writable state.
+/// A present `None` records a helper that did not opt in.
+pub type OutputRoots = Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;
+static LOCAL_OUTPUT_ROOTS: LazyLock<OutputRoots> = LazyLock::new(OutputRoots::default);
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
@@ -1046,6 +1113,9 @@ fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> 
 
 /// Write a job's inputs from its order into `temp`.
 fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
+    if order.kind == JobKind::Helper && order.outputs.is_some() {
+        outputs::prepare(temp).map_err(io_failed(temp))?;
+    }
     let kind_path = temp.join("kind");
     fs::write(&kind_path, order.kind.to_string()).map_err(io_failed(&kind_path))?;
     let sent_path = temp.join("findings");
@@ -1163,6 +1233,8 @@ fn rerun_key(key: &str) -> String {
 mod cgroup;
 mod job_runner;
 mod launch;
+pub mod outputs;
+pub use outputs::OutputLimits;
 mod pick;
 mod process;
 mod record;
@@ -1179,5 +1251,7 @@ pub use self::record::*;
 mod machine_sccache;
 mod measure;
 mod sccache;
+mod temp_dir;
+use self::temp_dir::{old_temp_dir, temp_dir};
 #[cfg(test)]
 mod tests;

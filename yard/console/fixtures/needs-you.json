@@ -9,6 +9,28 @@
       "topic": null
     }
   ],
+  "recorded_answers": [
+    {
+      "asked": "May I rotate the deploy key for the docs repo?",
+      "covers": "rotating the docs repo's deploy key, once",
+      "decision": "D-131-1",
+      "ends_when": null,
+      "for": [
+        "flywheel"
+      ],
+      "holds": false,
+      "keep_list": "credentials",
+      "life": "once",
+      "recorded_at": 1796211060000,
+      "retracted": false,
+      "role": "coordinator",
+      "said_at": 1796211000000,
+      "state": "pending",
+      "text": "Yes, rotate the deploy key.",
+      "topic": null,
+      "until": null
+    }
+  ],
   "topics": [
     {
       "activity": [],
@@ -26,9 +48,11 @@
       "last": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "last_at": 1796190000000,
       "owes": "owner",
+      "place": "switchyard",
       "replies": 0,
       "state": "open",
       "ticket": null,
+      "ticket_title": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "to": "owner",
       "work": null
@@ -49,9 +73,11 @@
       "last": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "last_at": 1796218500000,
       "owes": "owner",
+      "place": "surveyor",
       "replies": 2,
       "state": "open",
       "ticket": "t-49",
+      "ticket_title": "Renamed panes",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "to": "owner",
       "work": null
@@ -72,9 +98,11 @@
       "last": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "last_at": 1796219700000,
       "owes": "owner",
+      "place": "flywheel",
       "replies": 0,
       "state": "open",
       "ticket": "t-38",
+      "ticket_title": "Split the panes",
       "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner",
       "work": null

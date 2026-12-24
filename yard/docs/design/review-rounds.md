@@ -118,7 +118,7 @@ Its example block:
 {"open": [12], "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14], "causes": {"12": "test_gap"}, "elsewhere": []}
 ```
 
-`causes` and `elsewhere` may be absent. A verify that names in `causes` a finding id it was not sent fails the job, as an unknown id in `open` does (#14).
+`causes` and `elsewhere` may be absent. A verify that names in `causes` a finding id it was not sent fails the job, as an unknown id in `open` does (#14). The findings it was sent are those it was started with, recorded on its job (`jobs.sent_findings`, t-1529): one settled while it runs is still answered by its id, the settlement stands, and the form is recorded and read as any other. The migration that added the column fills it for a verify in flight then: the findings open and those settled since its brief was built, or since its form when that was already recorded.
 
 `yard settle` sets `disputed` on every finding it closes: a settle closes a finding with no fix, which is a ruling that the finding is wrong. Its ruling text is recorded as the `role` decision.
 
@@ -395,7 +395,23 @@ What the conductor does with it. After a `confirmed` verdict with `written`, the
 - Otherwise the diff is recorded on `diagnose.done` as `test_patch`, and the job's wip save (parks.md section 3, `save_wip`) pushes it to `refs/yard/wip/<branch>`, so a worktree made later on another host starts with the test. The diagnose step makes this save.
 - When that save fails (`wip.failed`), the diagnosis fails the parse too: the test would not reach another host, and a failed save with no `test_patch` recorded is the same loss.
 
-The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it." The build commits it with the fix.
+The build brief's diagnosis section quotes `test_patch` and says: "The diagnosis wrote this test and saw it fail. Keep it and make it pass; do not weaken it. It is committed already, by itself: your fix goes on top."
+
+**The test is committed by itself.** A repo's CI may require a bug's first commit to fail without the fix, as Fiber's does, so yard commits `test_patch` alone before the build starts, in every repo, with no setting (t-1532). The message is `Test for t-<n>: fails until the fix`. The build step does this on the host that runs the build, and the commit is pushed with the branch.
+- Before the build starts, the commit is also pushed to `refs/yard/wip/<branch>` and recorded as `wip.saved` after the last job (parks.md section 3), so a build moved to another host starts from it. It does not go to the branch itself yet: that is pushed at the push step only, after the check. A pass that died before this save is made good by the next one. A save that fails is recorded as `wip.failed` and the build goes on: `diagnose.done` holds the patch, so a host without the commit makes it again.
+- On a branch with no commits of its own it is the first commit after the merge base: it comes before the build's merge of main and before `build.baseline` (pipeline.md). Later merges of main keep the branch's line as first parent.
+- On a branch with commits already (a second diagnosis, or a build that ran again) it goes on top. History is never rewritten or force-pushed.
+- When the patch is already committed, nothing is added, even where the build has since edited the test.
+- When it does not apply, the ticket parks `job_failed` with git's reason, and no build starts without the test.
+
+**When the diagnosis wrote no test**, on a `bug` ticket (D-1532-1):
+
+| The diagnosis gave | The build's brief |
+|---|---|
+| A `test` already in the repo | Says it already fails, and asks for no commit of a test alone |
+| Only a `command`, or no verdict | Asks for a failing test in a commit of its own before any fix, quoting the command as the way to see the bug: a command that shows a bug says nothing about whether a test could |
+
+The build may decide that no test can show the bug. It then makes no test commit, and never an empty one or one of a test that passes without the fix. It says why in one or two sentences on a line of its form's `left_out` that starts `Why no test:`, which the PR body shows under "Why no test" (section 4). The review reads that reason as it reads any claim. Yard checks none of this; the repo's CI does.
 
 What it does not check. The conductor does not check that the diff touches only tests: in a repo whose tests sit beside the code (Rust's `#[cfg(test)]` modules), a path rule cannot tell them apart. The review reads the test with the fix, as it reads any test, and the brief's rule stands.
 
@@ -426,6 +442,10 @@ Each kept block is appended as `finding.evidence` {`job`, `finding`, `text`} in 
 Evidence is the fix job's claim, not a verdict. The verify checks it as it checks a refutation, and only a verify closes a finding.
 
 A fix that changes no file and gives no evidence goes on to verify, with an empty diff and its report. Nothing new parks on it.
+
+A fix sent no finding has no `F-<id>` to key its evidence by: a role placed the ticket at fix under a decision with none open (t-1237). Its form gives `evidence` as one text instead, at most 20 lines, which `yard job end` refuses past that. It is appended as `fix.evidence` {`job`, `text`} in `fix.done`'s transaction, commit or none. The latest is listed in the PR body's `## Evidence` section as "For the fix, from fix job N", and shown under the next verify brief's fix report.
+
+That verify is sent no finding, so it has no id to name. Its brief names the decision that placed the ticket, with its text, and the verify judges the fix against it. It gives `findings` as `{}` and ends `approved` when the fix does what the decision asked. When the fix falls short, it gives each shortfall in `new` and ends `findings`, and each one opens as a finding for the next fix. When it names an id anyway, the form refuses the id and says what to give instead.
 
 ## What is not built
 
@@ -477,6 +497,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
 | `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
+| `src/conductor/event.rs` | new | `fix.evidence` {`job`, `text`}: a fix's free evidence when it was sent no finding (section 3, t-1237) |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
 | contracts.md Reviews | Branch-added `elsewhere` strings | Adds: such a string is an open finding with cause `branch` (t-1034) |
 | console-api.md | `findings[].cause` | Adds `branch` (t-1034) |

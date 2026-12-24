@@ -15,7 +15,8 @@ mod unnamed;
 /// (roles.md section 4).
 #[test]
 fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let config = Config::parse(
         &with(
@@ -83,7 +84,8 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
 /// loads; a refresh of 0 seconds fails config load.
 #[test]
 fn the_quota_feed_keys_load() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let base = testing::text("yard.db");
     let config = Config::parse(&base, dir).unwrap();
     assert_eq!(config.quota.feed, None);
@@ -110,55 +112,34 @@ fn the_quota_feed_keys_load() {
     assert!(error.contains("refresh_secs"), "{error}");
 }
 
-/// `[owner]`: a permission request waits 600 seconds and five may wait
-/// by default; a wait above a role's activation timeout is refused at
-/// load (harness.md, Amendment 2026-12-05).
+/// The `[owner]` keys removed with the permission prompt are refused by
+/// name, naming the ticket that took them out (t-1183).
 #[test]
-fn owner_permission_settings_default_and_must_fit_the_activation_timeout() {
-    let dir = Path::new("/tmp");
+fn removed_owner_permission_keys_are_refused_naming_t_1183() {
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
     let config = Config::parse(&with(""), dir).unwrap();
     assert_eq!(config.owner, OwnerSettings::default());
-    assert_eq!(
-        (
-            config.owner.permission_wait_secs,
-            config.owner.permission_open
-        ),
-        (600, 5)
-    );
-    let config = Config::parse(
-        &with("[owner]\npermission_wait_secs = 120\npermission_open = 2\n"),
-        dir,
-    )
-    .unwrap();
-    assert_eq!(config.owner.permission_wait_secs, 120);
-    assert_eq!(config.owner.permission_open, 2);
-    let error = Config::parse(
-        &with(
-            "[owner]\npermission_wait_secs = 601\n\n\
-                 [roles.surveyor]\nactivation_max_minutes = 10\n",
-        ),
-        dir,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("permission_wait_secs 601"), "{error}");
-    assert!(error.contains("surveyor"), "{error}");
-    Config::parse(
-        &with(
-            "[owner]\npermission_wait_secs = 600\n\n\
-                 [roles.surveyor]\nactivation_max_minutes = 10\n",
-        ),
-        dir,
-    )
-    .unwrap();
+    for key in ["permission_wait_secs", "permission_open"] {
+        let error = Config::parse(&with(&format!("[owner]\n{key} = 5\n")), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("[owner] {key} is removed")),
+            "{error}"
+        );
+        assert!(error.contains("t-1183"), "{error}");
+    }
+    Config::parse(&with("[owner]\nonce_days = 3\n"), dir).unwrap();
 }
 
 /// A limit pattern that does not compile fails config load, naming
 /// it; patterns that compile load, with the backoff's default.
 #[test]
 fn a_limit_pattern_that_does_not_compile_fails_config_load() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let good = format!(
         "{}\n[quota]\nlimit_patterns = [\"limit (?P<reset>\\\\d+)\"]\n\
              [quota.providers.p1]\nlimit_patterns = [\"rate limited\"]\n",
@@ -185,7 +166,8 @@ fn a_limit_pattern_that_does_not_compile_fails_config_load() {
 /// and a pipeline a load rule refuses, fail the load.
 #[test]
 fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let base = testing::text("yard.db");
     let config = Config::parse(&base, dir).unwrap();
     assert!(config.pipelines.pipelines.is_empty());
@@ -291,7 +273,8 @@ type = "merge"
 /// and refuses a `remove` pattern that does not compile.
 #[test]
 fn session_log_keys_load_and_a_bad_pattern_fails() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
     assert_eq!(config.session_log, SessionLog::default());
     assert_eq!(config.session_log.keep_days, 90);
@@ -481,6 +464,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(service.host, "lane-host");
     assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
     assert_eq!(service.wake_floor_secs, 2);
+    assert_eq!(service.deploy_drain_minutes, 45);
     assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
     assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
     assert_eq!(
@@ -856,6 +840,46 @@ fn job_timeout_secs_is_read_defaults_to_four_hours_and_rejects_zero() {
 }
 
 #[test]
+fn helper_output_limits_default_and_validate() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        (
+            config.jobs.output_max_files,
+            config.jobs.output_max_mb,
+            config.jobs.output_total_mb,
+            config.jobs.output_keep_days
+        ),
+        (40, 4, 32, 7)
+    );
+    for name in [
+        "output_max_files",
+        "output_max_mb",
+        "output_total_mb",
+        "output_keep_days",
+    ] {
+        for value in ["0", "-1", "1.5", "\"bad\""] {
+            let setting = format!("{name} = {value}\nsession_keep_days = 60\n");
+            let changed = text.replacen("session_keep_days = 60\n", &setting, 1);
+            assert!(
+                Config::parse(&changed, Path::new("")).is_err(),
+                "{name} = {value}"
+            );
+        }
+        let setting = format!("{name} = 9\nsession_keep_days = 60\n");
+        let changed = text.replacen("session_keep_days = 60\n", &setting, 1);
+        let config = Config::parse(&changed, Path::new("")).unwrap();
+        let value = match name {
+            "output_max_files" => config.jobs.output_max_files,
+            "output_max_mb" => config.jobs.output_max_mb,
+            "output_total_mb" => config.jobs.output_total_mb,
+            _ => config.jobs.output_keep_days,
+        };
+        assert_eq!(value, 9, "{name}");
+    }
+}
+
+#[test]
 fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
     let text = testing::text("yard.db");
     let line = "session_keep_days = 60\n";
@@ -1228,6 +1252,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         import: Import::default(),
         export: Export::default(),
         release_hold: None,
+        report: None,
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
@@ -1332,7 +1357,8 @@ fn job_build_dir_takes_slot_copy_and_refuses_other_values() {
 /// not the default `flywheel`, which names no configured role.
 #[test]
 fn one_role_and_no_standup_chair_makes_that_role_the_chair() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
     assert_eq!(config.standup.chair, "surveyor");
@@ -1343,7 +1369,8 @@ fn one_role_and_no_standup_chair_makes_that_role_the_chair() {
 /// named chair that is no role fails as role add's load does.
 #[test]
 fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
-    let dir = Path::new("/tmp");
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
     let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
     let config = Config::parse(&with(""), dir).unwrap();
     assert_eq!(config.standup.chair, "");
@@ -1367,6 +1394,25 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
         error.contains("[roles] standup_chair \"flywheel\" is not a configured role"),
         "{error}"
     );
+}
+
+/// t-1211: `chief = true` names the one role that runs jobs outside an
+/// activation, and it is a role that never activates.
+#[test]
+fn the_chief_is_one_role_and_one_that_never_activates() {
+    let scratch = crate::testing::TempDir::new("config", "load");
+    let dir = scratch.path();
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let one = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nactivations = false\nchief = true\n";
+    assert!(Config::parse(&with(one), dir).unwrap().roles.unwrap()["a"].chief);
+    let two = format!("{one}\n[roles.b]\nactivations = false\nchief = true\n");
+    let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+    assert!(error.contains("the chief of staff is one role"), "{error}");
+    let activating = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nchief = true\n";
+    let error = Config::parse(&with(activating), dir)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs activations = false"), "{error}");
 }
 
 /// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push
@@ -1424,4 +1470,34 @@ fn a_backup_push_entry_starting_with_a_tilde_is_refused_by_name() {
     for entry in ["host:yard-backups", "/srv/yard-backups", "rclone:remote:~x"] {
         Config::parse(&with(entry), Path::new("")).unwrap_or_else(|e| panic!("{entry}: {e}"));
     }
+}
+
+/// t-1256: macOS tar adds AppleDouble `._name.toml` files; `role_files`
+/// reads them as roles, so the config load fails. Only `chief` is a role.
+#[test]
+fn role_files_skips_dotfiles() {
+    let dir = crate::testing::TempDir::new("config-dotfiles", "roles.d");
+    std::fs::write(dir.path().join("chief.toml"), "max_parallel = 1\n").unwrap();
+    std::fs::write(dir.path().join("._chief.toml"), [0u8, 5, 0x16, 7]).unwrap();
+    let files = role_files(dir.path()).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["chief"]);
+}
+
+#[test]
+fn a_report_owner_that_is_no_configured_role_fails_the_load() {
+    let with = |owner: &str| {
+        let report =
+            format!("[repos.\"example/widgets\".report]\nowner = {owner:?}\ntitle = \"Widgets\"");
+        format!("{}\n{report}", testing::text("yard.db"))
+    };
+    let config = Config::parse(&with("flywheel"), Path::new("")).unwrap();
+    let report = config.repos["example/widgets"].report.as_ref().unwrap();
+    assert_eq!(report.owner, "flywheel");
+    let error = Config::parse(&with("nobody"), Path::new("")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("owner = \"nobody\" names no configured role"),
+        "{error}"
+    );
 }

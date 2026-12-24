@@ -96,6 +96,121 @@ fn a_remote_runner_asks_the_worker_for_a_running_jobs_tokens() {
     );
 }
 
+/// A job that lost its host's hub is retried once the hub answers: the remote
+/// runner asks the job's worker whether it does.
+#[test]
+fn a_remote_runner_asks_the_worker_whether_a_jobs_hub_answers() {
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::HubAnswers { id, key, within_ms })) = read(&mut reader) {
+            let ok = serde_json::json!(key.ends_with("-1") && within_ms == 3_000);
+            replies
+                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                .unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-hub");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    let job = |key: &str| JobHandle(key.to_string());
+    let answers = |key: &str, secs| {
+        runner
+            .hub_answers(&job(key), Duration::from_secs(secs))
+            .unwrap()
+    };
+    assert!(answers("t-0-review-1000-1", 3));
+    assert!(!answers("t-0-review-1000-2", 3));
+    // The worker is told how long the hub has.
+    assert!(!answers("t-0-review-1000-1", 2));
+}
+
+/// Before such a retry the job's worker is asked to stop the session the
+/// job left behind, and answers with what it saw of it.
+#[test]
+fn a_remote_runner_asks_the_worker_to_stop_a_jobs_session() {
+    use crate::ports::job_runner::SessionStop;
+    use crate::ports::job_runner::remote::Connection;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(Message::StopSession {
+            id,
+            key,
+            session,
+            within_ms,
+        })) = read(&mut reader)
+        {
+            let ok = serde_json::to_value(SessionStop {
+                stopped: key.ends_with("-1") && session == "s_1" && within_ms == 3_000,
+                input_tokens: Some(9),
+                ..SessionStop::default()
+            })
+            .unwrap();
+            replies
+                .write_all(Message::Reply { id, ok }.line().as_bytes())
+                .unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let dir = temp_dir("remote-stop-session");
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+
+    let stopped = runner
+        .stop_session(
+            &JobHandle("t-0-review-1000-1".to_string()),
+            "s_1",
+            Duration::from_secs(3),
+        )
+        .unwrap();
+
+    assert!(stopped.stopped);
+    assert_eq!(stopped.input_tokens, Some(9));
+}
+
 #[test]
 fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() {
     let job = JobHandle("t-1-build-1000-1".to_string());
@@ -212,6 +327,7 @@ fn runner_with_usage(
             let reply = match message {
                 Message::Result { id, .. } => {
                     let ended = Ended {
+                        manifest: None,
                         state: JobState::Failed,
                         exit: "exit 1".to_string(),
                         log: "stdout".to_string(),
@@ -242,10 +358,12 @@ fn runner_with_usage(
                 Message::Fetch {
                     id,
                     file,
+                    output,
                     offset,
                     max,
                     ..
                 } => {
+                    let file = file.or(output).expect("file or output fetch");
                     let Some((_, data)) = files.iter().find(|(name, _)| *name == file) else {
                         let error = protocol::CallError {
                             kind: "failed".to_string(),
@@ -383,9 +501,19 @@ fn a_result_carries_the_worktree_build_size_the_worker_measured() {
 /// A `finished` the worker queued for the key, as a check that failed
 /// `t::x` and listed `files`.
 fn queue_finished(runner: &RemoteJobRunner, key: &str, files: &[(&str, u64)]) {
+    queue_finished_with_manifest(runner, key, files, None);
+}
+
+fn queue_finished_with_manifest(
+    runner: &RemoteJobRunner,
+    key: &str,
+    files: &[(&str, u64)],
+    manifest: Option<crate::ports::job_runner::live::outputs::Manifest>,
+) {
     use crate::ports::job_runner::{JobOutput, JobState};
     use protocol::{Ended, JobFile};
     let ended = Ended {
+        manifest,
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "stdout".to_string(),
@@ -435,6 +563,29 @@ fn a_result_whose_listed_file_is_gone_keeps_what_finished_said_of_the_check() {
     }
     assert!(dir.join("yardd-jobs").join(key).join("text").exists());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_output_retries_with_fresh_manifest_even_without_missing_job_files() {
+    use crate::ports::job_runner::live::outputs::{Kept, Manifest};
+    for files in [vec![], vec![("stdout", 9)]] {
+        let (runner, dir) = runner_with_files("gone-output", vec![], 0);
+        let key = "t-1-check-1000-4";
+        queue_finished_with_manifest(
+            &runner,
+            key,
+            &files,
+            Some(Manifest {
+                kept: vec![Kept {
+                    name: "gone".into(),
+                    size: 4,
+                }],
+                skipped: vec![],
+            }),
+        );
+        runner.result(&JobHandle(key.into())).unwrap();
+        assert!(dir.join("yardd-jobs").join(key).join("exit").exists());
+    }
 }
 
 /// t-1003: a file that is still there but shorter than `finished` said was

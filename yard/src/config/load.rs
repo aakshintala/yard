@@ -309,6 +309,10 @@ impl Config {
                 .console
                 .as_ref()
                 .and_then(|console| console.yardd_replies_to.clone()),
+            app_reports: self
+                .console
+                .as_ref()
+                .and_then(|console| console.app_reports.clone()),
             alerts: self.alerts.clone(),
             questions: self.questions.clone(),
             ratifiers: self.ratifiers(),
@@ -359,6 +363,16 @@ impl Config {
             .flatten()
             .filter(|(_, role)| role.activations && role.charter.is_some() && role.model.is_some())
             .map(|(name, role)| (name.as_str(), role))
+            .collect()
+    }
+
+    /// The roles yard runs as jobs, as the console says it (D-1376-1): a
+    /// `[roles.<name>]` table with `activations` on.
+    pub fn job_roles(&self) -> Vec<&str> {
+        let tables = self.roles.iter().flatten();
+        tables
+            .filter(|(_, role)| role.activations)
+            .map(|(name, _)| name.as_str())
             .collect()
     }
 
@@ -564,6 +578,19 @@ impl Config {
         Some(grants)
     }
 
+    /// Yard's own repo: `[service] own_repo`, else the one repo served.
+    /// `None` when several are served and the key names none.
+    pub fn own_repo(&self) -> Option<&str> {
+        if let Some(own) = &self.service.own_repo {
+            return Some(own);
+        }
+        let mut served = self.repos.keys();
+        match (served.next(), served.next()) {
+            (Some(only), None) => Some(only),
+            _ => None,
+        }
+    }
+
     /// Read and check the config file.
     pub fn load(path: &Path) -> Result<Config, ConfigError> {
         Ok(Config::load_with_file(path)?.0)
@@ -661,36 +688,33 @@ impl Config {
         for (path, value) in sets {
             put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
         }
+        // Keys removed with the permission prompt, refused by name rather
+        // than as unknown (t-1183).
+        if let Some(owner) = table.get("owner").and_then(toml::Value::as_table)
+            && let Some(key) = super::REMOVED_OWNER_KEYS
+                .into_iter()
+                .find(|key| owner.contains_key(*key))
+        {
+            return Err(serde::de::Error::custom(super::removed_owner_key(key)));
+        }
         // `[roles]` holds settings beside the roles' tables: read them out
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
         let as_written = sets.is_empty() && !authority_given;
-        // The watch's keys the file leaves unset (pipeline.md section 8).
-        let unset: Vec<&str> = ["stall", "churn", "idle"]
-            .into_iter()
-            .filter(|key| {
-                table
-                    .get("alerts")
-                    .and_then(toml::Value::as_table)
-                    .is_none_or(|alerts| !alerts.contains_key(*key))
-            })
-            .collect();
+        let idle_unset = table
+            .get("alerts")
+            .and_then(toml::Value::as_table)
+            .is_none_or(|alerts| !alerts.contains_key("idle"));
         let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
-        // The watch is the coordinator's: a config that names one routes the
-        // keys it leaves unset there, not to the pacing role.
-        if config
-            .roles
-            .as_ref()
-            .is_some_and(|roles| roles.contains_key("coordinator"))
+        // A config that names a coordinator sends it the idle hosts when the
+        // key is unset, not the pacing role (pipeline.md section 8).
+        if idle_unset
+            && config
+                .roles
+                .as_ref()
+                .is_some_and(|roles| roles.contains_key("coordinator"))
         {
-            for key in unset {
-                let to = RoleList::of(&["coordinator"]);
-                match key {
-                    "stall" => config.alerts.stall = to,
-                    "churn" => config.alerts.churn = to,
-                    _ => config.alerts.idle = to,
-                }
-            }
+            config.alerts.idle = RoleList::of(&["coordinator"]);
         }
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
@@ -834,22 +858,32 @@ impl Config {
                 moved.len()
             )));
         }
-        // The wait counts toward the activation's timeout, so it must fit in
-        // every role's (harness.md, Amendment 2026-12-05).
-        let wait = config.owner.permission_wait_secs;
-        if wait == 0 {
-            return Err(serde::de::Error::custom(
-                "[owner] permission_wait_secs must be at least 1",
-            ));
+        // The chief is one role, and one that never activates: it runs jobs
+        // outside an activation, which an activating role's own would not be.
+        let chiefs: Vec<&str> = config
+            .roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.chief)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if chiefs.len() > 1 {
+            return Err(serde::de::Error::custom(format!(
+                "chief = true is on {} roles ({}): the chief of staff is one role",
+                chiefs.len(),
+                chiefs.join(", ")
+            )));
         }
-        for (name, role) in config.roles.iter().flatten() {
-            if wait > role.activation_max_minutes * 60 {
-                return Err(serde::de::Error::custom(format!(
-                    "[owner] permission_wait_secs {wait} is above role {name}'s activation \
-                     timeout of {} minutes: a permission wait counts toward it",
-                    role.activation_max_minutes
-                )));
-            }
+        if let Some((name, _)) = config
+            .roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.chief && role.activations)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name}] chief = true needs activations = false: the chief is a session \
+                 outside yard"
+            )));
         }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
@@ -963,6 +997,10 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        let planned = config.pipelines.plan_family_refusals(&config.models);
+        if !planned.is_empty() {
+            return Err(serde::de::Error::custom(planned.join("\n")));
+        }
         let mut pooled = BTreeSet::new();
         if let Some(twice) = config
             .models
@@ -1098,6 +1136,13 @@ impl Config {
         if let Some(path) = &mut config.client.token_file {
             resolve(path);
         }
+        if let Some(own) = &config.service.own_repo
+            && !config.repos.contains_key(own)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[service] own_repo {own:?} is not one of [repos]"
+            )));
+        }
         if let Some(tools) = &config.tools {
             if !config.repos.contains_key(&tools.repo) {
                 return Err(serde::de::Error::custom(format!(
@@ -1174,12 +1219,29 @@ impl Config {
                 "[alerts] present_minutes is 0: it is at least 1",
             ));
         }
+        for (name, repo) in &config.repos {
+            if let Some(report) = &repo.report
+                && !config.role_names().contains(&report.owner.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}.report] owner = {:?} names no configured role",
+                    report.owner
+                )));
+            }
+        }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
                 && !config.role_names().contains(&role.as_str())
             {
                 return Err(serde::de::Error::custom(format!(
                     "[console] yardd_replies_to = {role:?} names no configured role"
+                )));
+            }
+            if let Some(role) = &console.app_reports
+                && !config.role_names().contains(&role.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[console] app_reports = {role:?} names no configured role"
                 )));
             }
             if console.workflow_diff_max_lines < 20 {
@@ -1255,6 +1317,16 @@ impl Config {
         }
     }
 
+    /// The chief of staff, the one role with `chief = true` (roles.md
+    /// section 1), by name.
+    pub fn chief(&self) -> Option<&str> {
+        self.roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.chief)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// The harness that serves `model`, by name.
     pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
         self.harness
@@ -1317,6 +1389,25 @@ impl Config {
         let roles = self.roles.iter().flatten().filter_map(|(name, role)| {
             Some((format!("[roles.{name}] model"), role.model.as_ref()?))
         });
+        for (name, role) in self.roles.iter().flatten() {
+            if role.prompt_cache.is_none() {
+                continue;
+            }
+            let on_claude = role
+                .model
+                .iter()
+                .flat_map(|step| Tier::ALL.iter().flat_map(|tier| step.get(*tier)))
+                .any(|entry| {
+                    self.harness_for(&entry.model)
+                        .is_some_and(|(harness, _)| harness == "claude")
+                });
+            if !on_claude {
+                return Err(format!(
+                    "[roles.{name}] prompt_cache is set, but no model of its model step runs \
+                     on Claude Code: the key is for a role with a model on [harness.claude]"
+                ));
+            }
+        }
         for (place, step) in steps.chain(roles) {
             for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
                 let model = entry.model.as_str();

@@ -1,0 +1,104 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+inbox-title "Inbox" 316 52 45 21 bg=#e0e0e0 ink=#202020
+inbox-counts "" 369 52 111 21 bg=#e0e0e0 ink=#808080
+- "5 need you, 4 unread" 369 56 111 12 bg=#e0e0e0 ink=#808080
+needs-select "" 1113 50 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 1125 52 39 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
+confirm-D-131-1 "" 316 125 859 190 bg=#e0e0e0 ink=#202020
+- "May I rotate the deploy key for the docs repo?" 328 137 835 20 bg=#e0e0e0 ink=#202020
+- "Yes, rotate the deploy key." 328 165 835 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 195 96 20 bg=#e0e0e0 ink=#606060
+- "rotating the docs repo's deploy key, once. Keep list: credentials." 436 195 727 20 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 223 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 223 727 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 251 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 251 727 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-yes "" 328 279 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, rotate the deploy key."
+- "Confirm" 340 281 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-131-1-no "" 410 279 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, rotate the deploy key."
+- "Not what I said" 422 281 92 20 bg=#e0e0e0 ink=#202020
+confirm-D-132-1 "" 316 327 859 190 bg=#e0e0e0 ink=#202020
+- "May I delete the old release bucket?" 328 339 835 20 bg=#e0e0e0 ink=#202020
+- "Yes, delete the old bucket." 328 367 835 22 bg=#e0e0e0 ink=#202020
+- "Covers" 328 398 96 20 bg=#e0e0e0 ink=#606060
+- "deleting the old release bucket, once. Keep list: deletion." 436 398 727 20 bg=#e0e0e0 ink=#202020
+- "Lasts" 328 426 96 20 bg=#e0e0e0 ink=#606060
+- "Once" 436 426 727 20 bg=#e0e0e0 ink=#202020
+- "Recorded by" 328 454 96 20 bg=#e0e0e0 ink=#606060
+- "Coordinator, said 2 Dec 11:30" 436 454 727 20 bg=#e0e0e0 ink=#202020
+confirm-D-132-1-yes "" 328 482 74 24 bg=#e0e0e0 ink=#202020 label="Confirm: Yes, delete the old bucket."
+- "Confirm" 340 484 50 20 bg=#e0e0e0 ink=#202020
+confirm-D-132-1-no "" 410 482 116 24 bg=#e0e0e0 ink=#202020 label="Not what I said: Yes, delete the old bucket."
+- "Not what I said" 422 484 92 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 1132 545 41 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 534 717 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in Direct" 350 556 717 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1077 545 64 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1132 602 41 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 584 720 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in Direct" 350 606 720 12 bg=#e0e0e0 ink=#606060
+owed-about-1 "About t-49: Renamed panes" 350 620 720 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1080 602 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1132 666 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 640 891 64 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 648 720 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in Direct" 350 670 720 12 bg=#e0e0e0 ink=#606060
+owed-about-215 "About t-38: Split the panes" 350 684 720 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1080 666 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 300 718 70 12 bg=#e0e0e0 ink=#808080
+inbox-mark-all-read "" 1078 712 105 24 bg=#e0e0e0 ink=#202020 label="Mark all read"
+- "Mark all read" 1090 714 81 20 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 736 891 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 744 859 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 758 859 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 800 859 12 cut by the foot ink=#606369ff
+- "General" 316 828 859 12 empty
+- "Moving the merge queue to the box." 316 842 859 20 empty
+- "Switchyard: The queue runs on the box from tonight." 316 864 859 12 empty
+- "Flywheel" 316 892 859 12 empty
+- "Should every answer ask for Touch ID?" 316 906 859 20 empty
+- "You: Only for the signed writes." 316 928 859 12 empty
+- "Direct" 316 956 859 12 empty
+- "Design" 316 970 859 20 empty
+- "Design: Filed t-1166: the Inbox row." 316 992 859 12 empty

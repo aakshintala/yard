@@ -15,6 +15,8 @@ pub(super) fn post_command(
     let Command::Post(PostArgs {
         from,
         to,
+        ask,
+        fyi,
         kind,
         ticket,
         reply_to,
@@ -78,6 +80,24 @@ pub(super) fn post_command(
             ))
         })?;
     }
+    if let Err(error) = super::post_refs::check(store, config, from, &body) {
+        // A refused post stores no file: the uploads yardd staged for it go (t-606).
+        store.discard_uploads(&file_ids[..], from)?;
+        return Err(error);
+    }
+    // A role says whether a role it names must act or only know (t-1466).
+    let roles = config.park_routing().roles;
+    if *kind == PostKind::Post
+        && roles.contains(from)
+        && let Some(name) = to.iter().chain(tags).find(|name| roles.contains(name))
+    {
+        store.discard_uploads(&file_ids[..], from)?;
+        return Err(CliError::Usage(format!(
+            "--to {name} is refused on a role's plain post: write --ask {name} when it must \
+             act or answer, or --fyi {name} when it only needs to know"
+        )));
+    }
+    let named: Vec<String> = to.iter().chain(ask).cloned().collect();
     let asked = (reach.is_some()
         || *major
         || repo.is_some()
@@ -93,14 +113,7 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(
-        *kind,
-        *reply_to,
-        to,
-        tags,
-        &config.park_routing().roles,
-        from,
-    )?;
+    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, &named, tags, &roles, from)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -133,9 +146,10 @@ pub(super) fn post_command(
     // The quote is checked in the post's transaction: a refused one
     // leaves no post behind.
     let written = store.joined(|| {
-        let post = store.write_post_seen(
+        let post = store.write_post_fyi(
             &new,
             tags,
+            fyi,
             (work.as_deref(), key.as_deref()),
             asked.as_ref(),
             *seen,
@@ -155,13 +169,15 @@ pub(super) fn post_command(
             (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
             _ => None,
         };
-        Ok::<_, StoreError>((post, minted))
+        // Read with the write, so no run that ends after it changes the answer.
+        let reach = store.post_reach(&post)?;
+        Ok::<_, StoreError>((post, minted, reach))
     });
     // A refused `--seen` stores nothing: not even the post's files (t-606).
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;
     }
-    let (post, minted) = match written {
+    let (post, minted, reach) = match written {
         Err(StoreError::Stale {
             seen,
             newest,
@@ -181,6 +197,17 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    if let Some(reach) = &reach {
+        let list = |names: &[String]| match names.is_empty() {
+            true => "none".to_string(),
+            false => names.join(", "),
+        };
+        notes.push(format!(
+            "starts: {}; reads later: {}",
+            list(&reach.starts),
+            list(&reach.reads_later)
+        ));
+    }
     notes.extend(deprecated);
     notes.extend(plain_text_layout(&post.body));
     // A reply that asks the owner something tags the owner
@@ -204,6 +231,10 @@ pub(super) fn post_command(
     // post's text is its id alone, which a caller passes on as `--reply-to`.
     let text = post.id.to_string();
     let mut value = serde_json::to_value(&post)?;
+    if let Some(reach) = reach {
+        value["starts"] = json!(reach.starts);
+        value["reads_later"] = json!(reach.reads_later);
+    }
     if let Some(name) = minted {
         notes.insert(
             0,
@@ -306,11 +337,16 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         by,
         since,
         id,
+        history,
         topic,
     }) = command
     else {
         return Err(not_this_command(command));
     };
+    if *history {
+        let id = id.ok_or_else(|| CliError::Usage("--history needs --id".into()))?;
+        return super::post_edits::history(store, id);
+    }
     match (id, topic, for_name) {
         (None, None, name) if let Some(slug) = work => {
             let mut topics = store.open_topics_in(slug)?;
@@ -324,8 +360,9 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             Output::new(topics, text)
         }
         (Some(id), _, _) => {
-            let post = store.post(*id)?;
+            let mut post = store.post(*id)?;
             store.pick_up_as_caller(&[post.id])?;
+            store.mark_close_notes([&mut post])?;
             let text = post_text(&post);
             let id = post.id;
             file::with_files(store, Output::raw(post, text)?, &[id])
@@ -345,7 +382,10 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                     .chain(rulings.iter().map(crate::store::OwnerRuling::line))
                     .collect::<Vec<_>>()
                     .join("\n");
-                let mut value = serde_json::to_value(&rulings)?;
+                let mut value: Value = rulings
+                    .iter()
+                    .map(crate::store::OwnerRuling::json)
+                    .collect();
                 if let Value::Array(items) = &mut value {
                     items.splice(..0, new.into_iter().map(Value::String));
                 }
@@ -414,7 +454,8 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })
         }
         (None, Some(id), _) => {
-            let topic = store.topic(*id)?;
+            let mut topic = store.topic(*id)?;
+            store.mark_close_notes(&mut topic.replies)?;
             let ids: Vec<i64> = std::iter::once(&topic.root)
                 .chain(&topic.replies)
                 .map(|post| post.id)
@@ -437,13 +478,19 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
                 format!("{}\t{signed}\t{passkey}\t{holds}", post_line(&answer.post))
             }));
             let text = lines
-                .chain(session.iter().map(session_answer_line))
+                .chain(session.iter().map(|answer| match store.withheld(answer) {
+                    Some(withheld) => withheld.line(),
+                    None => session_answer_line(answer),
+                }))
                 .collect::<Vec<_>>()
                 .join("\n");
             let mut value = serde_json::to_value(&answers)?;
             if let Value::Array(items) = &mut value {
                 items.splice(..0, new.into_iter().map(Value::String));
-                items.extend(session.iter().map(|answer| json!(answer)));
+                items.extend(session.iter().map(|answer| match store.withheld(answer) {
+                    Some(withheld) => json!(withheld),
+                    None => json!(answer),
+                }));
             }
             Output::new(value, text)
         }),
@@ -459,7 +506,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             Output::new(topics, text)
         }
         (None, None, Some(name)) => {
-            let posts = store.read_posts(&PostFilter {
+            let mut posts = store.read_posts(&PostFilter {
                 addressee: name,
                 after: after.unwrap_or(0),
                 kind: *kind,
@@ -467,6 +514,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             })?;
             let ids: Vec<i64> = posts.iter().map(|post| post.id).collect();
             store.pick_up_for(name, &ids)?;
+            store.mark_close_notes(&mut posts)?;
             file::with_files(store, Output::new(posts.clone(), post_lines(&posts))?, &ids)
         }
         (None, None, None) => Err(CliError::Usage("read needs --for, --id or --topic".into())),
@@ -601,7 +649,21 @@ pub(super) fn answer_command(
             events,
         )?,
     };
-    let text = format!("{} recorded; {ticket} may run again", decision.name());
+    let text = match store.not_for_a_ticket(&decision)? {
+        Some(note) => format!(
+            "{} recorded; {ticket} stays parked: {note}",
+            decision.name()
+        ),
+        None if owner_said.is_some()
+            && store.answer_state(&decision)? == crate::store::LifeState::Pending =>
+        {
+            format!(
+                "{} recorded; {ticket} stays parked until the owner confirms it on the console",
+                decision.name()
+            )
+        }
+        None => format!("{} recorded; {ticket} may run again", decision.name()),
+    };
     Output::new(decision, text)
 }
 
@@ -725,7 +787,8 @@ pub fn wait_output(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     let timeout = timeout.map(Duration::from_secs);
-    let posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    let mut posts = wait_for_posts(store, pace, for_name, after, timeout, gone)?;
+    store.mark_close_notes(&mut posts)?;
     store.pick_up_for_wait(
         for_name,
         &posts.iter().map(|post| post.id).collect::<Vec<_>>(),
@@ -753,6 +816,9 @@ pub(super) fn stale_output(
     newest: i64,
     newer: &[Post],
 ) -> Result<Output, CliError> {
+    let mut newer = newer.to_vec();
+    store.mark_close_notes(&mut newer)?;
+    let newer = newer.as_slice();
     let ids: Vec<i64> = newer.iter().map(|post| post.id).collect();
     let mut output = file::with_files(
         store,
@@ -855,9 +921,17 @@ pub(super) fn post_text(post: &Post) -> String {
         Some(detail) => format!("{}\n\n{detail}", post.body),
         None => post.body.clone(),
     };
-    match &post.card_text {
+    let text = match post.edited {
+        true => format!("{text}\n\nEdited (revision {})", post.revision),
+        false => text,
+    };
+    let text = match &post.card_text {
         Some(card) => format!("{text}\n\nCard:\n{card}"),
         None => text,
+    };
+    match post.fyi.is_empty() {
+        true => text,
+        false => format!("{text}\n\nfyi: {}", post.fyi.join(", ")),
     }
 }
 
@@ -873,7 +947,7 @@ pub(super) fn post_line(post: &Post) -> String {
         post.id,
         post.at.0,
         post.sender,
-        post.addressee,
+        post.addressee_shown(),
         post.kind.word(),
         escape(&post_text(post))
     )

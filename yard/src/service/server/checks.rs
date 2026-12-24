@@ -1,10 +1,11 @@
 //! Checks on a request's command before it runs: reserved names, paths, and the names a command claims;
-//! and whether one that ran wakes the dispatcher.
+//! whether one waits for a deploy to be confirmed; and whether one that ran wakes the dispatcher.
 
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand,
-    SessionCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand,
+    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand, PushCommand,
+    RoleCommand, SessionCommand, TicketCommand, TokenCommand, ToolsCommand, TopicCommand,
+    WorkCommand,
 };
 
 use super::*;
@@ -19,7 +20,11 @@ pub(super) fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
         Command::Post(crate::cli::PostArgs { .. })
+            | Command::Edit(_)
             | Command::Resolve(_)
+            | Command::Card(crate::cli::CardArgs {
+                command: crate::cli::CardCommand::Withdraw { .. },
+            })
             | Command::React(_)
             | Command::Work { .. }
             | Command::Topic { .. }
@@ -65,6 +70,12 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             command: crate::cli::PipelineCommand::Check { text: None, .. },
         } => Some("file"),
         Command::Pipeline { .. } => None,
+        Command::Report {
+            command: crate::cli::ReportCommand::Write { file, .. },
+        } => file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "file"),
         Command::Role {
             command: crate::cli::RoleCommand::Picture { file, .. },
         } => file
@@ -95,6 +106,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             | TicketCommand::Place(_)
             | TicketCommand::Close(_)
             | TicketCommand::Return(_)
+            | TicketCommand::Reopen(_)
             | TicketCommand::Tier(_)
             | TicketCommand::Priority(_)
             | TicketCommand::FixesMain(_)
@@ -110,11 +122,15 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Check { .. },
         }) => Some("file"),
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { .. },
+        }) => None,
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
         Command::File { .. } => None,
         Command::Answer(crate::cli::AnswerArgs { text_file, .. })
+        | Command::Edit(crate::cli::PostEditArgs { text_file, .. })
         | Command::Post(crate::cli::PostArgs { text_file, .. }) => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
@@ -183,6 +199,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Role {
             command:
                 crate::cli::RoleCommand::Mark { .. }
+                | crate::cli::RoleCommand::Name { .. }
                 | crate::cli::RoleCommand::Remove { .. }
                 | crate::cli::RoleCommand::Charter { .. },
         }
@@ -203,6 +220,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Ledger { .. }
         | Command::Job { .. }
         | Command::Build(_)
+        | Command::Backup { .. }
         | Command::Tools { .. }
         | Command::Deploy { .. }
         | Command::Host { .. }
@@ -313,7 +331,8 @@ pub(super) fn uploads_a_file(command: &Command) -> bool {
 /// decides who may give one.
 pub(super) fn claimed_name(command: &Command) -> Option<&str> {
     match command {
-        Command::Ack(AckArgs { by, .. })
+        Command::Edit(crate::cli::PostEditArgs { by, .. })
+        | Command::Ack(AckArgs { by, .. })
         | Command::Approve(ApproveArgs { by, .. })
         | Command::Unpark(crate::cli::UnparkArgs { by, .. })
         | Command::Adopt(AdoptArgs { by, .. })
@@ -358,6 +377,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command:
                 TicketCommand::Close(TicketCloseArgs { by, .. })
                 | TicketCommand::Return(TicketReturnArgs { by, .. })
+                | TicketCommand::Reopen(TicketReopenArgs { by, .. })
                 | TicketCommand::Tier(TicketTierArgs { by, .. })
                 | TicketCommand::Edit(crate::cli::EditArgs { by, .. })
                 | TicketCommand::Capture(TicketCaptureArgs { by, .. })
@@ -411,11 +431,15 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
         Command::Shelf { command } => command.claimed(),
+        Command::Report { command } => Some(command.claimed()),
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { by, .. },
+        }) => by.as_deref(),
         Command::Entry { command } => command.claimed(),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
-        Command::Status(StatusArgs { role, .. }) => role.as_deref(),
+        Command::Status(StatusArgs { role, by, .. }) => role.as_deref().or(by.as_deref()),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
         }
@@ -449,8 +473,65 @@ pub(super) fn wakes_dispatcher(command: &Command) -> bool {
             | Command::Ticket {
                 command: TicketCommand::New(_)
                     | TicketCommand::Close(_)
+                    | TicketCommand::Reopen(_)
                     | TicketCommand::Block(_)
                     | TicketCommand::Unblock(_)
             }
+    )
+}
+
+/// Whether `command` does more than write the store, so it is refused while a
+/// deploy is not confirmed (docs/design/worker.md, section 9a): its caller
+/// gets a job or a token, or it writes to GitHub, changes which tokens live,
+/// stops a job, collects a job's result, restarts workers or removes a build
+/// cache, or replaces the push key's file. A store restored from before the
+/// deploy would not know of any of it.
+pub(super) fn needs_confirmed(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Token {
+            command: TokenCommand::Issue { .. }
+                | TokenCommand::Rotate
+                | TokenCommand::Revoke { .. }
+        } | Command::GhToken(_)
+            | Command::Run(_)
+            | Command::Adopt(_)
+            | Command::Export(ExportArgs {
+                command: Some(_),
+                ..
+            })
+            | Command::Ticket {
+                command: TicketCommand::Return(_)
+            }
+            | Command::Job {
+                command: JobCommand::Run { .. }
+                    | JobCommand::Wait { .. }
+                    | JobCommand::Kill { .. }
+                    | JobCommand::Stop { .. }
+                    | JobCommand::Retool { .. }
+            }
+            | Command::Restart {
+                command: RestartCommand::Workers
+            }
+            | Command::Build(BuildCommand::Cache {
+                command: CacheCommand::Clear { .. }
+            })
+            | Command::Role {
+                command: RoleCommand::Remove { .. }
+            }
+            | Command::Lane {
+                command: LaneCommand::Stop { .. }
+            }
+            | Command::Push {
+                command: PushCommand::Rotate
+            }
+    )
+}
+
+/// What a command refused for `deploy` answers.
+pub(in crate::service) fn deploying_text(deploy: &str) -> String {
+    format!(
+        "{deploy} is not finished, so nothing was done: try again once `yard deploy status` \
+         shows it finished"
     )
 }

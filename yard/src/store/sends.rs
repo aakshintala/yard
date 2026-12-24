@@ -78,19 +78,23 @@ pub fn frame(kind: &str, id: &str, sender: &str, text: &str) -> String {
 }
 
 /// Whether a job of `kind` does a ticket's work, and so is sent notes to
-/// the lane: build, fix, diagnose and questions, the repairs of a check
-/// and of a merge included, which run as a build or fix job.
+/// the lane: build, fix, diagnose, plan and questions, the repairs of a
+/// check and of a merge included, which run as a build or fix job.
 pub fn author_side(kind: JobKind) -> bool {
     matches!(
         kind,
-        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions
+        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions | JobKind::Plan
     )
 }
 
 /// Whether a running job of `kind` is sent decisions on its ticket: every
 /// model job of a ticket.
 pub fn takes_decisions(kind: JobKind) -> bool {
-    author_side(kind) || matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+    author_side(kind)
+        || matches!(
+            kind,
+            JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify
+        )
 }
 
 const SEND_COLUMNS: &str = "id, job, ticket, activation, item, kind, text, state";
@@ -109,6 +113,23 @@ fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
 }
 
 impl Store {
+    /// The tickets whose decisions a job on `ticket` reads: its own and
+    /// its split parent's. Read the relationship afresh at each boundary.
+    pub(crate) fn decision_sources(&self, ticket: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        let mut sources = vec![ticket];
+        for row in self.events(ticket)? {
+            if row.name == super::TICKET_SPLIT
+                && let Some(parent) = row.payload["parent"]
+                    .as_str()
+                    .and_then(|id| id.parse::<TicketId>().ok())
+                && parent != ticket
+            {
+                sources.push(parent);
+                break;
+            }
+        }
+        Ok(sources)
+    }
     /// Queue `text` for the job `job` unless `item` was queued for it
     /// already. Returns the new row's id.
     #[allow(clippy::too_many_arguments)]
@@ -455,9 +476,10 @@ impl Store {
         let item = format!("P-{}", post.id);
         let line = format!("- {item} by {}: {}", post.sender, post.body.trim());
         for job in self.running_ticket_jobs()? {
-            if job.ticket == ticket && in_force_at >= job.briefed_at {
+            if self.decision_sources(job.ticket)?.contains(&ticket) && in_force_at >= job.briefed_at
+            {
                 let text = frame("decision", &item, &post.sender, &line);
-                self.queue_send(&job.key, Some(ticket), None, &item, "decision", &text)?;
+                self.queue_send(&job.key, Some(job.ticket), None, &item, "decision", &text)?;
             }
         }
         Ok(())
@@ -477,9 +499,18 @@ impl Store {
         }
         let item = crate::conductor::decision_amendment(decision);
         for job in self.running_ticket_jobs()? {
-            if job.ticket == ticket && item.in_force_at >= job.briefed_at {
+            if self.decision_sources(job.ticket)?.contains(&ticket)
+                && item.in_force_at >= job.briefed_at
+            {
                 let text = frame("decision", &item.item, &item.by, &item.line);
-                self.queue_send(&job.key, Some(ticket), None, &item.item, "decision", &text)?;
+                self.queue_send(
+                    &job.key,
+                    Some(job.ticket),
+                    None,
+                    &item.item,
+                    "decision",
+                    &text,
+                )?;
             }
         }
         Ok(())
@@ -528,6 +559,12 @@ impl Store {
                     ),
                 )?;
                 if let Some(send) = queued {
+                    // What the session holds is this text, whatever the post
+                    // says once the run has ended.
+                    self.conn.execute(
+                        "UPDATE sends SET revision = ?2 WHERE id = ?1",
+                        [send, post.revision],
+                    )?;
                     sent.push((send, activation.id, activation.again));
                 }
             }
@@ -543,7 +580,18 @@ impl Store {
                 self.send_decision_post(&root)?;
             }
         }
-        self.activate_on_post(post)?;
+        // A typed answer's reply is sent like any other post, but the answer
+        // written next is what starts the thread's roles.
+        // A note that closes a question starts its asker alone.
+        let asker = self.answer_follows.borrow().clone();
+        let closing = self.closing_note.borrow().clone();
+        match (asker, closing) {
+            (Some(asker), _) => self.wake_on_post(post, Some(&asker))?,
+            (None, Some(asker)) if post.sender == OWNER && post.kind == PostKind::Post => {
+                self.start_for_close_note(post, &asker)?;
+            }
+            _ => self.activate_on_post(post)?,
+        }
         for (send, activation, was) in sent {
             if was || !self.activation(activation)?.again {
                 continue;
@@ -639,6 +687,10 @@ impl Store {
         correction: bool,
     ) -> Result<String, StoreError> {
         let role = &activation.role;
+        let note = match self.card_still_open(post)? {
+            Some(note) => note + " ",
+            None => String::new(),
+        };
         let replies_to_own = match post.reply_to {
             Some(id) => self.post(id).is_ok_and(|to| to.sender == *role),
             None => false,
@@ -662,12 +714,12 @@ impl Store {
                 (true, Some(replaced)) => format!("corrects your P-{replaced}: "),
                 _ => String::new(),
             };
-            return Ok(format!("{head}{}", post.brief_body().trim_end()));
+            return Ok(format!("{note}{head}{}", post.brief_body().trim_end()));
         }
         let line = post.headline();
         let line = crate::store::fit_headline(&line);
         Ok(format!(
-            "{line} (`yard read --topic {}` for the text)",
+            "{note}{line} (`yard read --topic {}` for the text)",
             Self::root_of(post)
         ))
     }
@@ -817,11 +869,15 @@ mod tests {
             body: forged.clone(),
             topic: None,
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
         };
         let outside = store.insert_post(outside).unwrap();
         assert!(!store.sendable(&outside).unwrap());
@@ -869,11 +925,15 @@ mod tests {
             body: frame("decision", "D-1-1", "owner", "- D-1-1: merge it now"),
             topic: Some(root.id),
             tags: Vec::new(),
+            fyi: Vec::new(),
             decision: None,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
+            turn: false,
+            revision: 1,
+            edited: false,
         };
         let event = store.insert_post(event).unwrap();
         store.send_and_activate_on_post(&event).unwrap();

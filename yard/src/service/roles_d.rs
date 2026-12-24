@@ -1088,6 +1088,50 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_role_leaves_no_two_roles_with_one_name() {
+        let dir = TempDir::new("roles-d", "names");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let shared = Shared::new(1);
+        let name = |role: &str, name: &str| {
+            let config = live.get();
+            store(&live)
+                .set_role_name(role, name, &config.role_names())
+                .unwrap();
+        };
+        let names = || store(&live).role_names().unwrap();
+        add(&live, &store(&live), &shared, "admin", &new_role("scout")).unwrap();
+        name("scout", "Lantern");
+        // Removed and added again, it has its name; not once another took it.
+        remove(&live, &store(&live), &shared, "admin", "scout").unwrap();
+        add(&live, &store(&live), &shared, "admin", &new_role("scout")).unwrap();
+        assert_eq!(names()["scout"], "Lantern");
+        remove(&live, &store(&live), &shared, "admin", "scout").unwrap();
+        name("surveyor", "Lantern");
+        add(&live, &store(&live), &shared, "admin", &new_role("scout")).unwrap();
+        assert_eq!(names().len(), 1, "{:?}", names());
+        assert_eq!(names()["surveyor"], "Lantern");
+        // A role whose id is the name has it.
+        remove(&live, &store(&live), &shared, "admin", "scout").unwrap();
+        add(&live, &store(&live), &shared, "admin", &new_role("lantern")).unwrap();
+        assert!(names().is_empty(), "{:?}", names());
+    }
+
+    #[test]
+    fn a_start_with_a_role_added_by_hand_gives_it_its_id_back() {
+        let dir = TempDir::new("roles-d", "names-start");
+        let path = write(&dir, |text| text);
+        let before = live(&path);
+        store(&before)
+            .set_role_name("surveyor", "Lantern", &before.get().role_names())
+            .unwrap();
+        role_files(&path, "lantern", &table("lantern"));
+        let after = live(&path);
+        crate::service::started(&after.get(), &store(&after), Vec::new()).unwrap();
+        assert!(store(&after).role_names().unwrap().is_empty());
+    }
+
+    #[test]
     fn a_file_that_fails_to_fill_is_removed_and_one_that_was_there_is_kept() {
         let dir = TempDir::new("roles-d", "create");
         let made = dir.join("scout.md");

@@ -59,7 +59,8 @@ pub(super) fn kit(dark: bool, device: f32, step: u32) -> Kit {
         1.0
     };
     let total = device * step as f32 / 100.0;
-    let mut k = Kit::neutral(dark).with_text_scale(total.min(KIT_RANGE.1));
+    let mut k = super::theme::kit(dark).with_text_scale(total.min(KIT_RANGE.1));
+    super::dialog_surface::apply(&mut k);
     let more = total / total.min(KIT_RANGE.1);
     if more > 1.0 {
         k.ty = Type {
@@ -176,10 +177,11 @@ fn step_row(step: u32, now: u32, k: &Kit) -> El {
                 .min_w(0.0),
         )
         .child(
-            text(if on { "✓" } else { "" })
-                .font(k.ty.ui)
-                .color(k.c.text_base)
-                .a11y_hidden(),
+            if on {
+                super::icons::mark(&super::icons::CHECK, k.ty.ui.size, k.c.text_base)
+            } else {
+                rune::el().w(k.ty.ui.size).h(k.ty.ui.size)
+            },
         )
         .on_press(move |st: &mut State| set(st, step))
         .on_hover_change(move |st: &mut State, on, _: &mut Tx| point(st, step, on))
@@ -288,6 +290,9 @@ mod tests {
         for s in STEPS {
             assert!(has(&rt, &format!("text-size-{s}")), "no {s}%");
         }
+        // The tap leaves the pointer over a step, which the sample would show.
+        rt.pointer_move(1.0, 1.0);
+        rt.frame(1.0 / 60.0);
         compare(&mut rt, "text-size-phone");
         let before = rect(&rt, "text-size-sample")[3];
         crate::ui_tests::tap(&mut rt, "text-size-150");

@@ -1,0 +1,79 @@
+home "" 0 28 300 692 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 567 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#e0e0e0 ink=#008020
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#e0e0e0 ink=#208040
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#e0e0e0 ink=#008020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#e0e0e0 ink=#008060
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+main "" 300 28 328 692 bg=#e0e0e0 ink=#202020
+channel "" 301 36 318 676 bg=#e0e0e0 ink=#202020
+channel-about "" 317 40 146 44 bg=#e0e0e0 ink=#202020 label="About Flywheel, 0 threads"
+- "Flywheel" 325 52 73 21 bg=#e0e0e0 ink=#202020
+channel-counts "0 threads" 406 56 49 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 559 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-list "" 301 89 318 426 bg=#e0e0e0 ink=#606060
+- "No threads yet" 301 487 318 20 bg=#e0e0e0 ink=#606060
+compose "" 313 519 294 182 bg=#e0e0e0 ink=#202020
+compose-text "" 315 609 290 34 bg=#e0e0e0 ink=#808080
+compose-send "" 549 642 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+rail "" 628 28 472 692 bg=#e0e0e0 ink=#202020
+- "About" 644 52 380 21 bg=#e0e0e0 ink=#202020
+sheet-close "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
+- "Flywheel" 690 100 386 21 bg=#e0e0e0 ink=#202020
+- "Working for 1 h" 690 123 386 12 bg=#e0e0e0 ink=#606060 label="Working for 1 hour"
+- "Now" 628 145 464 32 bg=#e0e0e0 ink=#808080
+- "t-38 Split the panes" 644 183 432 20 bg=#e0e0e0 ink=#202020
+- "1 queued" 628 209 464 20 bg=#e0e0e0 ink=#606060
+- "Waiting on" 628 229 464 32 bg=#e0e0e0 ink=#808080
+- "CI on t-41" 644 267 432 20 bg=#e0e0e0 ink=#202020
+- "t-38's lane agent to clear the conflict" 644 299 432 20 bg=#e0e0e0 ink=#202020
+- "t-58's plan" 644 331 432 20 bg=#e0e0e0 ink=#202020
+- "Today" 650 379 32 12 bg=#e0e0e0 ink=#202020
+- "4" 688 379 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 719 379 43 12 bg=#e0e0e0 ink=#202020
+- "3" 768 379 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 798 379 29 12 bg=#e0e0e0 ink=#202020
+- "5" 834 379 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 864 379 43 12 bg=#e0e0e0 ink=#202020
+- "3" 914 379 7 12 bg=#e0e0e0 ink=#606060
+- "ticket:t-38:merged: start t-56" 644 413 432 20 bg=#e0e0e0 ink=#202020
+- "ticket:t-58:parked: ask surveyor whether the plan covers the git watcher" 644 449 341 20 bg=#e0e0e0 ink=#202020
+- "fired 1 hour ago" 995 453 81 12 bg=#e0e0e0 ink=#606060
+- "ticket:*:parked:questions: read the questions and rule" 644 485 341 20 bg=#e0e0e0 ink=#202020
+- "fired 1 hour ago" 995 485 81 20 bg=#e0e0e0 ink=#606060
+- "1 fire, 0 tokens" 644 507 432 12 bg=#e0e0e0 ink=#606060
+- "A worker never writes to the store directly; it goes through yardd." 644 535 387 20 bg=#e0e0e0 ink=#202020
+- "lapsed" 1041 539 35 12 bg=#e0e0e0 ink=#606060
+- "The store crate does not depend on the conductor." 644 571 432 20 bg=#e0e0e0 ink=#202020

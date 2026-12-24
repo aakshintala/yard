@@ -1,0 +1,3 @@
+back "" 83 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "shot.png" 135 42 997 21 bg=#e0e0e0 ink=#202020
+image-share "" 1140 30 44 44 bg=#e0e0e0 ink=#202020 label="Share"

@@ -1,0 +1,97 @@
+home "" 0 28 300 772 bg=#c0c0c0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#c0c0c0 ink=#202020
+home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
+side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
+- "Search" 28 75 216 20 bg=#a0a0a0 ink=#404040
+- "⌘K" 254 79 18 12 bg=#a0a0a0 ink=#606060
+home-list "" 0 109 300 647 bg=#c0c0c0 ink=#202020
+needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
+- "4" 277 121 7 12 bg=#c0c0c0 ink=#604000
+- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
+- "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 189 5 12 bg=#c0c0c0 ink=#202020
+- "Identities" 48 221 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 225 5 12 bg=#c0c0c0 ink=#202020
+- "Eval" 48 257 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 261 5 12 bg=#c0c0c0 ink=#202020
+- "Fiber cutover" 48 293 236 20 bg=#c0c0c0 ink=#202020
+- "Release notes" 48 329 236 20 bg=#c0c0c0 ink=#202020
+- "Flaky tests" 48 365 236 20 bg=#c0c0c0 ink=#202020
+- "Direct" 0 393 300 32 bg=#c0c0c0 ink=#606060
+working-coordinator "" 30 447 11 11 bg=#c0c0c0 ink=#006020
+- "Coordinator" 48 434 236 20 bg=#c0c0c0 ink=#202020
+idle-surveyor "" 30 485 11 11 bg=#c0c0c0 ink=#206020
+- "Surveyor" 48 472 236 20 bg=#c0c0c0 ink=#202020
+working-flywheel "" 30 523 11 11 bg=#c0c0c0 ink=#006020
+- "Flywheel" 48 510 236 20 bg=#c0c0c0 ink=#202020
+stuck-switchyard "" 30 561 11 11 bg=#c0c0c0 ink=#006040
+- "Switchyard" 48 548 236 20 bg=#c0c0c0 ink=#202020
+- "Design" 48 586 236 20 bg=#c0c0c0 ink=#202020
+- "Yard" 0 615 300 32 bg=#c0c0c0 ink=#606060
+home-tickets "" 0 647 300 36 bg=#c0c0c0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#c0c0c0 ink=#202020
+- "11" 275 659 9 12 bg=#c0c0c0 ink=#404040
+home-system "" 0 683 300 36 bg=#c0c0c0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#c0c0c0 ink=#202020
+home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#c0c0c0 ink=#202020
+side-settings "" 5 756 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
+main "" 300 28 332 772 bg=#c0c0c0 ink=#202020
+channel "" 301 36 322 756 bg=#c0c0c0 ink=#202020
+- "#General" 317 52 74 21 bg=#c0c0c0 ink=#202020
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#c0c0c0 ink=#606060
+channel-shelf "" 563 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
+channel-list "" 301 89 322 506 bg=#c0c0c0 ink=#202020
+- "Reply" 324 412 29 12 bg=#c0c0c0 ink=#c0c0c0
+- "Y" 327 371 8 12 bg=#a0a0a0 ink=#202020
+- "Yard" 355 363 28 20 bg=#c0c0c0 ink=#202020
+- "needs you" 397 367 55 12 bg=#c0a0a0 ink=#604000
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 387 252 67 bg=#e0e0e0 ink=#202020
+- "2 replies" 355 460 44 12 bg=#c0c0c0 ink=#404040
+- "Reply" 324 528 29 12 bg=#c0c0c0 ink=#c0c0c0
+mark-owner "" 317 490 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 327 498 8 12 bg=#a0a0a0 ink=#202020
+- "You" 355 490 24 20 bg=#c0c0c0 ink=#202020
+- "12:30" 387 494 28 12 bg=#c0c0c0 ink=#606060
+- "Nothing has merged since noon. What's stuck?" 355 514 252 45 bg=#c0c0c0 ink=#202020
+- "1 reply" 367 565 34 12 bg=#c0c0c0 ink=#202020
+mark-owner "" 451 563 16 16 bg=#a0a0a0 ink=#202020
+- "Y" 455 565 8 12 bg=#a0a0a0 ink=#202020
+- "Last reply 12:48" 473 565 83 12 bg=#c0c0c0 ink=#606060
+new-replies "" 337 101 137 24 bg=#c0c0c0 ink=#202020 label="1 unread thread"
+- "1 unread thread" 366 103 96 20 bg=#c0c0c0 ink=#202020
+- "Mark all read" 494 103 81 20 bg=#c0c0c0 ink=#202020
+compose "" 313 599 298 182 bg=#c0c0c0 ink=#202020
+compose-text "" 315 689 294 34 bg=#c0c0c0 ink=#606060
+compose-send "" 553 722 44 44 bg=#808080 ink=#c0c0c0 label="Send"
+rail "" 632 28 568 772 bg=#c0c0c0 ink=#202020
+thread "" 632 36 560 756 bg=#c0c0c0 ink=#202020
+thread-bar "" 632 36 560 52 bg=#c0c0c0 ink=#202020
+thread-heading "Thread" 648 52 58 21 bg=#c0c0c0 ink=#202020
+thread-place "Coordinator" 714 52 73 20 bg=#c0c0c0 ink=#404040 label="Coordinator"
+mark-owner "" 987 50 24 24 bg=#a0a0a0 ink=#202020
+- "Y" 995 56 8 12 bg=#a0a0a0 ink=#202020
+- "2" 1035 56 7 12 bg=#c0c0c0 ink=#404040
+- "Expand" 1066 52 46 20 bg=#c0c0c0 ink=#202020
+thread-close "" 1132 40 44 44 bg=#c0c0c0 ink=#202020 label="Close"
+thread-posts "" 632 89 560 527 bg=#c0c0c0 ink=#202020
+thread-top "" 648 34 528 16 bg=#c0c0c0 ink=#a0a0a0
+- "Wed 2 Dec 2026" 868 62 88 12 bg=#c0c0c0 ink=#c0c0c0
+mark-owner "" 648 90 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 658 98 8 12 bg=#a0a0a0 ink=#202020
+- "You" 686 90 24 20 bg=#c0c0c0 ink=#202020
+- "12:20" 716 94 28 12 bg=#c0c0c0 ink=#606060
+- "How long until the Touch ID prompt is gone?" 686 112 490 22 bg=#c0c0c0 ink=#202020
+- "+1 1" 698 526 23 20 bg=#c0c0c0 ink=#202020
+- "Reply" 671 571 29 12 bg=#c0c0c0 ink=#202020
+- "Coordinator" 686 560 74 20 bg=#c0c0c0 ink=#202020
+- "12:23" 766 564 28 12 bg=#c0c0c0 ink=#606060
+- "Rollout and Numbers." 686 582 490 22 bg=#c0c0c0 ink=#202020
+reply "" 650 675 524 51 bg=#c0c0c0 ink=#606060
+send "" 1118 726 44 44 bg=#808080 ink=#c0c0c0 label="Send"
+- "Which link?" 456 324 270 16 bg=#e0e0e0 ink=#202020
+- "Rollout · https://example.com/plan" 456 416 288 20 bg=#e0e0e0 ink=#202020
+- "Numbers · https://example.org/sheet" 456 456 288 20 bg=#e0e0e0 ink=#202020
+- "Rollout" 686 582 45 23 bg=#c0c0c0 ink=#2060a0 label="Rollout"
+- "Numbers" 764 582 60 23 bg=#c0c0c0 ink=#2060a0 label="Numbers"

@@ -884,6 +884,7 @@ impl World {
                 kind: JobKind::Build,
                 rule: "harness refused".to_string(),
                 commit: facts.head.clone(),
+                may_still_run: None,
             }),
             _ => {}
         }
@@ -932,6 +933,16 @@ impl World {
                 host_refused: None,
                 node: None,
             },
+            Step::Plan => Event::Planned {
+                job: self.job(),
+                plan: "the plan".to_string(),
+                node: None,
+            },
+            Step::PlanVerify => Event::PlanVerified {
+                job: self.job(),
+                findings: Vec::new(),
+                node: None,
+            },
             Step::Build => {
                 let commit = self.commit("c");
                 self.git_head = Some(commit.clone());
@@ -963,6 +974,7 @@ impl World {
                         tests: vec!["store::reads".to_string()],
                         log: "logs/check.log".to_string(),
                         running: None,
+                        named: false,
                     },
                 }
             }
@@ -998,6 +1010,7 @@ impl World {
                 Event::MainMergedBeforeRerun {
                     commit,
                     failed: Vec::new(),
+                    check_failed: Vec::new(),
                 }
             }
             Step::RerunCi => {
@@ -1271,6 +1284,7 @@ fn any_event(rng: &mut Rng) -> Event {
             tests: vec!["a".to_string()],
             log: "logs/c.log".to_string(),
             running: None,
+            named: false,
         },
         7 => Event::CheckRepaired {
             job,
@@ -1382,6 +1396,7 @@ fn any_event(rng: &mut Rng) -> Event {
             kind: JobKind::Fix,
             rule: "refused".to_string(),
             commit: rng.chance(50).then_some(commit),
+            may_still_run: None,
         },
         32 => park(
             rng.pick(&[Step::WaitCi, Step::Merge, Step::Fix]),
@@ -1420,6 +1435,7 @@ fn any_event(rng: &mut Rng) -> Event {
         37 => Event::MainMergedBeforeRerun {
             commit,
             failed: Vec::new(),
+            check_failed: vec!["format:src/lib.rs".to_string()],
         },
         39 => Event::CheckLost {
             job,

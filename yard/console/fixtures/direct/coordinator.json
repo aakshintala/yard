@@ -3,15 +3,19 @@
   "standing": 90,
   "topics": [
     {
+      "direct_role": "coordinator",
       "id": 90,
       "kind": "note",
       "at": 1796214000000,
       "last_at": 1796214180000,
       "from": "owner",
+      "place": "Direct",
       "to": "coordinator",
       "ticket": null,
+      "ticket_title": null,
       "label": "note",
       "keep_list": false,
+      "marked": false,
       "title": "How long until the Touch ID prompt is gone?",
       "state": "open",
       "owes": [],
@@ -19,6 +23,7 @@
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
       "subscribers": [
@@ -32,6 +37,7 @@
       "last_from": "coordinator",
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [
         {
           "id": 5,
@@ -62,7 +68,8 @@
           "state": "working",
           "since": 1796214240000
         }
-      ]
+      ],
+      "standup": null
     }
   ],
   "next_before": null,
@@ -77,5 +84,6 @@
     "count": 1,
     "oldest": 90
   },
+  "marked": [],
   "threads": []
 }

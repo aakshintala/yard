@@ -4,6 +4,11 @@
 
 use super::*;
 
+/// How long past the job timeout an edit job's finish may hold its claim
+/// before another takes it up: the gate has the job timeout, the push and
+/// removal this.
+const EDIT_FINISH_MARGIN_MS: i64 = 10 * 60_000;
+
 impl Dispatcher {
     /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1,
     /// D-1064-1)
@@ -31,23 +36,105 @@ impl Dispatcher {
     }
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
-    /// `[service] host`'s job runner, while that host is connected.
-    pub(super) fn activate(&self) {
-        let host = &self.config.service.host;
-        if self.config.activating_roles().is_empty() || !connected(&self.config, &self.shared, host)
-        {
+    /// yardd's local owner-side runner, regardless of lane worker connectivity.
+    /// With no role that activates, still record the ends of the jobs the
+    /// chief or an `owner` token ran, and of kept helpers (harness.md, section 1; t-1211).
+    pub(super) fn activate(&mut self) {
+        // Slot worktrees belong to their build hosts, independently of the
+        // service host's connection or the current activation configuration.
+        let remove = |host: &str, repo: &str, ticket| {
+            self.lanes
+                .remove_scratch_checkout(host, repo, ticket)
+                .map_err(|error| error.to_string())
+        };
+        for failure in crate::activations::sweep_slot_helpers(&self.store, &remove) {
+            eprintln!("yardd: activations: {failure}");
+        }
+        if let Err(error) = self.recheck_watch() {
+            eprintln!("yardd: rechecking alerts: {error}");
+            return;
+        }
+        let activating = !self.config.activating_roles().is_empty();
+        let callers = || {
+            self.store
+                .running_caller_helpers()
+                .is_ok_and(|running| !running.is_empty())
+        };
+        if !(activating || callers()) {
             return;
         }
         let result = self
             .lanes
             .activation_jobs()
             .map_err(|error| error.to_string())
-            .and_then(|jobs| {
-                crate::activations::tick(&self.store, &self.config, &*jobs)
-                    .map_err(|error| error.to_string())
+            .and_then(|jobs| match activating {
+                true => crate::activations::tick(&self.store, &self.config, &*jobs)
+                    .map(drop)
+                    .map_err(|error| error.to_string()),
+                false => crate::activations::poll_caller_helpers(&self.store, &*jobs),
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Finish each edit job that ended (harness.md, Edit mode; t-1211): its
+    /// gate, the push of `job/<id>` and the worktree's removal, each on its
+    /// own thread, since a gate may build for as long as a job may run. A
+    /// claim this run of yardd did not make, or older than the job timeout
+    /// and a margin, is taken again: the thread that held it is gone.
+    pub(super) fn finish_edits(&self) {
+        let now = self.clock.now().0;
+        let margin = i64::try_from(self.config.job_timeout().as_millis())
+            .unwrap_or(i64::MAX / 2)
+            .saturating_add(EDIT_FINISH_MARGIN_MS);
+        let stale_before = self.started_at.max(now.saturating_sub(margin));
+        let claimed = match self.store.claim_ended_edits(stale_before) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                eprintln!("yardd: claiming the edit jobs that ended: {error}");
+                return;
+            }
+        };
+        // A result recorded whose worktree was not removed: a restart came
+        // between the two, or the removal failed.
+        match self.store.claim_unremoved_edits(stale_before) {
+            Ok(left) => {
+                for (id, edit) in left {
+                    match self.lanes.edit_git(&edit.repo) {
+                        Ok(git) => {
+                            crate::activations::remove_edit_worktree(&self.store, &*git, id, &edit)
+                        }
+                        Err(error) => {
+                            eprintln!("yardd: removing edit job {}'s worktree: {error}", id.0)
+                        }
+                    }
+                }
+            }
+            Err(error) => eprintln!("yardd: claiming edit worktrees to remove: {error}"),
+        }
+        for (id, edit) in claimed {
+            let config = self.config.clone();
+            let lanes = self.lanes.clone();
+            let clock = self.clock.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("edit-job-{}", id.0))
+                .spawn(move || {
+                    let finished = Store::open(&config.database, clock)
+                        .map_err(|error| error.to_string())
+                        .and_then(|store| {
+                            let git = lanes
+                                .edit_git(&edit.repo)
+                                .map_err(|error| error.to_string())?;
+                            crate::activations::finish_edit(&store, &config, &*git, id, &edit)
+                        });
+                    if let Err(error) = finished {
+                        eprintln!("yardd: finishing edit job {}: {error}", id.0);
+                    }
+                });
+            if let Err(error) = spawned {
+                eprintln!("yardd: finishing edit job {}: {error}", id.0);
+            }
         }
     }
 
@@ -103,6 +190,7 @@ impl Dispatcher {
                 };
                 if whole
                     && self.ticket_closed(&key)
+                    && !dir.path().join("outputs").exists()
                     && let Err(error) = std::fs::remove_dir_all(dir.path())
                 {
                     eprintln!("yardd: removing the job directory {key}: {error}");
@@ -154,6 +242,69 @@ impl Dispatcher {
             if eof {
                 return Ok(ended);
             }
+        }
+    }
+
+    /// At startup and daily, remove outputs of jobs past the configured age.
+    pub(super) fn delete_old_outputs(&mut self, now: Timestamp) {
+        let day = Duration::from_secs(86_400);
+        let since = self.clock.monotonic();
+        if self
+            .last_output_delete
+            .is_some_and(|last| since < last + day)
+        {
+            return;
+        }
+        let keep_ms = self.config.jobs.output_keep_days.saturating_mul(86_400_000);
+        let before = Timestamp(
+            now.0
+                .saturating_sub(i64::try_from(keep_ms).unwrap_or(i64::MAX)),
+        );
+        let keys = match self.store.jobs_ended_before(before) {
+            Ok(keys) => keys,
+            Err(error) => {
+                eprintln!("yardd: listing old job outputs: {error}");
+                return;
+            }
+        };
+        let mut failed = false;
+        for key in keys {
+            if !crate::ports::job_runner::live::outputs::safe_output_name(&key) {
+                continue;
+            }
+            let job_dir = self.config.jobs.state.join(&key);
+            let local_manifest = job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST);
+            let has_local_outputs = std::fs::symlink_metadata(&local_manifest).is_ok();
+            let mut local_remove_failed = false;
+            for name in [
+                "outputs",
+                "out",
+                crate::ports::job_runner::live::outputs::MANIFEST,
+            ] {
+                if name != "outputs"
+                    && (!has_local_outputs || (name != "out" && local_remove_failed))
+                {
+                    continue;
+                }
+                let path = job_dir.join(name);
+                let result = if name == crate::ports::job_runner::live::outputs::MANIFEST {
+                    std::fs::remove_file(path)
+                } else {
+                    std::fs::remove_dir_all(path)
+                };
+                if let Err(error) = result
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("yardd: removing outputs of {key}: {error}");
+                    if name == "out" {
+                        local_remove_failed = true;
+                    }
+                    failed = true;
+                }
+            }
+        }
+        if !failed {
+            self.last_output_delete = Some(since);
         }
     }
 

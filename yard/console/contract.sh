@@ -25,6 +25,8 @@
 #                       cannot find runs the check (it never passes unread).
 #   <console dir>       default the directory of this script;
 #   <contract doc>      default <console dir>/../docs/design/console-api.md.
+# A failed contract's last line is `contract.sh: failed: scan:contract`, which
+# yardd reads as the failure's name.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -56,7 +58,8 @@ if [ -n "$base" ]; then
   fi
 fi
 
-python3 -I - "$root" "$doc" <<'PY'
+status=0
+python3 -I - "$root" "$doc" <<'PY' || status=$?
 import glob, json, os, re, shutil, sys, tempfile
 
 HOME_RE = re.compile(r"(?<![\w.-])/(Users|home)(?![\w-])")
@@ -246,3 +249,7 @@ if errors:
     sys.exit(1)
 print(f"contract.sh: {checked} fixtures match the contract")
 PY
+if [ "$status" = 1 ]; then
+  echo "contract.sh: failed: scan:contract"
+fi
+exit "$status"

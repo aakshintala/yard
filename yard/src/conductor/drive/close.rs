@@ -19,9 +19,11 @@ impl Conductor<'_> {
     /// closer with git's error and nothing else happens: a second close runs
     /// it again, and an unpark ends the request (the ticket's step runs).
     pub(super) fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
-        if facts.close_reason.is_some() {
-            self.stop_jobs(ticket, facts)?;
-        }
+        // Every job of the ticket still open is stopped and ended, a merge's
+        // as well as a close's: a job a pass left running (a check started
+        // just before the merge) would otherwise stay running and hold its
+        // slot after the ticket closes (t-1221).
+        self.stop_jobs(ticket, facts)?;
         let github = self.github.for_ticket(ticket.id);
         // The record names the PR once its open is recorded. A crash between
         // the open and that event leaves no number, so a close looks the lane
@@ -35,10 +37,12 @@ impl Conductor<'_> {
             &ticket.branch,
         ) {
             (Some(pr), ..) => Some(pr),
-            (None, Some(lane), Some(_), _) => {
-                github.find_pr(&ticket.repo, &pr_branch(ticket, lane))?
-            }
-            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch)?,
+            (None, Some(lane), Some(_), _) => github.find_pr(
+                &ticket.repo,
+                &pr_branch(ticket, lane),
+                ticket.branch.is_none().then_some(ticket.created_at),
+            )?,
+            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch, None)?,
             _ => None,
         };
         // A close request does not say whether its PR merged. GitHub does, and
@@ -167,7 +171,13 @@ impl Conductor<'_> {
             let unblocked = unblocked.to_vec();
             Event::AfterMerge { unblocked }.to_row()
         };
-        self.store.finish_ticket(self.held(ticket.id), event)?;
+        // A close with no merge withdraws the questions to the owner still
+        // waiting on the ticket; a merged ticket's stay, so its post-merge
+        // checks survive (console-api.md, Kinds, `question`).
+        let withdrawn = (!merged)
+            .then(|| crate::store::withdrawn_line(ticket.id, facts.close_reason.as_deref()));
+        self.store
+            .finish_ticket(self.held(ticket.id), withdrawn.as_deref(), event)?;
         Ok(())
     }
 
@@ -272,11 +282,65 @@ impl Conductor<'_> {
     /// job starts while these are stopped.
     ///
     /// Each stop is recorded as `job.stopped` with the reason `ticket closed`
-    /// and the worktree's head and uncommitted paths read before it; no
-    /// report goes out, since the ticket is closing.
+    /// (`ticket merged` for a merge) and the worktree's head and uncommitted
+    /// paths read before it; no report goes out, since the ticket is closing.
     pub(super) fn stop_jobs(&self, closing: &Ticket, facts: &Facts) -> Result<(), ConductorError> {
+        let why = match facts.close_reason {
+            Some(_) => CLOSE_STOP,
+            None => MERGE_STOP,
+        };
+        self.stop_open(closing, facts, None, why)
+    }
+
+    /// Record that the merge call is under way (a merge hold set meanwhile
+    /// is a wait), then stop each check job of the ticket still open: the
+    /// merge is not made over a check that runs, and the call is the pass's
+    /// last act, so no check starts after this. The record's write also
+    /// writes any job end the pass held, so a job left open here is one no
+    /// pass is waiting on (t-1221).
+    #[inline(never)]
+    pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
+        self.check_merge_hold(ticket.id)?;
+        match self.store.begin_merge(self.held(ticket.id)) {
+            Ok(Some(hold)) => return Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+            Ok(None) => {}
+            Err(StoreError::Blocked { by, .. }) => {
+                return Err(Halt::Wait(
+                    Step::Merge,
+                    Wait::Blockers(format!(
+                        "waiting for {}",
+                        by.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                ));
+            }
+            Err(error) => return Err(ConductorError::Store(error).into()),
+        }
+        self.stop_open(ticket, facts, Some(JobKind::Check), MERGE_CHECK_STOP)?;
+        Ok(())
+    }
+
+    /// Stop and end each unfinished job of the ticket of `kind` (any kind
+    /// for `None`), recording `why`. A job runs on the host its run is on:
+    /// the stop, the read of its result and the release of its slot go through
+    /// that host's runner, as a host check's own run does.
+    #[inline(never)]
+    fn stop_open(
+        &self,
+        closing: &Ticket,
+        facts: &Facts,
+        kind: Option<JobKind>,
+        why: &str,
+    ) -> Result<(), ConductorError> {
         let ticket = closing.id;
-        let jobs = self.store.unfinished_jobs(ticket)?;
+        let jobs: Vec<Job> = self
+            .store
+            .unfinished_jobs(ticket)?
+            .into_iter()
+            .filter(|job| kind.is_none_or(|kind| job.kind == kind))
+            .collect();
         let state = match jobs.is_empty() {
             true => None,
             false => self.git.state(&closing.repo, ticket)?,
@@ -290,8 +354,11 @@ impl Conductor<'_> {
             if !facts.stopped.iter().any(|(stopped, _)| *stopped == job.id) {
                 let stopped = Event::JobStopped {
                     job: job.id,
-                    by: facts.closed_by.clone().unwrap_or_default(),
-                    why: Some(CLOSE_STOP.to_string()),
+                    by: facts
+                        .closed_by
+                        .clone()
+                        .unwrap_or_else(|| "yardd".to_string()),
+                    why: Some(why.to_string()),
                     head: state.as_ref().map(|state| state.head.clone()),
                     uncommitted: state
                         .as_ref()
@@ -300,22 +367,55 @@ impl Conductor<'_> {
                 };
                 self.append(ticket, &stopped)?;
             }
-            self.jobs.stop(&job.key)?;
-            let handle = match job.handle {
-                Some(handle) => Some(JobHandle(handle)),
-                None => self.jobs.find(&job.key)?,
-            };
-            let (log, tokens, usage) = match handle {
-                Some(handle) => {
-                    let result = self.jobs.result(&handle)?;
-                    (result.log, result.tokens, result.usage)
-                }
-                None => (String::new(), None, Usage::default()),
-            };
+            let (log, tokens, usage) = self.on_host_of(&job, |jobs| {
+                jobs.stop(&job.key)?;
+                let handle = match &job.handle {
+                    Some(handle) => Some(JobHandle(handle.clone())),
+                    None => jobs.find(&job.key)?,
+                };
+                Ok(match handle {
+                    Some(handle) => {
+                        let result = jobs.result(&handle)?;
+                        (result.log, result.tokens, result.usage)
+                    }
+                    None => (String::new(), None, Usage::default()),
+                })
+            })?;
             self.store
                 .finish_job_using(job.id, JobState::Failed, &log, tokens, &usage)?;
         }
         Ok(())
+    }
+
+    /// Run `act` with the job runner of the host `job`'s run is on: this
+    /// pass's own for a job on its host, else the other host's through
+    /// `others`, so its slot there is freed. A pass with no `others` reaches
+    /// its own host only. An error when the host does not answer: the caller
+    /// waits for it, and the job stays open for the next try.
+    fn on_host_of<T>(
+        &self,
+        job: &Job,
+        act: impl FnOnce(&dyn JobRunner) -> Result<T, PortError>,
+    ) -> Result<T, ConductorError> {
+        let host = match self.store.job_placed(job.id)? {
+            Some((_, _, host)) if host != self.host => host,
+            _ => return Ok(act(self.jobs)?),
+        };
+        let Some(others) = self.others else {
+            return Ok(act(self.jobs)?);
+        };
+        let checks = self.settings().host_checks();
+        let check = checks.iter().find(|check| check.host == host);
+        let check = check.map_or("", |check| check.name.as_str());
+        let mut act = Some(act);
+        let mut done = None;
+        others.on_host(&host, check, &mut |_, jobs| {
+            done = act.take().map(|act| act(jobs));
+        })?;
+        match done {
+            Some(done) => Ok(done?),
+            None => Err(PortError::HostDown { host }.into()),
+        }
     }
 
     /// The resolution note: what was done, and nothing else (descriptions.md,
@@ -376,16 +476,20 @@ impl Conductor<'_> {
                     kind: k,
                     rule: r,
                     commit,
+                    ..
                 } if *k == kind && *commit == facts.head && r == rule => Some(*job),
                 _ => None,
             })
         };
         let cut = result.cut;
-        let logs = vec![result.log];
+        let context = self.context_seen(spec.ticket, kind, job, &result)?;
+        let logs = park_logs(kind, &result);
         let retried = facts
             .retried
             .into_iter()
-            .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
+            .filter(|(k, c, rule)| {
+                *k == kind && *c == facts.head && rule != QUOTA && rule != CONTEXT_FULL
+            })
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
         // The retry that spent the shared budget (`no_result`, `cut` or
@@ -441,7 +545,7 @@ impl Conductor<'_> {
         Ok(Halt::Park(ParkReport {
             step,
             reason: ParkReason::JobFailed,
-            seen,
+            seen: context.unwrap_or(seen),
             logs,
         }))
     }

@@ -8,11 +8,17 @@
 //! `yardd` runs. That the fixtures match the server's reads is yard's own tests' (the console
 //! tests rebuild each fixture from a store), so this test does not compare them again (P-4552).
 //!
-//! That target directory is `target/yard-live`. The QA driver (`src/qa.rs`) starts its `yardd` with
+//! That target directory is `target/yard-live`. Every test process builds into it (nextest runs each
+//! test in its own), and cargo on macOS replaces its outputs even when nothing changed, so no test
+//! starts a program from there: each process takes its own under `yard-live/run/<pid>`, and builds
+//! and takes them under one lock (t-1528). The QA driver (`src/qa.rs`) starts its `yardd` with
 //! the same [`Live`].
 
+use std::fs::File;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -28,7 +34,7 @@ use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
-/// `yardd` and the example, built once for every test in the run.
+/// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
     yardd: PathBuf,
     yard: PathBuf,
@@ -38,30 +44,86 @@ struct Built {
 fn built() -> &'static Built {
     static BUILT: OnceLock<Built> = OnceLock::new();
     BUILT.get_or_init(|| {
-        let yard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard");
-        // The test binary is `<target>/debug/deps/<name>`: yard builds in `<target>/yard-live`, so
-        // it never waits on the lock of the build that runs this test.
-        let exe = std::env::current_exe().unwrap();
-        let target = exe.ancestors().nth(3).unwrap().join("yard-live");
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let out = Command::new(cargo)
-            .args(["build", "--locked", "--bins", "--example", "app_store"])
-            .current_dir(&yard)
-            .env("CARGO_TARGET_DIR", &target)
-            .stdin(Stdio::null())
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "yard did not build:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        Built {
-            yardd: target.join("debug/yardd"),
-            yard: target.join("debug/yard"),
-            app_store: target.join("debug/examples/app_store"),
-        }
+        let target = target();
+        build_and_take(&target, || own_dir(&target.join("run")), || ())
     })
+}
+
+/// The target directory yard builds in. The test binary is `<target>/debug/deps/<name>`: yard
+/// builds in `<target>/yard-live`, so it never waits on the lock of the build that runs this test.
+fn target() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors().nth(3).unwrap().join("yard-live")
+}
+
+/// Builds yard in `target` and takes its programs into the directory `own` makes, all under
+/// [`lock`]. `held` runs before the build and after the last program is taken, for the test of
+/// that.
+fn build_and_take(target: &Path, own: impl FnOnce() -> PathBuf, held: impl Fn()) -> Built {
+    let yard = Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard");
+    let _lock = lock(target);
+    held();
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let out = Command::new(cargo)
+        .args(["build", "--locked", "--bins", "--example", "app_store"])
+        .current_dir(&yard)
+        .env("CARGO_TARGET_DIR", target)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "yard did not build:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let own = own();
+    let take = |from: &str, name: &str| {
+        let (from, to) = (target.join("debug").join(from), own.join(name));
+        // As cargo takes its own outputs: a copy on macOS (a clone, which takes no space),
+        // where hard linked programs can be killed, and a hard link elsewhere.
+        if cfg!(target_os = "macos") {
+            std::fs::copy(&from, &to).map(drop).unwrap();
+        } else {
+            std::fs::hard_link(&from, &to).unwrap();
+        }
+        to
+    };
+    let built = Built {
+        yardd: take("yardd", "yardd"),
+        yard: take("yard", "yard"),
+        app_store: take("examples/app_store", "app_store"),
+    };
+    held();
+    built
+}
+
+/// The lock of `yard-live`, held until the file is dropped: no process builds there while another
+/// builds or takes the programs.
+fn lock(target: &Path) -> File {
+    std::fs::create_dir_all(target).unwrap();
+    let file = File::create(target.join("app-tests.lock")).unwrap();
+    file.lock().unwrap();
+    file
+}
+
+/// A new directory for this process under `run`, after removing those of processes that have
+/// ended: each holds the lock on its `alive` file for as long as it runs. Call it under [`lock`].
+fn own_dir(run: &Path) -> PathBuf {
+    static ALIVE: OnceLock<File> = OnceLock::new();
+    std::fs::create_dir_all(run).unwrap();
+    for entry in std::fs::read_dir(run).unwrap() {
+        let dir = entry.unwrap().path();
+        let ended = File::open(dir.join("alive")).map_or(true, |f| f.try_lock().is_ok());
+        if ended {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    let own = run.join(std::process::id().to_string());
+    std::fs::create_dir(&own).unwrap();
+    let alive = File::create(own.join("alive")).unwrap();
+    alive.lock().unwrap();
+    ALIVE.set(alive).unwrap();
+    own
 }
 
 /// A running `yardd` on a store of its own, killed and its directory removed when dropped.
@@ -82,21 +144,36 @@ impl Drop for Live {
     }
 }
 
+/// Stores started by this process: each start takes the next count, so no two folders match.
+static STORES: AtomicUsize = AtomicUsize::new(0);
+
 impl Live {
+    /// Starts `yardd` on a store of its own. `name` says who asked; it only reaches the panic.
     pub(crate) fn start(name: &str) -> Live {
-        // The port is free when chosen, and another process may take it before `yardd` binds it:
-        // `yardd` then exits, and the whole start is tried again on a new port and a new store.
-        for attempt in 0..5 {
-            if let Some(live) = Live::try_start(&format!("{name}{attempt}")) {
-                return live;
-            }
-        }
-        panic!("yardd did not start in 5 tries");
+        Live::start_with(name, &built().yardd)
     }
 
-    fn try_start(name: &str) -> Option<Live> {
+    /// As [`Live::start`], with `yardd` as the program to run in place of the built one.
+    fn start_with(name: &str, yardd: &Path) -> Live {
+        // The port is free when chosen, and another process may take it before `yardd` binds it:
+        // `yardd` then exits, and the whole start is tried again on a new port and a new store.
+        let mut last = String::new();
+        for _ in 0..5 {
+            match Live::try_start(yardd) {
+                Ok(live) => return live,
+                Err(stderr) => last = stderr,
+            }
+        }
+        panic!("yardd did not start in 5 tries for {name}; its last stderr:\n{last}");
+    }
+
+    /// One start: the live `yardd`, or yardd's stderr when it exited before it answered.
+    fn try_start(yardd: &Path) -> Result<Live, String> {
         let built = built();
-        let dir = std::env::temp_dir().join(format!("yard-live-{name}-{}", std::process::id()));
+        // The folder holds the pid and a count, never the caller's name: `yardd`'s socket is
+        // `<dir>/yardd.sock`, and macOS takes at most 103 bytes of a path (t-1375).
+        let count = STORES.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("yard-live-{}-{count}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -108,7 +185,9 @@ impl Live {
         let mut lines = out.lines();
         let session = lines.next().unwrap();
         let role = lines.next().unwrap();
-        let daemon = Command::new(&built.yardd)
+        // A file, not a pipe: `yardd` writes for as long as it runs, and nothing reads a pipe here.
+        let stderr_path = dir.join("yardd.err");
+        let daemon = Command::new(yardd)
             .arg("--config")
             .arg(dir.join("yard.toml"))
             .env_clear()
@@ -117,7 +196,7 @@ impl Live {
             .env("TZ", "UTC")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
             .spawn()
             .unwrap();
         let origin = format!("http://127.0.0.1:{port}");
@@ -133,7 +212,7 @@ impl Live {
         let start = Instant::now();
         while nav::get(&*live.http, &live.origin).is_err() {
             if live.daemon.try_wait().unwrap().is_some() {
-                return None;
+                return Err(std::fs::read_to_string(&stderr_path).unwrap_or_default());
             }
             assert!(
                 start.elapsed() < Duration::from_secs(60),
@@ -141,7 +220,7 @@ impl Live {
             );
             std::thread::sleep(Duration::from_millis(100));
         }
-        Some(live)
+        Ok(live)
     }
 
     /// A post from flywheel through `yard post`, which `yardd` writes: its id.
@@ -279,7 +358,8 @@ fn run(program: &Path, args: impl FnOnce(&mut Command) -> &mut Command) -> Strin
     let out = args(&mut command).output().unwrap();
     assert!(
         out.status.success(),
-        "{command:?}: {}",
+        "{command:?} ended with {}: {}",
+        out.status,
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
@@ -324,7 +404,7 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
         page.topics.iter().find(|t| t.id == id).unwrap().unread
     };
     assert!(unread(), "a role's reply leaves the thread unread");
-    thread::seen(fetch, origin, id, note).unwrap();
+    thread::seen(fetch, origin, id, note, 0).unwrap();
     assert!(!unread(), "the owner's last look clears it");
     thread::reply(fetch, origin, id, "Thanks.", &[], Some(note), &[], None).unwrap();
     let read = thread::get(fetch, origin, id).unwrap();
@@ -522,4 +602,140 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     redrawn(&mut rt, "the hidden channel gone", |rt| {
         !has(rt, &format!("channel-{more}"))
     });
+}
+
+/// `yardd`'s socket is `<store>/yardd.sock` and macOS takes at most 103 bytes of it, so a long
+/// caller name must not lengthen the store's folder name (t-1375).
+#[test]
+fn a_long_caller_name_gets_a_short_store_folder() {
+    let live = Live::start(&"n".repeat(40));
+    let folder = live.dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        folder.len() <= 32,
+        "the store's folder name is {} bytes: {folder}",
+        folder.len()
+    );
+    // yardd's socket is `<temp dir>/<folder>/yardd.sock`, and macOS takes 103 bytes of it. The
+    // check's temp dir is about 55 bytes, so the path must fit one of 70 bytes.
+    let socket = 70 + "/".len() + folder.len() + "/yardd.sock".len();
+    assert!(
+        socket <= 103,
+        "a 70-byte temp dir gives a {socket}-byte socket path"
+    );
+}
+
+/// Two stores started by one process get two folders, so neither start can reuse the other's
+/// (t-1375).
+#[test]
+fn two_stores_in_one_process_have_different_folders() {
+    let first = Live::start("twice");
+    let second = Live::start("twice");
+    assert_ne!(first.dir, second.dir);
+}
+
+/// A `yardd` that exits before it answers fails each start, and the panic shows the stderr of the
+/// last start (t-1375).
+#[test]
+fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
+    let _alone = crate::ended::PANIC_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // The stub numbers its runs in a counter file, so each start's stderr names its attempt.
+    let stub = std::env::temp_dir().join(format!("yard-live-stub-{}", std::process::id()));
+    let count = stub.with_extension("count");
+    std::fs::write(
+        &stub,
+        format!(
+            "#!/bin/sh\nn=$(cat '{0}' 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > '{0}'\n\
+             echo \"stub yardd refused its socket: attempt $n\" >&2\nexit 1\n",
+            count.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let failed = std::panic::catch_unwind(|| Live::start_with("stub", &stub));
+    let _ = std::fs::remove_file(&stub);
+    let _ = std::fs::remove_file(&count);
+    let payload = failed
+        .err()
+        .expect("a yardd that exits must fail the start");
+    let message = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied())
+        .unwrap_or_default();
+    assert!(
+        message.contains("yardd did not start in 5 tries"),
+        "the panic: {message}"
+    );
+    assert!(
+        message.contains("attempt 5"),
+        "the last start's stderr is not in the panic: {message}"
+    );
+    assert!(
+        !message.contains("attempt 4"),
+        "an earlier start's stderr is in the panic: {message}"
+    );
+}
+
+/// The programs a test starts are not replaced when another test's process builds yard, as each
+/// nextest process does (t-1528). Cargo on macOS removes and copies its outputs on every build,
+/// fresh or not. Linux hard links them and leaves a link that is already right, so the test first
+/// puts a copy in each program's place, which is what macOS has there.
+#[test]
+fn another_process_s_build_leaves_the_programs_a_test_starts_in_place() {
+    use std::os::unix::fs::MetadataExt;
+    let built = built();
+    let programs = [&built.yardd, &built.yard, &built.app_store];
+    for program in programs {
+        let copy = program.with_extension(format!("copy-{}", std::process::id()));
+        std::fs::copy(program, &copy).unwrap();
+        std::fs::rename(&copy, program).unwrap();
+    }
+    let files = || programs.map(|p| std::fs::metadata(p).unwrap().ino());
+    let before = files();
+    // As `built` does in another process: no build runs while a third takes the programs.
+    let _lock = lock(&target());
+    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+        .args(["build", "--locked", "--bins", "--example", "app_store"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../yard"))
+        .env("CARGO_TARGET_DIR", target())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(files(), before, "replaced among {programs:?}");
+}
+
+/// No other process can build while one builds and takes the programs: at both ends of that, the
+/// lock is refused to a second holder, which `flock` treats the same in this process as in
+/// another (t-1528).
+#[test]
+fn building_and_taking_the_programs_holds_the_lock_from_end_to_end() {
+    let target = target();
+    let again = built().app_store.with_file_name("again");
+    let checks = std::cell::Cell::new(0);
+    build_and_take(
+        &target,
+        || {
+            std::fs::create_dir(&again).unwrap();
+            again.clone()
+        },
+        || {
+            let other = File::open(target.join("app-tests.lock")).unwrap();
+            assert!(other.try_lock().is_err(), "another process could build");
+            checks.set(checks.get() + 1);
+        },
+    );
+    assert_eq!(checks.get(), 2);
+    std::fs::remove_dir_all(&again).unwrap();
+}
+
+/// A program that a signal ended printed nothing, so the panic names the signal (t-1528).
+#[test]
+#[should_panic(expected = "signal: 9")]
+fn a_program_that_a_signal_ends_is_named_in_the_panic() {
+    let _alone = crate::ended::PANIC_TESTS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    run(Path::new("/bin/sh"), |c| c.args(["-c", "kill -9 $$"]));
 }

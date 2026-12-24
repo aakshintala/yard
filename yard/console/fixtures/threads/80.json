@@ -6,9 +6,12 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Sign-in page wording",
   "state": "closed",
   "owes": [],
@@ -16,7 +19,9 @@
   "last": "",
   "closed_at": 1795977600000,
   "closed_by": "owner",
+  "resolution": null,
   "work": "identities",
+  "place": "#identities",
   "headline": null,
   "subscribers": [
     "owner",
@@ -32,6 +37,8 @@
     {
       "id": 80,
       "at": 1795976400000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "The sign-in page reads like a legal notice.",
@@ -43,6 +50,8 @@
       "headline": "The sign-in page reads like a legal notice.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -52,11 +61,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 81,
       "at": 1795977000000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "reply",
       "text": "Rewritten.",
@@ -68,6 +80,8 @@
       "headline": "Rewritten in plain words: one line on what a passkey is.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -77,11 +91,14 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     },
     {
       "id": 82,
       "at": 1795977600000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "closed",
       "text": "",
@@ -93,6 +110,8 @@
       "headline": "",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -102,7 +121,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -126,6 +146,7 @@
   "reading": [],
   "root_text": "The sign-in page reads like a legal notice.",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [
     "design"
@@ -134,5 +155,7 @@
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

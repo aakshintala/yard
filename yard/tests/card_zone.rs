@@ -1,9 +1,7 @@
 //! The zone the times on cards are written in (`[console] time_zone`). The
 //! zone is the process's, so this file holds one test: it is its own process.
 
-use yard::store::cards::{
-    clock_words, host_card, recorded_answer_card, set_process_zone, token_cap_card,
-};
+use yard::store::cards::{clock_words, host_card, set_process_zone, token_cap_card};
 use yard::types::Timestamp;
 
 const HOUR: i64 = 3_600_000;
@@ -44,29 +42,30 @@ fn cards_write_their_times_in_the_configured_zone_across_a_daylight_saving_chang
     let winter = utc(2026, 3, 8, 2, 30);
     assert_eq!(clock_words(winter, utc(2026, 3, 8, 12, 0)), "7 Mar 18:30");
 
-    // The three cards that carry a time.
+    // The cards that carry a time.
     let now = utc(2026, 3, 9, 13, 0);
     let since = utc(2026, 3, 9, 2, 30);
-    let host = host_card("box", false, since, now, 2, "flywheel");
+    let host = host_card("box", false, since, now, 2, "flywheel", &Default::default());
     assert_eq!(host.first, "Box has been unreachable since 8 Mar 19:30");
     assert!(
         host.evidence[0].starts_with("Down since 8 Mar 19:30, "),
         "{:?}",
         host.evidence
     );
-    let review = host_card("box", true, since, now, 0, "flywheel");
+    let review = host_card("box", true, since, now, 0, "flywheel", &Default::default());
     assert_eq!(
         review.first,
         "The review worker has been unreachable since 8 Mar 19:30"
     );
-    let said = recorded_answer_card("builder", "Yes", since, now);
-    assert!(
-        said.evidence[1].starts_with("Said at 8 Mar 19:30, "),
-        "{:?}",
-        said.evidence
-    );
     let turns = utc(2026, 3, 10, 0, 0);
-    let cap = token_cap_card("builder", 12_400_000, 12_000_000, turns, now);
+    let cap = token_cap_card(
+        "builder",
+        12_400_000,
+        12_000_000,
+        turns,
+        now,
+        &Default::default(),
+    );
     assert_eq!(cap.means, "Its work waits until 17:00.");
     assert_eq!(
         cap.evidence[1],

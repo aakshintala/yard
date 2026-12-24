@@ -17,11 +17,13 @@ use crate::types::Timestamp;
 use parks::red_main_fix;
 
 mod adopted_output;
+mod asks;
 mod basics;
 mod board;
 mod cards;
 mod charter;
 mod commands;
+mod commitment_waits;
 mod decisions;
 mod entry;
 mod environment_evidence;
@@ -29,14 +31,18 @@ mod export;
 mod finding_cause;
 mod model_move;
 mod parks;
+mod plan;
+mod plan_review;
 mod recipients;
 mod red_main_verify;
+mod report;
 mod ruling_reason;
 mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
 mod subscriptions;
 mod tickets;
+mod work_edit;
 
 /// A quote of a line that still shows each of `open`, as a Verifier
 /// that keeps them open gives (D-203-1).
@@ -560,6 +566,34 @@ fn parked_after_the_pr_opens(name: &str) -> World {
     world
 }
 
+/// t-1525: a build whose context filled up leaves an empty text and the
+/// error in `stderr`. It is tried once more, and a second such failure parks
+/// saying that the context filled up.
+#[test]
+fn t1525_a_build_that_filled_its_context_is_retried_and_named() {
+    let world = World::new("t1525-context-filled");
+    world.new_ticket("Work", &[]);
+    let error = "Autocompact is thrashing: the context refilled to the limit within 3 turns \
+                 of the previous compact, 3 times in a row.";
+    for _ in 0..2 {
+        world
+            .jobs
+            .script_text(JobKind::Build, JobState::Failed, JobOutput::None, "");
+        world.jobs.script_errors(JobKind::Build, error);
+    }
+    let park = drive(&world);
+    assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+    let builds = world.jobs.started();
+    let builds = builds.iter().filter(|spec| spec.kind == JobKind::Build);
+    let seen = park.value["report"]["seen"].as_str().unwrap();
+    assert_eq!(
+        (builds.count(), seen.contains("context")),
+        (2, true),
+        "{}",
+        park.text
+    );
+}
+
 const NOTE: &str = "Keep that commit and go on.";
 
 /// `world` with a repo's own `pr.md` that puts back `{decisions}`: the
@@ -784,6 +818,7 @@ fn run_wires_the_live_adapters_from_the_config() {
             "job.model_picked",
             "wip.saved",
             "questions.done",
+            "build.baseline",
             "job.model_picked",
             "wip.saved",
             "build.done",
@@ -796,9 +831,9 @@ fn run_wires_the_live_adapters_from_the_config() {
     );
     assert_eq!(events[2]["payload"]["model"], "model-a");
     assert_eq!(events[2]["payload"]["provider"], "model:model-a");
-    assert_eq!(events[5]["payload"]["model"], "model-a");
-    assert_eq!(events[12]["payload"]["pr"], 1);
-    let pushed = events[11]["payload"]["commit"].as_str().unwrap();
+    assert_eq!(events[6]["payload"]["model"], "model-a");
+    assert_eq!(events[13]["payload"]["pr"], 1);
+    let pushed = events[12]["payload"]["commit"].as_str().unwrap();
     let remote = crate::testing::command("git")
         .args([
             "-C",
@@ -810,7 +845,7 @@ fn run_wires_the_live_adapters_from_the_config() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
     // The check job's save is on the remote at the wip ref.
-    let saved = events[9]["payload"]["commit"].as_str().unwrap();
+    let saved = events[10]["payload"]["commit"].as_str().unwrap();
     let wip = crate::testing::command("git")
         .args(["-C", dir.join("remote.git").to_str().unwrap()])
         .args(["rev-parse", "refs/yard/wip/yard/t-1"])
@@ -937,7 +972,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), 0, "h", "j")
         .unwrap();
     let root = world
         .yard(&[

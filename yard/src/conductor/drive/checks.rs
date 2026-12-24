@@ -3,13 +3,53 @@
 use super::*;
 use crate::config::QUARANTINE_DIR;
 use crate::ports::git::{DirFile, Worktree};
+use crate::ports::job_runner::live::is_rerun_log;
 use crate::store::Quarantine;
 
 /// The directory and name of the quarantine list before it became a
 /// directory.
 const OLD_QUARANTINE_LIST: (&str, &str) = ("yard/scripts", "quarantine.txt");
 
+/// Add `result`'s flaky tests to its failed ones, for a repo whose `flake`
+/// is `fail`. Not when its log is the rerun's, which says they passed: a
+/// failed check names only tests its log says failed (t-1386).
+pub(super) fn fail_flaky(result: &mut JobResult) {
+    if is_rerun_log(&result.log) {
+        return;
+    }
+    let JobOutput::Check { failed, flaky, .. } = &mut result.output else {
+        return;
+    };
+    for test in flaky.iter() {
+        if !failed.contains(test) {
+            failed.push(test.clone());
+        }
+    }
+}
+
 impl Conductor<'_> {
+    /// Tests whose merged fix is not in this head's history.
+    pub(super) fn lacks_fix(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        tests: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        let Some(worktree) = self.worktree_of(ticket.id)? else {
+            return Ok(Vec::new());
+        };
+        let mut lacks = Vec::new();
+        for name in tests {
+            let test = crate::conductor::test_identity(name);
+            if let Some((_, fix)) = self.store.merged_fix(&ticket.repo, test)?
+                && !self.git.is_ancestor(&worktree, &fix, commit)?
+                && !lacks.iter().any(|name| name == test)
+            {
+                lacks.push(test.to_string());
+            }
+        }
+        Ok(lacks)
+    }
     /// CI failed on the pushed head for good and the ticket parks
     /// `ci_failed`: when a local check passed that head, and a failed test
     /// has no flake record, the pass looked like a stale cache (repos.md
@@ -121,7 +161,8 @@ impl Conductor<'_> {
             self.quarantined(ticket.id, commit)?
         };
         let held = self.held(ticket.id);
-        self.store.file_seen_unless_quarantined(
+        let lacks = self.lacks_fix(ticket, commit, tests)?;
+        self.store.file_seen_with_lacks(
             held,
             "flake.seen",
             "flake.filed",
@@ -131,6 +172,8 @@ impl Conductor<'_> {
                 filing: self.settings().file_flake_tickets(),
             },
             &then,
+            commit,
+            &lacks,
         )?;
         Ok(())
     }
@@ -213,6 +256,39 @@ impl Conductor<'_> {
         self.check_ended(ticket, facts, job, commit, result)
     }
 
+    /// The rerun's original failures that are absent from the latest verdict
+    /// for this head. Log names can be bare while verdict names are full.
+    pub(super) fn rerun_passed_tests(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        tests: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        let verdict = if self.settings().ci_verdict().is_some() {
+            self.last_verdict(ticket.id, commit)?
+        } else {
+            None
+        };
+        Ok(tests
+            .iter()
+            .filter(|test| {
+                let name = crate::conductor::test_identity(test);
+                !verdict.as_ref().is_some_and(|verdict| {
+                    verdict
+                        .failures
+                        .tests
+                        .iter()
+                        .any(|failed| failed.test == name)
+                        || verdict
+                            .forgiven
+                            .iter()
+                            .any(|failed| crate::conductor::test_identity(failed) == name)
+                })
+            })
+            .cloned()
+            .collect())
+    }
+
     /// CI went green on `commit` only after its rerun, and the repo's `flake
     /// = fail` counts that as a failure: the rerun's tests not yet sighted
     /// on `commit` are recorded, and the ticket parks `ci_failed` as one
@@ -222,10 +298,10 @@ impl Conductor<'_> {
         ticket: &Ticket,
         facts: &Facts,
         commit: CommitSha,
+        passed_tests: &[String],
     ) -> Result<(), Halt> {
         let recorded = self.events(ticket.id)?;
-        let tests: Vec<String> = facts
-            .rerun_tests
+        let tests: Vec<String> = passed_tests
             .iter()
             .filter(|test| {
                 !recorded.iter().any(|event| {
@@ -239,9 +315,9 @@ impl Conductor<'_> {
             self.flakes_seen(ticket, &commit, &tests, Seen::Ci, None)?;
         }
         let short = &commit.0[..commit.0.len().min(7)];
-        let named = match facts.rerun_tests.is_empty() {
+        let named = match passed_tests.is_empty() {
             true => String::new(),
-            false => format!(" (failed first: {})", facts.rerun_tests.join(", ")),
+            false => format!(" (failed first: {})", passed_tests.join(", ")),
         };
         Err(Halt::Park(ParkReport {
             step: next_step(self.shape(ticket), facts),
@@ -414,6 +490,7 @@ impl Conductor<'_> {
         // that the command rewrites is a change too.
         let before_diff = self.git.worktree_diff(worktree)?;
         let spec = JobSpec {
+            edit: false,
             models: None,
             lane: Default::default(),
             slot: None,
@@ -628,14 +705,8 @@ impl Conductor<'_> {
         // The repo's `flake = fail`: a test that passed its rerun is a failed
         // test beside those that failed it too, whether or not another test
         // failed its rerun.
-        if self.settings().flake() == FlakePolicy::Fail
-            && let JobOutput::Check { failed, flaky, .. } = &mut result.output
-        {
-            for test in flaky.iter() {
-                if !failed.contains(test) {
-                    failed.push(test.clone());
-                }
-            }
+        if self.settings().flake() == FlakePolicy::Fail {
+            fail_flaky(&mut result);
         }
         let short = &commit.0[..commit.0.len().min(7)];
         // The check ran with a lane token its runner lost in yard's own
@@ -711,8 +782,10 @@ impl Conductor<'_> {
     }
 
     /// The local check on `commit` failed. A branch that lacks main's head
-    /// is stale: whatever failed, main is merged in and the check runs again
-    /// before any repair or base verdict (D-241-1). When the lane can repair
+    /// is stale: main is merged in and the check runs again before any
+    /// repair or base verdict (D-241-1), unless the failure is a format or
+    /// lint failure, or repeats one that failed on the head the merge of
+    /// main `commit` is was made onto (t-1226): no merge fixes those. When the lane can repair
     /// it (a failed test the base does not share, or no test named), the head
     /// was made by a build or fix job, and that round has not used its
     /// repair, record `check.failed`: the next position sends the job back.
@@ -726,14 +799,44 @@ impl Conductor<'_> {
         result: JobResult,
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
-        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree, Vec::new())? {
+        // A format or lint failure, or one that failed again on the merge of
+        // main made for it, is the change's own: no merge of main fixes it,
+        // so it goes on to the repair with none (t-1226).
+        let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
+        let no_merge = check_repeat::no_merge_fixes(&failures)
+            || !check_repeat::repeated(facts, &commit, &failures).is_empty()
+            || check_repeat::unnamed_too_often(facts, &failures);
+        let named = check_repeat::is_named(&failures);
+        let recorded = {
+            let (tests, running) = failure_of(&result.output);
+            Event::CheckFailed {
+                job,
+                commit: commit.clone(),
+                tests,
+                running,
+                log: result.log.clone(),
+                named,
+            }
+        };
+        if !no_merge
+            && self.merge_main_recording(
+                ticket.id,
+                Step::Check,
+                worktree,
+                &commit,
+                (Vec::new(), failures),
+                Some(recorded),
+            )?
+        {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the
         // lane's last build or fix back once, whatever the failed tests do on the
         // base: the merge's own grant (D-241-1). With that spent it is the
-        // repair failing: no second repair and no host ticket.
-        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired {
+        // repair failing: no second repair and no host ticket. Not for a scan
+        // main fails too, unless the ticket is to fix main (t-1531).
+        let mains_scan = check_repeat::main_fails_the_scan(&result.output) && !ticket.fixes_main;
+        if facts.merge_grant && facts.head_job.is_some() && !facts.repaired && !mains_scan {
             let (tests, running) = failure_of(&result.output);
             let log = result.log;
             let event = Event::CheckFailed {
@@ -742,6 +845,7 @@ impl Conductor<'_> {
                 tests,
                 running,
                 log,
+                named,
             };
             return Ok(self.append(ticket.id, &event)?);
         }
@@ -851,6 +955,7 @@ impl Conductor<'_> {
                     tests,
                     running,
                     log,
+                    named,
                 };
                 Ok(self.append(ticket.id, &event)?)
             }
@@ -867,6 +972,7 @@ impl Conductor<'_> {
                     tests,
                     running,
                     log: log.clone(),
+                    named,
                 };
                 self.append(ticket.id, &event)?;
                 Err(Halt::Park(ParkReport {

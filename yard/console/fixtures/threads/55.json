@@ -6,9 +6,12 @@
   "from": "flywheel",
   "to": "all",
   "ticket": null,
+  "ticket_title": null,
   "ticket_repo": null,
   "label": "fiber",
   "keep_list": false,
+  "marked": false,
+  "mark": 0,
   "title": "Lane restart test hangs on a slow disk",
   "state": "open",
   "owes": [],
@@ -16,7 +19,9 @@
   "last": "One sighting so far. Watching it.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "flaky-tests",
+  "place": "#flaky-tests",
   "headline": "One sighting so far. Watching it.",
   "subscribers": [
     "flywheel"
@@ -31,6 +36,8 @@
     {
       "id": 55,
       "at": 1796212800000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "alert",
       "text": "One sighting so far. Watching it.",
@@ -42,6 +49,8 @@
       "headline": "One sighting so far. Watching it.",
       "tags": [],
       "thread": null,
+      "ticket": null,
+      "ticket_title": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -51,7 +60,8 @@
       "picked_up": [],
       "picked_up_by_all": false,
       "files": [],
-      "reactions": []
+      "reactions": [],
+      "folded": false
     }
   ],
   "summary": {
@@ -70,11 +80,14 @@
   "reading": [],
   "root_text": "One sighting so far. Watching it.",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [],
   "unread": false,
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false,
+  "standup": null
 }

@@ -631,6 +631,56 @@ fn a_ratified_decision_is_never_listed_as_an_owners_answer() {
     assert!(by.text.contains("Raise the round cap."), "{}", by.text);
 }
 
+#[test]
+fn activation_cost_reads_call1_by_role_and_window() {
+    let world = World::new("cost-call1");
+    let db = rusqlite::Connection::open(&world.config.database).unwrap();
+    for (id, role, value) in [(1, "flywheel", 100), (2, "coordinator", 900)] {
+        let key = format!("t-0-activation-5-{id}");
+        db.execute("INSERT INTO activations (id, role, subject_kind, state, key, queued_at, started_at) VALUES (?1, ?2, 'due', 'running', ?3, 1000, 1000)", rusqlite::params![id, role, key]).unwrap();
+        world
+            .store
+            .log_append(
+                &key,
+                0,
+                &[serde_json::json!({"kind":"call1_usage", "cache_write":value})],
+            )
+            .unwrap();
+    }
+    let all = world.yard(&["activation", "cost"]).unwrap().text;
+    assert!(all.contains("flywheel fresh activations, last 24h: call-1 cache write average 100.0 tokens (1 counted)"), "{all}");
+    assert!(all.contains("coordinator fresh activations, last 24h: call-1 cache write average 900.0 tokens (1 counted)"), "{all}");
+    let filtered = world
+        .yard(&[
+            "activation",
+            "cost",
+            "--role",
+            "flywheel",
+            "--call1-hours",
+            "1",
+        ])
+        .unwrap()
+        .text;
+    assert!(filtered.contains("flywheel fresh activations, last 1h: call-1 cache write average 100.0 tokens (1 counted)"), "{filtered}");
+    assert!(
+        !filtered.contains("coordinator fresh activations"),
+        "{filtered}"
+    );
+    world.clock.advance(Duration::from_secs(3601));
+    let expired = world
+        .yard(&["activation", "cost", "--call1-hours", "1"])
+        .unwrap()
+        .text;
+    assert!(!expired.contains("fresh activations, last 1h"), "{expired}");
+    assert!(
+        world
+            .yard(&["activation", "cost"])
+            .unwrap()
+            .text
+            .contains("flywheel fresh activations, last 24h")
+    );
+}
+
 /// roles.md section 1, "Areas": `yard activation cost` prints the
 /// GitHub API budget left for each App as of yardd's last call.
 #[test]
@@ -691,13 +741,14 @@ fn activation_cost_reports_the_days_helper_tokens() {
             "model-a",
             "Read the diff.",
             None,
+            false,
         )
         .unwrap();
         let helper = crate::activations::wait_helper(
             &store,
             &world.jobs,
             helper.id,
-            "flywheel",
+            Some("flywheel"),
             &mut || false,
         )
         .unwrap();
@@ -1197,6 +1248,72 @@ fn session_list_show_and_search_print_the_log_by_reader() {
     }
 }
 
+/// t-1453: a role knows a job by its key, so `yard session show` takes one
+/// and prints that job's run.
+#[test]
+fn session_show_takes_a_job_key() {
+    let world = World::new("session-show-key");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let key = format!("t-{}-build-100-1", t.id.0);
+    let batch = [serde_json::json!({"kind": "said", "at": 1_000, "text": "chose the narrow fix"})];
+    world.store.log_append(&key, 0, &batch).unwrap();
+
+    let args = ["yard", "--config", "unused.toml", "session", "show", &key];
+    let parsed = Cli::try_parse_from(args);
+    assert!(parsed.is_ok(), "{}", parsed.err().unwrap());
+    let show = world.yard(&["session", "show", &key]).unwrap();
+    assert!(show.text.contains("chose the narrow fix"), "{}", show.text);
+}
+
+/// t-1453: the brief's lookups run as written: the ticket's jobs by key,
+/// then one job's session log by the key it lists.
+#[test]
+fn the_brief_lookups_list_a_tickets_jobs_and_open_one_session_log() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("brief-lookups");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let run = world.store.start_run(t.id, "test-host").unwrap();
+    let job = world.store.new_job(run, t.id, JobKind::Build).unwrap();
+    let batch = [json!({"kind": "said", "at": 1_000, "text": "chose the narrow fix"})];
+    world.store.log_append(&job.key, 0, &batch).unwrap();
+
+    let sql = format!(
+        "SELECT key, run_id, host FROM jobs WHERE key LIKE 't-{}-%'",
+        t.id.0
+    );
+    let listed = world.yard(&["query", &sql]).unwrap();
+    assert!(listed.text.contains(&job.key), "{}", listed.text);
+    let show = world.yard(&["session", "show", &job.key]).unwrap();
+    assert!(show.text.contains("chose the narrow fix"), "{}", show.text);
+}
+
+/// t-1453: a valid job key with no session log is a usage error that names
+/// the job, not a run that does not exist.
+#[test]
+fn session_show_names_a_job_with_no_session_log() {
+    let world = World::new("session-show-no-log");
+    let t = world
+        .store
+        .new_ticket(&crate::store::testing::new_ticket("t", &[]))
+        .unwrap();
+    let key = format!("t-{}-build-100-2", t.id.0);
+
+    let err = world.yard(&["session", "show", &key]).err().unwrap();
+    let text = format!("{err:?}");
+    assert!(
+        text.contains(&format!("job {key} has no session log")),
+        "{text}"
+    );
+    assert!(!text.contains("does not exist"), "{text}");
+}
+
 #[test]
 fn read_decisions_prints_whether_each_owner_answer_was_signed() {
     let world = World::new("board-decisions");
@@ -1394,6 +1511,98 @@ fn a_record_needs_its_terms_and_is_used_and_ended() {
         "{}",
         read.text
     );
+}
+
+/// t-1452: a keep-list record for its recorder alone reads whole to the
+/// recorder and admin, and as one line with no words to another role, in
+/// every form of `read --decisions` and in `--json`; `use` by another role
+/// is refused with the same sentence.
+#[test]
+fn a_recorder_only_record_gives_another_role_one_line_and_no_words() {
+    const NOTE: &str = "for surveyor only; another role needs a confirmed record";
+    let world = World::new("recorder-only");
+    crate::store::testing::ticket(&world.store, "One", &[]);
+    let record = |subject: &[&str]| {
+        let mut args = vec![
+            "decision",
+            "record",
+            "--owner-said",
+            "Yes, the ZEBRA key.",
+            "--asked",
+            "May I rotate the ZEBRA key?",
+            "--covers",
+            "the ZEBRA key",
+            "--life",
+            "once",
+            "--keep-list",
+            "credentials",
+            "--by",
+            "surveyor",
+        ];
+        args.extend_from_slice(subject);
+        world.yard(&args).unwrap()
+    };
+    let on_ticket = record(&["--ticket", "t-1"]);
+    assert!(on_ticket.text.contains("holds"), "{}", on_ticket.text);
+    let on_topic = record(&["--title", "Rotate a key"]);
+    let topic = on_topic.value["topic"].as_i64().unwrap().to_string();
+    let on_topic = format!("D-P{topic}-1");
+
+    let forms: [(&[&str], &str); 4] = [
+        (&["--ticket", "t-1"], "D-1-1"),
+        (&["--topic", &topic], &on_topic),
+        (&["--for", "surveyor"], "D-1-1"),
+        (&["--owner"], "D-1-1"),
+    ];
+    for (form, id) in forms {
+        let mut args = vec!["read", "--decisions"];
+        args.extend_from_slice(form);
+        let other = world.yard_as("flywheel", &args).unwrap();
+        let json = other.value.to_string();
+        for read in [&other.text, &json] {
+            assert!(!read.contains("ZEBRA"), "{form:?}: {read}");
+            assert!(read.contains(id) && read.contains(NOTE), "{form:?}: {read}");
+        }
+        for whole in [
+            world.yard_as("surveyor", &args).unwrap(),
+            world.yard(&args).unwrap(),
+        ] {
+            assert!(whole.text.contains("ZEBRA"), "{form:?}: {}", whole.text);
+        }
+    }
+    // The thread it opened, which every role reads, carries no words either.
+    let thread = world
+        .yard_as("flywheel", &["read", "--topic", &topic])
+        .unwrap();
+    assert!(!thread.text.contains("ZEBRA"), "{}", thread.text);
+
+    let use_by =
+        |role: &str| world.yard(&["decision", "use", "D-1-1", "--did", "rotated", "--by", role]);
+    let refused = use_by("flywheel").unwrap_err().to_string();
+    assert!(refused.contains(NOTE), "{refused}");
+    use_by("surveyor").unwrap();
+}
+
+/// The help of `decision record` states the question-first rule and when a
+/// keep-list record waits.
+#[test]
+fn the_help_of_decision_record_states_the_keep_list_rule() {
+    let mut root = Cli::command();
+    let decision = root.find_subcommand_mut("decision").unwrap();
+    let record = decision.find_subcommand_mut("record").unwrap();
+    let help = record.render_long_help().to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    for said in [
+        "For break-glass use",
+        "one question that names the exact action and its target",
+        "do not ask twice",
+        "in loose words, ask once and wait for the yes",
+        "After a \"yes, but\", change the plan and ask again",
+        "the exact question they said yes to",
+        "When `--for` names another role it is pending",
+    ] {
+        assert!(help.contains(said), "{said}\n{help}");
+    }
 }
 
 /// A console answer a later answer in session replaces is marked

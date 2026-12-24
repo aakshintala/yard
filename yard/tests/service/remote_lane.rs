@@ -46,6 +46,7 @@ impl RemoteLane {
 /// What the fake worker says of each job it ran.
 fn failed() -> Ended {
     Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "text".to_string(),
@@ -114,6 +115,7 @@ impl World {
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         });
         // What the worker writes reaches yardd's side of the connection.
         let receiving = connection.clone();

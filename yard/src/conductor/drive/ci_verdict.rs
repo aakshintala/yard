@@ -45,6 +45,11 @@ pub(crate) struct Posted {
     /// The runs on the head, each `[run, attempt]`.
     pub runs: Vec<(i64, u32)>,
     pub failures: Failures,
+    /// The tests in `failures` (failed and flaky) by the run that failed
+    /// them, `[run, attempt, tests]`, a run that failed none left out: which
+    /// run's new attempt is a rerun of a test (D-1520-1). Empty in an older
+    /// record.
+    pub failed_in: Vec<(i64, u32, Vec<TestId>)>,
     /// main's failing tests at `main_commit`.
     pub main_failing: Vec<TestId>,
     /// The runs on main's `main_commit`, each `[run, attempt]`: a rerun of
@@ -66,6 +71,15 @@ pub(crate) struct Decider<'a> {
     pub github: &'a dyn GitHub,
     pub repo: &'a str,
     pub flake: FlakePolicy,
+}
+
+/// Whether the public status and its recorded run and forgiveness inputs
+/// are unchanged. Failure details alone do not trigger another status post.
+fn same_post(last: &Posted, decided: &Posted) -> bool {
+    last.state == decided.state
+        && last.description == decided.description
+        && last.forgiven == decided.forgiven
+        && last.runs == decided.runs
 }
 
 /// A verdict to post once the claim is held: `None` when the last one on the
@@ -105,14 +119,7 @@ impl Conductor<'_> {
         let (decided, running) = decider.decide(fixes, &gate, &snapshot.head, last.as_ref())?;
         lay_over(&mut snapshot, &decided, running);
         let to_post = match &last {
-            Some(last)
-                if last.state == decided.state
-                    && last.description == decided.description
-                    && last.forgiven == decided.forgiven
-                    && last.runs == decided.runs =>
-            {
-                None
-            }
+            Some(last) if same_post(last, &decided) => None,
             _ => Some(decided),
         };
         Ok((Some(PrRead::Ready(snapshot)), to_post))
@@ -255,10 +262,11 @@ impl Decider<'_> {
         let failures = match reused {
             Some(last) => {
                 posted.runner_seconds = last.runner_seconds.clone();
+                posted.failed_in = last.failed_in.clone();
                 last.failures.clone()
             }
             None => {
-                let read = read_runs(github, repo, &runs, gate).and_then(|reads| {
+                let read = read_runs(github, repo, &runs, gate, Some(head)).and_then(|reads| {
                     posted.runner_seconds = reads
                         .iter()
                         .zip(&runs)
@@ -268,7 +276,16 @@ impl Decider<'_> {
                         })
                         .collect();
                     posted.runner_seconds.sort();
-                    ci::read_failures(&reads, &gate.test_jobs)
+                    let failures = ci::read_failures(&reads, &gate.test_jobs)?;
+                    for (read, run) in reads.iter().zip(&runs) {
+                        let one = std::slice::from_ref(read);
+                        let own = ci::read_failures(one, &gate.test_jobs)?;
+                        let tests: Vec<TestId> = own.tests.into_iter().chain(own.flaky).collect();
+                        if !tests.is_empty() {
+                            posted.failed_in.push((run.run.run, run.run.attempt, tests));
+                        }
+                    }
+                    Ok(failures)
                 });
                 match read {
                     Ok(failures) => failures,
@@ -370,7 +387,7 @@ impl Decider<'_> {
                     last.main_failing.iter().cloned().collect(),
                 ));
             }
-            let reads = read_runs(github, repo, &runs, gate)?;
+            let reads = read_runs(github, repo, &runs, gate, None)?;
             let failing = ci::main_failing(&reads, &gate.test_jobs)?;
             if let Err(error) = self.note_masked(repo, &commits[index..], &failing) {
                 eprintln!("yardd: checking {repo}'s masked failures: {error}");
@@ -429,14 +446,19 @@ impl Decider<'_> {
     }
 }
 
-/// Each run's jobs, with the artifact of every test job that ran.
+/// Each run's jobs, with the artifact of every test job that ran and, on
+/// `head`, the log of every test job that failed, for a stale quarantine
+/// entry (t-1252). A log GitHub cannot give leaves the job's failure as it
+/// reads without one: still a failure.
 fn read_runs(
     github: &dyn GitHub,
     repo: &str,
     runs: &[CommitRun],
     gate: &CiVerdictGate,
+    head: Option<&CommitSha>,
 ) -> Result<Vec<RunRead>, String> {
     let mut reads = Vec::new();
+    let mut logs: Option<Vec<FailedLog>> = None;
     for run in runs {
         let attempt = RunAttempt {
             run: run.run.run,
@@ -465,12 +487,33 @@ fn read_runs(
                 artifacts.insert(test_job.artifact.clone(), files);
             }
         }
+        let mut job_logs = std::collections::BTreeMap::new();
+        if let Some(head) = head {
+            for job in &jobs {
+                let failed_test_job = job.conclusion.as_deref() == Some("failure")
+                    && gate.test_jobs.iter().any(|test| test.job == job.name);
+                if !failed_test_job {
+                    continue;
+                }
+                let failed =
+                    logs.get_or_insert_with(|| github.failed_logs(repo, head).unwrap_or_default());
+                let log = failed.iter().find(|log| {
+                    log.job == job.name
+                        && (log.run == 0 || log.run == run.run.run)
+                        && (log.workflow.is_empty() || log.workflow == run.workflow)
+                });
+                if let Some(log) = log {
+                    job_logs.insert(job.name.clone(), log.log.clone());
+                }
+            }
+        }
         reads.push(RunRead {
             workflow: run.workflow.clone(),
             status: run.status.clone(),
             conclusion: run.conclusion.clone(),
             jobs,
             artifacts,
+            logs: job_logs,
         });
     }
     Ok(reads)
@@ -517,4 +560,28 @@ fn lay_over(snapshot: &mut PrSnapshot, posted: &Posted, running: bool) {
         platform: None,
         conclusion: state.conclusion(),
     });
+}
+
+#[cfg(test)]
+mod posting_tests {
+    use super::*;
+
+    #[test]
+    fn failure_details_alone_do_not_repost_the_same_verdict() {
+        let last = Posted {
+            state: "failure".into(),
+            description: "same failure".into(),
+            runs: vec![(1, 1)],
+            ..Posted::default()
+        };
+        let mut decided = last.clone();
+        decided.new.push("another failure".into());
+        decided
+            .failures
+            .other
+            .push("yard/check ended failure".into());
+        assert!(same_post(&last, &decided));
+        decided.description = "changed failure".into();
+        assert!(!same_post(&last, &decided));
+    }
 }

@@ -10,7 +10,8 @@
       "decided_by": "flywheel",
       "ratified_by": "switchyard",
       "at": 1796200000000,
-      "replaced_by": "D-44-3"
+      "replaced_by": "D-44-3",
+      "asked": "In what order does replay send the events, and how many at a time?"
     },
     {
       "id": "D-44-3",
@@ -19,7 +20,8 @@
       "decided_by": "flywheel",
       "ratified_by": "switchyard",
       "at": 1796203600000,
-      "replaced_by": null
+      "replaced_by": null,
+      "asked": null
     }
   ],
   "summary": "A Mac lane picks up where it left off after the network drops, losing no work",
@@ -29,10 +31,22 @@
     "Buffered events replay oldest first when it returns",
     "No event is written twice"
   ],
+  "has_done_when": true,
   "group": "flight",
   "host": "mac",
   "id": "t-44",
   "intro": null,
+  "sections": [
+    {
+      "title": "For the builder",
+      "text": "The Mac keeps its events until the box says it stored them."
+    },
+    {
+      "title": "Out of scope",
+      "text": "- Events older than a day"
+    }
+  ],
+  "filed_by": "flywheel",
   "issue": null,
   "issue_url": null,
   "merge_hold": null,
@@ -60,6 +74,7 @@
     "jobs": 0,
     "cost_usd": 0.0,
     "cost_jobs": 0,
+    "no_cost_jobs": 0,
     "estimated_usd": 0.0,
     "tokens": [
       {
@@ -84,6 +99,8 @@
       }
     ]
   },
+  "jobs_without_session": 0,
+  "checks_without_session": 0,
   "title": "Replay a Mac lane's events after a network break",
   "tone": "normal",
   "rounds": 1,

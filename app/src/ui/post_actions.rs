@@ -8,19 +8,21 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use rune::{
     Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col, el, row,
     text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, SwipeAction, SwipeEvent,
-    SwipeRow, SwipeSide, SwipeState, TextField,
+    Button, ButtonVariant, Dialog, IconButton, IconButtonVariant, Kit, Markdown, Menu, MenuItem,
+    SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextField,
 };
 
 use super::channel::Place;
+use super::destination_picker::{self, Choice, Picker, Sign};
 use super::thread::Read;
-use super::{Screen, State, attach, home};
+use super::{Screen, State, attach, home, image};
 use crate::client::picture::WriteError;
 use crate::client::reactions::{self, Reaction};
 use crate::client::topics;
@@ -69,11 +71,15 @@ pub struct Acts {
     picking: Option<At>,
     search: TextEdit,
     /// The post the Forward picker is open for.
-    forwarding: Option<At>,
+    pub(super) forwarding: Option<At>,
     /// Where the hover bar's More was last laid out: its menu opens under it.
     more_at: [f32; 2],
     /// A thread's ⋯ menu and its dialogs.
     pub(super) thread: super::thread::menu::ThreadMenu,
+    /// The file the owner asked to remove, until its question is answered (`image/remove.rs`).
+    pub(crate) removing: Option<crate::ui::image::remove::Removing>,
+    /// The file whose press opened the menu now open, if any (`image/remove.rs`).
+    pub(crate) file_press: Option<crate::ui::image::remove::Pressed>,
     /// What was shared and copied, for tests: Rune keeps its own records to itself.
     #[cfg(test)]
     pub shared: Vec<String>,
@@ -95,6 +101,8 @@ impl Acts {
             forwarding: None,
             more_at: [0.0, 0.0],
             thread: Default::default(),
+            removing: None,
+            file_press: None,
             #[cfg(test)]
             shared: Vec::new(),
             #[cfg(test)]
@@ -417,26 +425,30 @@ fn bar(at: At, k: &Kit) -> El {
             .label(format!("React with {name}")),
         );
     }
-    let tool = |glyph: &str, name: &str, key: &str| {
-        pill_button(Button::new(glyph).help(name), BAR_TARGET, k)
+    let tool = |svg: &'static rune::Icon, name: &str, key: &str| {
+        super::icons::glyph(svg, name)
+            .side(BAR_TARGET)
+            .build(k)
+            .radius(BAR_TARGET / 2.0)
             .key(format!("{id}-{key}"))
             .label(name)
     };
     out = out.child(
-        tool("☺+", "Add reaction", "add").on_press(move |st: &mut State| open_picker(st, at)),
+        tool(&super::icons::REACT, "Add reaction", "add")
+            .on_press(move |st: &mut State| open_picker(st, at)),
     );
     if !at.root {
         out = out.child(
-            tool("↩", "Reply in thread", "reply")
+            tool(&super::icons::REPLY, "Reply in thread", "reply")
                 .on_press(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
     out.child(
-        tool("↪", "Forward", "forward")
-            .on_press(move |st: &mut State| st.acts.forwarding = Some(at)),
+        tool(&super::icons::FORWARD, "Forward", "forward")
+            .on_press(move |st: &mut State, tx: &mut Tx| ask_forward(st, at, tx)),
     )
     .child(
-        tool("⋮", "More", "more")
+        tool(&super::icons::MORE_DOWN, "More", "more")
             .on_layout(|st: &mut State, [x, y, _, h]: [f32; 4]| st.acts.more_at = [x, y + h])
             .on_press(move |st: &mut State| {
                 let point = st.acts.more_at;
@@ -488,10 +500,27 @@ struct Said {
     words: String,
     name: String,
     place: String,
+    /// The writer and the place as stored text names them: by id, so that a later change of a
+    /// display name leaves no old name in it (console-api.md, Role names).
+    forwarded: [String; 2],
     title: String,
     reactions: Vec<Reaction>,
     /// `words` is the start of a longer post: the topics read cuts an entry's root at 600 bytes.
     cut: bool,
+    /// The post an entry's text is from, when its read names one (`Row::text_post`).
+    text_post: Option<u64>,
+    /// Edit is offered: the owner's post, not one the app can tell is protected.
+    editable: bool,
+    /// The post's files, which its menu may remove one of (`image/remove.rs`).
+    files: Vec<crate::client::files::File>,
+}
+
+/// A place's title as stored text writes it: a role by its id.
+fn stored_title(place: &Place) -> String {
+    match place {
+        Place::Role(role) => home::id_name(role),
+        p => p.title(),
+    }
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
@@ -507,9 +536,19 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: super::thread::place_of(t, thread),
+                    forwarded: [
+                        home::id_name(&p.sender),
+                        match thread.direct_role().filter(|_| thread.work.is_none()) {
+                            Some(role) => home::id_name(role),
+                            None => super::thread::place_of(t, thread),
+                        },
+                    ],
                     title: t.title.clone(),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    text_post: None,
+                    editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             Screen::Channel(c) if at.direct && c.standing == Some(at.thread) => {
@@ -521,9 +560,13 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
+                    forwarded: [home::id_name(&p.sender), stored_title(&c.place)],
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    text_post: None,
+                    editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             // A message of a standing topic that has a thread is drawn as an entry (D-998-1).
@@ -538,9 +581,13 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
+                    forwarded: [home::id_name(&p.sender), stored_title(&c.place)],
                     title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
+                    text_post: None,
+                    editable: super::thread::edit::editable(p),
+                    files: p.files.clone(),
                 });
             }
             Screen::Channel(c) if at.entry => {
@@ -551,6 +598,13 @@ fn said(st: &State, at: At) -> Option<Said> {
                     origin: st.kept()?,
                     words: r.root_text.clone(),
                     name: home::name(r.from.as_deref().unwrap_or("owner")),
+                    forwarded: [
+                        home::id_name(r.from.as_deref().unwrap_or("owner")),
+                        match &c.place {
+                            Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
+                            p => stored_title(p),
+                        },
+                    ],
                     place: match &c.place {
                         Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
                         p => p.title(),
@@ -558,6 +612,11 @@ fn said(st: &State, at: At) -> Option<Said> {
                     title: r.title.clone(),
                     reactions: r.reactions.clone(),
                     cut: r.root_more,
+                    text_post: r.text_post(),
+                    // An entry's read has no more of its root than who wrote it and its text.
+                    editable: r.from.as_deref().unwrap_or("owner") == "owner"
+                        && !super::thread::edit::ratified(&r.root_text),
+                    files: r.root_files.clone(),
                 });
             }
             _ => {}
@@ -661,10 +720,24 @@ pub(super) fn reply(st: &mut State, at: At, tx: &mut Tx) {
         let Some(s) = said(st, at) else { return };
         let id = if at.direct { at.post } else { at.thread };
         super::thread::open(st, s.origin, id, s.title);
-    } else {
+    } else if !super::thread::edit::blocked(st, at.thread, tx) {
         super::thread::answer(st, at.thread, at.post);
     }
     super::thread::focus_reply(st, tx);
+}
+
+/// Edit: the post's thread's box takes its text. On an entry or a Direct message the thread
+/// opens first, as on Reply (app.md, Editing a post).
+fn edit(st: &mut State, at: At, tx: &mut Tx) {
+    close(st);
+    if at.entry || at.direct {
+        let Some(s) = said(st, at) else { return };
+        let id = if at.direct { at.post } else { at.thread };
+        super::thread::open(st, s.origin, id, s.title);
+        super::thread::edit_when_read(st, id, at.post, tx);
+    } else {
+        super::thread::edit::begin(st, at.thread, at.post, tx);
+    }
 }
 
 /// Quote: the selected text goes into the box as a Markdown quote, and the reply answers its
@@ -678,6 +751,10 @@ pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     if at.direct {
         tx.clear_text_selection();
         return super::channel::add_quote(st, &quote(&words), tx);
+    }
+    if super::thread::edit::blocked(st, at.thread, tx) {
+        tx.clear_text_selection();
+        return super::thread::focus_reply(st, tx);
     }
     super::thread::add_quote(st, at.thread, at.post, &quote(&words));
     tx.clear_text_selection();
@@ -706,10 +783,11 @@ fn with_words(
     let started = super::run(
         st,
         move |fetch| crate::client::thread::get(fetch, &origin, id),
-        move |st, answer, tx| match answer
-            .ok()
-            .and_then(|t| t.posts.into_iter().find(|p| p.id == post))
-        {
+        move |st, answer, tx| match answer.ok().and_then(|t| match at.entry {
+            // An entry's text is not always its root's (a stand-up's summary).
+            true => t.entry_post(s.text_post),
+            false => t.posts.into_iter().find(|p| p.id == post),
+        }) {
             Some(p) => act(st, s, p.text, tx),
             None => attach::notice(st, "Could not read the whole post", tx),
         },
@@ -755,6 +833,7 @@ fn share(st: &mut State, at: At, tx: &mut Tx) {
 /// Closes the menu.
 fn close(st: &mut State) {
     drop(st.acts.swipe.close_context_menu());
+    st.acts.file_press = None;
 }
 
 fn open_picker(st: &mut State, at: At) {
@@ -770,22 +849,85 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     }
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
+        let pressed = pressed_file(st, open.id, open.point);
         match st.device.phone {
-            true => lifted(st, open.id, k, cx, layer),
-            false => menu(st, open.id, open.point, k, layer),
+            true => lifted(st, open.id, pressed, k, cx, layer),
+            false => menu(st, open.id, open.point, pressed, k, layer),
         }
     }
     if let Some(at) = st.acts.picking {
         picker(st, at, k, layer);
     }
-    if let Some(at) = st.acts.forwarding {
-        forward_picker(st, at, k, layer);
-    }
+    image::remove::dialog(st, k, layer);
 }
 
-/// The one menu on the Mac: Quote (with a selection in the post), Reply, Copy text, Copy link and
-/// Share….
-fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
+/// The file the menu at `point` was opened for, when a press on it (or the menu key with it
+/// focused) opened the menu. The menu of the More tool (at `more_at`) names no file.
+fn pressed_file(st: &State, at: At, point: [f32; 2]) -> Option<image::remove::Removing> {
+    if point == st.acts.more_at {
+        return None;
+    }
+    let s = said(st, at)?;
+    image::remove::pressed(st, at, point, &s.files)
+}
+
+/// The one menu on the Mac: Quote (with a selection in the post), Reply, Edit (on a post that
+/// offers it), Copy text, Copy link, Put on shelf and Share….
+/// What a channel entry's or a Direct message's menu knows of its thread: the thread, whether it
+/// is unread, and its newest post where the page says.
+fn listed(st: &State, at: At) -> Option<(u64, bool, Option<u64>)> {
+    if !(at.entry || at.direct) {
+        return None;
+    }
+    st.open().find_map(|s| {
+        let Screen::Channel(c) = s else {
+            return None;
+        };
+        if at.direct {
+            // A message with no thread: it is its own newest post.
+            return (c.standing == Some(at.thread))
+                .then(|| (at.post, c.unread_marks.contains(&at.post), Some(at.post)));
+        }
+        match c.rows.iter().find(|r| r.id == at.post) {
+            Some(r) => Some((r.id, r.unread || r.marked, r.last_id)),
+            None => c
+                .threads
+                .iter()
+                .find(|t| t.root == at.post)
+                .map(|t| (t.root, t.unread > 0 || t.marked, None)),
+        }
+    })
+}
+
+/// Mark unread, or Mark read on a thread that is unread, where the menu is a list row's.
+fn read_item(st: &State, at: At) -> Option<MenuItem> {
+    let (id, unread, post) = listed(st, at)?;
+    Some(match unread {
+        true => MenuItem::new("Mark read")
+            .key("menu-read")
+            .on_select(move |st: &mut State| {
+                close(st);
+                super::thread::menu::mark_read_listed(st, id, post);
+            }),
+        false => {
+            MenuItem::new("Mark unread")
+                .key("menu-unread")
+                .on_select(move |st: &mut State| {
+                    close(st);
+                    super::thread::menu::mark_unread(st, id);
+                })
+        }
+    })
+}
+
+fn menu(
+    st: &State,
+    at: At,
+    [x, y]: [f32; 2],
+    pressed: Option<image::remove::Removing>,
+    k: &Kit,
+    layer: &mut Vec<El>,
+) {
     let mut m = Menu::new("post-menu")
         .open(true)
         .at(x, y)
@@ -807,7 +949,23 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
+    if offers_edit(st, at) {
+        m = m.item(
+            MenuItem::new("Edit")
+                .key("menu-edit")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| edit(st, at, tx)),
+        );
+    }
+    if let Some(item) = read_item(st, at) {
+        m = m.item(item);
+    }
     m = m
+        .item(MenuItem::new("Forward").key("menu-forward").on_select_tx(
+            move |st: &mut State, tx: &mut Tx| {
+                close(st);
+                ask_forward(st, at, tx);
+            },
+        ))
         .item(
             MenuItem::new("Copy text")
                 .key("menu-copy")
@@ -826,19 +984,25 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| put_on_shelf(st, at, tx)),
         );
     }
-    m.separator()
-        .item(
-            MenuItem::new("Share…")
-                .key("menu-share")
-                .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
-        )
-        .build_overlay(k, layer);
+    m = m.separator().item(
+        MenuItem::new("Share…")
+            .key("menu-share")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
+    );
+    if let Some(r) = pressed {
+        m = m.separator().item(image::remove::item(r));
+    }
+    m.build_overlay(k, layer);
 }
 
 /// Whether the post offers "Put on shelf": it has a web link, or it is an entry's root cut short
 /// (`Said::cut`), whose whole text may hold one past the cut.
 fn offers_shelf(st: &State, at: At) -> bool {
     said(st, at).is_some_and(|s| s.cut || !super::shelf::links(&s.words).is_empty())
+}
+
+fn offers_edit(st: &State, at: At) -> bool {
+    said(st, at).is_some_and(|s| s.editable)
 }
 
 /// "Put on shelf": the post's whole text is read (`with_words`), and each web link in it is put.
@@ -851,7 +1015,7 @@ fn put_on_shelf(st: &mut State, at: At, tx: &mut Tx) {
         if puts.is_empty() {
             attach::notice(st, "No link in this post", tx);
         } else {
-            super::shelf::ask_links(st, puts);
+            super::shelf::ask_links(st, puts, tx);
         }
     });
 }
@@ -879,7 +1043,14 @@ pub(super) fn sheet_row(
 /// stays lit while the window around it dims, the reaction pill sits just above it and Rune's
 /// menu just under it, with Reply, Forward, Copy text, Select text, Copy link and Share…. A tap
 /// outside closes both.
-fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+fn lifted(
+    st: &State,
+    at: At,
+    pressed: Option<image::remove::Removing>,
+    k: &Kit,
+    cx: &Cx<State>,
+    layer: &mut Vec<El>,
+) {
     let Some([x, y, w, h]) = cx.window_layout(&format!("{}-row", at.key())) else {
         return;
     };
@@ -902,7 +1073,12 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     // to sit just above it so the menu never covers the pill. Its height is last frame's, or its
     // rows' on the frame it opens. The anchor is always a place the menu fits under, so Rune
     // never flips it onto the pill.
-    let (menu, rows) = menu_items(st, at, Menu::new("post-menu").standard().padding(MENU_PAD));
+    let (menu, rows) = menu_items(
+        st,
+        at,
+        pressed,
+        Menu::new("post-menu").standard().padding(MENU_PAD),
+    );
     let menu_h = cx
         .window_layout("post-menu-menu")
         .map_or(rows as f32 * PILL_H + 2.0 * MENU_PAD, |r| r[3]);
@@ -941,20 +1117,28 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         );
     }
     quick = quick.child(
-        pill_button(
-            Button::new("☺+").on_press(move |st: &mut State| open_picker(st, at)),
-            PILL_H,
-            k,
-        )
+        IconButton::from_el_with(|ink| {
+            super::icons::mark(&super::icons::REACT, super::icons::GLYPH, ink)
+        })
+        .variant(IconButtonVariant::Ghost)
+        .side(PILL_H)
+        .build(k)
+        .radius(PILL_H / 2.0)
+        .on_press(move |st: &mut State| open_picker(st, at))
         .key("menu-react-add")
         .label("Add reaction"),
     );
     layer.push(quick.pin(Some(x + 12.0), Some(pill_top), None, None));
 }
 
-/// The iPhone menu's items: Quote (with a selection in the post), Reply, Forward, Copy text,
+/// The iPhone menu's items: Quote (with a selection in the post), Reply, Edit, Forward, Copy text,
 /// Select text (on a Direct message), Copy link, Put on shelf and Share…, and how many rows that is.
-fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
+fn menu_items(
+    st: &State,
+    at: At,
+    pressed: Option<image::remove::Removing>,
+    m: Menu,
+) -> (Menu, usize) {
     let mut rows = 0;
     let mut m = m;
     let mut add = |m: Menu, i: MenuItem| {
@@ -977,14 +1161,25 @@ fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
+    if offers_edit(st, at) {
+        m = add(
+            m,
+            MenuItem::new("Edit")
+                .key("menu-edit")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| edit(st, at, tx)),
+        );
+    }
+    if let Some(item) = read_item(st, at) {
+        m = add(m, item);
+    }
     m = add(
         m,
-        MenuItem::new("Forward")
-            .key("menu-forward")
-            .on_select(move |st: &mut State| {
+        MenuItem::new("Forward").key("menu-forward").on_select_tx(
+            move |st: &mut State, tx: &mut Tx| {
                 close(st);
-                st.acts.forwarding = Some(at);
-            }),
+                ask_forward(st, at, tx);
+            },
+        ),
     );
     m = add(
         m,
@@ -1023,6 +1218,10 @@ fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
             .key("menu-share")
             .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
     );
+    if let Some(r) = pressed {
+        rows += 1;
+        m = m.separator().item(image::remove::item(r));
+    }
     (m, rows)
 }
 
@@ -1045,13 +1244,14 @@ fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .w_full()
                 .min_w(0.0)
                 .on_selection_change(selected(at))
-                .child(
+                .child(crate::ui::theme::select_tree(
                     Markdown::new(&s.words)
                         .html_as_text(true)
                         .wrap_anywhere(true)
                         .selectable(true)
                         .build(k),
-                ),
+                    k,
+                )),
         );
     // Quote sits in the dialog, under the text: the dialog is modal, so the floating Quote
     // would not take a press.
@@ -1104,6 +1304,7 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .child(
             TextField::new("Search emoji", &st.acts.search)
+                .selection_color(crate::ui::theme::selection(k))
                 .placeholder("Search")
                 .hide_label()
                 .on_edit(|st: &mut State| &mut st.acts.search)
@@ -1127,52 +1328,67 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-/// Forward: the channels and roles; a pick opens a new thread there with the post quoted and a
-/// line linking it in the box, unsent.
-fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
-    let mut places = vec![(
+/// Opens Forward's picker on the post at `at`.
+fn ask_forward(st: &mut State, at: At, tx: &mut Tx) {
+    st.acts.forwarding = Some(at);
+    destination_picker::reset(st, Some(tx));
+}
+
+/// Forward's picker while it is open: the channels and roles; a pick opens a new thread there
+/// with the post quoted and a line linking it in the box, unsent.
+pub(super) fn destinations(st: &State) -> Option<Picker> {
+    let at = st.acts.forwarding?;
+    let nav = home::nav_now(st);
+    // A row's key names its destination, not its place in the list: the nav is read again while
+    // the picker is open, and the marked row is kept by key.
+    // A role is found by its display name or its id.
+    let choice = |key: String, name: String, sign: Sign, place: Place| Choice {
+        key,
+        finds: match &place {
+            Place::Role(role) => vec![name.clone(), role.clone()],
+            _ => vec![name.clone()],
+        },
+        name,
+        sign,
+        pick: Rc::new(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx)),
+    };
+    let general = Place::Channel(topics::Channel::General, "General".to_owned());
+    let mut channels = vec![choice(
+        "forward-general".to_owned(),
         "General".to_owned(),
-        Place::Channel(topics::Channel::General, "General".to_owned()),
+        Sign::Channel(&super::icons::HASH),
+        general,
     )];
-    if let Some(nav) = home::nav_now(st) {
+    let mut direct = Vec::new();
+    if let Some(nav) = nav {
         for w in &nav.works {
-            places.push((
-                format!("#{}", w.slug),
+            channels.push(choice(
+                format!("forward-c-{}", w.slug),
+                w.name.clone(),
+                Sign::Channel(home::sign(&w.kind)),
                 Place::Channel(topics::Channel::Work(w.slug.clone()), w.name.clone()),
             ));
         }
-        let mut roles: Vec<&String> = nav.direct.iter().map(|d| &d.role).collect();
-        roles.extend(nav.roles.keys());
-        roles.sort();
-        roles.dedup();
-        for role in roles {
-            places.push((home::name(role), Place::Role(role.clone())));
+        for role in nav.role_ids() {
+            direct.push(choice(
+                format!("forward-r-{role}"),
+                home::name(role),
+                Sign::Role(role.to_owned()),
+                Place::Role(role.to_owned()),
+            ));
         }
     }
-    let mut list = rune::col().key("forward-list").w_full().gap(2.0);
-    for (i, (shown, place)) in places.into_iter().enumerate() {
-        list = list.child(
-            Button::new(shown)
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx))
-                .build(k)
-                .key(format!("forward-{i}"))
-                .w_full(),
-        );
+    let mut groups = vec![("Channels", channels)];
+    if !direct.is_empty() {
+        groups.push(("Direct", direct));
     }
-    Dialog::new("forward-picker", "Forward to")
-        .open(true)
-        .width(320.0)
-        .fit()
-        .child(
-            col()
-                .child(list)
-                .scroll(rune::ScrollSpec::default())
-                .w_full()
-                .max_h(360.0),
-        )
-        .on_close(|st: &mut State| st.acts.forwarding = None)
-        .build(k, layer);
+    Some(Picker {
+        title: "Forward to",
+        key: "forward-picker",
+        list: "forward-list",
+        field: "Filter destinations",
+        groups,
+    })
 }
 
 fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
@@ -1180,8 +1396,8 @@ fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
     with_words(st, at, tx, move |st, s, words, _| {
         let line = forwarded(
             &quote(&words),
-            &s.name,
-            &s.place,
+            &s.forwarded[0],
+            &s.forwarded[1],
             &link(&s.origin, at.thread, at.post),
         );
         if st.width.get() < super::WIDE && matches!(st.top(), Screen::Thread(_)) {

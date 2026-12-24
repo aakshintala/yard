@@ -632,3 +632,49 @@ fn a_head_on_a_branch_merged_as_a_second_parent_is_related() {
     assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     assert_eq!(fixes(&world).len(), 1);
 }
+
+/// A CI failure that is a stale quarantine entry, a test renamed or deleted
+/// with its entry left, goes to the fix round on its first failure, with no
+/// rerun asked and no merge of main, and never groups with another ticket's
+/// stale entry as one failing test (t-1252).
+#[test]
+fn a_stale_quarantine_entry_goes_to_the_fix_with_no_rerun_and_never_groups() {
+    let world = World::new().parking_ci();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    let entry = "scripts/quarantine/app/ui::cards::tests::a_card";
+    let log = format!(
+        "quarantine-skips: error: {entry} names no test in the app workspace; \
+         rename it to the test's new full name or delete it\n"
+    );
+    world.github.add_failed_log(&sha("c1"), "ci", &log);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
+    assert!(
+        !record.iter().any(|name| name.contains("merged_main")),
+        "{record:?}"
+    );
+    assert_eq!(fixes(&world).len(), 1, "{record:?}");
+    let stale = format!("stale quarantine entry {entry}");
+    let events = world.store.events(ticket).unwrap();
+    let noted: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "ci.tests_failed")
+        .collect();
+    assert_eq!(noted.len(), 1, "{record:?}");
+    assert_eq!(noted[0].payload["tests"], serde_json::json!([stale]));
+
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .note_failed_tests(other, "c9", std::slice::from_ref(&stale))
+        .unwrap();
+    let posts = world
+        .store
+        .group_failures(REPO, 24 * 60 * 60 * 1000)
+        .unwrap();
+    assert!(posts.is_empty(), "{posts:?}");
+}

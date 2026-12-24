@@ -93,6 +93,7 @@ fn rig(name: &str, workers: &[(&str, &str)]) -> Rig {
             check_env: Vec::new(),
             test_threads: None,
             os: Some(os.to_string()),
+            split: false,
         });
         assert!(shared.workers.insert(connection));
         shared.slots(host).set_gauges(Some(Gauges::default()));

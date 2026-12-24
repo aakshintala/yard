@@ -2,7 +2,14 @@
 
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
+The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
+build and installs, confirms or undoes it when a request file asks. The manual
+steps here work with or without it. One command installs it, under "The update
+helper" below.
+
 ## 1. Binaries and briefs
+
+Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64) and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries are built for `x86_64-unknown-linux-gnu`, the target the test suite uses, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
 
 Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
@@ -31,7 +38,7 @@ host_checks = [{ name = "macos", host = "mac", paths = ["app/**", "app/Cargo.tom
 
 ## 2. Users and the socket group
 
-Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No job runs as `yard`, so none can read the store or act as admin. Each role's session runs as its own `yard-role-<name>`, which the owner makes.
+Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every lane job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No lane job runs as `yard`, so none can read the store or act as admin. Role sessions are trusted owner-side work and run as yardd's uid, with admin access to the store and the owner's harness login; separate role users are not built.
 
 ```sh
 sudo groupadd --system yard-clients
@@ -108,7 +115,7 @@ Every git process yard starts, the conductor's and each job's, reads yard's own 
 
 A host other than `yardd`'s runs lanes through its own worker and runner, which reach `yardd` over the network API (`docs/design/identities.md`, ticket 7) with tokens `yardd` issues, never with a login the host holds. Section 9, "A lane host with `yardd` elsewhere", installs one.
 
-The Mac is the exception. It has no lane user, so it takes only marked tickets instead (section 11).
+The Mac is one too, with launchd daemons in place of systemd units (section 11).
 
 ## 7. Config
 
@@ -129,7 +136,7 @@ Edit it. Set at least:
 | `[jobs] state` | `/var/lib/yard/jobs` |
 | `[jobs] briefs` | `/usr/local/share/yard/briefs` |
 | `[jobs] check_tmp` | `/var/lib/yard/tmp` |
-| `[jobs] path` | `/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin` |
+| `[jobs] path` | `/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin` |
 | `[service] socket` | `/run/yard/yardd.sock` |
 | `[service] backup_dir` | `/srv/backup/yard` |
 | `[service] host` | The `[hosts]` entry yardd runs passes on |
@@ -246,7 +253,7 @@ Edit it. Set at least:
 | `check_tmp` | `/var/lib/yard-lane/tmp` |
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
-| `path` | `/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin`. Required: the worker and the runner will not start without it, and print the `PATH` they were started with as a line to copy in. Every job and check on this host runs with it as its `PATH` |
+| `path` | `/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin`. Required: the worker and the runner will not start without it, and print the `PATH` they were started with as a line to copy in. Every job and check on this host runs with it as its `PATH` |
 
 If a harness must not run on this host, list it in `refuse_harness` now (section 4). Then add these three lines, which the example leaves commented out:
 
@@ -356,7 +363,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
 7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. Jobs and checks get `worker.toml`'s `path` as their `PATH`, and nothing of the runner unit's. A harness installed per user, under `~/.local/bin`, needs that directory in `path`:
 
    ```toml
-   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    ```
 
    `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
@@ -373,7 +380,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
 
    ```sh
    sudo -u yard-lane tee /var/lib/yard-lane/.profile >/dev/null <<'EOF'
-   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    EOF
    ```
 
@@ -444,111 +451,183 @@ This table is what the steps above make, and what `yard check-perms` checks. A p
 sudo yard check-perms --config /etc/yard/yard.toml --worker-config /etc/yard/worker.toml
 ```
 
-Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install or a Mac. It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
+Run it as root, while `yardd` runs: the socket exists only then. It prints one line per path: `ok`, `FAIL` with the owner and mode the path has and those it should have, `cannot check:` with the reason (no such path, no access, no such user), or `skip` for a path that is not configured, such as a role token file in a config that names none, or one the caller cannot see. It reads `worker.toml` only when given `--worker-config`; without it the worker's lines are skipped, as on a single-host install. The Mac has no `yard.toml`; `deploy/macos/check-lane.sh` checks its paths (section 11). It exits 1 on any `FAIL`, else 2 on any `cannot check:`, else 0.
 
-## 11. The Mac as a second lane host
+## 11. The Mac as a lane host
 
-A Mac runs lanes for tickets that need macOS (`docs/design/worker.md`, ticket W7). `yardd` stays on its own host. The Mac's worker and runner run as the owner's own account, started by hand: no launchd unit ships, and none is installed. So the Mac takes only tickets marked `host:mac` whose text came from inside the team (`docs/design/identities.md`, section 3).
+The Mac is a lane host like a box (section 9, A lane host with `yardd` elsewhere). It has its own `yard-worker` and `yard-lane` users. The worker and the runner run as launchd daemons, and every lane job, check and git command runs as `yard-lane`. Neither user is in `staff` or `admin`, so a lane job cannot enter the owner's home or open the owner's Keychain. So the Mac sets `only_marked = false` and claims any ticket, with first claim on tickets marked `host:mac` (`docs/design/order.md`, t-1102).
 
-No GitHub credential is kept on the Mac or in either host's clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push. yard's git ignores the owner's own git config and keychain helper (section 6).
+The Mac may also be yardd's host. In that case yardd stays running as the owner-side user with the owner's harness login and role folders. Role activations always use yardd's local runner, never the confined worker: adding the Mac's `worker_token` confines lanes without moving or stopping roles. Do not run yardd as `yard-lane`. After three consecutive failed zero-token activation starts, all roles are held and the owner receives one alert naming the host and last stderr line. Repair the owner-side harness or permissions, then run `yard activation resume` as admin. Restarting yardd or successfully reloading config also clears the hold; queued activations wait, with no timed retry (roles.md, section 7).
 
-On yardd's host, as root:
+No GitHub credential is kept on the Mac or in its clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push.
 
-1. `[service] worker_listen` is yardd's host's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules. This is an owner step.
-2. Turn on the network API, which the Mac's git and jobs use for tokens. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules. This is an owner step.
+The owner does these steps by hand. They are not the team's (the keep list): sudo on the Mac, the users, each harness credential for `yard-lane`, and the tailnet's access rules. No lane signs (`docs/design/app.md`), so `yard-lane` needs no signing identity: an app build or test runs unsigned.
 
-```toml
-[console]
-listen = "127.0.0.1:7878"
-origin = "https://box.example.ts.net"
-```
+### On yardd's host, as root
 
-```sh
-sudo systemctl restart yardd
-sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
-```
+1. `[service] worker_listen` is yardd's host's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules.
+2. Turn on the network API, which the Mac's worker, git and jobs use. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules.
 
-3. Issue the Mac's token through `yardd`. A token made any other way, such as random bytes, passes the worker's registration but is refused by the network API, so every `yard credential` call on the Mac fails with `unauthorized`. The token is the Mac's own `worker:mac` identity and lasts 30 days (`--expires-days` changes that). The worker rotates it with under 7 days left. One that expired, with the Mac off past its end, cannot rotate: issue another and replace the Mac's file. Carry the file to the Mac and remove it here. This is an owner step.
+   ```toml
+   [console]
+   listen = "127.0.0.1:7878"
+   origin = "https://box.example.ts.net"
+   ```
 
-```sh
-( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:mac > mac.token )
-# copy mac.token to the Mac's ~/yard/worker.token, then:
-rm mac.token
-```
+   ```sh
+   sudo systemctl restart yardd
+   sudo tailscale serve --bg --https=443 http://127.0.0.1:7878
+   ```
 
-4. Add the host to `/etc/yard/yard.toml` and restart `yardd`. The file `worker_token` names need not exist and nothing is written to it: `yardd` reads it only while no `worker:mac` token is issued.
+3. Add the host and restart `yardd`. The file `worker_token` names need not exist and nothing is written to it (section 9, step 1).
 
-```toml
-[hosts.mac]
-lanes = 1
-builds = 1
-worker_token = "/etc/yard/mac-worker.token"
-```
+   ```toml
+   [hosts.mac]
+   lanes = 1
+   builds = 1
+   worker_token = "/etc/yard/mac-worker.token"
+   ```
 
-On the Mac, as the owner:
+4. Issue the Mac's token through `yardd`, after the Mac's users exist (step 2 below). It is the `worker:mac` identity and lasts 30 days; the worker rotates it with under 7 days left. A Mac off past its end comes back refused: issue another and replace the file. Carry the file to the Mac and remove it here.
 
-1. Build `yard` from the commit yardd's host runs, and install it where the config below names it. A worker whose version or protocol differs from `yardd`'s is refused, with a reason naming both builds. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
+   ```sh
+   ( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:mac > mac.token )
+   ```
 
-```sh
-cargo build --release
-sudo install -d -m 755 /usr/local/bin
-sudo install -m 755 target/release/yard /usr/local/bin/yard
-```
+### On the Mac, as the owner with sudo
 
-2. Make `~/yard` and put the token from yardd's host in `~/yard/worker.token`, mode 0600. Remove the copy you carried it in:
+1. Build `yard` from the commit yardd's host runs and install it. A worker whose version or protocol differs from `yardd`'s is refused, with a reason naming both builds.
 
-```sh
-install -d -m 700 ~/yard
-install -m 600 <the carried file> ~/yard/worker.token
-```
+   ```sh
+   cargo build --release
+   sudo install -d -m 755 /usr/local/bin
+   sudo install -m 755 target/release/yard /usr/local/bin/yard
+   ```
 
-3. Write `~/yard/worker.toml`. Relative paths are read against its directory:
+2. Users, groups and directories. The script makes `yard-worker` and `yard-lane` with `dscl`: hidden, no password, ids under 500, each in its own group only. It makes their homes and the paths below with the owners and modes of section 10, and fails if either user is in `staff` or `admin`:
 
-```toml
-yardd = "100.64.0.1:7879"
-host = "mac"
-token_file = "worker.token"
-yard = "/usr/local/bin/yard"
-state = "jobs"
-check_tmp = "tmp"
-clones = "clones"
-worktrees = "worktrees"
-path = "/Users/<you>/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-url = "https://box.example.ts.net"
-only_marked = true
-runner = "run/runner.sock"
-```
+   ```sh
+   sudo sh deploy/macos/install-users.sh
+   ```
 
-`yardd` is yardd's host's `worker_listen`. `url` is yardd's host's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
+   | Path | Owner | Mode | What |
+   | --- | --- | --- | --- |
+   | `/var/lib/yard-worker` | `yard-worker` | 0750 | Home: the token, the lease, `bare`, `log` |
+   | `/var/lib/yard-lane` | `yard-lane`, group `yard-worker` | 0710 | Home: the worker reads the lanes disk's free space and lists nothing (section 2) |
+   | `/var/lib/yard-lane/{clones,worktrees,jobs,tmp,log,.config/yard}` | `yard-lane` | 0700 | The runner's roots, its log and the harness credentials |
+   | `/var/lib/yard-lane/run` | `yard-lane`, group `yard-worker` | 0750 | The runner's socket (0660). `/var/run` is emptied at boot |
 
-4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
+   The owner's home must keep others out. macOS makes it 0750, group `staff`, which `yard-lane` is not in; check that it is no wider (`ls -ld ~`).
 
-```sh
-git config --global user.name "yard"
-git config --global user.email "<the address commits carry>"
-```
+3. Xcode. Install the command-line tools, or Xcode for the iOS target that `host_checks` builds, and accept its licence once for every user: `sudo xcodebuild -license accept`. `yard-lane` needs no membership in `_developer`: no lane debugs or signs.
 
-5. Clone each repo the Mac serves over `https`, with a token from `yardd`. Nothing of it is stored. `git clone` makes `name` but not `owner`, so make that first:
+4. The lane user's toolchain, as `yard-lane`. Install rustup without its profile edits. The app pin in `app/rust-toolchain.toml` is channel `1.99.1`; rustup installs a pinned toolchain on first use, not its non-host targets. Install this pinned toolchain with the iOS target and the app's components. When that pin moves, run the command again with the new version:
 
-```sh
-mkdir -p ~/yard/clones/owner
-YARD_URL=https://box.example.ts.net YARD_TOKEN="$(cat ~/yard/worker.token)" \
-  git -c credential.helper= -c 'credential.helper=!yard credential' -c credential.useHttpPath=true \
-  clone https://github.com/owner/name.git ~/yard/clones/owner/name
-```
+   ```sh
+   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
+   sudo -u yard-lane -H sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal
+   sudo -u yard-lane -H sh -c '"$HOME/.cargo/bin/rustup" toolchain install 1.99.1 --profile minimal --component clippy,rustfmt --target aarch64-apple-ios'
+   sudo -u yard-lane -H tee /var/lib/yard-lane/.zprofile >/dev/null <<'SH'
+   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+   SH
+   ```
 
-6. Start the runner and the worker, each in its own terminal:
+   Install each harness's program system-wide (`/opt/homebrew/bin` or `/usr/local/bin`) or as `yard-lane` under `~/.local/bin`. Install Fiber with its release installer, as `yard-lane`, without changing shell profiles:
 
-```sh
-yard runner --config ~/yard/worker.toml
-yard worker --config ~/yard/worker.toml
-```
+   ```sh
+   sudo -u yard-lane -H sh -c 'curl -fsSL https://github.com/aakshintala/fiber/releases/latest/download/install.sh | sh -s -- --no-path'
+   ```
 
-On yardd's host, `yard status` lists `mac` as connected. Mark a ticket for it with `yard ticket mark <id> host:mac`.
+   The installer defaults to `~/.local/bin` (`FIBER_INSTALL_DIR` or `--dir` can change it). Keep its destination in `worker.toml`'s `path` and the lane user's login-shell `PATH`. If you choose another destination, change the Fiber executable in the hub plist and `check-lane.sh` too. `cargo nextest`, which the macOS check runs, installs as `yard-lane` with `cargo install --locked cargo-nextest`. Keep `/usr/sbin` before `/usr/bin`: nextest's build needs `/usr/sbin/dtrace`.
 
-To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. yardd's host's two users make it binding there. The rules above, marked tickets only and no outside text, are what bound that.
+5. Harness credentials. A daemon has no login session and no login Keychain, so each harness reads its credential from a file under `yard-lane`'s home, owner `yard-lane`, mode 0600 (`docs/design/worker.md`, section 7). Do not turn on auto-login for `yard-lane`: it would weaken the Mac for every user. Write the file the runner's plist reads, `/var/lib/yard-lane/.config/yard/harness.env`, one `NAME=value` a line; model jobs get these variables, and checks do not:
 
-On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. yardd's host's two users make it binding there.
+   ```sh
+   sudo -u yard-lane -H sh -c 'umask 077; cat > ~/.config/yard/harness.env'   # paste, then Ctrl-D
+   ```
+
+   | Harness | Credential on the Mac |
+   | --- | --- |
+   | `claude` | `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `harness.env`. Make the token with `claude setup-token`, signed in as the owner; it lasts a year |
+   | `cursor` | `CURSOR_API_KEY=<key>` in `harness.env`. UNVERIFIED as `yard-lane` |
+   | codex, where a harness runs it | Its auth file, `~/.codex/auth.json` under `yard-lane`'s home, with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` there: `sudo -u yard-lane -H codex login --device-auth` |
+   | `fiber` | Supported as `yard-lane`: `sudo -u yard-lane -H /var/lib/yard-lane/.local/bin/fiber login codex --device` stores its credential under `~/.fiber/credentials/codex/`, not in the Keychain. Its hub runs as a LaunchDaemon (step 9) |
+   | `muse` | Unsupported on the Mac until its login is shown to live in a file: no file credential is known. Runs on the boxes |
+
+   List the unsupported ones in `refuse_harness` (step 7), so `yardd` offers the Mac no job on them. Write the lane user's harness settings now too, with tool paths under `/var/lib/yard-lane/jobs/*/tools/bin/` where a harness allows tools by path (section 9).
+
+6. Git identity for both users, and the token. The worker refuses to start without a global `user.name` and `user.email` of its own:
+
+   ```sh
+   for user in yard-worker yard-lane; do
+     sudo -u "$user" -H git config --global user.name "yard"
+     sudo -u "$user" -H git config --global user.email "<the address commits carry>"
+   done
+   sudo install -m 400 -o yard-worker -g yard-worker <the carried file> /var/lib/yard-worker/worker.token
+   rm <the carried file>
+   ```
+
+7. `/etc/yard/worker.toml`, root, group `yard-worker`, mode 0640 (`sudo install -o root -g yard-worker -m 0640 worker.example.toml /etc/yard/worker.toml`). Every path is absolute:
+
+   ```toml
+   yardd = "100.64.0.1:7879"
+   host = "mac"
+   url = "https://box.example.ts.net"
+   token_file = "/var/lib/yard-worker/worker.token"
+   yard = "/usr/local/bin/yard"
+   state = "/var/lib/yard-lane/jobs"
+   check_tmp = "/var/lib/yard-lane/tmp"
+   clones = "/var/lib/yard-lane/clones"
+   worktrees = "/var/lib/yard-lane/worktrees"
+   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+   runner = "/var/lib/yard-lane/run/runner.sock"
+   lease = "/var/lib/yard-worker/lease"
+   bare = "/var/lib/yard-worker/bare"
+   only_marked = false
+   refuse_harness = ["muse"]
+   ```
+
+   `yardd` is yardd's host's `worker_listen`, and `url` its network API (`[client] url`). `path` is the `PATH` of every job and check on the Mac: name the directories of `cargo`, `git` and each harness's program. Set no `socket`.
+
+8. The lane clone, one per repo, as section 9 step 8 makes it, with the Mac's paths: the worker's user mints a one-hour read token, and the lane user uses it once.
+
+   ```sh
+   sudo install -d -o yard-lane -g yard-lane -m 0700 /var/lib/yard-lane/clones/owner
+   sudo -u yard-worker sh -c 'YARD_URL=<url> YARD_TOKEN="$(cat /var/lib/yard-worker/worker.token)" \
+       /usr/local/bin/yard gh-token --read-only --repo owner/name' |
+     sudo -u yard-lane -H sh -c 'read -r YARD_GIT_TOKEN && export YARD_GIT_TOKEN &&
+       git -c credential.helper= -c "credential.helper=!/usr/local/bin/yard credential" \
+         -c credential.useHttpPath=true \
+         clone https://github.com/owner/name.git /var/lib/yard-lane/clones/owner/name'
+   ```
+
+9. The daemons. The plists are the launchd form of the systemd units: `UserName` and `GroupName` in place of `User=` and `Group=`, `AbandonProcessGroup` in place of `KillMode=process` (a model job outlives a runner restart), and the same open-file limits. The runner's reads `harness.env`, so no secret is in a plist, which every user can read. Each daemon logs to `log` in its own home.
+
+   Yard's Fiber driver starts no hub: it connects to `/var/lib/yard-lane/.fiber/run/hub`. Install `dev.yard.fiber-hub.plist` to keep that hub running as `yard-lane`, with `FIBER_HOME=/var/lib/yard-lane/.fiber`. It runs `fiber hub serve --installed`: `serve` is named in Fiber 1.0.0's [invocation reference, “The hub”](https://github.com/aakshintala/fiber/blob/v1.0.0/docs/invocation.md#the-hub), linked from its `docs/user/hub-clients.md`. Fiber's [service template](https://github.com/aakshintala/fiber/blob/v1.0.0/crates/cli/src/hub_unit.rs) adds `--installed` to disable idle exit and wait for an existing hub's run lock. Do not use `fiber hub install` here: its macOS service targets `gui/<uid>`, not the hidden account's `user/<uid>` domain. No login or auto-login is needed for this system daemon. `fiber ask` alone does not test this socket.
+
+   ```sh
+   sudo install -o root -g wheel -m 644 deploy/launchd/dev.yard.runner.plist \
+     deploy/launchd/dev.yard.worker.plist deploy/launchd/dev.yard.fiber-hub.plist /Library/LaunchDaemons/
+   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.fiber-hub.plist
+   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.runner.plist
+   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.worker.plist
+   ```
+
+   All three start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner` or `dev.yard.fiber-hub`); jobs keep running through a worker or runner restart. After an edit to a plist, `bootout` and `bootstrap` it again. The runner's and the worker's ask the update helper's gate first, when it is installed ("The update helper", above). The hub logs to `/var/lib/yard-lane/log/fiber-hub.log`. After a Fiber update, restart this hub through launchd: Fiber's updater manages its own login service, not this daemon. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
+
+10. Check. Start a job on the Mac first: the script fails while none runs. It checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane`, with a job's groups (primary group `yard-worker`), cannot list the owner's home, read the owner's login Keychain file, read the worker's token or write the lease. Before any refusal probes, the lane must be able to list its tmp folder and clones; a failed identity switch cannot count as confinement. The clones and worktrees paths come from the selected worker config (the default is `/etc/yard/worker.toml`), defaulting to `/var/lib/yard-lane/clones` and `/var/lib/yard-lane/worktrees`. A protected path that does not exist is a `FAIL`, not a refusal, and so is a home `dscl` does not name. With `--store <dir>`, name yardd's config folder: the lane must not be able to list it or read its `yard.db` (a private parent directory is sufficient). A missing store or database fails; without `--store`, that check is skipped. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
+
+    ```sh
+    sudo sh deploy/macos/check-lane.sh --app /var/lib/yard-lane/clones/owner/name
+    ```
+
+    When `fiber` is not in `/etc/yard/worker.toml`'s `refuse_harness`, the script also asks its hub for status as `yard-lane`, with the same primary group as a job. A missing, stale or unresponsive socket fails, as does a stopped hub reported by a successful status command. `--worker-config <file>` selects another worker config for both the clones/worktrees paths and Fiber refusal check. The script reads the top-level string array, including multiline arrays and comments; the worker validates the full TOML. A refused Fiber prints `skip` instead. This probe starts no session and calls no model.
+
+    The script does not file tickets. To see the Mac claim, on yardd's host `yard status` lists `mac` connected with `only_marked false`; then file one unmarked ticket and one marked with `yard ticket mark <id> host:mac`, and read each ticket's host once its job starts: the marked one runs on the Mac first, the unmarked one runs on whichever host is free.
+
+Moving a Mac installed as the owner's account: stop the hand-started worker and runner (Ctrl-C), let each job in flight end or relaunch elsewhere, then follow the steps above. The new runner starts from fresh clones; the old `~/yard` is the owner's to remove once nothing runs in it (`docs/design/worker.md`, section 7, Moving an existing host to `yard-lane`). Issue a new token: the old one sat where every job could read it.
+
+The lease binds on the Mac as on a box: it is in `/var/lib/yard-worker`, which `yard-lane` cannot write, so a job outlives a lost worker by no more than the lease (`docs/design/worker.md`, section 5). The worker says so in its `capacity` (`split`), so `yard job stop` on a down Mac ends a job past its lease, as on a box.
 
 ## 12. The review worker and its runner
 
@@ -594,7 +673,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |
 | `worktrees` | `/var/lib/yard-review-run/worktrees` |
-| `path` | The directories of `git` and each harness's program, such as `/usr/local/bin:/usr/bin:/bin`: every review job runs with it as its `PATH` |
+| `path` | The directories of `git` and each harness's program, such as `/usr/local/bin:/usr/sbin:/usr/bin:/bin`: every review job runs with it as its `PATH` |
 
 and add:
 
@@ -615,11 +694,20 @@ sudo -u yard-review-run cat /etc/yard/review.token    # Permission denied
 sudo -u yard-lane ls /var/lib/yard-review-run/worktrees  # Permission denied
 ```
 
+Where this host has the update helper ("The update helper", below), run its installer again after adding the review services, from the `yard/` directory of a checkout, with the kind of this host:
+
+```sh
+sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
+sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host
+```
+
+It adds both services to the helper's `services` and puts the gate on them, so a deploy moves the review worker to the new build. Until then no deploy restarts them, so one that waits for `worker:review` is undone on every host.
+
 ## 13. Moving a repo's tickets onto yard
 
-A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). First the steps are rehearsed against a copy: the repo's real issues read into a scratch store with `--dry-run`. `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
+A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
 
-### Rehearsing the switch
+### Rehearsing the switch (optional)
 
 The rehearsal reads the real repo and writes nothing to it. It makes no other call against the repo, and it uses a scratch store and a scratch config, `deploy/rehearsal.toml`, never the running store or its config. A lane's token reads only its own ticket's repo, so a role runs it, not a lane. The role reads the repo with a read-only rehearsal App, not the agents App: the agents App's key is readable by `yardd` alone (section 5), and a role is never given it.
 
@@ -655,7 +743,7 @@ The rehearsal reads the real repo and writes nothing to it. It makes no other ca
    yard post --from <role> --to all --kind post --ticket <ticket> --text-file "$scratch/post.md"
    ```
 
-   A post's first line is its headline, so the output goes under one. `yard post` prints the post's line; its first field is the post id the replies name.
+   The post opens with what it asks, in a sentence, and the output follows. `yard post` prints the post's line; its first field is the post id the replies name.
 
 5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number, `read.md` starting with a line such as `<role>'s read: <n> differences`:
 
@@ -683,15 +771,15 @@ Another repo's tools have their own.
 
 | # | Step | Who | Command |
 | --- | --- | --- | --- |
-| 0 | The go: the trial's bars and the preconditions of `move.md` section 7 hold, and the owner chooses the evening | Owner | None |
+| 0 | The go: the preconditions of `move.md` section 7 hold, and the owner chooses the evening | Owner | None |
 | 1 | Check the preconditions | Coordinator | `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` exits 0, and `yard status` |
 | 2 | Turn the old tools off for the repo. For the first repo's tools this is the `yard-off` label | Tooling role | The documents listed above for step 2 |
 | 3 | Drain: park every running lane with its reason, pushing its branch, or let it merge | Scheduler role | The documents listed above for step 3 |
 | 4 | Write one park file per parked ticket, below | Scheduler role | None |
 | 4a | Stop launches and the issue poll, before anything else changes. A paused `yardd` polls no issue, so no ticket is made before the import maps it, and the pause survives the restart of 4b | Coordinator | `yard pause --reason "switch of <owner>/<name>"`, then `yard status` shows launching paused |
-| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, copy the rehearsed import and export tables into it, and make the table's `labels`, `ci_labels` and `team_logins` equal the rehearsed ones, so the import marks the same authors `outside` and carries the same labels as the dry run you read. Keep the running `check`: the rehearsal's `check = "false"` is a scratch value and is not copied. Then restart | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` |
-| 5 | The dry run on the running store; the three roles read it and fix labels, park files or tables until it is right | Roles | `yard import github <owner>/<name> --parks <dir> --dry-run` |
-| 6 | The real import | Coordinator | `yard import github <owner>/<name> --parks <dir>` |
+| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, and check that its import and export tables, `labels`, `ci_labels` and `team_logins` are the reviewed ones. After a rehearsal, copy those from it, but keep the running `check`: the rehearsal's `check = "false"` is a scratch value. Then restart. `yard status` must still show launching paused | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor`, then `yard status` |
+| 5 | The import, once, while yard is paused. Note the newest hourly backup first: it is the way back if the mapping is wrong for the whole repo | Coordinator | `sudo -u yard ls -t /srv/backup/yard \| head -1`, then `yard import github <owner>/<name> --parks <dir>` |
+| 6 | Read the tickets it made and correct the wrong ones in yard. Check the kind, diagnose-first and `outside` first: no command changes them on a ticket, and a second import skips every issue that has one. If they are wrong across the repo, restore the backup of step 5 ("Restore", below), fix the import tables and repeat step 5. If a few are wrong, replace each ticket, copying over its body, blockers and any ruling | Roles | `yard ticket list`, `yard ticket show <ticket>`; to replace one, `yard ticket new --kind <kind> [--diagnose-first] ...`, then `yard ticket close <old> --into <new>` |
 | 7 | Start the roles on yard: their activations (`[roles.<name>] activations`, default on) and the dispatcher's launches | Coordinator | `yard resume`, then `yard status` and `yard activation list` |
 | 8 | Remove the `yard` trial label and the process labels from every issue | Coordinator | The documents listed above for step 8 |
 
@@ -788,6 +876,28 @@ then = { park = "owner" }
 
 ## Upgrade
 
+As the chief or admin, on yardd's host:
+
+```sh
+yard deploy start     # the newest green commit; or name one by its full hash
+yard deploy status    # the step, what it waits on, each host's build
+yard deploy rollback  # back to the build before, on every host or none
+```
+
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`. `rollback` refuses in the same way when the older build's differ: install that build's first. `--without <host>`, for both, leaves out a lane host that is off: it takes no jobs until it connects and gets the build. A review worker (section 12) is one of the deploy's hosts while it has a live token and review trust is on; `--without worker:review` leaves it out. Where it runs on a lane host left out, name both.
+
+`rollback` also refuses when a migration ran since the last deploy, and names the store's copy from before it. Going back then takes the hand steps below with the older commit and that copy, and loses every record made since the copy.
+
+Use the hand steps in the rest of this section only when the command cannot run: yardd is down, a host has no update helper, the running build is from before the command.
+
+A yardd that serves more than one repo must be told which is yard's own, or `start` refuses. Do it in this order, since a build from before the key refuses a config that holds it:
+
+1. Deploy a build that knows the key. A yardd with several repos whose build is older gets it by the hand steps below, once.
+2. Add `own_repo = "<owner>/<name>"`, naming one of the `[repos]` tables, under `[service]` in `yard.toml`.
+3. Run `yard config reload`.
+
+Before `rollback` to a build from before the key, take the key out and reload. With several repos served, `rollback` then cannot compare the units: check them by hand and add `--units-by-hand`.
+
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
 Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build), then:
@@ -807,6 +917,8 @@ If your config still has the old example's relative `briefs = "briefs"`, yardd w
 sudo systemctl start yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
+
+Then put the same commit's `yard` on each lane host (section 11 for a Mac) and restart its runner and worker: yardd refuses a worker of any other build, and a build from before `yard deploy start` cannot be moved in any other way (`docs/design/worker.md`, section 9a, "The first build with this").
 
 ### Moving an install off `yardd`'s user
 
@@ -831,15 +943,81 @@ An install from before the keys moved has them in `/etc/yard/keys`: move them to
 
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
 
-When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build, restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
+When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db.zst`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build (`yard deploy rollback` refuses then), restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
+
+### The update helper
+
+Install it once per host, after the host's users, binaries and services, from the `yard/` directory of a checkout:
+
+```sh
+sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
+sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux or macOS
+```
+
+On a Mac set up before the helper existed, first install this checkout's runner and worker plists and `bootout` and `bootstrap` both (section 11, step 9): the script refuses plists that do not ask the helper's gate.
+
+It ends with `The helper would accept this host.`, or names what to mend and exits 1. Mend it and run the same command again. A later run also updates the helper and its units from a newer checkout. It never replaces an existing config: it adds to its `services` only the review services installed here and missing there, says it kept the rest and prints what differs. From their next start, yardd, the worker and the runner stay down while an install is neither finished nor undone; their log then names the command that retries it.
+
+The script writes the config, `/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). Edit it only where a host differs from these. `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
+
+yardd's host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed, and adds `yard-review-runner.service` and `yard-review-worker.service` after them where theirs are (section 12):
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 123,
+  "platform": "linux",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["yardd.service", "yard-runner.service", "yard-worker.service"],
+  "store": "/var/lib/yard/yard.db",
+  "socket": "/run/yard/yardd.sock"
+}
+```
+
+A Linux lane host:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 123,
+  "platform": "linux",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["yard-runner.service", "yard-worker.service"]
+}
+```
+
+A Mac lane host:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 456,
+  "platform": "macos",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["dev.yard.runner", "dev.yard.worker"]
+}
+```
+
+## Back up now
+
+`yardd` pushes a copy off the host once every 24 hours. When one is wanted sooner, such as after a host move or before a risky step, run it as admin or with the chief's role token, rather than copying the store by hand:
+
+```sh
+yard backup now
+```
+
+What it does and prints is in [contracts.md](../docs/contracts.md) (Off-host push).
 
 ## Restore
 
-To put the database back to a backup: the `yard-before-*.db` copy from an upgrade, or one of the hourly `yard-<unix time>.db` files.
+To put the database back to a backup: the `yard-before-*.db.zst` copy from an upgrade, or one of the hourly `yard-<unix time in ms>.db.zst` files. Unpack it onto the database with `zstd -d` (the `zstd` package; no flag is needed). A copy from before zstd ends `.db.gz`, unpacked with `gunzip -c <backup>`, or `.db`, copied as it is. A build from before zstd neither reads nor prunes `.db.zst` copies, so after a rollback they stay until this build runs again; nothing is lost, and `zstd -d` opens one.
 
 ```sh
 sudo systemctl stop yardd
-sudo -u yard cp <[service] backup_dir>/<backup> /var/lib/yard/yard.db
+sudo -u yard zstd -d -f <[service] backup_dir>/<backup> -o /var/lib/yard/yard.db
 sudo rm -f /var/lib/yard/yard.db-wal /var/lib/yard/yard.db-shm
 sudo systemctl start yardd
 ```
@@ -857,11 +1035,32 @@ yard --backup <copy or directory> read --decisions --ticket <ticket>
 yard --backup <copy or directory> journal list
 ```
 
-It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`, and refuses every other command before it opens anything. A `.db` copy is opened read-only where it is; a `.db.gz` copy is unpacked into a private temporary file, removed when the command ends. A directory means its newest copy, hourly or `yard-before-*`. The first line of the output names the file read and when it was taken; with `--json` the read's value is under `value`, beside `backup`.
+It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`, and refuses every other command before it opens anything. A `.db` copy is opened read-only where it is; a `.db.zst` or `.db.gz` copy is unpacked into a private temporary file, removed when the command ends. A directory means its newest copy, hourly or `yard-before-*`. The first line of the output names the file read and when it was taken; with `--json` the read's value is under `value`, beside `backup`.
 
 The caller's token is found as for any command (`YARD_TOKEN`, `YARD_TOKEN_FILE` or `[client] token_file`) and must be a live role token in the copy itself: a token issued after the copy was taken is refused. The role sees what it sees through `yardd`, its own journal lines and no other's. The copy must be readable by the user running the command: `backup_dir` is `yard`'s own, mode 0700, so a role reads a pushed copy (`daily/` or `weekly/` at a `backup_push` destination) or one copied to it. The rules are in contracts.md (Migrations, "Reading a copy").
 
 ## Uninstall
+
+The update helper goes first, if it is installed. On Linux its drop-ins go with it, because a service that still has one does not start without the helper:
+
+```sh
+sudo systemctl disable --now yard-update.path yard-update-boot.service
+sudo rm /etc/systemd/system/yard-update.path /etc/systemd/system/yard-update.service \
+  /etc/systemd/system/yard-update-boot.service /etc/systemd/system/*.service.d/yard-update.conf
+sudo systemctl daemon-reload
+sudo rm /usr/local/sbin/yard-update /etc/yard-update.json
+sudo rm -r /var/lib/yard-update
+```
+
+On a Mac:
+
+```sh
+sudo launchctl bootout system/dev.yard.update
+sudo rm /Library/LaunchDaemons/dev.yard.update.plist /usr/local/sbin/yard-update /etc/yard-update.json
+sudo rm -r /var/lib/yard-update
+```
+
+The rest, on Linux:
 
 ```sh
 sudo systemctl disable --now yard-worker yard-runner yardd

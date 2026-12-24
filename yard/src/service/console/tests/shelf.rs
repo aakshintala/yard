@@ -5,7 +5,6 @@
 
 use super::passkey::{Authenticator, enrolled_with, request};
 use super::refs::filed_by;
-use super::threads::thread;
 use super::tickets::{at, json_of, ticket, to_ci};
 use super::*;
 use crate::store::{FileLimits, NewPost, NewWork, PostKind, ShelfKind};
@@ -40,17 +39,31 @@ fn thread_in(world: &World, work: &str, body: &str) -> i64 {
         .id
 }
 
+/// A thread in General: the owner's, to everyone, so no Direct view shows it.
+fn general_thread(world: &World, body: &str) -> i64 {
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some("all".to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: body.to_string(),
+    };
+    world.store.new_post(&new).unwrap().id
+}
+
 /// The owner's reply in thread `topic` carrying a new file `name`; the
 /// file's id.
 fn reply_with_file(world: &World, topic: i64, name: &str) -> i64 {
+    reply_with_bytes(world, topic, name, b"# notes")
+}
+
+fn reply_with_bytes(world: &World, topic: i64, name: &str, bytes: &[u8]) -> i64 {
     let limits = FileLimits {
         floor_bytes: 0,
         ..world.config.file_limits()
     };
-    let file = world
-        .store
-        .add_file(name, b"# notes", "owner", &limits)
-        .unwrap();
+    let file = world.store.add_file(name, bytes, "owner", &limits).unwrap();
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: None,
@@ -73,6 +86,62 @@ fn refs(section: &Value) -> Vec<&str> {
         .iter()
         .map(|item| item["ref"].as_str().unwrap())
         .collect()
+}
+
+#[test]
+fn file_metadata_is_identical_on_all_shelf_reads() {
+    let (world, _phone) = enrolled_with("shelf-files", false);
+    open_work(&world, "kiln", "The kiln");
+    let topics = [
+        (thread_in(&world, "kiln", "Firing"), "/api/works/kiln/shelf"),
+        (general_thread(&world, "General"), "/api/general/shelf"),
+    ];
+    for (topic, path) in topics {
+        let image = reply_with_bytes(
+            &world,
+            topic,
+            "image.png",
+            &crate::store::picture_samples::png(32, 24),
+        );
+        let text = reply_with_file(&world, topic, "notes.md");
+        let removed = reply_with_file(&world, topic, "removed.md");
+        let missing = reply_with_bytes(&world, topic, "missing.md", b"# missing bytes");
+        world.store.remove_file(removed, "owner").unwrap();
+        let hash = world.store.file(missing).unwrap().unwrap().hash;
+        std::fs::remove_file(world.dir.join("files").join(hash)).unwrap();
+        let channel = json_of(&world, path);
+        let topic_read = json_of(&world, &format!("/api/topics/{topic}"));
+        for (id, name, removed, missing) in [
+            (image, "image.png", false, false),
+            (text, "notes.md", false, false),
+            (removed, "removed.md", true, false),
+            (missing, "missing.md", false, true),
+        ] {
+            let reference = id.to_string();
+            let find = |items: &Value| {
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|v| v["ref"] == reference)
+                    .unwrap()["file"]
+                    .clone()
+            };
+            let actual = find(&channel["items"]);
+            assert_eq!(actual, find(&topic_read["shelf"]));
+            assert_eq!(actual["name"], name);
+            assert_eq!(actual["removed"], removed);
+            assert_eq!(actual["missing"], missing);
+            assert!(actual["size"].as_u64().unwrap() > 0);
+            assert!(actual["kind"].is_string());
+            if id == image {
+                assert_eq!(
+                    (actual["width"].as_u64(), actual["height"].as_u64()),
+                    (Some(32), Some(24))
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -196,7 +265,7 @@ fn a_channels_shelf_reads_pinned_then_tickets_open_first_then_newest_items() {
 fn generals_shelf_holds_threads_in_no_channel_and_an_unknown_slug_is_404() {
     let (world, _phone) = enrolled_with("shelf-general", false);
     open_work(&world, "kiln", "The kiln");
-    let general = thread(&world, "In General.");
+    let general = general_thread(&world, "In General.");
     let file = reply_with_file(&world, general, "general.md");
     let kiln = thread_in(&world, "kiln", "In the kiln.");
     reply_with_file(&world, kiln, "kiln.md");
@@ -214,7 +283,7 @@ fn generals_shelf_holds_threads_in_no_channel_and_an_unknown_slug_is_404() {
         "/api/works//shelf",
         "/api/works/a/b/shelf",
     ] {
-        assert_eq!(status(&get(world.addr, path)), "404", "{path}");
+        assert_eq!(status(&owner_get(&world, path)), "404", "{path}");
     }
 }
 
@@ -239,7 +308,10 @@ fn a_thread_lists_its_part_of_the_shelf_and_a_ticket_its_shelves() {
     let read = json_of(&world, &format!("/api/tickets/{filed}"));
     assert_eq!(
         read["shelves"],
-        json!([{"work": "kiln", "title": "The kiln"}, {"work": null, "title": "General"}])
+        json!([
+            {"work": "kiln", "direct": null, "title": "The kiln"},
+            {"work": null, "direct": null, "title": "General"},
+        ])
     );
     let unshelved = ticket(&world, "example/yard", "Nowhere", "", None);
     assert_eq!(
@@ -533,4 +605,101 @@ fn pin_and_unpin_are_idempotent_and_a_removal_takes_the_item_off() {
         refused(&world, &phone, "DELETE", "/api/shelf/nope", &json!({})),
         ("404".to_string(), json!("missing"))
     );
+}
+
+#[test]
+fn a_direct_shelf_reads_and_writes_as_a_channels_does() {
+    let (world, phone) = enrolled_with("shelf-direct", true);
+    let filed = ticket(&world, "example/yard", "Fire it", "", None).to_string();
+    let path = "/api/direct/flywheel/shelf";
+    let empty = json!({"pinned": [], "tickets": [], "items": []});
+    assert_eq!(json_of(&world, path), empty);
+
+    let (code, reply) = sent(&world, &phone, "POST", path, &json!({"ticket": filed}));
+    assert_eq!(code, "200", "{reply}");
+    let id = reply["item"]["id"].as_i64().unwrap();
+    let link = json!({"url": "https://example.com/mock", "title": "Mock"});
+    let (code, reply) = sent(&world, &phone, "POST", path, &link);
+    assert_eq!(code, "200", "{reply}");
+    assert_eq!(
+        refused(&world, &phone, "POST", path, &link),
+        ("409".to_string(), json!("duplicate"))
+    );
+    let read = json_of(&world, path);
+    assert_eq!(refs(&read["tickets"]), [filed.as_str()]);
+    assert_eq!(refs(&read["items"]), ["https://example.com/mock"]);
+    assert_eq!(json_of(&world, "/api/general/shelf"), empty);
+    assert_eq!(
+        json_of(&world, &format!("/api/tickets/{filed}"))["shelves"],
+        json!([{"work": null, "direct": "flywheel", "title": "Direct · flywheel"}])
+    );
+
+    let pin = format!("/api/shelf/{id}/pin");
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": true}));
+    assert_eq!(code, "200", "{reply}");
+    assert_eq!(refs(&json_of(&world, path)["pinned"]), [filed.as_str()]);
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": false}));
+    assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, path);
+    assert_eq!(read["pinned"], json!([]));
+    assert_eq!(refs(&read["tickets"]), [filed.as_str()]);
+    let item = format!("/api/shelf/{id}");
+    let (code, reply) = sent(&world, &phone, "DELETE", &item, &json!({}));
+    assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, path);
+    assert_eq!(read["pinned"], json!([]));
+    assert_eq!(read["tickets"], json!([]));
+}
+
+#[test]
+fn a_retired_roles_direct_shelf_is_read_only_and_an_unknown_names_is_404() {
+    let (world, phone) = enrolled_with("shelf-direct-retired", false);
+    let filed = ticket(&world, "example/yard", "Fire it", "", None).to_string();
+    // Retired with a standing conversation, and retired with a row only.
+    world.store.open_standing_topic("glazer").unwrap();
+    let row = (ShelfKind::Link, "https://example.com/old", "Old");
+    let old = world
+        .store
+        .put_on_shelf(
+            crate::store::ShelfPlace::Direct("packer"),
+            &crate::store::ShelfPut::Link {
+                url: row.1.to_string(),
+                title: row.2.to_string(),
+            },
+            "owner",
+        )
+        .unwrap()
+        .id;
+    assert_eq!(
+        json_of(&world, "/api/direct/glazer/shelf"),
+        json!({"pinned": [], "tickets": [], "items": []})
+    );
+    let read = json_of(&world, "/api/direct/packer/shelf");
+    assert_eq!(refs(&read["items"]), [row.1]);
+    for role in ["glazer", "packer", "nobody"] {
+        let path = format!("/api/direct/{role}/shelf");
+        assert_eq!(
+            refused(&world, &phone, "POST", &path, &json!({"ticket": filed})),
+            ("404".to_string(), json!("role")),
+            "{role}"
+        );
+    }
+    for path in ["/api/direct/nobody/shelf", "/api/direct//shelf"] {
+        assert_eq!(status(&owner_get(&world, path)), "404", "{path}");
+    }
+    // Pin, unpin and remove go by id, and still work.
+    let pin = format!("/api/shelf/{old}/pin");
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": true}));
+    assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, "/api/direct/packer/shelf");
+    assert_eq!(refs(&read["pinned"]), [row.1]);
+    assert_eq!(read["items"], json!([]));
+    let (code, reply) = sent(&world, &phone, "POST", &pin, &json!({"pinned": false}));
+    assert_eq!(code, "200", "{reply}");
+    let read = json_of(&world, "/api/direct/packer/shelf");
+    assert_eq!(read["pinned"], json!([]));
+    assert_eq!(refs(&read["items"]), [row.1]);
+    let item = format!("/api/shelf/{old}");
+    let (code, reply) = sent(&world, &phone, "DELETE", &item, &json!({}));
+    assert_eq!(code, "200", "{reply}");
 }

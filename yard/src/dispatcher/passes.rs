@@ -237,6 +237,8 @@ impl Dispatcher {
                 Step::Claim | Step::Questions => JobKind::Questions,
                 Step::Diagnose => JobKind::Diagnose,
                 Step::Build => JobKind::Build,
+                Step::Plan => JobKind::Plan,
+                Step::PlanVerify => JobKind::PlanVerify,
                 _ => return None,
             };
             let tier = facts.tier(ticket.tier);
@@ -280,14 +282,14 @@ impl Dispatcher {
     }
 }
 
-/// Whether `id` is parked, held, or blocked by an open ticket: it waits on
-/// no limit, and has no row of `ticket_waits` (worker.md section 6b). A
-/// close runs past a park, a hold and its blockers, as admission lets it.
+/// Whether `id` is parked, held, or blocked without a pushed head: it waits on
+/// no limit and has no row of `ticket_waits` (worker.md section 6b). A close
+/// runs past these stops, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
     Ok(!closing
         && (stopped(&store.events(id)?).is_some()
             || store.is_held(id)?
-            || !store.open_blockers(id)?.is_empty()))
+            || (!store.open_blockers(id)?.is_empty() && !store.blocker_allows_pass(id)?)))
 }
 
 /// The row of a ticket `admit` let in to run on `on`, with nothing holding
@@ -308,7 +310,8 @@ pub(crate) fn admitted_row(
 }
 
 /// Make `row` the open row of `id`, or end its row when `row` is `None` or
-/// the ticket may not wait now: it is closed, parked, held or blocked. The
+/// the ticket may not wait now: it is closed, parked, held or blocked before
+/// starting. The
 /// check and the write are one transaction, so a ticket stopped between a
 /// scan or a callback deciding its row and this write keeps no open row
 /// (worker.md section 6b).
@@ -389,7 +392,10 @@ fn record_wait(
         // A `no_model` wait gives its lane up (models.md section 4), and so
         // does a `dispatch_stopped` one (amendment 2026-12-11) and an
         // overlap wait (conductor-holes.md section 4).
-        let overlap = waiting.cause.as_deref() == Some(super::waits::OVERLAP);
+        let overlap = matches!(
+            waiting.cause.as_deref(),
+            Some(super::waits::OVERLAP | "blocker")
+        );
         let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
             && !overlap
             && store.is_claimed(id)?
@@ -522,6 +528,17 @@ pub fn park_here(
     reason: ParkReason,
     seen: String,
 ) -> Result<(), StoreError> {
+    park(store, id, reason, seen, None)
+}
+
+/// [`park_here`], with `stopped_by` in the payload when a hand stopped it.
+fn park(
+    store: &Store,
+    id: TicketId,
+    reason: ParkReason,
+    seen: String,
+    stopped_by: Option<&str>,
+) -> Result<(), StoreError> {
     let ticket = store.ticket(id)?;
     // An unreadable event is no reason not to park: it may be the error. It
     // is logged and counted, and left out.
@@ -537,7 +554,10 @@ pub fn park_here(
         seen,
         logs: Vec::new(),
     };
-    let (name, payload) = Event::Parked(store.hinted(&ticket.repo, report)).to_row()?;
+    let (name, mut payload) = Event::Parked(store.hinted(&ticket.repo, report)).to_row()?;
+    if let (Some(by), serde_json::Value::Object(map)) = (stopped_by, &mut payload) {
+        map.insert("stopped_by".to_string(), by.into());
+    }
     store.append_event(id, &name, &payload)?;
     Ok(())
 }
@@ -549,7 +569,7 @@ pub fn park_here(
 /// one (D-159-1).
 pub fn park_stopped(store: &Store, id: TicketId, by: &str, seen: String) -> Result<(), StoreError> {
     store.joined(|| {
-        park_here(store, id, ParkReason::Stopped, seen)?;
+        park(store, id, ParkReason::Stopped, seen, Some(by))?;
         store.revoke_lane_tokens(id, by)?;
         Ok(())
     })

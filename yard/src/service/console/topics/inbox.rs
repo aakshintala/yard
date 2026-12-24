@@ -1,62 +1,132 @@
 //! Inbox's read, `GET /api/inbox` (console-api.md, Read endpoints,
 //! `GET /api/inbox`; Screens, Inbox): what waits on the owner, then every
-//! other thread the owner is subscribed to that holds an unread post.
+//! other unread thread, and the Inbox's Mark all read.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::{Thread, needs_you, thread_summary, threads};
-use crate::store::{Store, StoreError};
+use super::{Thread, live_threads, needs_you_with, thread_summary};
+use crate::store::{OWNER, Store, StoreError};
 
-/// `GET /api/inbox`: `{needs, unread}`. `needs` is Needs you in the order
+/// `GET /api/inbox`: `{needs, unread, mark}`, `mark` the newest unread mark
+/// made before the read, which its Mark all read sends back. `needs` is Needs you in the order
 /// `GET /api/needs-you` fills its `topics`, each thread as the thread list
 /// gives it with `place` and `asked_by`; an entry that is no thread (a park)
-/// is passed on as that fill gives it. `unread` is every other thread the
-/// owner is subscribed to that is unread, the latest post first, each with
+/// is passed on as that fill gives it. `unread` is every other thread that
+/// is unread (followed with an unread post, or marked), the latest post first, each with
 /// `place` and `last: {by, line}`. An entry of a standing topic says so by
 /// `direct_role`, and `direct_thread` names the thread inside it its newest
-/// post is in (app.md, Inbox rows; t-1169).
+/// post is in (app.md, Inbox rows; t-1169). With no unread post, a marked thread inside it
+/// is the one the row is about (D-1577-1).
 pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
-    let all = threads(store)?;
-    let by_root: HashMap<i64, &Thread> = all
-        .iter()
-        .map(|thread| (thread.topic.root.id, thread))
-        .collect();
-    let fill = needs_you(store)?;
+    // Before the threads: a mark made while they are read is left unseen.
+    let mark = store.last_unread_mark()?;
+    // Build each live thread once for both parts of the inbox.
+    let all = live_threads(store)?;
+    let by_root: HashMap<i64, &Thread> = all.iter().map(|t| (t.topic.root.id, t)).collect();
+    let fill = needs_you_with(store, &all)?;
     let mut owed = BTreeSet::new();
     let mut needs = Vec::new();
     for entry in fill["topics"].as_array().into_iter().flatten() {
-        let thread = entry["id"].as_i64().and_then(|id| by_root.get(&id));
-        let Some(thread) = thread else {
+        let Some(root) = entry["id"].as_i64() else {
             needs.push(entry.clone());
             continue;
         };
-        owed.insert(thread.topic.root.id);
+        let Some(thread) = by_root.get(&root).copied() else {
+            continue;
+        };
+        owed.insert(root);
         let mut value = thread_summary(store, roles, thread)?;
         value["place"] = json!(thread.place());
         value["asked_by"] = entry["asked_by"].clone();
         direct(store, thread, false, &mut value)?;
         needs.push(value);
     }
-    let mut unread: Vec<&Thread> = all
-        .iter()
-        .filter(|thread| thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id))
-        .collect();
-    unread.sort_by_key(|thread| Reverse((thread.last().at, thread.last().id)));
-    let unread = unread
-        .into_iter()
-        .map(|thread| {
+    let mut unread = Vec::new();
+    for thread in &all {
+        if listed(thread, &owed) {
             let last = thread.last();
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
-            value["last"] = json!({ "by": last.sender, "line": last.headline() });
+            value["last"] = match thread.standup {
+                Some(_) => json!({ "by": value["last_from"], "line": value["headline"] }),
+                None => json!({ "by": last.sender, "line": thread.line_of(last) }),
+            };
             direct(store, thread, true, &mut value)?;
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(json!({ "needs": needs, "unread": unread }))
+            unread.push((last.at, last.id, value));
+        }
+    }
+    unread.sort_by_key(|(at, id, _)| Reverse((*at, *id)));
+    let unread: Vec<Value> = unread.into_iter().map(|(_, _, row)| row).collect();
+    Ok(json!({ "needs": needs, "unread": unread, "mark": mark }))
+}
+
+/// Whether Unread lists `thread`: unread, and not among the Needs you rows, `owed`.
+fn listed(thread: &Thread, owed: &BTreeSet<i64>) -> bool {
+    thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id)
+}
+
+/// `POST /api/seen?in=inbox`: move the `reads` row of every thread Unread lists to its newest
+/// post at or before `through`, in one transaction, so a later post stays unread. A mark also
+/// clears every reaction up to now (D-1521-1), and every unread mark up to `view`, the `mark`
+/// of the read (every mark when `None`). Returns the threads whose row moved or whose reaction
+/// or unread mark cleared, so a repeat returns 0. A Direct conversation counts one for each
+/// cleared mark inside it, and one for the rest of it.
+pub fn mark(store: &Store, through: i64, view: Option<i64>) -> Result<usize, StoreError> {
+    store.joined(|| {
+        let all = live_threads(store)?;
+        let fill = needs_you_with(store, &all)?;
+        let owed: BTreeSet<i64> = fill["topics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["id"].as_i64())
+            .collect();
+        let mut marked = 0;
+        for thread in all.iter().filter(|thread| listed(thread, &owed)) {
+            let root = thread.topic.root.id;
+            let target = std::iter::once(&thread.topic.root)
+                .chain(&thread.topic.replies)
+                .map(|post| post.id)
+                .filter(|id| *id <= through)
+                .max();
+            // A thread of a standing topic may be behind the conversation's own mark.
+            let moved = target.is_some_and(|target| {
+                thread.read.is_none_or(|(post, _)| post < target)
+                    || thread
+                        .dm
+                        .iter()
+                        .any(|dm| dm.threads.values().any(|post| *post < target))
+            });
+            let cleared: BTreeSet<i64> = thread
+                .marks
+                .iter()
+                .filter(|(_, mark)| view.is_none_or(|view| **mark <= view))
+                .map(|(top, _)| *top)
+                .collect();
+            // A row the owner does not follow is listed for its mark alone: one made
+            // after the read stays as it is.
+            if !(moved && thread.subscribed(OWNER))
+                && cleared.is_empty()
+                && !thread.reaction_unread()
+            {
+                continue;
+            }
+            // With no post that old, the row's post stays and only its time moves.
+            let target = target.unwrap_or(0);
+            store.see(root, target, view)?;
+            // Each thread inside a standing topic is read too (D-998-1).
+            for top in thread.threads_inside() {
+                store.see(top, target, view)?;
+            }
+            // Each cleared mark counts its thread, and what else was unread in it counts one.
+            let beside = !thread.unread_through(through).is_subset(&cleared);
+            marked += (cleared.len() + usize::from(beside)).max(1);
+        }
+        Ok(marked)
+    })
 }
 
 /// Marks an entry of a role's standing topic with the owner: `direct_role`, the role, and
@@ -72,21 +142,29 @@ pub(super) fn direct(
     let role = store.standing_role(thread.topic.root.id)?;
     // The row is about the newest unread post, not the newest post: another thread of the
     // conversation may hold a newer one the owner has seen or wrote.
-    let last = match thread.newest_unread().filter(|_| role.is_some()) {
-        Some(post) => post,
-        None => thread.last(),
+    // With no unread post, it is about the marked thread with the latest post (D-1577-1).
+    let unread_post = thread.newest_unread().filter(|_| role.is_some());
+    let marked = match unread_post {
+        Some(_) => None,
+        None => thread.newest_marked().filter(|_| role.is_some()),
     };
+    let last = unread_post
+        .or(marked.map(|(_, post)| post))
+        .unwrap_or_else(|| thread.last());
     if role.is_some() {
         value["last_id"] = json!(last.id);
     }
     if unread && role.is_some() {
-        value["last"] = json!({ "by": last.sender, "line": last.headline() });
+        value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
     }
-    let top = thread
-        .dm
-        .as_ref()
-        .and_then(|dm| dm.tops.get(&last.id))
-        .copied();
+    // A marked message with no reply is named too: opening it clears its mark.
+    let top = marked.map(|(top, _)| top).or_else(|| {
+        thread
+            .dm
+            .as_ref()
+            .and_then(|dm| dm.tops.get(&last.id))
+            .copied()
+    });
     let top = top.filter(|_| role.is_some()).and_then(|top| {
         std::iter::once(&thread.topic.root)
             .chain(&thread.topic.replies)
@@ -103,7 +181,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::store::{NewPost, OWNER, PostKind};
+    use crate::store::{NewPost, PostKind};
 
     const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
@@ -161,6 +239,16 @@ mod tests {
         assert_eq!(
             first["last"],
             json!({"by": "flywheel", "line": "From flywheel."})
+        );
+    }
+
+    #[test]
+    fn a_new_standing_topic_holding_only_its_root_is_read() {
+        let (store, _) = crate::store::testing::store();
+        store.open_standing_topic("flywheel").unwrap();
+        assert_eq!(
+            ids(&inbox(&store, &ROLES).unwrap(), "unread"),
+            Vec::<i64>::new()
         );
     }
 

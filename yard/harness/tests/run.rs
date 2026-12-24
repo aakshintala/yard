@@ -63,7 +63,7 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
-        prompt_tool: None,
+        owner_messages: Vec::new(),
         keep_days: None,
         compact_tokens: None,
         startup: None,
@@ -453,41 +453,24 @@ fn a_hold_keeps_the_idle_windows_from_firing() {
     assert_eq!(done.last.ended, Ended::Idle);
 }
 
-/// A run with a prompt tool names it and its MCP config on argv, and sets
-/// the MCP client's timeout; a run without one has neither.
+/// No run is started with a permission prompt tool, its MCP config or the
+/// MCP client's timeout (t-1183).
 #[test]
-fn a_prompt_tool_goes_on_argv_with_its_timeout() {
+fn a_run_names_no_permission_prompt_tool() {
     let _serial = serial();
     let dir = fake();
     std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
     std::fs::write(
         dir.join("1.sh"),
-        "printf '%s' \"$MCP_TOOL_TIMEOUT\" > \"$d/1.timeout\"\n",
+        "printf '%s' \"${MCP_TOOL_TIMEOUT-unset}\" > \"$d/1.timeout\"\n",
     )
     .unwrap();
-    let mut s = spec(&dir);
-    s.prompt_tool = Some(harness::PromptTool {
-        mcp_config: r#"{"mcpServers":{}}"#.into(),
-        name: "mcp__yard__permission".into(),
-        timeout: Duration::from_secs(660),
-    });
-    harness::run(&s, &Handle::default(), &mut |_| {});
-    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
-    assert!(
-        argv.contains(
-            "--mcp-config\n{\"mcpServers\":{}}\n--permission-prompt-tool\nmcp__yard__permission\n"
-        ),
-        "{argv}"
-    );
-    let timeout = std::fs::read_to_string(dir.join("1.timeout")).unwrap();
-    assert_eq!(timeout, "660000");
-
-    let dir = fake();
-    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
     harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
     let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
     assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
     assert!(!argv.contains("--mcp-config"), "{argv}");
+    let timeout = std::fs::read_to_string(dir.join("1.timeout")).unwrap();
+    assert_eq!(timeout, "unset");
 }
 
 #[test]

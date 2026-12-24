@@ -227,7 +227,7 @@ fn spec(hub: &Hub) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
-        prompt_tool: None,
+        owner_messages: Vec::new(),
         keep_days: None,
         compact_tokens: None,
         startup: None,
@@ -635,8 +635,8 @@ fn the_effort_is_the_thinking_level() {
 
 /// pipeline.md section 4: the window a lane's session compacts at is
 /// Fiber's `compaction.tokens`, given to a new session as an override: the
-/// node's `compact_window_tokens`, or the smaller `enter_window_tokens` of
-/// the job that enters a node. The hub resumes a session with no overrides,
+/// node's `compact_window_tokens` is the one window for new and resumed jobs.
+/// The hub resumes a session with no overrides,
 /// so a resumed one is sent no window and keeps Fiber's own.
 #[test]
 fn the_window_is_fibers_compaction_tokens() {
@@ -776,7 +776,7 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         tool_idle: Duration::from_secs(120),
         deadline: None,
         grace: Duration::from_secs(5),
-        prompt_tool: None,
+        owner_messages: Vec::new(),
         keep_days: None,
         compact_tokens: None,
         startup: None,

@@ -205,12 +205,41 @@ pub struct Jobs {
         deserialize_with = "keep_days_at_least_one"
     )]
     pub session_keep_days: u64,
+    /// Maximum number of files kept from a helper's output directory.
+    #[serde(
+        default = "default_output_max_files",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_max_files: u64,
+    /// Maximum size of one helper output file, in MB.
+    #[serde(
+        default = "default_output_max_mb",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_max_mb: u64,
+    /// Maximum combined size of helper output files, in MB.
+    #[serde(
+        default = "default_output_total_mb",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_total_mb: u64,
+    /// Days to retain helper outputs on yardd's host.
+    #[serde(
+        default = "default_output_keep_days",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_keep_days: u64,
     /// The transcript size, in tokens, under which a session past its
     /// harness's cache TTL is still resumed; over it a fresh session starts
     /// with a handoff (`docs/design/pipeline.md`, section 4, "The
     /// session-age rule").
     #[serde(default = "default_resume_max_tokens")]
     pub resume_max_tokens: u64,
+    /// The same limit for a role's session (roles.md section 10): past the
+    /// harness's cache TTL, a session over it starts fresh with a handoff.
+    /// A role's session is smaller than a lane's to rewrite, so it is lower.
+    #[serde(default = "default_role_resume_max_tokens")]
+    pub role_resume_max_tokens: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
@@ -228,6 +257,29 @@ pub struct Jobs {
     /// The same while a tool the model called runs. At least 1.
     #[serde(default = "default_tool_idle_secs")]
     pub tool_idle_secs: u64,
+}
+
+fn default_output_max_files() -> u64 {
+    40
+}
+fn default_output_max_mb() -> u64 {
+    4
+}
+fn default_output_total_mb() -> u64 {
+    32
+}
+fn default_output_keep_days() -> u64 {
+    7
+}
+
+fn positive_output_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("output limit must be at least 1")),
+        value => Ok(value),
+    }
 }
 
 fn default_idle_secs() -> u64 {
@@ -262,6 +314,10 @@ pub struct Harness {
 
 fn default_resume_max_tokens() -> u64 {
     crate::session_age::DEFAULT_RESUME_MAX_TOKENS
+}
+
+fn default_role_resume_max_tokens() -> u64 {
+    crate::session_age::DEFAULT_ROLE_RESUME_MAX_TOKENS
 }
 
 fn yes() -> bool {
@@ -338,11 +394,15 @@ impl Models {
             .as_deref()
     }
 
-    /// The list of a `kind` job, by tier; `None` for a kind with none.
+    /// The list of a `kind` job, by tier; `None` for a kind with none. A
+    /// plan job runs on the build list and a plan-verify job on the verify
+    /// list, unless its node names another (`docs/design/models.md`,
+    /// section 1).
     pub fn of(&self, kind: JobKind) -> Option<&Step> {
         Some(match kind {
             JobKind::Diagnose => &self.diagnose,
-            JobKind::Build => &self.build,
+            JobKind::Build | JobKind::Plan => &self.build,
+            JobKind::PlanVerify => &self.verify,
             JobKind::Review => &self.review,
             JobKind::Behaviour => &self.behaviour,
             JobKind::Questions => &self.questions,

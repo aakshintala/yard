@@ -67,6 +67,11 @@ pub enum TicketCommand {
     /// The next `yard run` posts the note on the issue and closes it.
     Close(TicketCloseArgs),
 
+    /// Open again a closed flake ticket that noted a failure of its test
+    /// without reopening (`docs/design/move.md`, section 4a). It starts
+    /// again at diagnose.
+    Reopen(TicketReopenArgs),
+
     /// Set a ticket's review tier. The conductor may raise it to deep later,
     /// when the diff touches a deep path; a tier here never lowers that.
     Tier(TicketTierArgs),
@@ -115,7 +120,8 @@ pub enum TicketCommand {
 /// them gets a frame of its own (see `a_ticket_command_parses_in_a_bounded_stack`).
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ReactArgs {
-    /// The post reacted to.
+    /// The post reacted to, `P-<n>` or `<n>`.
+    #[arg(value_parser = lessons::parse_post)]
     pub post: i64,
     /// One emoji, or `+1`.
     pub emoji: String,
@@ -137,7 +143,9 @@ pub struct PostArgs {
     /// thread's root each name is an addressee and is subscribed; with
     /// more than one, each is a configured role or `owner`. In a thread
     /// each name not yet subscribed is brought in and gets this post and
-    /// the rest; one already subscribed changes nothing. An answer goes
+    /// the rest. A configured role names a role on a plain post with
+    /// `--ask` or `--fyi`, never here; `owner`, `all` and `lane` stay
+    /// here. An answer goes
     /// to its question's writer, so needs none, and when given it must
     /// be that. Only a role or the owner names a recipient of a reply
     /// or several of a root; nothing in the body does. `lane` with
@@ -148,10 +156,25 @@ pub struct PostArgs {
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub to: Vec<String>,
+    /// A role that must act or answer: it is sent the post and started.
+    /// Repeat for each. The same recipient `--to` writes; on a plain post
+    /// from a configured role it is how a role is named, and `--to <role>`
+    /// is refused there.
+    #[arg(long)]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub ask: Vec<String>,
+    /// A configured role to inform without starting it: it is subscribed to
+    /// the thread and sent the post, and its next run's brief lists it.
+    /// Repeat for each. Not a name `--ask` or `--to` gives, and not `owner`.
+    /// On a topic root or a reply; a role's root may name roles with
+    /// `--fyi` alone.
+    #[arg(long)]
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub fyi: Vec<String>,
     /// question, answer, decision, alert or post, the kinds a role or the
     /// owner writes. A reply is a post with `--reply-to`; the kinds
-    /// `report`, `note` and `reply` are gone. Only yardd writes due, park,
-    /// event or permission.
+    /// `report`, `note` and `reply` are gone. Only yardd writes due, park
+    /// or event.
     #[arg(long, value_parser = parse_post_kind)]
     pub kind: PostKind,
     /// The ticket it is about.
@@ -159,21 +182,22 @@ pub struct PostArgs {
     pub ticket: Option<TicketId>,
     /// The post it replies to. A reply must name a post in a topic, and
     /// an answer one in a question's topic.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     pub reply_to: Option<i64>,
-    /// The body, in Markdown. Its first line is the headline, at most 140
-    /// bytes and not blank; `--headline` is gone. A diagram, a table
-    /// aligned by spaces or a command goes inside a ``` fence.
+    /// The body, in Markdown, not blank. Open with the point in a normal
+    /// sentence; write no title or heading line above the message. A
+    /// diagram, a table aligned by spaces or a command goes inside a ```
+    /// fence.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin. The body is Markdown and
-    /// its first line is the headline, at most 140 bytes and not blank;
-    /// `--headline` is gone. A diagram, a table aligned by spaces or a
-    /// command goes inside a ``` fence.
+    /// A file holding the body, or `-` for stdin. The body is Markdown,
+    /// not blank. Open with the point in a normal sentence; write no title
+    /// or heading line above the message. A diagram, a table aligned by
+    /// spaces or a command goes inside a ``` fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
@@ -217,7 +241,7 @@ pub struct PostArgs {
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else
     /// is there.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     pub seen: Option<i64>,
     /// A file to put on the post: an image or PDF, or UTF-8 text such as
     /// HTML, SVG, Markdown, CSV or JSON. Repeat for each, at most 10.
@@ -246,7 +270,7 @@ pub struct PostArgs {
     /// An earlier post of the same thread that this one answers, shown
     /// above it as a quote line. Only for a post inside a thread; use it
     /// when the post answered is not the latest in a long thread.
-    #[arg(long)]
+    #[arg(long, value_parser = lessons::parse_post)]
     #[serde(default)]
     pub quote: Option<i64>,
 }
@@ -372,8 +396,8 @@ pub struct ReadArgs {
     /// The name reading.
     #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by", "owner"])]
     pub for_name: Option<String>,
-    /// Only posts with an id above this.
-    #[arg(long)]
+    /// Only posts with an id above this, `P-<n>` or `<n>`; 0 is the start.
+    #[arg(long, value_parser = lessons::parse_post_cursor)]
     pub after: Option<i64>,
     /// Only posts of this kind.
     #[arg(long, value_parser = parse_post_kind)]
@@ -402,6 +426,9 @@ pub struct ReadArgs {
     /// answer its questions, not retracted, oldest said first: name,
     /// said at, `owner`, the recording role, `owner_session`, ticket,
     /// topic and words, then `in_session` and `holds` or `replaced`.
+    /// Every form gives a keep-list record for its recorder only whole to
+    /// that role alone, and to another as one line with no words: it
+    /// needs a confirmed record.
     /// From an activation, every form first prints each `repo` decision
     /// recorded in any repo since it last read decisions, marked `new:`,
     /// and moves that point to now, so a decision the guard refused can
@@ -450,9 +477,13 @@ pub struct ReadArgs {
     /// or at or after a time, `YYYY-MM-DDTHH:MMZ`.
     #[arg(long, requires = "by", value_parser = parse_since_or_at)]
     pub since: Option<Since>,
-    /// One post by id, unfiltered.
-    #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
+    /// One post by id, `P-<n>` or `<n>`, unfiltered.
+    #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "decisions"])]
     pub id: Option<i64>,
+    /// Earlier texts of --id, oldest first, with revision, editor and time.
+    #[arg(long, requires = "id", conflicts_with_all = ["for_name", "topic", "work", "ticket", "repo", "by", "owner", "after", "kind", "open_questions", "open_topics", "decisions", "all", "since"])]
+    #[serde(default)]
+    pub history: bool,
     /// The topic this post is in: a line with its root, state and who
     /// owes the next post, then the root and every reply in order, then
     /// `seen: <id>`, the newest post's id, to pass as `--seen`. With
@@ -460,7 +491,7 @@ pub struct ReadArgs {
     /// session, whoever asked and whichever role recorded it, newest
     /// recorded first, one line each, at the time the owner gave it and
     /// marked `holds` or `replaced`. Takes no `--for`.
-    #[arg(long, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
+    #[arg(long, value_parser = lessons::parse_post, conflicts_with_all = ["for_name", "after", "kind", "open_questions", "open_topics", "id"])]
     pub topic: Option<i64>,
 }
 
@@ -485,7 +516,9 @@ pub struct AnswerArgs {
     /// The owner's answer, given in this role's session: their words,
     /// quoted, with nothing added. Recorded as the owner's answer
     /// (kind `owner_session`), with the caller as `recorded_by`. A role
-    /// only.
+    /// only. An answer to a `keep_list` question is pending until the
+    /// owner confirms it; when the caller asked it, the answer is for the
+    /// caller only and the ticket stays parked.
     #[arg(long)]
     pub owner_said: Option<String>,
     /// When the owner said it: RFC 3339 with an offset, or Unix
@@ -595,7 +628,9 @@ pub struct HoldArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
     /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
-    /// With --clear, no day.
+    /// With --clear, no day. With --merge-only, a one-shot trigger
+    /// (`ticket:<id>:merged`, `main:<owner>/<name>:green:<sha>` and the rest)
+    /// that clears the merge hold when it fires, with no run.
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
     pub until: Option<String>,
     /// Until a sighting comment lands on the ticket's issue.
@@ -607,9 +642,9 @@ pub struct HoldArgs {
     #[arg(long)]
     pub clear: bool,
     /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
-    /// the ticket waits at merge until --merge-only --clear. Takes
-    /// --why when set; may be set on a running ticket.
-    #[arg(long, conflicts_with_all = ["until", "sighting", "issue"])]
+    /// the ticket waits at merge until --merge-only --clear or its --until
+    /// fires. Takes --why when set; may be set on a running ticket.
+    #[arg(long, conflicts_with_all = ["sighting", "issue"])]
     pub merge_only: bool,
     /// Why the merge waits, one line of at most 200 bytes. With
     /// --merge-only only.
@@ -746,7 +781,7 @@ pub struct SettleArgs {
     pub ruling: Option<String>,
 }
 
-/// `--to` as sent to yardd: a list, or from an older client one name or
+/// `--to`, `--ask` or `--fyi` as sent to yardd: a list, or from an older client one name or
 /// none.
 fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
     #[derive(Deserialize)]

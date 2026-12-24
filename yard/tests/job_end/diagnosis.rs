@@ -11,6 +11,7 @@ use std::sync::Arc;
 use serde_json::json;
 use yard::conductor::{Event, Outcome, ParkReason, Report, Step};
 use yard::config::Questions;
+use yard::ports::git::{Git, Worktree};
 use yard::ports::job_runner::{Diagnosis, JobKind, JobOutput, JobState};
 use yard::store::{ParkRouting, TicketKind};
 use yard::types::TicketId;
@@ -590,4 +591,227 @@ fn a_blocked_job_raises_todays_parks() {
         assert!(park.seen.contains(&details), "{}", park.seen);
         assert_eq!(world.started(JobKind::Build), 1);
     }
+}
+
+/// t-1532: the diagnosis's test is committed by itself before the build, so
+/// a repo whose CI wants it failing without the fix finds it in the
+/// branch's first commit.
+#[test]
+fn a_written_test_is_committed_alone_before_the_fix() {
+    let (world, ticket, report) = diagnosed("test-first", confirmed_form(true), ONE_TEST);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let messages = world.git.commit_messages();
+    assert_eq!(
+        messages.first().map(String::as_str),
+        Some(format!("Test for {ticket}: fails until the fix").as_str()),
+        "{messages:?}"
+    );
+    assert_eq!(messages.len(), 2, "the test, then the fix: {messages:?}");
+}
+
+/// The build's brief for a bug whose diagnosis wrote no test, by what the
+/// diagnosis reproduced it with (D-1532-1).
+#[test]
+fn a_build_is_asked_for_a_test_commit_only_when_no_test_shows_the_bug() {
+    let brief = |name: &str, form: String, diff: &str| {
+        let (world, _, report) = diagnosed(name, form, diff);
+        assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+        world
+            .jobs
+            .started()
+            .into_iter()
+            .find(|spec| spec.kind == JobKind::Build)
+            .unwrap()
+            .brief
+    };
+
+    let patch = brief("ask-patch", confirmed_form(true), ONE_TEST);
+    assert!(patch.contains("It is committed already"), "{patch}");
+    assert!(!patch.contains("The diagnosis wrote no test"), "{patch}");
+
+    let existing = brief("ask-existing", confirmed_form(false), "");
+    assert!(existing.contains("this test already fails"), "{existing}");
+    assert!(
+        !existing.contains("The diagnosis wrote no test"),
+        "{existing}"
+    );
+
+    let mut form: serde_json::Value = serde_json::from_str(&confirmed_form(false)).unwrap();
+    form["reproduce"]["test"] = json!(null);
+    form["reproduce"]["command"] = json!("widget push 4");
+    let command = brief("ask-command", form.to_string(), "");
+    assert!(
+        command.contains("The diagnosis wrote no test. `widget push 4` shows the bug."),
+        "{command}"
+    );
+    assert!(command.contains("commit it alone"), "{command}");
+    assert!(command.contains("`Why no test:`"), "{command}");
+    assert!(!command.contains("keep it as a test"), "{command}");
+}
+
+/// A test that no longer applies parks the ticket: no build starts without
+/// it.
+#[test]
+fn a_test_that_does_not_apply_parks_before_the_build() {
+    let world = World::new("test-conflict");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.git.set_worktree_diff(ONE_TEST);
+    world
+        .git
+        .refuse_patch("error: patch failed: src/widget.rs:50");
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+
+    let report = world.run(ticket);
+
+    let Outcome::Park(park) = report.outcome else {
+        panic!("expected a park: {report:?}");
+    };
+    assert_eq!(park.step, Step::Build);
+    assert_eq!(park.reason, ParkReason::JobFailed);
+    assert!(park.seen.contains("src/widget.rs:50"), "{}", park.seen);
+    assert!(
+        world
+            .jobs
+            .started()
+            .iter()
+            .all(|spec| spec.kind != JobKind::Build),
+        "a build started without the test"
+    );
+}
+
+/// The test's commit is on the remote's wip ref, recorded as the newest
+/// save, before the build starts: a build moved to another host starts from
+/// it (parks.md section 3).
+#[test]
+fn a_test_commit_is_saved_to_the_remote_before_the_build_starts() {
+    let world = World::new("test-saved");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    let (checkout, remote) = real_worktree(&world);
+    world.jobs.on_start(JobKind::Diagnose, move |_| {
+        std::fs::write(checkout.join("drops.rs"), "fn drops_fourth_item() {}\n").unwrap();
+    });
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let (open, at_build) = (world.opener(), seen.clone());
+    world.jobs.on_start(JobKind::Build, move |_| {
+        let events = open().events(ticket).unwrap();
+        let saved = events.into_iter().rev().find(|row| row.name == "wip.saved");
+        let refs = git_in(
+            &remote,
+            &[
+                "for-each-ref",
+                "--format=%(objectname) %(subject)",
+                "refs/yard/wip",
+            ],
+        );
+        *at_build.lock().unwrap() = Some((saved.unwrap().payload, refs));
+    });
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    let (saved, refs) = seen.lock().unwrap().clone().expect("the build started");
+    let commit = saved["commit"].as_str().unwrap();
+    assert_eq!(
+        refs.trim(),
+        format!("{commit} Test for {ticket}: fails until the fix")
+    );
+    let diagnosed = &world.named(ticket, "diagnose.done")[0]["job"];
+    assert_eq!(&saved["after_job"], diagnosed);
+}
+
+/// A save of the test's commit that fails is recorded and does not stop the
+/// build: the diagnosis's record holds the patch.
+#[test]
+fn a_test_commit_whose_save_fails_is_recorded_and_the_build_runs() {
+    let world = World::new("test-save-fails");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.git.set_worktree_diff(ONE_TEST);
+    world.git.fail_wip_save_after_patch();
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(world.named(ticket, "wip.failed").len(), 1);
+    assert_eq!(world.started(JobKind::Build), 1);
+}
+
+/// A pass that died after the commit and before its save: the next pass
+/// finds the commit there, and saves it before the build.
+#[test]
+fn a_test_commit_a_dead_pass_left_unsaved_is_saved_by_the_next() {
+    let world = World::new("test-unsaved");
+    let ticket = world.ticket_of(TicketKind::Bug);
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.git.set_worktree_diff(ONE_TEST);
+    world.git.die_after_next_patch();
+    world.ends_with(JobKind::Diagnose, ticket, "done", confirmed_form(true));
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- The fix."));
+    let died = world.try_run(ticket, &world.jobs).unwrap_err();
+    assert!(died.contains("died after the commit"), "{died}");
+    let worktree = Worktree {
+        path: "unused".into(),
+        branch: "unused".to_string(),
+    };
+    let test = world.git.current_head(&worktree).unwrap();
+    assert!(!world.git.wip_saves().contains(&test));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert!(world.git.wip_saves().contains(&test));
+    let saved = world.named(ticket, "wip.saved");
+    assert!(saved.iter().any(|wip| wip["commit"] == test.0), "{saved:?}");
+}
+
+/// D-1532-1: a build that says no test can show the bug has its reason in
+/// the PR body under "Why no test", not under "Left out", and a later fix,
+/// whose own form gives none, does not take it away.
+#[test]
+fn a_builds_reason_for_no_test_stays_in_the_pr_body_after_a_fix() {
+    let mut build: serde_json::Value = serde_json::from_str(&done_form("- The build's.")).unwrap();
+    build["left_out"] =
+        json!("The old widget keeps its cap.\nWhy no test: only a full disk shows it.");
+    let part = |body: &str, heading: &str| {
+        let after = body.split_once(&format!("## {heading}\n"));
+        let (_, after) = after.unwrap_or_else(|| panic!("no {heading}: {body}"));
+        after.split("\n#").next().unwrap().trim().to_string()
+    };
+
+    let world = World::new("why-no-test");
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", build.to_string());
+    world.run(ticket);
+    let built = world.github.body(PR).unwrap();
+
+    let world = World::new("why-no-test-fixed");
+    let ticket = world.ticket();
+    build_of_then_fix(&world, ticket, &build, || {});
+    let fixed = world.github.body(PR).unwrap();
+
+    assert!(built.contains("- The build's."), "{built}");
+    assert!(fixed.contains("- The fix's."), "{fixed}");
+    for body in [&built, &fixed] {
+        assert!(
+            part(body, "Why no test").contains("only a full disk shows it."),
+            "{body}"
+        );
+        assert_eq!(body.matches("only a full disk").count(), 1, "{body}");
+        assert!(!body.contains("Why no test:"), "{body}");
+    }
+    assert!(
+        part(&built, "Left out").contains("The old widget keeps its cap."),
+        "{built}"
+    );
 }

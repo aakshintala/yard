@@ -31,6 +31,7 @@ impl LiveJobRunner {
             config,
             git,
             tokens: Tokens::default(),
+            output_roots: LOCAL_OUTPUT_ROOTS.clone(),
             through_tool: false,
             send_mid_run: true,
             build_threads: None,
@@ -95,6 +96,12 @@ impl LiveJobRunner {
 
     /// This runner sharing `tokens` with others, so a runner made to wait on a
     /// check finds the token the one that launched it was given.
+    /// Share output identities among the worker's per-call runners.
+    pub fn with_output_roots(mut self, roots: OutputRoots) -> LiveJobRunner {
+        self.output_roots = roots;
+        self
+    }
+
     pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
         self.tokens = tokens;
         self
@@ -213,7 +220,12 @@ impl LiveJobRunner {
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
         let (list, spec) = super::super::pin::walked(spec, lists)?;
-        let mut pick = pick_refused(&list, &spec, |entry| {
+        // The fallback is the configured list's last entry, whatever a pin
+        // reduced the walked list to.
+        let fallback = lists(spec.tier)
+            .and_then(|full| full.last())
+            .map(Model::name);
+        let mut pick = pick_refused_with(&list, &spec, fallback, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
         });
@@ -332,7 +344,31 @@ impl LiveJobRunner {
             command.arg("--send-socket").arg(sends.join(key));
         }
         command.env("PATH", &self.config.path);
-        self.git_env(&mut command)?;
+        if kind == JobKind::Activation {
+            let mut git = self.git.clone();
+            git.credential_config = None;
+            git.credential_socket = false;
+            for (name, value) in git.env_at(&dir.join("gitconfig"))? {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            // Command-scope entries override even a repo-local helper. Reset
+            // the list before adding the activation's helper.
+            command.env("GIT_CONFIG_COUNT", "3");
+            command.env("GIT_CONFIG_KEY_0", "credential.https://github.com.helper");
+            command.env("GIT_CONFIG_VALUE_0", "");
+            command.env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper");
+            command.env("GIT_CONFIG_VALUE_1", git.credential_helper());
+            command.env(
+                "GIT_CONFIG_KEY_2",
+                "credential.https://github.com.useHttpPath",
+            );
+            command.env("GIT_CONFIG_VALUE_2", "true");
+        } else {
+            self.git_env(&mut command)?;
+        }
         // As `model_job_env` does for the sccache start: a test's job takes
         // its wrapper from its cargo config or its order, not its caller.
         #[cfg(test)]
@@ -443,7 +479,7 @@ impl LiveJobRunner {
         {
             return self.phase_command(key, dir, cwd, split, phase, check);
         }
-        let split = split.filled(&self.config.check_tmp.join(key), cwd);
+        let split = split.filled(&temp_dir(&self.config.check_tmp, key), cwd);
         let shell = ["-c".to_string(), split.build];
         self.check_command_then(key, dir, cwd, &shell, Some((&split.test, total)), check)
     }
@@ -459,7 +495,7 @@ impl LiveJobRunner {
         then: Option<(&str, Option<Duration>)>,
         check: &CheckOrder,
     ) -> Result<Command, PortError> {
-        let tmp = self.config.check_tmp.join(key);
+        let tmp = temp_dir(&self.config.check_tmp, key);
         let mut command = self.supervisor(dir);
         // The supervisor ends the check once this process is not its parent.
         command.arg("--runner").arg(std::process::id().to_string());
@@ -598,7 +634,10 @@ impl LiveJobRunner {
         loop {
             let kept = if let Some(ended) = read(&exit)? {
                 match builtin::remove_token(&dir) {
-                    Ok(()) => return Ok(Some(ended)),
+                    Ok(()) => {
+                        self.remove_old_temp_dir(key);
+                        return Ok(Some(ended));
+                    }
                     Err(error) => io_failed(&token)(error),
                 }
             } else {
@@ -621,7 +660,10 @@ impl LiveJobRunner {
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
                     match builtin::remove_token(&dir) {
-                        Ok(()) => return Ok(Some(ended)),
+                        Ok(()) => {
+                            self.remove_old_temp_dir(key);
+                            return Ok(Some(ended));
+                        }
                         Err(error) => io_failed(&token)(error),
                     }
                 } else {
@@ -641,6 +683,19 @@ impl LiveJobRunner {
                 return Ok(None);
             }
             thread::sleep(POLL.min(until - now));
+        }
+    }
+
+    /// Remove the old-named temp dir ([`old_temp_dir`]) of a check that ended
+    /// by itself: its supervisor removed only the dir it was given. One that
+    /// cannot be removed is logged and does not change how the check ended.
+    fn remove_old_temp_dir(&self, key: &str) {
+        if !matches!(self.kind(key), Ok(JobKind::Check)) {
+            return;
+        }
+        let old = old_temp_dir(&self.config.check_tmp, key);
+        if let Err(error) = supervise::remove_tree(&old) {
+            eprintln!("yard: {key}: could not remove {}: {error}", old.display());
         }
     }
 
@@ -735,8 +790,10 @@ impl LiveJobRunner {
                 .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
         }
         if !model {
-            let tmp = self.config.check_tmp.join(key);
-            supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+            let check_tmp = &self.config.check_tmp;
+            for tmp in [temp_dir(check_tmp, key), old_temp_dir(check_tmp, key)] {
+                supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+            }
         }
         // The supervisor may have written `exit` just before it was stopped.
         if read(&exit)?.is_some() {
@@ -822,6 +879,19 @@ impl LiveJobRunner {
         Ok((named, running))
     }
 
+    /// The scans the failed check under `key` names, in the log its failure
+    /// is read from. None when its rerun passed.
+    pub(super) fn check_scans(&self, key: &str) -> Result<Vec<String>, PortError> {
+        for run in [key.to_string(), rerun_key(key)] {
+            let exit = read(&self.dir(&run).join("exit"))?;
+            if exit.is_some_and(|exit| exit.trim() == "0") {
+                return Ok(Vec::new());
+            }
+        }
+        let log = read(&self.after_rerun(key)?.log)?.unwrap_or_default();
+        Ok(failed_scans(&log))
+    }
+
     /// The test report the run under `key` left, when the repo sets one.
     pub(super) fn report(&self, key: &str) -> Option<Report> {
         let _ = self.config.test_report.as_ref()?;
@@ -844,49 +914,54 @@ impl LiveJobRunner {
     }
 
     /// What a failed check leaves for the rest of the failed-check path
-    /// after its rerun: the tests that failed again, and those that passed
-    /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A test is flaky only when its rerun names it as passing
+    /// after its rerun: the tests that failed again, those that passed
+    /// on the rerun (flaky), and the log that says the first failed. A check
+    /// with no rerun keeps every test its log names. A test is flaky only when its rerun names it as passing
     /// ([`LiveJobRunner::passed_in`]); a count of passes never stands in for
     /// names, and a name the rerun does not report stays failed, whatever
     /// the rerun's exit, whole check or not. Only when the first run named
     /// no test does a rerun that exited 0 name none (the conductor records
     /// that as the check's own flake). A
     /// rerun that ended some way other than passing or failing (lost, timed
-    /// out, stopped) leaves them all failed. A test the rerun names failed
-    /// that the first run did not goes on beside the first run's unresolved
-    /// ones. When every test is flaky yet the rerun failed, what the rerun
-    /// itself names failed goes on.
-    pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+    /// out, stopped) leaves them all failed. A test only the rerun names
+    /// failed is not added to the first run's unresolved ones: the log is
+    /// then the first run's, which does not say it failed (t-1386). When no
+    /// first-run test is left yet the rerun failed, what the rerun itself
+    /// names failed goes on, and the log is the rerun's.
+    pub(super) fn after_rerun(&self, key: &str) -> Result<AfterRerun, PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
+        let own_log = |failed, flaky| AfterRerun {
+            failed,
+            flaky,
+            log: self.dir(key).join("stdout"),
+        };
         let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
-            return Ok((first, Vec::new()));
+            return Ok(own_log(first, Vec::new()));
         };
         let passed = again.trim() == "0";
         // The first run named no test, so there is no name to check: a clean
         // whole-check rerun is the check's own flake.
         if passed && first.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(own_log(Vec::new(), Vec::new()));
         }
         if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
-            return Ok((first, Vec::new()));
+            return Ok(own_log(first, Vec::new()));
         }
         let (flaky, still) = self.passed_in(&rerun, passed, first)?;
-        if passed {
-            return Ok((still, flaky));
+        if passed || !still.is_empty() {
+            return Ok(own_log(still, flaky));
         }
-        let named = self.check_failed(&rerun)?;
-        if still.is_empty() {
-            return Ok((named, flaky));
+        let failed = self.check_failed(&rerun)?;
+        // Neither run named a test: the check's own log stands.
+        if failed.is_empty() && flaky.is_empty() {
+            return Ok(own_log(failed, flaky));
         }
-        // A test the rerun names that the first run did not is a failure
-        // too: it goes on beside the first run's unresolved ones.
-        let fresh: Vec<String> = named
-            .into_iter()
-            .filter(|test| !still.contains(test))
-            .collect();
-        Ok((still.into_iter().chain(fresh).collect(), flaky))
+        Ok(AfterRerun {
+            failed,
+            flaky,
+            log: self.dir(&rerun).join("stdout"),
+        })
     }
 
     /// Split `tests`, the failed tests of a check, by what its rerun under

@@ -1,6 +1,7 @@
-//! System's rounds report (console-api.md, "GET /api/rounds"), under the rest of System and from
-//! a read of its own (`client/rounds.rs`): fix rounds by cause, where waiting went, the tickets
-//! that blocked others, merges with no help, parks and wait conditions, over the last 7 days.
+//! System's rounds report (console-api.md, "GET /api/rounds"), in the "Rounds and waits" fold at
+//! the end of Work and from a read of its own (`client/rounds.rs`): fix rounds by cause, where
+//! waiting went, the tickets that blocked others, merges with no help, parks and wait conditions,
+//! over the last 7 days.
 //! From `TABLES` wide each is a table; narrower, or at a larger text size, each row is its name
 //! with its figures wrapping under it.
 
@@ -475,9 +476,60 @@ fn parks(r: &Rounds, now: i64, tables: bool, as_of: Option<i64>, k: &Kit) -> Vec
     ]
 }
 
+/// Work's "Rounds and waits" fold: its row, and while open the report, "Loading" before the
+/// first read lands, or that read's failure with "Try again".
+pub(super) fn fold(s: &System, device: &Device, k: &Kit) -> El {
+    let open = s.kept.rounds_open;
+    let head = row()
+        .key("rounds-fold")
+        .w_full()
+        .min_h(32.0)
+        .gap(6.0)
+        .center_y()
+        .role("button")
+        .label("Rounds and waits")
+        .expanded(open)
+        .on_press(super::system_tabs::toggle_rounds)
+        .child(
+            text("Rounds and waits")
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .child(crate::ui::icons::fold(open, k.ty.ui.size, k.c.text_faint));
+    let out = col().key("rounds").w_full().gap(16.0).child(head);
+    if !open {
+        return out;
+    }
+    let says = |words: &str, key: &str| {
+        text(words.to_owned())
+            .font(k.ty.ui)
+            .color(k.c.text_muted)
+            .wrap()
+            .key(key.to_owned())
+    };
+    match &s.rounds {
+        Some(r) => out.children(view(s, r, device, k)),
+        None if s.rounds_bad > 0 => out.child(
+            col()
+                .gap(8.0)
+                .child(says("Could not read the rounds report", "rounds-error"))
+                .child(
+                    row().child(
+                        Button::new("Try again")
+                            .on_press(super::system::retry_rounds)
+                            .build(k)
+                            .key("rounds-try-again"),
+                    ),
+                ),
+        ),
+        None => out.child(says("Loading", "rounds-loading")),
+    }
+}
+
 /// The report's sections, in the web console's order: fix rounds by cause, where waiting went,
 /// blocked on a ticket, then merged with no help, parks and wait conditions.
-pub(super) fn view(s: &System, r: &Rounds, device: &Device, k: &Kit) -> Vec<El> {
+fn view(s: &System, r: &Rounds, device: &Device, k: &Kit) -> Vec<El> {
     // While `yardd` does not answer, or the report's own read failed, the report is as of the
     // read that drew it.
     let as_of = if s.failed_at.is_some() || s.rounds_failed {
@@ -515,7 +567,16 @@ mod tests {
         texts(rt).iter().any(|t| t == words)
     }
 
-    /// System with `report` as its rounds report, scrolled to the report's first section.
+    /// Opens Work and its "Rounds and waits" fold.
+    fn unfold(rt: &mut Runtime<State>) {
+        until(rt, super::super::system_tests::settled);
+        rt.frame(1.0 / 60.0);
+        super::super::system_tests::tab(rt, "work");
+        super::super::system_tests::click(rt, "rounds-fold");
+        rt.frame(1.0 / 60.0);
+    }
+
+    /// System with `report` as its rounds report in Work's open fold.
     fn opened(report: &str, size: (f32, f32)) -> Runtime<State> {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/rounds", report);
@@ -523,6 +584,7 @@ mod tests {
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, home_settled);
         rt.update(|st, _| super::super::system::open(st));
+        unfold(&mut rt);
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
@@ -551,10 +613,12 @@ mod tests {
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, home_settled);
         rt.update(|st, _| super::super::system::open(st));
+        unfold(&mut rt);
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
         );
+        rt.frame(1.0 / 60.0);
         let dim = |rt: &Runtime<State>| {
             rt.elements()
                 .into_iter()
@@ -598,12 +662,55 @@ mod tests {
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, home_settled);
         rt.update(|st, _| super::super::system::open(st));
+        unfold(&mut rt);
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if s.rounds_failed),
         );
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rounds-error"));
+    }
+
+    #[test]
+    fn a_report_whose_read_failed_is_still_stale_when_system_is_reopened() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| super::super::system::open(st));
+        unfold(&mut rt);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
+        );
+        fake.serve("/api/rounds", "not json");
+        rt.update(|st, _| super::super::system::refresh(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds_failed && !s.busy()),
+        );
+        // Leaves System and opens it again with the new read of the report still out: whether
+        // the report drawn says it is old.
+        let reopened = |rt: &mut Runtime<State>| {
+            rt.frame(1.0 / 60.0);
+            crate::ui_tests::click(rt, "back");
+            fake.hold_reads("/api/rounds");
+            rt.update(|st, _| super::super::system::open(st));
+            rt.frame(1.0 / 60.0);
+            to(rt, "rounds-causes");
+            assert!(shows(rt, "Fix rounds by cause, last 7 days"));
+            texts(rt).iter().any(|t| t.starts_with("as of "))
+        };
+        fake.serve("/api/rounds", ROUNDS);
+        assert!(reopened(&mut rt), "{:?}", texts(&rt));
+        fake.release_reads();
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if !s.rounds_failed && !s.busy()),
+        );
+        // A read that succeeds since clears it from what is kept too.
+        assert!(!reopened(&mut rt), "{:?}", texts(&rt));
+        fake.release_reads();
     }
 
     #[test]
@@ -618,6 +725,11 @@ mod tests {
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if matches!(s.read, super::super::system::Read::Ready(_))),
         );
+        rt.frame(1.0 / 60.0);
+        super::super::system_tests::tab(&mut rt, "work");
+        super::super::system_tests::click(&mut rt, "rounds-fold");
+        assert!(has(&rt, "rounds-loading"), "{:?}", texts(&rt));
+        assert!(has(&rt, "system-work"), "the report held up Work");
         assert!(st_rounds(&mut rt).is_none(), "the report is still out");
         fake.release_reads();
         until(
@@ -645,6 +757,9 @@ mod tests {
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if !s.busy()),
         );
+        rt.frame(1.0 / 60.0);
+        super::super::system_tests::tab(&mut rt, "work");
+        super::super::system_tests::click(&mut rt, "rounds-fold");
         // A second read starts while the first one's report is still out.
         rt.update(|st, _| super::super::system::refresh(st));
         until(

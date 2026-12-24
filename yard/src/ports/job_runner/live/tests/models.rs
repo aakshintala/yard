@@ -417,3 +417,45 @@ fn a_refused_entry_after_the_one_chosen_is_not_passed_over() {
     assert_eq!(pick.chosen.unwrap().model, "example/a-1");
     assert_eq!(pick.skipped.len(), 1);
 }
+
+/// A role's pin reduces the walked list to one entry, which is no fallback
+/// for that: the configured list's last entry is (t-1198, models.md
+/// section 3).
+#[test]
+fn a_pinned_plan_verify_entry_of_the_planner_s_family_is_no_fallback() {
+    let setup = Setup::new("pinned-plan-verify");
+    let configured = [entry("example/a-1", "a"), entry("example/b-1", "b")];
+    let mut spec = setup.spec(JobKind::PlanVerify);
+    spec.authors = vec!["a".to_string()];
+    let fallback = configured.last().map(Model::name);
+    // Pinned to the first entry, of the planner's family: barred.
+    let pinned = &configured[..1];
+    let pick = pick_refused_with(pinned, &spec, fallback.clone(), |_| None);
+    assert!(pick.chosen.is_none(), "{:?}", pick.chosen);
+    // Pinned to the fallback itself, it may run.
+    let pick = pick_refused_with(&configured[1..], &spec, fallback, |_| None);
+    assert_eq!(pick.chosen.unwrap().model, "example/b-1");
+    // A fallback of the planner's family runs when it is the last entry.
+    let list = [entry("example/b-1", "b"), entry("example/a-1", "a")];
+    let fallback = list.last().map(Model::name);
+    let pick = pick_refused_with(&list[1..], &spec, fallback, |_| None);
+    assert_eq!(pick.chosen.unwrap().model, "example/a-1");
+}
+
+/// A list that shares the planner's families is walked past the family that
+/// wrote this ticket's plan (t-1431, models.md section 3).
+#[test]
+fn a_plan_verify_passes_over_the_family_that_wrote_the_plan() {
+    let setup = Setup::new("plan-verify-shared");
+    let list = [
+        entry("example/b-1", "b"),
+        entry("example/c-1", "c"),
+        entry("example/d-1", "d"),
+    ];
+    let mut spec = setup.spec(JobKind::PlanVerify);
+    for (planner, checker) in [("b", "example/c-1"), ("a", "example/b-1")] {
+        spec.authors = vec![planner.to_string()];
+        let pick = pick_from(&list, &spec);
+        assert_eq!(pick.chosen.unwrap().model, checker, "planned by {planner}");
+    }
+}

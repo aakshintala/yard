@@ -41,11 +41,11 @@ fn chosen(paths: &[&str]) -> Vec<String> {
 fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
     assert_eq!(
         chosen(&["yard/src/conductor/drive/checks.rs"]),
-        ["lib conductor::"]
+        ["lib base_branch::", "lib conductor::"]
     );
     assert_eq!(
         chosen(&["yard/src/ports/git/mod.rs", "yard/src/worker/runner.rs"]),
-        ["lib ports::", "lib worker::"]
+        ["lib base_branch::", "lib ports::", "lib worker::"]
     );
     assert_eq!(
         chosen(&[
@@ -81,6 +81,27 @@ fn a_path_it_cannot_map_selects_every_test() {
     );
 }
 
+/// t-1590: `base_branch`'s scan reads every file under `src`, so a change in
+/// any module chooses it beside the module's own tests.
+#[test]
+fn a_source_change_also_chooses_the_literal_main_scan() {
+    let lines = chosen(&["yard/src/store/commitments.rs"]);
+    for line in ["lib base_branch::", "lib store::"] {
+        assert!(lines.contains(&line.to_string()), "{line}: {lines:?}");
+    }
+}
+
+/// t-1590: the scan reads only `yard/src`, so a path outside it does not
+/// choose it.
+#[test]
+fn a_path_outside_src_does_not_choose_the_literal_main_scan() {
+    let lines = chosen(&["yard/eval/x"]);
+    assert!(
+        !lines.contains(&"lib base_branch::".to_string()),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn docs_and_lists_choose_nothing() {
     for path in [
@@ -105,6 +126,7 @@ fn gated_parts_follow_their_paths() {
         chosen(&["yard/src/service/routes.rs"]),
         [
             "app-live",
+            "lib base_branch::",
             "lib service::",
             "test console_contract",
             "test service"
@@ -144,7 +166,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
         "would run fmt: (cd yard && cargo fmt --check)",
         "would run clippy: (cd yard && cargo clippy --all-targets -- -D warnings)",
         "would run build: (cd yard && cargo test --all-targets --no-run)",
-        "would run lib-tests: (cd yard && cargo test --lib --no-fail-fast -- conductor::",
+        "would run lib-tests: (cd yard && cargo test --lib --no-fail-fast -- base_branch:: conductor::",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }
@@ -354,4 +376,119 @@ fn ci_and_the_scripts_hold_no_size_gate() {
             .join("scripts/file-size-ceilings.txt")
             .exists()
     );
+}
+
+#[test]
+fn the_check_runs_the_listed_guard_for_a_workspace_it_touches() {
+    let text = would_run(&["yard/src/conductor/mod.rs"]);
+    assert!(
+        text.contains("check-listed"),
+        "local-check never runs quarantine-skips.sh --check-listed (t-1252)\n{text}"
+    );
+}
+
+/// A scratch repo holding the lane check's own scripts, stub scans, a fake
+/// `cargo` whose `--list` prints `tests` (libtest's terse form) and every other
+/// call succeeds, and the quarantine entries `yard_entries` and `app_entries`.
+/// Runs local-check.sh (not a dry run) for `paths`: its output and success.
+fn lane_check(
+    name: &str,
+    paths: &[&str],
+    tests: &[&str],
+    yard_entries: &[&str],
+    app_entries: &[&str],
+) -> (String, bool) {
+    let root = hermetic::temp_path(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let scripts = root.join("yard/scripts");
+    std::fs::create_dir_all(root.join("yard/console")).unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    for (ws, entries) in [("yard", yard_entries), ("app", app_entries)] {
+        let dir = scripts.join("quarantine").join(ws);
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in entries {
+            std::fs::write(dir.join(entry), "t-1\n").unwrap();
+        }
+    }
+    for script in ["local-check.sh", "check-select.sh", "quarantine-skips.sh"] {
+        std::fs::copy(
+            Path::new(CRATE).join("scripts").join(script),
+            scripts.join(script),
+        )
+        .unwrap();
+    }
+    for stub in ["repo-checks.sh", "quarantine-check.sh"] {
+        std::fs::write(scripts.join(stub), "exit 0\n").unwrap();
+    }
+    std::fs::write(root.join("yard/console/contract.sh"), "exit 0\n").unwrap();
+    let list: String = tests.iter().map(|t| format!("{t}: test\n")).collect();
+    let cargo =
+        format!("#!/bin/sh\ncase \"$*\" in *--list*) printf '%s' '{list}' ;; esac\nexit 0\n");
+    let cargo_path = root.join("bin/cargo");
+    std::fs::write(&cargo_path, cargo).unwrap();
+    hermetic::command("chmod")
+        .arg("+x")
+        .arg(&cargo_path)
+        .status()
+        .unwrap();
+    let path = format!("{}:{}", root.join("bin").display(), hermetic::SYSTEM_PATH);
+    let output = hermetic::command("bash")
+        .arg(scripts.join("local-check.sh"))
+        .args(paths)
+        .env("PATH", path)
+        .env("CHECK_BASE", "none")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (text, output.status.success())
+}
+
+/// A branch that deletes or renames a quarantined test leaves its entry
+/// naming no test; the lane check runs the guard and fails on it (t-1252).
+#[test]
+fn a_lane_check_fails_on_a_stale_entry_of_each_workspace_it_runs() {
+    let paths = ["yard/src/conductor/mod.rs", "app/src/ui/cards.rs"];
+    let (text, ok) = lane_check(
+        "lane-check-fresh",
+        &paths,
+        &["a::tests::one"],
+        &["a::tests::one"],
+        &["a::tests::one"],
+    );
+    assert!(ok, "entries naming tests pass\n{text}");
+    assert!(text.contains("yard-check-listed ok"), "{text}");
+    assert!(text.contains("app-check-listed ok"), "{text}");
+    let (text, ok) = lane_check(
+        "lane-check-stale-yard",
+        &paths,
+        &["a::tests::one"],
+        &["a::tests::one", "gone::yard_test"],
+        &[],
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("scripts/quarantine/yard/gone::yard_test names no test")
+            && text.contains("rename it to the test's new full name or delete it"),
+        "{text}"
+    );
+    assert!(text.contains("yard-check-listed failed"), "{text}");
+    assert!(text.contains("local-check: total failed"), "{text}");
+    let (text, ok) = lane_check(
+        "lane-check-stale-app",
+        &paths,
+        &["a::tests::one"],
+        &[],
+        &["gone::app_test"],
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("scripts/quarantine/app/gone::app_test names no test"),
+        "{text}"
+    );
+    assert!(text.contains("app-check-listed failed"), "{text}");
 }

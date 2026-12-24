@@ -368,9 +368,15 @@ fn a_job_stop_on_a_job_the_host_does_not_have_ends_it_in_the_store() {
         lane_tokens: LaneTokens::default(),
     };
     let by = Some("owner".to_string());
-    let stopped = crate::cli::stop_jobs(&store, ticket, &by, "stuck", None, &|key| {
-        lanes.stop_job(ticket, key)
-    })
+    let stopped = crate::cli::stop_jobs(
+        &store,
+        ticket,
+        &by,
+        "stuck",
+        Default::default(),
+        None,
+        &|key| lanes.stop_job(ticket, key),
+    )
     .unwrap();
     assert!(
         stopped.text.contains("lane-host has no such job"),

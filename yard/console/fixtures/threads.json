@@ -1,15 +1,19 @@
 {
   "topics": [
     {
+      "direct_role": null,
       "id": 1,
       "kind": "question",
       "at": 1796213400000,
       "last_at": 1796213400000,
       "from": "coordinator",
+      "place": "#eval",
       "to": "owner",
       "ticket": null,
+      "ticket_title": null,
       "label": "eval",
       "keep_list": false,
+      "marked": false,
       "title": "Create the 22 eval repos now?",
       "state": "open",
       "owes": [
@@ -19,6 +23,7 @@
       "last": "Create the 22 eval repos now?",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "eval",
       "headline": "Create the 22 eval repos now?",
       "subscribers": [
@@ -33,22 +38,28 @@
       "closed_post": null,
       "root_text": "Create the 22 eval repos now?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 10,
       "kind": "note",
       "at": 1796209800000,
       "last_at": 1796213160000,
       "from": "owner",
+      "place": "#identities",
       "to": "surveyor",
       "ticket": null,
+      "ticket_title": null,
       "label": "identities",
       "keep_list": false,
+      "marked": false,
       "title": "Touch ID on every answer",
       "state": "open",
       "owes": [
@@ -58,6 +69,7 @@
       "last": "Keep the touch off, given the browser gap?",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "identities",
       "headline": "Keep the touch off, given the browser gap?",
       "subscribers": [
@@ -76,6 +88,7 @@
       "closed_post": null,
       "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "design",
@@ -84,18 +97,23 @@
       ],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 30,
       "kind": "note",
       "at": 1796205600000,
       "last_at": 1796208720000,
       "from": "owner",
+      "place": "#fiber-cutover",
       "to": "surveyor",
       "ticket": null,
+      "ticket_title": null,
       "label": "fiber-cutover",
       "keep_list": false,
+      "marked": false,
       "title": "Moving the merge queue to the box",
       "state": "open",
       "owes": [
@@ -106,6 +124,7 @@
       "last": "A third slower is fine for a week. Go ahead, @flywheel.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "fiber-cutover",
       "headline": "A third slower is fine for a week. Go ahead, @flywheel.",
       "subscribers": [
@@ -124,6 +143,7 @@
       "closed_post": null,
       "root_text": "Can the merge queue run on the box now, or is the box still too small?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "coordinator",
@@ -143,18 +163,23 @@
           "state": "has_it",
           "since": 1796208900000
         }
-      ]
+      ],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 50,
       "kind": "note",
       "at": 1796198400000,
       "last_at": 1796205600000,
       "from": "switchyard",
+      "place": "#flaky-tests",
       "to": "all",
       "ticket": null,
+      "ticket_title": null,
       "label": "yard",
       "keep_list": false,
+      "marked": false,
       "title": "Socket test fails on the box only",
       "state": "open",
       "owes": [],
@@ -162,6 +187,7 @@
       "last": "The path was too long for Linux. Fixed in the config.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "flaky-tests",
       "headline": "The path was too long for Linux. Fixed in the config.",
       "subscribers": [
@@ -176,6 +202,7 @@
       "closed_post": null,
       "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "switchyard",
@@ -183,18 +210,23 @@
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 55,
       "kind": "note",
       "at": 1796212800000,
       "last_at": 1796212800000,
       "from": "flywheel",
+      "place": "#flaky-tests",
       "to": "all",
       "ticket": null,
+      "ticket_title": null,
       "label": "fiber",
       "keep_list": false,
+      "marked": false,
       "title": "Lane restart test hangs on a slow disk",
       "state": "open",
       "owes": [],
@@ -202,6 +234,7 @@
       "last": "One sighting so far. Watching it.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "flaky-tests",
       "headline": "One sighting so far. Watching it.",
       "subscribers": [
@@ -215,22 +248,28 @@
       "closed_post": null,
       "root_text": "One sighting so far. Watching it.",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 58,
       "kind": "note",
       "at": 1796132400000,
       "last_at": 1796132400000,
       "from": "coordinator",
+      "place": "#flaky-tests",
       "to": "all",
       "ticket": null,
+      "ticket_title": null,
       "label": "yard",
       "keep_list": false,
+      "marked": false,
       "title": "Clock test fails near midnight",
       "state": "open",
       "owes": [],
@@ -238,6 +277,7 @@
       "last": "Fixed by pinning the time zone. Watching for a week.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "flaky-tests",
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "subscribers": [
@@ -251,22 +291,28 @@
       "closed_post": null,
       "root_text": "Fixed by pinning the time zone.",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 60,
       "kind": "note",
       "at": 1796216280000,
       "last_at": 1796216400000,
       "from": "yardd",
+      "place": "General",
       "to": "owner",
       "ticket": null,
+      "ticket_title": null,
       "label": "fiber",
       "keep_list": false,
+      "marked": false,
       "title": "Main is red on fiber",
       "state": "open",
       "owes": [
@@ -276,6 +322,7 @@
       "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": null,
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "subscribers": [
@@ -291,24 +338,30 @@
       "closed_post": null,
       "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "flywheel"
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 70,
       "kind": "note",
       "at": 1796214600000,
       "last_at": 1796215680000,
       "from": "owner",
+      "place": "General",
       "to": "surveyor",
       "ticket": null,
+      "ticket_title": null,
       "label": "note",
       "keep_list": false,
+      "marked": false,
       "title": "Nothing merged for three hours",
       "state": "open",
       "owes": [],
@@ -316,6 +369,7 @@
       "last": "Main was red on a flaky test. It's green again and four are merging.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": null,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
       "subscribers": [
@@ -333,24 +387,30 @@
       "closed_post": null,
       "root_text": "Nothing has merged since noon. What's stuck?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "flywheel"
       ],
       "unread": true,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 75,
       "kind": "note",
       "at": 1796212200000,
       "last_at": 1796212860000,
       "from": "owner",
+      "place": "#identities",
       "to": "surveyor",
       "ticket": null,
+      "ticket_title": null,
       "label": "identities",
       "keep_list": false,
+      "marked": false,
       "title": "Which answer wins",
       "state": "open",
       "owes": [],
@@ -358,6 +418,7 @@
       "last": "Good.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "identities",
       "headline": "Good.",
       "subscribers": [
@@ -371,24 +432,30 @@
       "closed_post": null,
       "root_text": "If I answer in two places, which counts?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "coordinator"
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 80,
       "kind": "note",
       "at": 1795976400000,
       "last_at": 1795977600000,
       "from": "owner",
+      "place": "#identities",
       "to": "surveyor",
       "ticket": null,
+      "ticket_title": null,
       "label": "identities",
       "keep_list": false,
+      "marked": false,
       "title": "Sign-in page wording",
       "state": "closed",
       "owes": [],
@@ -396,6 +463,7 @@
       "last": "",
       "closed_at": 1795977600000,
       "closed_by": "owner",
+      "resolution": null,
       "work": "identities",
       "headline": "",
       "subscribers": [
@@ -410,24 +478,30 @@
       "closed_post": 82,
       "root_text": "The sign-in page reads like a legal notice.",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "design"
       ],
       "unread": false,
       "reactions": [],
-      "activity": []
+      "activity": [],
+      "standup": null
     },
     {
+      "direct_role": null,
       "id": 85,
       "kind": "note",
       "at": 1796215200000,
       "last_at": 1796215200000,
       "from": "owner",
+      "place": "#identities",
       "to": "design",
       "ticket": null,
+      "ticket_title": null,
       "label": "identities",
       "keep_list": false,
+      "marked": false,
       "title": "Sign-in page, second pass",
       "state": "open",
       "owes": [
@@ -437,6 +511,7 @@
       "last": "The page on localhost still talks about passkeys that can't work there.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": "identities",
       "headline": "The page on localhost still talks about passkeys that can't work there.",
       "subscribers": [
@@ -451,6 +526,7 @@
       "closed_post": null,
       "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
       "root_more": true,
+      "root_edited": false,
       "root_files": [],
       "repliers": [],
       "unread": false,
@@ -461,18 +537,23 @@
           "state": "has_it",
           "since": 1796215260000
         }
-      ]
+      ],
+      "standup": null
     },
     {
+      "direct_role": "coordinator",
       "id": 90,
       "kind": "note",
       "at": 1796214000000,
       "last_at": 1796214180000,
       "from": "owner",
+      "place": "Direct",
       "to": "coordinator",
       "ticket": null,
+      "ticket_title": null,
       "label": "note",
       "keep_list": false,
+      "marked": false,
       "title": "How long until the Touch ID prompt is gone?",
       "state": "open",
       "owes": [],
@@ -480,6 +561,7 @@
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
       "closed_by": null,
+      "resolution": null,
       "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
       "subscribers": [
@@ -494,6 +576,7 @@
       "closed_post": null,
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [
         {
           "id": 5,
@@ -524,7 +607,8 @@
           "state": "working",
           "since": 1796214240000
         }
-      ]
+      ],
+      "standup": null
     }
   ],
   "next_before": null,
