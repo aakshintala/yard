@@ -8,7 +8,10 @@
 
 use rusqlite::params;
 
-use super::{Commitment, CommitmentState, Repeating, Trigger, resolve_in, text_of};
+use super::{
+    Commitment, CommitmentState, Repeating, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, resolve_in,
+    text_of,
+};
 use crate::store::{EndReason, Store, StoreError, Subject, SubjectKind, Wake};
 use crate::types::{TicketId, Timestamp};
 
@@ -38,7 +41,61 @@ pub(super) fn check_on_time(trigger: &str, now: Timestamp) -> Result<(), StoreEr
 const TICKET_EVENT: &str = "--ticket is for a timed reminder (at:, in: or every:); an event \
                             reminder's trigger names what it waits for";
 
+/// The refusal of `--no-event` on anything but a one-time timed reminder.
+const NO_EVENT_ELSEWHERE: &str = "--no-event is for a one-time timed reminder (at: or in:) only";
+
+/// The refusal of an `at:` or `in:` add that says nothing it waits for: it
+/// lists the events that can be waited on instead.
+fn say_what_for() -> StoreError {
+    let events = TRIGGER_FORMS
+        .split_once(", at:")
+        .map_or(TRIGGER_FORMS, |(events, _)| events);
+    StoreError::NoEvent(format!(
+        "at: and in: need --no-event \"<what you are waiting for>\". Wait on an event instead \
+         when one covers it: {events}"
+    ))
+}
+
+/// Refuse a one-shot `at:` or `in:` add without `--no-event`, and
+/// `--no-event` on a repeating or event trigger. A trigger that is none of
+/// these passes, for the add to refuse in its own words.
+pub(super) fn check_no_event(
+    trigger: &str,
+    repeat: bool,
+    no_event: Option<&str>,
+) -> Result<(), StoreError> {
+    let timed = !repeat && (trigger.starts_with("at:") || trigger.starts_with("in:"));
+    match no_event.map(str::trim) {
+        None | Some("") if timed => Err(say_what_for()),
+        Some(text) if timed && text.len() > TEXT_MAX_BYTES => Err(StoreError::NoEvent(format!(
+            "--no-event is {} bytes; at most {TEXT_MAX_BYTES} are allowed",
+            text.len()
+        ))),
+        Some(_) if !timed && (repeat || Trigger::parse(trigger).is_ok()) => {
+            Err(StoreError::NoEvent(NO_EVENT_ELSEWHERE.to_string()))
+        }
+        _ => Ok(()),
+    }
+}
+
 impl Store {
+    /// Run `add` of a commitment and keep `no_event` with it: what a timed
+    /// reminder waits for that no event tells.
+    pub fn add_commitment_standing_in(
+        &self,
+        no_event: &str,
+        add: impl FnOnce() -> Result<Commitment, StoreError>,
+    ) -> Result<Commitment, StoreError> {
+        self.joined(|| {
+            let commitment = add()?;
+            self.conn.execute(
+                "UPDATE commitments SET no_event = ?2 WHERE id = ?1",
+                params![commitment.id, no_event.trim()],
+            )?;
+            Ok(commitment)
+        })
+    }
+
     /// Run `add` of a commitment on `trigger` and record `ticket` as the one
     /// it is about, in place of the adding run's (`--ticket`, D-1477-1).
     /// Refused, storing nothing, for a trigger that is not timed or a ticket

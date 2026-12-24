@@ -41,11 +41,11 @@ fn chosen(paths: &[&str]) -> Vec<String> {
 fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
     assert_eq!(
         chosen(&["yard/src/conductor/drive/checks.rs"]),
-        ["lib conductor::"]
+        ["lib base_branch::", "lib conductor::"]
     );
     assert_eq!(
         chosen(&["yard/src/ports/git/mod.rs", "yard/src/worker/runner.rs"]),
-        ["lib ports::", "lib worker::"]
+        ["lib base_branch::", "lib ports::", "lib worker::"]
     );
     assert_eq!(
         chosen(&[
@@ -81,6 +81,27 @@ fn a_path_it_cannot_map_selects_every_test() {
     );
 }
 
+/// t-1590: `base_branch`'s scan reads every file under `src`, so a change in
+/// any module chooses it beside the module's own tests.
+#[test]
+fn a_source_change_also_chooses_the_literal_main_scan() {
+    let lines = chosen(&["yard/src/store/commitments.rs"]);
+    for line in ["lib base_branch::", "lib store::"] {
+        assert!(lines.contains(&line.to_string()), "{line}: {lines:?}");
+    }
+}
+
+/// t-1590: the scan reads only `yard/src`, so a path outside it does not
+/// choose it.
+#[test]
+fn a_path_outside_src_does_not_choose_the_literal_main_scan() {
+    let lines = chosen(&["yard/eval/x"]);
+    assert!(
+        !lines.contains(&"lib base_branch::".to_string()),
+        "{lines:?}"
+    );
+}
+
 #[test]
 fn docs_and_lists_choose_nothing() {
     for path in [
@@ -105,6 +126,7 @@ fn gated_parts_follow_their_paths() {
         chosen(&["yard/src/service/routes.rs"]),
         [
             "app-live",
+            "lib base_branch::",
             "lib service::",
             "test console_contract",
             "test service"
@@ -144,7 +166,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
         "would run fmt: (cd yard && cargo fmt --check)",
         "would run clippy: (cd yard && cargo clippy --all-targets -- -D warnings)",
         "would run build: (cd yard && cargo test --all-targets --no-run)",
-        "would run lib-tests: (cd yard && cargo test --lib --no-fail-fast -- conductor::",
+        "would run lib-tests: (cd yard && cargo test --lib --no-fail-fast -- base_branch:: conductor::",
     ] {
         assert!(text.contains(part), "{part}\n{text}");
     }

@@ -69,4 +69,5 @@ channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 compose "" 328 643 836 138 bg=#e0e0e0 ink=#202020
 compose-text "" 330 689 832 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1106 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-- "Hide" 1029 98 28 16 bg=#e0e0e0 ink=#202020
+- "Settings" 1029 98 50 16 bg=#e0e0e0 ink=#202020
+- "Hide" 1029 126 28 16 bg=#e0e0e0 ink=#202020

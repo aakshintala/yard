@@ -1607,6 +1607,19 @@ impl GitHub for FakeGitHub {
         Ok(commits)
     }
 
+    /// The history down to `commit`, whole: no page limit.
+    fn base_commits_from(
+        &self,
+        _repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        let history = self.history.borrow();
+        let at = history
+            .iter()
+            .position(|(sha, _)| sha.0.starts_with(commit));
+        Ok(at.map(|at| history[..=at].iter().map(|(sha, _)| sha.clone()).collect()))
+    }
+
     fn commit_ci(&self, _repo: &str, commit: &str) -> Result<super::CommitCi, PortError> {
         let history = self.history.borrow();
         let found = history.iter().find(|(sha, _)| sha.0 == commit);
@@ -1626,6 +1639,16 @@ impl GitHub for FakeGitHub {
             Some((_, super::CommitCi::Ended(_))) => BaseCi::Red,
             _ => BaseCi::Pending,
         })
+    }
+
+    /// The history's CI at `commit` is green: every counted check is there.
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        Ok(self.commit_main_state(repo, commit, counted)? == BaseCi::Green)
     }
 
     fn commit_failed(&self, _repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {

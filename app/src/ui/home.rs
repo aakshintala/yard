@@ -14,6 +14,7 @@ use rune::{El, ScrollPos, ScrollSpec, TextStyle, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 
 use super::channel::{self, Place};
+use crate::client::works::Change;
 use super::stub::Stub;
 use super::{Device, Screen, State, field, image, mark, needs, open_about};
 use crate::client::inbox::Unread;
@@ -247,8 +248,15 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
     roles
 }
 
-/// Puts the channel `slug` just opened into the nav Home has, until the next read gives it.
-pub(super) fn add_work(st: &mut State, slug: &str, name: &str, kind: &str) {
+/// Puts the channel `slug` just opened into the nav Home has, with the values it was made with,
+/// until the next read gives it.
+pub(super) fn add_work(
+    st: &mut State,
+    slug: &str,
+    name: &str,
+    scope: &str,
+    keeper: Option<&str>,
+) {
     if let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -258,13 +266,28 @@ pub(super) fn add_work(st: &mut State, slug: &str, name: &str, kind: &str) {
         lists.nav.works.push(nav::Work {
             slug: slug.to_owned(),
             name: name.to_owned(),
-            kind: kind.to_owned(),
+            scope: scope.to_owned(),
+            keeper: keeper.map(str::to_owned),
+            // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
+            kind: if keeper.is_some() { "stream" } else { "work" }.to_owned(),
             open: 0,
             needs_you: 0,
             unread: 0,
             last_at: None,
             hidden: false,
         });
+    }
+}
+
+/// Puts a channel's new settings into the nav Home has, until the next read gives them.
+pub(super) fn edit_work(st: &mut State, slug: &str, change: &Change) {
+    if let Some(Home {
+        read: Read::Ready(lists),
+        ..
+    }) = find(st)
+        && let Some(w) = lists.nav.works.iter_mut().find(|w| w.slug == slug)
+    {
+        change.apply(w);
     }
 }
 
