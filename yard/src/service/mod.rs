@@ -42,7 +42,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-use crate::conductor::{ConductorError, Report};
+use crate::conductor::{ConductorError, MainSince, Report};
 use crate::config::Config;
 use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
@@ -582,6 +582,20 @@ pub trait Lanes: Send + Sync {
         _pr: crate::types::PrNumber,
     ) -> Result<Option<crate::ports::github::PrSnapshot>, ConductorError> {
         Ok(None)
+    }
+
+    /// Where main has passed since each of `shas`
+    /// ([`crate::conductor::main_since`]).
+    fn main_since(
+        &self,
+        _repo: &str,
+        _shas: &[&str],
+        _counted: &[String],
+    ) -> Result<Vec<MainSince>, ConductorError> {
+        Err(ConductorError::Port(PortError::NotImplemented {
+            port: "github",
+            operation: "main_since",
+        }))
     }
 
     /// CI on the head of the repo's base branch.

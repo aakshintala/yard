@@ -704,6 +704,9 @@ impl Server {
             crate::conductor::check_ci_ended_add(&store, &config, when, |repo, pr| {
                 Ok::<_, CliError>(self.lanes.ticket_pr_snapshot(repo, pr)?)
             })?;
+            crate::conductor::check_main_green_add(&config, when, |repo, shas, counted| {
+                Ok::<_, CliError>(self.lanes.main_since(repo, shas, counted)?)
+            })?;
         }
         match &request.command {
             Command::Token { command } => {

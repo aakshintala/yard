@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::cli::{LivePorts, live_ports as direct_ports};
-use crate::conductor::{ConductorError, Report};
+use crate::conductor::{ConductorError, MainSince, Report};
 use crate::config::Config;
 use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
@@ -99,6 +99,21 @@ impl Lanes for LiveLanes {
     ) -> Result<Option<crate::ports::github::PrSnapshot>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(Some(live.github.fetch_pr(repo, pr)?))
+    }
+
+    fn main_since(
+        &self,
+        repo: &str,
+        shas: &[&str],
+        counted: &[String],
+    ) -> Result<Vec<MainSince>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(crate::conductor::main_since(
+            &live.github,
+            repo,
+            shas,
+            counted,
+        )?)
     }
 
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {

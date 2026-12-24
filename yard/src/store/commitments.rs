@@ -15,6 +15,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 mod ci_ended;
+mod main_green;
 mod reminders;
 
 pub use ci_ended::CiEnd;
@@ -39,7 +40,8 @@ pub const YARDD: &str = "yardd";
 pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
-     ticket:<id>:job_ended, ticket:<id>:ci_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
+     ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
+     host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -93,6 +95,9 @@ pub enum Trigger {
     TicketJobEnded(TicketId),
     /// CI has ended on the ticket's head (`ci_ended.rs`).
     CiEnded(TicketId),
+    /// The repo's main has passed at this commit, a prefix of its id, or a
+    /// later one (`main_green.rs`).
+    MainGreen { repo: String, sha: String },
     /// The dispatcher's tick that finds a lane or build slot free on the
     /// connected host with this name.
     HostFree(String),
@@ -135,6 +140,16 @@ impl Trigger {
             }
             (Some("ticket"), (Some("job_ended"), None, _)) => Trigger::TicketJobEnded(ticket(id)?),
             (Some("ticket"), (Some("ci_ended"), None, _)) => Trigger::CiEnded(ticket(id)?),
+            (Some("main"), (Some("green"), Some(sha), None))
+                if id.split('/').filter(|part| !part.is_empty()).count() == 2
+                    && (7..=40).contains(&sha.len())
+                    && sha.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                Trigger::MainGreen {
+                    repo: id.to_string(),
+                    sha: sha.to_string(),
+                }
+            }
             (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
             (Some("job"), (Some("ended"), None, _)) => {
                 Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
@@ -161,6 +176,7 @@ impl Trigger {
             Trigger::TopicClosed(_)
             | Trigger::At(_)
             | Trigger::JobEnded(_)
+            | Trigger::MainGreen { .. }
             | Trigger::HostFree(_)
             | Trigger::DeployDone => None,
         }
@@ -623,6 +639,17 @@ impl Store {
     /// `in:` (D-1476-1).
     pub fn check_on_time(&self, trigger: &str) -> Result<(), StoreError> {
         reminders::check_on_time(trigger, self.now())
+    }
+
+    /// Refuse a one-shot `at:` or `in:` add without `--no-event`, naming the
+    /// events to wait on, and `--no-event` on any other trigger.
+    pub fn check_no_event(
+        &self,
+        trigger: &str,
+        repeat: bool,
+        no_event: Option<&str>,
+    ) -> Result<(), StoreError> {
+        reminders::check_no_event(trigger, repeat, no_event)
     }
 
     fn add_one_shot(

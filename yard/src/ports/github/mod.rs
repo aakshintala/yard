@@ -953,6 +953,21 @@ pub trait GitHub {
         })
     }
 
+    /// `commit`, a full id or a prefix of one, and every commit of the base
+    /// branch after it, newest first, however many; `None` when the base
+    /// branch's history does not hold it, as after a force push. An adapter
+    /// that cannot read them fails.
+    fn base_commits_from(
+        &self,
+        _repo: &str,
+        _commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "base_commits_from",
+        })
+    }
+
     /// CI on `commit` of the base branch ([`CommitCi`]). An adapter that
     /// cannot read it fails.
     fn commit_ci(&self, _repo: &str, _commit: &str) -> Result<CommitCi, PortError> {
@@ -975,6 +990,21 @@ pub trait GitHub {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "commit_main_state",
+        })
+    }
+
+    /// Whether main passed at `commit`: [`GitHub::commit_main_state`] is
+    /// green and every check of `counted` is there. A missing one may belong
+    /// to a push run not created yet. An adapter that cannot read it fails.
+    fn commit_passed(
+        &self,
+        _repo: &str,
+        _commit: &str,
+        _counted: &[String],
+    ) -> Result<bool, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_passed",
         })
     }
 
@@ -1373,6 +1403,14 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_commits(repo, n))
     }
 
+    fn base_commits_from(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Option<Vec<CommitSha>>, PortError> {
+        self.scoped(|github| github.base_commits_from(repo, commit))
+    }
+
     fn commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
         self.scoped(|github| github.commit_ci(repo, commit))
     }
@@ -1384,6 +1422,15 @@ impl GitHub for ForTicket<'_> {
         counted: &[String],
     ) -> Result<BaseCi, PortError> {
         self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_passed(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<bool, PortError> {
+        self.scoped(|github| github.commit_passed(repo, commit, counted))
     }
 
     fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {

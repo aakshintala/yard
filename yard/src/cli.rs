@@ -1532,11 +1532,13 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
             command: ParkCommand::Bundle { ticket, .. },
         }
         | Command::Unpark(UnparkArgs { ticket, .. }) => Some(store.ticket(*ticket)?.repo),
-        // `ci_ended` is refused on what the ticket's PR shows.
+        // `ci_ended` is refused on what the ticket's PR shows, `main:` on
+        // what main's history does.
         Command::Commitment {
             command: CommitmentCommand::Add { when, .. },
         } => match Trigger::parse(when) {
             Ok(Trigger::CiEnded(ticket)) => Some(store.ticket(ticket)?.repo),
+            Ok(Trigger::MainGreen { repo, .. }) => Some(repo),
             _ => None,
         },
         _ => None,
@@ -1557,6 +1559,12 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
                     .fetch_pr(repo, pr)
                     .map_err(ConductorError::from)?,
             ))
+        })?;
+        conductor::check_main_green_add(&config, when, |repo, shas, counted| {
+            Ok::<_, CliError>(
+                conductor::main_since(env.github, repo, shas, counted)
+                    .map_err(ConductorError::from)?,
+            )
         })?;
     }
     match command {
