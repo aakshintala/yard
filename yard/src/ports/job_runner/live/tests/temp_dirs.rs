@@ -268,7 +268,9 @@ fn an_activation_with_no_temp_dir_does_not_run() {
 
 /// A temp dir that cannot be removed holds the activation, however it ended:
 /// it reads as still running and a stop of it fails, each trying the removal
-/// again, until the dir is gone. Then it ends as it did end.
+/// again, until the dir is gone. Then it ends as it did end. A plain file in
+/// the dir's place is what stops the removal: a file mode stops no root, and
+/// CI runs these tests as root too.
 #[test]
 fn an_activation_whose_temp_dir_cannot_be_removed_has_not_ended() {
     for how in ["ended", "stopped", "dead"] {
@@ -281,11 +283,11 @@ fn an_activation_whose_temp_dir_cannot_be_removed_has_not_ended() {
         let spec = activation(&setup, 9, "role-token");
         let job = runner.start(key, &spec).unwrap();
         wait_for_file(&setup.bin("run-started"));
-        let tmp = setup.root.join("tmp");
-        let dir = tmp.join("a9");
+        let dir = setup.root.join("tmp/a9");
         let exit = setup.job_dir(key).join("exit");
-        let mode = |mode| fs::set_permissions(&tmp, fs::Permissions::from_mode(mode)).unwrap();
-        mode(0o500);
+        let aside = setup.root.join("aside");
+        fs::rename(&dir, &aside).unwrap();
+        fs::write(&dir, "no dir, so its removal as a tree fails").unwrap();
         match how {
             "ended" => {
                 fs::write(setup.bin("release"), "").unwrap();
@@ -297,12 +299,14 @@ fn an_activation_whose_temp_dir_cannot_be_removed_has_not_ended() {
         for _ in 0..2 {
             let state = runner.wait_for(&job, Duration::from_millis(300)).unwrap();
             assert_eq!(state, None, "{how}");
-            assert!(dir.is_dir(), "{how}");
+            assert!(dir.is_file(), "{how}");
         }
         assert!(runner.stop(key).is_err(), "{how}");
         assert_eq!(exit.exists(), how != "dead", "{how}");
 
-        mode(0o700);
+        fs::remove_file(&dir).unwrap();
+        fs::rename(&aside, &dir).unwrap();
+        assert!(dir.join("mine").is_file(), "{how}");
         let state = match how {
             "ended" => JobState::Succeeded,
             _ => JobState::Failed,
