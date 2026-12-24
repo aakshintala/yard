@@ -29,6 +29,7 @@ mod prompt_cache;
 mod reminders;
 mod resume;
 mod role_alerts;
+mod role_names;
 mod sessions;
 mod standing;
 mod standup;

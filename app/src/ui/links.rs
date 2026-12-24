@@ -754,9 +754,11 @@ mod tests {
         let names: Display = [("chief".to_owned(), "Night Owl".to_owned())].into();
         let to = |text| mentions_to_ids(text, &ids, &names);
         assert_eq!(to("@night owl, and @Night Owl"), "@chief, and @chief");
+        // After a letter a name is text; a word of a name followed by a space names its role
+        // (Role names), and the text after the word stays text.
         assert_eq!(
             to("a@Night Owl @Night Owls @Night"),
-            "a@Night Owl @Night Owls @Night"
+            "a@Night Owl @chief Owls @chief"
         );
         let code = "`@Night Owl`\n\n```\n@Night Owl\n```\n";
         assert_eq!(to(code), code);

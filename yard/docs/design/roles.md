@@ -125,7 +125,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
 | `commitments_max_bytes` | `8000` | Budget for the rendered commitments, part 4 |
-| `subject_max_bytes` | `27000` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md (Where a new thread goes)) |
+| `subject_max_bytes` | `26000` | Budget for the subject, part 6; at least 8192 for the triage role, whose triage brief keeps `briefs/triage.md` whole and a line for every role, each charter cut to fit (console-api.md (Where a new thread goes)) |
 | `decisions_max_bytes` | `6000` | Budget for decisions, part 7: same-ticket decisions, those on joined tickets, then live `repo` decisions (section 2b) |
 | `factory_max_bytes` | `4000` | Budget for the factory's state, part 8 |
 | `parks` | `[]` | Park reasons this role takes and that start an activation for it, such as `["round_limit", "spend.stopped", "no_progress", "pass_failed"]`. A listed reason goes to this role ahead of the ticket's repo's role; a reason on no role's list goes to the repo's role (parks.md section 2, D-1064-1); two roles listing one reason fail config load |
@@ -757,9 +757,16 @@ The facts pack. `yardd` assembles it from the store when the brief is built, so 
 | Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
 | Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count |
-| Cost | The cost of the repo's jobs started in the last 24 hours, with their count, and the daily mean of the 7 days before |
+| Cost | "As expected: leave cost out of the note.", with no figures, unless cost is news (below). Then, for the last 24 hours and as a daily average of the 7 days before: spend, tickets merged, spend per merged ticket and fix rounds per merged ticket, then spend by kind of job and by model for both periods, the largest increase first; a period with no merges says nothing merged |
 | Merged and visible since the last note | Each `visible` ticket merged since the last settled note (or the last 7 days, for the first), with its summary line. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
 | Milestones | One line per milestone with an open ticket, in rank order: open and done; then the open tickets with no milestone |
+
+When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the note writes about cost only then, giving the reason from the pack or saying the cause is not known:
+
+- Both against the daily average of the 7 days before: the last 24 hours' spend is at least 25% higher, and its spend per merged ticket is at least 25% higher. Spend alone would report a busy day; spend per merged ticket alone would report a quiet one. Spend counts the repo's jobs; a merge is a ticket's `merge.done` event, each ticket once; a fix round is a `fix.done` event of a ticket merged in the period.
+- With no merges in the last 24 hours, spend at least 25% higher is enough. With no merges in the 7 days before, or a first job less than 7 days old, there is nothing to compare with and it is not news.
+- A note runs every few hours over the same 24, so when the last settled note was started under 24 hours ago and the same rule, worked out as of its start, was already true, it is not news again.
+- Every note is judged as of its start, even when its pack is built later. A job's cost is recorded when it ends, so a job still running at a note's start counts as $0 for that note, also when a later note works the rule out again. A rise that shows only once such a job ends is therefore news to the next note.
 
 The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack is held whole to 24,000 bytes). It carries no lessons, commitments, headlines, journal or factory lines, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
 
@@ -978,12 +985,13 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 9,300, fixed | 2,325 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 10,300, fixed | 2,575 | Yes | Fixed text, its store tables included; a test fails when the file is larger. The role names part (below) is filled into it at `{{role_names}}`, so the budget counts it too |
+| 1a | The role names part, `briefs/role_names.md`: one sentence, then each configured role that has a display name as `- <id>: <name>`, in config order, the reader's own included | 1,000 (`briefs::ROLE_NAMES_MAX_BYTES`), within part 1's 10,300 | 250 | Yes, until a name changes | Read from the store when the brief is built, for session, improve and status briefs alike (improve and status add it after their own preamble, so their text is unchanged with no names). With no name set on any role, neither the sentence nor the list is left in. Removed roles are not listed; their names stay in the store. Whole lines to the allowance, then "<n> more names left out." Names that cannot be read fail the brief |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments, met ones not yet listed | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then met, then those on the subject's ticket or topic, then by id. Fired and on-subject ones whole, other open ones one line (section 3, part 4). Whole entries to the budget, then "<n> commitments left out; `yard commitment list --role <r>`". A reminder batch's brief has only the met ones (section 2a, Reminder sweeps) |
 | 5 | Matched lessons | 8,000 (`lessons_matched_max_bytes`) | 2,000 | No | Section 2c |
-| 6 | Subject, returning-subject block included | 27,000 (`subject_max_bytes`) | 6,750 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
+| 6 | Subject, returning-subject block included | 26,000 (`subject_max_bytes`) | 6,500 | No | The returning-subject block first; then, when the posts or events do not all fit, the first (at most half of what is left) and the newest ones, with the middle replaced by "<n> posts left out; `yard read --topic <id>`" |
 | 7 | Decisions | 6,000 (`decisions_max_bytes`) | 1,500 | No | The 10 newest same-ticket `ticket` decisions, then the 5 newest on tickets joined to it by a blocker edge, then live `repo` decisions of the subject's repo newest first (section 3, part 7), each `repo` entry with its document and document ticket. A replaced decision is left out, and so is a major decision its ratifier has not ratified (section 2b): it is a proposal, not yet a ruling, and cannot displace one that is. Each entry cut at 400 bytes. Whole entries to the budget, then "<n> decisions left out; `yard read --decisions --ticket <id>`" once for each ticket with any left out, the subject first, with that ticket's count, and, when those lines do not all fit, as many as fit then "<n> decisions left out on <k> more tickets; `yard read --decisions --ticket <subject>`", never cut; then "<n> repo decisions left out; `yard read --decisions --repo <r>`" when its count is not zero. The ticket counts sum to every live decision that qualified for the same-ticket and joined groups and is not shown, and the repo count to every live `repo` decision not shown, whether a cap or the budget cut it |
 | 8 | The factory now | 4,000 (`factory_max_bytes`) | 1,000 | No | In the order of section 3, part 8, narrowed to the subject's ticket when it has one. Whole lines to the budget, then "<n> lines left out; `yard status`" |
 | 9 | The ask | 1,000, fixed | 250 | No | Fixed template per subject kind |
@@ -996,7 +1004,7 @@ Against the evidence. The measured long sessions re-read 116k to 167k tokens on 
 
 Rules for the stable part:
 - Parts 1 to 3 hold no time, id of the activation, subject or count that changes between activations. `always` lessons render as `- L-<id>: <text>` under a heading per kind, in the order `command`, `quirk`, `fact`, sorted by id within each.
-- It changes only when the preamble, the charter or an `always` lesson changes. A change to a matched lesson does not touch it. `stable_hash` records each activation's, so the console shows how often it changed.
+- It changes only when the preamble, the charter, an `always` lesson or a role's display name changes (part 1a's names are read at build, so a rename changes it once). A change to a matched lesson does not touch it. `stable_hash` records each activation's, so the console shows how often it changed.
 
 Recorded per activation, from the job record: `tokens_in` (input not from the cache), `cache_read`, `cache_write`, `tokens_out`, `wall_ms`, and `prompt_cache`, the lifetime the activation ran with (`5m` or `1h`) on a Claude Code activation and NULL on another harness, so `yard query` can compare two days' settings. A resume, and a stand-up turn's choice to go on from its role's improve run, is judged by what the earlier activation recorded: `5m` is 5 minutes, and `1h` is the harness's own TTL (pipeline.md section 4).
 

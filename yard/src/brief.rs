@@ -367,6 +367,9 @@ fn piece_hash(text: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoleLine {
     pub name: String,
+    /// The role's display name (console-api.md, Display names); empty with
+    /// none.
+    pub display: String,
     /// The first line of its charter that is not a heading; empty with none.
     pub charter: String,
     /// False for a role with `activations` on and no `max_tokens_per_day`,
@@ -400,15 +403,35 @@ pub fn triage_for(
     let path = config.jobs.briefs.join(TRIAGE_FILE);
     let text =
         std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let names = store.role_names().map_err(|error| error.to_string())?;
     Ok(Triage {
         text,
-        roles: role_lines(config),
+        roles: role_lines(config, &names),
     })
 }
 
-/// Each configured role, in config order, with its charter's one line. A
-/// charter that cannot be read gives an empty line.
-pub fn role_lines(config: &crate::config::Config) -> Vec<RoleLine> {
+/// The display names of the configured roles, each as its id and its name,
+/// in config order. A role with no name, or no longer configured, is not
+/// listed (console-api.md, Display names).
+pub fn role_names(
+    store: &Store,
+    config: &crate::config::Config,
+) -> Result<Vec<(String, String)>, StoreError> {
+    let names = store.role_names()?;
+    Ok(config
+        .role_names()
+        .into_iter()
+        .filter_map(|id| names.get(id).map(|name| (id.to_string(), name.clone())))
+        .collect())
+}
+
+/// Each configured role, in config order, with its display name from
+/// `names` and its charter's one line. A charter that cannot be read gives
+/// an empty line.
+pub fn role_lines(
+    config: &crate::config::Config,
+    names: &std::collections::BTreeMap<String, String>,
+) -> Vec<RoleLine> {
     let unbudgeted = config.unbudgeted_roles();
     config
         .role_names()
@@ -427,6 +450,7 @@ pub fn role_lines(config: &crate::config::Config) -> Vec<RoleLine> {
                 .unwrap_or_default();
             RoleLine {
                 name: name.to_string(),
+                display: names.get(name).cloned().unwrap_or_default(),
                 charter,
                 budget: !unbudgeted.iter().any(|role| role == name),
             }
@@ -1619,11 +1643,15 @@ fn role_entries(roles: &[RoleLine], room: usize) -> Result<Vec<String>, BriefErr
     let bare: Vec<String> = roles
         .iter()
         .map(|role| {
+            let shown = match role.display.is_empty() {
+                true => String::new(),
+                false => format!(" ({})", role.display),
+            };
             let budget = match role.budget {
                 true => "",
                 false => " (no daily budget: ask the owner to tag it)",
             };
-            format!("- {}{budget}:", role.name)
+            format!("- {}{shown}{budget}:", role.name)
         })
         .collect();
     // A line is its bare text, a space, the charter and a newline.

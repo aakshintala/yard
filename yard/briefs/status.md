@@ -20,8 +20,10 @@ Write one post in this order. Leave out a section with nothing in it, heading an
 ```
 
 - Needs you: at most 3 items, the most urgent first. Each says what it is, why it matters, what happens if the owner waits, and the one action that clears it, such as answering P-12 or lifting the hold on t-40. Use something owed to the owner: a park they take, an open question or alert, a merge hold only they can lift, or a gate waiting on their word. Name each ticket `t-<n>` and each post `P-<n>`.
-- Worth knowing: at most 3 risks, surprises or trends the owner would want to hear about before they ask. Examples: a ticket stopped the same way twice, cost well above its average, a gate whose tickets are stuck, or a visible ticket merged since the last note, with its summary. Leave out what is going as expected.
+- Worth knowing: at most 3 risks, surprises or trends the owner would want to hear about before they ask. Examples: a ticket stopped the same way twice, a gate whose tickets are stuck, or a visible ticket merged since the last note, with its summary. Leave out what is going as expected.
 - Everything else: one line of counts for each milestone in the pack, and nothing more.
+
+Cost: write about it, in the first line or anywhere else, only when the pack's Cost section starts with "News:". Then give one Worth knowing item that says why it rose, from that section's figures and splits, and whether that is expected. If the figures do not show why, say the cause is not known. Otherwise leave cost out of the note.
 
 Keep each item to one or two sentences. The owner reads this on a phone.
 

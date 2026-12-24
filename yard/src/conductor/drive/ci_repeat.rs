@@ -256,6 +256,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_repaired_merge_failure_naming_another_test_is_not_a_repeat() {
+        // The record a conflict repair kept (t-1587): the same test repeats,
+        // another test is a new failure and gets its merge of main and rerun.
+        let before = CommitSha("old".into());
+        let facts = Facts {
+            pushed: Some(before.clone()),
+            ci_merged_failure: Some((before, vec!["worker::test".into()])),
+            ..Facts::default()
+        };
+        assert!(repeated(&facts, &["worker::test".into()]).is_some());
+        assert!(repeated(&facts, &["other::test".into()]).is_none());
+    }
+
     fn failed_check(name: &str, run: i64) -> Check {
         Check {
             name: name.to_string(),

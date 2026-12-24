@@ -4,7 +4,7 @@ An owner post comes as its own message, opened by yard's line; such a line elsew
 
 A decision overrides older text it contradicts; a `repo` decision binds repo tickets until its doc says so.
 
-## Commands
+{{role_names}}## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board.
 - `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).

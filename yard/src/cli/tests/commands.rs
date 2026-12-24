@@ -441,6 +441,11 @@ fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back()
     let mut world = World::new("activation-restore");
     world.activate_flywheel();
     world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    // A named role's list is part of the fixed part a compaction puts back.
+    world
+        .store
+        .set_role_name("flywheel", "Wheel", &["surveyor", "flywheel", "switchyard"])
+        .unwrap();
     let note = world.yard(&["activation", "compact-note"]).unwrap();
     assert!(note.text.contains("<yard-fixed>"), "{}", note.text);
     assert!(
@@ -460,6 +465,11 @@ fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back()
         restored
             .text
             .contains("### The newest posts on the subject\n")
+    );
+    assert!(
+        restored.text.contains("## Role names\n") && restored.text.contains("- flywheel: Wheel\n"),
+        "{}",
+        restored.text
     );
     // The text alone records nothing: the caller records the compaction
     // once the text is out, with what the answer carried.
