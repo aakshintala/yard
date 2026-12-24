@@ -70,7 +70,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // Every other screen starts below the band that holds them, which drags the window.
     let full = matches!(st.top(), Screen::Image(_));
     // A text file covers the window too, but starts below the band like any other screen.
-    let covers = full || matches!(st.top(), Screen::TextFile(_));
+    let covers = covers(st.top());
     let band = controls_band(st, cx);
     let top = if full { safe_top } else { safe_top.max(band) };
     let width = cx.window_size().0 - left - right;
@@ -167,6 +167,31 @@ pub(super) fn narrow_target(st: &State) -> Option<attach::Target> {
     }
 }
 
+/// Whether the screen on top covers the window, so it is drawn alone at any width: an image at
+/// full size, or a text file.
+fn covers(top: &Screen) -> bool {
+    matches!(top, Screen::Image(_) | Screen::TextFile(_))
+}
+
+/// Which of `above`, the screens over Home, a wide window draws in its main column: the last
+/// that takes neither the rail nor the ticket's card. With none, Home's own page is there.
+fn place_at(above: &[&Screen]) -> Option<usize> {
+    above
+        .iter()
+        .rposition(|s| !self::rail(s) && !ticket_card(s))
+}
+
+/// The screen drawn as the page: the one on top, or on a wide window the one in the main
+/// column, which a thread or a ticket's card stands beside.
+pub(super) fn main_screen(st: &State) -> &Screen {
+    let home = matches!(st.screen(*st.nav.root()), Screen::Home(_));
+    if !home || st.width.get() < WIDE || covers(st.top()) {
+        return st.top();
+    }
+    let above: Vec<&Screen> = st.open().skip(1).collect();
+    place_at(&above).map_or_else(|| st.screen(*st.nav.root()), |i| above[i])
+}
+
 /// One screen at a time on Rune's stack, which slides and pops by the edge swipe. While the
 /// keyboard is up, for any box or field, the bottom bar is hidden.
 fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
@@ -243,9 +268,7 @@ fn wide(
     // A ticket opened from the Tickets list is a second card beside it, until it is opened as a
     // page; a thread in the rail takes its place.
     let card = above.last().copied().filter(|s| ticket_card(s));
-    let at = above
-        .iter()
-        .rposition(|s| !self::rail(s) && !ticket_card(s));
+    let at = place_at(&above);
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
