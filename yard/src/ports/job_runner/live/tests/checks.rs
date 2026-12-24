@@ -19,7 +19,7 @@ fn the_check_runs_in_the_worktree_with_its_own_temp_dir_which_is_removed_after()
     let result = runner.result(&job).unwrap();
     let log = fs::read_to_string(&result.log).unwrap();
     let tmp = temp_dir(&setup.root.join("tmp"), key);
-    let lines: Vec<&str> = log.lines().collect();
+    let lines: Vec<&str> = without_unread_note(&log).lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(Path::new(lines[0]).ends_with("worktree"));
     assert_eq!(lines[1], tmp.display().to_string());
@@ -51,7 +51,10 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let tmp = setup.root.join("tmp");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert_eq!(log.trim(), temp_dir(&tmp, key).display().to_string());
+    assert_eq!(
+        without_unread_note(&log).trim(),
+        temp_dir(&tmp, key).display().to_string()
+    );
     let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
     let shown = tmp.display();
     assert_eq!(
@@ -308,7 +311,7 @@ fn the_check_is_told_its_worktree() {
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
+    let lines: Vec<&str> = without_unread_note(&log).lines().collect();
     assert_eq!(lines.len(), 2, "{log}");
     assert!(Path::new(lines[1]).ends_with("worktree"), "{log}");
     // `/tmp` is a link on macOS: compare the directories, not the spellings.
@@ -337,7 +340,7 @@ fn the_check_worktree_compares_equal_behind_a_link() {
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
+    let lines: Vec<&str> = without_unread_note(&log).lines().collect();
     assert_eq!(lines.len(), 2, "{log}");
     assert_eq!(lines[0], lines[1], "{log}");
 }
@@ -731,8 +734,58 @@ fn a_checks_temp_dir_is_at_most_12_bytes_below_check_tmp() {
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    let below = Path::new(log.trim())
-        .strip_prefix(setup.root.join("tmp"))
-        .unwrap();
+    let below = below_check_tmp(&log, &setup.root.join("tmp"));
     assert!(below.as_os_str().len() <= 12, "{}", below.display());
+}
+
+/// The part below `tmp` of the one path a check printed, read from its `log`.
+fn below_check_tmp<'a>(log: &'a str, tmp: &Path) -> &'a Path {
+    Path::new(without_unread_note(log).trim())
+        .strip_prefix(tmp)
+        .unwrap()
+}
+
+/// The note the supervisor appends off Linux for an unrelated orphan it could
+/// not read.
+const NOTE: &str = "yard: could not tell whether processes [35823] belong to the check: they began while it ran and their environment is hidden";
+
+/// The note is no part of the path a check printed. The log is made here: a
+/// live check can get a real note of its own at any time.
+#[test]
+fn a_checks_temp_dir_is_read_without_the_unread_orphans_note() {
+    let tmp = Path::new("/check/tmp");
+    for log in [
+        "/check/tmp/c-1\n".to_string(),
+        format!("/check/tmp/c-1\n\n{NOTE}\n"),
+    ] {
+        assert_eq!(below_check_tmp(&log, tmp), Path::new("c-1"), "{log:?}");
+    }
+}
+
+/// The note a check's log ends with off Linux for an unrelated orphan it could
+/// not read is taken off with its blank line; any other text is kept, the
+/// note for processes the check started that still run and any extra line. Of
+/// two notes only the last, the supervisor's own, is taken off: one before it
+/// is text the check printed.
+#[test]
+fn the_unread_orphans_note_is_taken_off_a_check_log_and_nothing_else() {
+    let lines = "one\ntwo\nthree\n";
+    assert_eq!(without_unread_note(&format!("{lines}\n{NOTE}\n")), lines);
+    let two = NOTE.replace("[35823]", "[1, 22]");
+    assert_eq!(without_unread_note(&format!("{lines}\n{two}\n")), lines);
+    assert_eq!(without_unread_note(&format!("\n{NOTE}\n")), "");
+    let printed = format!("{lines}\n{NOTE}\n");
+    assert_eq!(without_unread_note(&format!("{printed}\n{two}\n")), printed);
+    let running = "yard: processes [7] the check started still run";
+    let both = format!("processes [7] the check started still run; {}", &NOTE[6..]);
+    for log in [
+        format!("{lines}\n{running}\n"),
+        format!("{lines}\nyard: {both}\n"),
+        format!("{lines}\n{NOTE}\nextra\n"),
+        format!("{lines}\n{NOTE}\n{running}\n"),
+        format!("{lines}\nyard: could not tell whether processes [x] belong to the check\n"),
+        String::new(),
+    ] {
+        assert_eq!(without_unread_note(&log), log, "{log:?}");
+    }
 }
