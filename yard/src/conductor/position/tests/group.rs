@@ -92,6 +92,21 @@ fn the_fix_waits_for_the_last_review_whichever_found_something() {
     }
 }
 
+#[test]
+fn a_fix_that_leaves_the_head_runs_the_groups_check_again() {
+    let mut events = to_the_reviews();
+    events.push(reviewed(&[1]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    let mut fixed = round(1).remove(0);
+    if let Event::Fixed { commit, .. } = &mut fixed {
+        *commit = sha("c1");
+    }
+    events.push(fixed);
+    assert_eq!(walked(&events), Step::Check);
+    events.push(checked("c1"));
+    assert_eq!(walked(&events), Step::Verify);
+}
+
 /// D-1737-1: a failed check's repair runs inside the check step, and the
 /// group runs again on the repaired head.
 #[test]

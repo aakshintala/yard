@@ -441,6 +441,7 @@ impl Facts {
                     facts.recheck = false;
                     facts.repair_unchanged = None;
                     facts.checked = Some(commit.clone());
+                    facts.check_before_fix = false;
                     facts.check_failed = None;
                     facts.failed_last.clear();
                     facts.unnamed_checks = 0;
@@ -1025,6 +1026,7 @@ impl Facts {
                     }
                     facts.unquoted.clear();
                     facts.commands_before_fix = facts.commands.len();
+                    facts.check_before_fix = true;
                 }
                 Event::FindingEvidence { job, finding, text } => {
                     match facts.evidence.iter_mut().find(|(of, ..)| of == finding) {

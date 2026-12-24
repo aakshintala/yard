@@ -397,6 +397,9 @@ pub struct Facts {
     /// receipt does not count those, since a fix that changed no file
     /// leaves the head as it was and the walk's laps are not kept.
     pub commands_before_fix: usize,
+    /// A fix ended and no check has passed since: a `group`'s check runs
+    /// again after it, on a head the fix left as it was too.
+    pub check_before_fix: bool,
     /// The `command` node whose failure `check_failed` holds; `None` when it
     /// is the check's own.
     pub command_failed: Option<String>,

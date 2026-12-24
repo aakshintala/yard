@@ -744,12 +744,14 @@ impl Pipeline {
     ) -> Result<&'static str, (Step, &'a Node)> {
         let mut outcome = "pass";
         for member in self.members(group) {
-            // A check passed on the head stands however often the walk comes
-            // round. One that failed there runs its repair inside the check
+            // A check passed on the head since the last fix stands however
+            // often the walk comes round: after a fix it runs again, though
+            // the fix left the head as it was. One that failed there runs its repair inside the check
             // step, as a `repair` node's does, so the group never ends on it
             // (D-1737-1).
             if member.kind == NodeType::Check {
-                match facts.checked.is_some() && facts.checked == facts.head {
+                let passed = facts.checked.is_some() && facts.checked == facts.head;
+                match passed && !facts.check_before_fix {
                     true => continue,
                     false => return Err((Step::Check, member)),
                 }
