@@ -3,11 +3,11 @@
 //! what the owner has done to a card and sending its answer are in `cards.rs`, and a form's
 //! values in `form.rs`.
 
-use rune::{El, TextEdit, Tx, col, el, row, text};
+use rune::{El, TextEdit, TextStyle, Tx, col, el, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, DateFieldState, DateTimeFieldState, Kit, Markdown, RadioGroup,
-    RadioItem, Slider, TextArea, TextInput,
+    Button, ButtonVariant, Checkbox, DateFieldState, DateTimeFieldState, Kit, Markdown,
+    MarkdownStyle, RadioGroup, RadioItem, Slider, TextArea, TextInput,
 };
 use serde_json::Value;
 
@@ -20,7 +20,22 @@ use crate::ui::thread::Thread;
 use crate::ui::{State, home};
 
 fn md(words: &str, key: String, k: &Kit) -> El {
+    md_in(words, key, MarkdownStyle::from_kit(k), k)
+}
+
+/// The font of a context entry's words, which its dot is measured by. Rune keeps its Markdown
+/// style's body font to itself, so the card sets it, to Rune's own.
+fn context_font(k: &Kit) -> TextStyle {
+    TextStyle {
+        line_height: k.text_size(22.4),
+        ..k.ty.body
+    }
+}
+
+/// `md`, in `style`.
+fn md_in(words: &str, key: String, style: MarkdownStyle, k: &Kit) -> El {
     let m = Markdown::new(words)
+        .style(style)
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
@@ -279,14 +294,24 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                 .wrap()
                 .w_full(),
         );
-    for (i, c) in q.context.iter().enumerate() {
-        out = out.child(
-            row()
-                .w_full()
-                .gap(6.0)
-                .child(crate::ui::icons::bullet(k.ty.small, k.c.text_base))
-                .child(md(c, format!("ctx-{}-{i}", p.id), k).grow(1.0)),
-        );
+    if !q.context.is_empty() {
+        // A wider gap ends the context than parts its entries (console-api.md, The question card).
+        let below = if q.options.is_empty() { 0.0 } else { 8.0 };
+        let mut context = col().w_full().min_w(0.0).gap(8.0).pb(below);
+        let font = context_font(k);
+        for (i, c) in q.context.iter().enumerate() {
+            let style = MarkdownStyle::from_kit(k).body_font(font);
+            // The dot stands in a line of the entry's own font, so it centres on its first line.
+            let dot = crate::ui::icons::bullet(font, k.c.text_muted);
+            context = context.child(
+                row()
+                    .w_full()
+                    .gap(6.0)
+                    .child(dot)
+                    .child(md_in(c, format!("ctx-{}-{i}", p.id), style, k).grow(1.0)),
+            );
+        }
+        out = out.child(context);
     }
     for o in &q.options {
         out = out.child(option(p, q, o, a.as_ref(), k));

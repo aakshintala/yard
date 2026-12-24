@@ -143,3 +143,35 @@ fn a_context_dot_is_centred_on_its_first_line_of_text() {
         );
     }
 }
+
+#[test]
+fn context_entries_share_a_left_edge_and_stand_closer_than_the_first_option() {
+    for scale in [1.0, 3.0] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            post(t, 18)["question"]["context"] = json!([
+                "A context entry long enough to wrap over more than one line of a phone's card, \
+                 so that its later lines can be seen.",
+                "Short."
+            ]);
+        });
+        let mut rt = opened(&fake, TALL, 10);
+        rt.set_system_text_scale(scale);
+        still(&mut rt);
+        let [long, short, option] = ["ctx-18-0", "ctx-18-1", "option-18-B"].map(|key| {
+            crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(key))
+                .unwrap_or_else(|| panic!("no {key}"))
+                .rect
+        });
+        // The entry is one block beside the dot, so its wrapped lines keep its left edge.
+        assert_eq!(long[0], short[0], "text size {scale}");
+        let between = short[1] - (long[1] + long[3]);
+        let below = option[1] - (short[1] + short[3]);
+        assert!(
+            below > between,
+            "text size {scale}: {below} below the context, {between} between entries"
+        );
+    }
+}
