@@ -54,3 +54,68 @@ impl Store {
         .transpose()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::ports::clock::fake::FakeClock;
+
+    /// Every kept row of `repo`, oldest write first.
+    fn rows(store: &Store, repo: &str) -> Vec<(i64, Value)> {
+        let mut read = store
+            .conn
+            .prepare("SELECT at, body FROM reports WHERE repo = ?1 ORDER BY rowid")
+            .unwrap();
+        read.query_map([repo], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .map(|(at, body)| (at, serde_json::from_str(&body).unwrap()))
+            .collect()
+    }
+
+    /// The clock stands still, so all the writes carry one time.
+    #[test]
+    fn two_writes_at_once_both_stay_and_the_last_stored_is_the_newest() {
+        let dir = crate::testing::TempDir::new("store-reports", "at-once");
+        let path = dir.join("yard.db");
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        store
+            .write_report("a/b", "flywheel", &json!({"n": "first"}))
+            .unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|n| {
+                let (path, clock, barrier) = (path.clone(), clock.clone(), barrier.clone());
+                std::thread::spawn(move || {
+                    let store = Store::open(&path, clock).unwrap();
+                    barrier.wait();
+                    store.write_report("a/b", "flywheel", &json!({ "n": n }))
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().unwrap().unwrap();
+        }
+
+        let kept = rows(&store, "a/b");
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(kept.iter().all(|(at, _)| *at == kept[0].0), "{kept:?}");
+        for body in [json!({"n": "first"}), json!({"n": 0}), json!({"n": 1})] {
+            assert!(kept.iter().any(|(_, k)| *k == body), "{body}: {kept:?}");
+        }
+        // One time on them all: the last one stored is the newest.
+        let latest = store.latest_report("a/b").unwrap().unwrap();
+        assert_eq!(latest.body, kept[2].1);
+        store
+            .write_report("a/b", "admin", &json!({"n": "last"}))
+            .unwrap();
+        let latest = store.latest_report("a/b").unwrap().unwrap();
+        assert_eq!(latest.body, json!({"n": "last"}));
+        assert_eq!(rows(&store, "a/b").len(), 4);
+    }
+}
