@@ -183,14 +183,14 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
 | `works[].keeper` | string or null | The channel's keeper; `null` with none | works.keeper |
 | `works[].open`, `works[].needs_you` | integer | Threads in it; those in Needs you | topics |
-| `works[].unread` | integer | Its threads with unread posts; 0 for a hidden channel | topics, reads |
+| `works[].unread` | integer | Its open threads with unread posts, and its threads marked unread, open or closed (The board, Unread); 0 for a hidden channel | topics, reads |
 | `works[].last_at` | ms or null | The newest post in any of its threads; `null` with none | posts |
 | `works[].hidden` | bool | The channel is hidden; not built (t-313) | works.hidden |
 | `general.open`, `general.needs_you` | integer | The same for the threads General lists (The board, Channels): no channel, not Direct, and not a `yardd` notice that needs nothing | topics |
-| `general.unread`, `general.last_at` | integer, ms or null | As for a channel, over the same threads as `general.open` | topics, reads |
+| `general.unread`, `general.last_at` | integer, ms or null | As for a channel, over the threads General lists; `unread` also takes a marked thread the owner does not follow | topics, reads |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
-| `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts. Each thread marked unread inside the conversation counts as one, and any unread post outside those counts the conversation once more (The board, Unread) | topics, reads |
+| `direct[].unread` | integer | The owner's open Direct threads with the role that hold unread posts. Each thread marked unread inside the conversation counts as one, and any unread post outside those counts the conversation once more; a marked thread counts closed too (The board, Unread) | topics, reads |
 | `direct[].last_at` | ms or null | The newest post in any Direct thread with the role; `null` when the owner has no Direct thread with it. Those rows are listed last | topics |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
@@ -1073,7 +1073,7 @@ The owner's last look at a thread is its `reads` row (topic, newest post seen, w
 
 The owner can also hold a thread unread. The unread mark is its own value on the thread's `reads` row, beside the newest post seen, written by `POST /api/topics/{id}/unread` (Writes); the seen post still only moves forward. A thread is unread when the rule above says so, or when it holds the mark (t-1522, D-1522-1).
 
-- A marked thread counts wherever an unread one does, followed or not: the channel's bold, `unread.count` and the list behind it, General's and a role's count, and Inbox. An unmarked thread the owner does not follow still counts nowhere. A marked thread with only the owner's post counts too. Its place in a list stays by its latest post.
+- A marked thread counts wherever an unread one does, followed or not, open or closed: the channel's bold, `unread.count` and the list behind it, General's and a role's count, and Inbox. An unmarked thread the owner does not follow still counts nowhere. A marked thread with only the owner's post counts too. Its place in a list stays by its latest post.
 - Opening the thread, Mark read, or a Mark all read that covers it clears the mark, and so does a dismiss or a close with a note. Reading on screen never does, nor does an opening whose read was made before the mark. A `/seen` from an older app clears it, as an opening does.
 - A marked thread shows the unread sign with no number, since no reply in it is new. Counts of posts, such as `threads[].unread`, stay as they are, and `marked` says the thread is marked. Counts of threads take a marked thread as one, so two marked threads inside one Direct conversation are two in the role's count and in what a Mark all read returns. With new replies too, the fold shows their number as without the mark.
 - A new post on a marked thread leaves it unread once, not twice.

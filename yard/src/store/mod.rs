@@ -21,7 +21,7 @@ mod board_search;
 pub use board_search::{
     BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
 };
-pub(crate) use posts::{BetweenFilter, TopicPage};
+pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 mod brief_facts;
 mod builds;
 pub mod cards;

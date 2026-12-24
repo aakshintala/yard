@@ -20,8 +20,9 @@ pub(crate) struct TopicNav {
     /// How many threads it counts as unread: each marked one, and one more
     /// when anything else in it is unread.
     pub unread: usize,
-    /// The owner marked it, or a thread inside it, unread.
-    pub marked: bool,
+    /// How many of its threads the owner marked unread: itself, or those
+    /// inside it.
+    pub marked: usize,
     pub waiting: bool,
     pub only_yardd: bool,
     pub open_alert: bool,
@@ -111,7 +112,7 @@ impl Store {
               AND p.kind NOT IN ('event', 'closed') AND p.turn = 0 ORDER BY p.id DESC LIMIT 1),
              COALESCE((SELECT role FROM standing_topics WHERE topic = r.id),
                       (SELECT role FROM direct_splits WHERE root = r.id AND r.work IS NULL)),
-             EXISTS (SELECT 1 FROM reads d CROSS JOIN posts p ON p.id = d.topic
+             (SELECT COUNT(*) FROM reads d CROSS JOIN posts p ON p.id = d.topic
                      WHERE d.marked IS NOT NULL AND COALESCE(p.topic, p.id) = r.id)
              FROM live_roots t CROSS JOIN posts r ON r.id = t.root
              WHERE r.turn = 0 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
@@ -141,7 +142,7 @@ impl Store {
                 open_alert: row.get(12)?,
                 last_at: row.get(13)?,
                 standing: row.get(14)?,
-                marked: row.get(15)?,
+                marked: row.get::<_, u32>(15)? as usize,
             })
         })?;
         for row in rows {

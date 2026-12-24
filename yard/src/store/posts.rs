@@ -1034,6 +1034,7 @@ mod dm_threads;
 mod names;
 pub(super) use names::index_stored;
 mod nav;
+pub(crate) use nav::TopicNav;
 mod pages;
 pub(crate) use pages::TopicPage;
 mod rows;

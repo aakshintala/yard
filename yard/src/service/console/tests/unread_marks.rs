@@ -398,3 +398,47 @@ fn each_marked_thread_inside_a_direct_conversation_counts() {
     assert_eq!(value["marked"], 2, "{value}");
     assert_eq!((role(), page()), (1, 1));
 }
+
+#[test]
+fn a_closed_thread_marked_unread_lights_its_navigation_row() {
+    let (world, phone) = enrolled_with("unread-closed", false);
+    open_work(&world, "eval");
+    let followed = post(&world, Some("eval"), "An update");
+    let unfollowed = between_roles(&world, Some("eval"));
+    let general = between_roles(&world, None);
+    let direct = post(&world, None, "To the owner");
+    let role = || {
+        let nav = json_of(&world, "/api/nav");
+        let rows = nav["direct"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["role"] == "flywheel").unwrap();
+        row["unread"].as_u64().unwrap()
+    };
+    let counts = || (nav_work(&world, "eval"), nav_general(&world), role());
+    let all = [followed, unfollowed, general, direct];
+    for id in all {
+        world.store.mark_read(id, id).unwrap();
+        world.store.resolve_topic(id, "yardd", None).unwrap();
+        assert!(!world.store.topic(id).unwrap().open);
+    }
+    assert_eq!(counts(), (0, 0, 0));
+    let before = json_of(&world, "/api/nav");
+
+    for id in all {
+        unread(&world, &phone, id);
+    }
+    assert_eq!(counts(), (2, 1, 1));
+    assert_eq!(channel_unread(&world, EVAL), 2);
+    assert_eq!(channel_unread(&world, "/api/topics?general=1"), 1);
+    assert_eq!(channel_unread(&world, "/api/direct/flywheel"), 1);
+    // Marked, it is still closed and needs nobody.
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["needs_you"], before["needs_you"]);
+    assert_eq!(nav["works"][0]["open"], before["works"][0]["open"]);
+    assert_eq!(nav["general"]["open"], before["general"]["open"]);
+
+    for (page, marked) in [("eval", 2), ("general", 1), ("role:flywheel", 1)] {
+        let (_, value) = seen(&world, Some(&phone.session), page, "");
+        assert_eq!(value["marked"], marked, "{page}: {value}");
+    }
+    assert_eq!(counts(), (0, 0, 0));
+}
