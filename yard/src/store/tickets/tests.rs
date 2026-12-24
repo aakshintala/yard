@@ -1033,15 +1033,18 @@ fn a_closed_page_costs_the_same_with_ten_times_the_closed_tickets() {
             store.close_ticket(id).unwrap();
             clock.advance(Duration::from_secs(1));
         }
-        let oldest = store.closed_page(None, closed).unwrap().unwrap();
+        let oldest = store.closed_page(None, None, closed).unwrap().unwrap();
         let oldest = oldest.last().unwrap().id;
         let counted = crate::store::testing::count_work(&mut store);
-        let page = store.closed_page(None, 50).unwrap().unwrap();
-        let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+        let page = store.closed_page(None, None, 50).unwrap().unwrap();
+        let next = store
+            .closed_page(Some(page[49].id), None, 50)
+            .unwrap()
+            .unwrap();
         assert_eq!((page.len(), next.len()), (50, 50));
         // The end of the list: the oldest closed ticket has nothing after it,
         // and that empty page costs no more than a full one.
-        let end = store.closed_page(Some(oldest), 50).unwrap().unwrap();
+        let end = store.closed_page(Some(oldest), None, 50).unwrap().unwrap();
         assert!(end.is_empty());
         counted.taken()
     };
@@ -1067,8 +1070,11 @@ fn stamped_cursor_keeps_all_unstamped_tickets_after_it() {
     }
     let unstamped = ticket(&store, "unstamped", &[]).id;
     store.close_ticket(unstamped).unwrap();
-    let page = store.closed_page(None, 50).unwrap().unwrap();
-    let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+    let page = store.closed_page(None, None, 50).unwrap().unwrap();
+    let next = store
+        .closed_page(Some(page[49].id), None, 50)
+        .unwrap()
+        .unwrap();
     assert_eq!(next.len(), 3);
     assert_eq!(next.last().unwrap().id, unstamped);
 }
