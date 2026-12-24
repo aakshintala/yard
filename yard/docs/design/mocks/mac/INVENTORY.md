@@ -243,7 +243,7 @@ Bars are glass and float. `.ib` buttons are 44px, radius 22.
 - Columns by tab: Running: id | title | step | "the Mac" | elapsed (right). Parked: id | title | "job failed" / "CI failed" / "stopped" | role | age. Newest park first. Waiting: id | title | why ("all lanes on the Mac are taken", "stopped by its park: unpark it first").
 ### Fuel ("1 of 6 runs out before its reset")
 - Columns: name (bold, 112) | "N% left" (78, bold at risk) | runway (236) | outcome | quiet "resets <day>".
-- Runway: 220×6px, radius 3, a `--track` background, spanning now to the reset. When the quota lasts, the fill is green to the end. When it runs out early, the fill is amber up to the stop, followed by a hatched gap, with a watch glyph at the stop ("Runs out here"). Bar tooltip: "Runs out <day part>, N days before its reset" / "Lasts to its reset". 11px "now"/"reset" labels under the first row only.
+- Runway: 220×6px, radius 3, a `--track` background. The fill is the percent left: green when the quota lasts to its reset, amber when it runs out early, neutral when there are too few readings to tell. No hatching, no mark under the bar and no "now"/"reset" labels (console-api.md, "System", The runway; `mock-fuel.html` still draws the older bar along time).
 - Outcome: at risk, a watch glyph + amber "runs out Thu evening, 2 days early"; otherwise quiet "lasts, N% to spare".
 - Row tooltip: "N% a day over the last 24 hours".
 - Sort: spare at reset, ascending: Claude, OpenCode Go, Claude Fable, Muse, Codex, Cursor.
