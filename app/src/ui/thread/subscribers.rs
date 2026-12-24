@@ -3,7 +3,7 @@
 //! them names everyone, and a press lists them. Below 900 points each is a line at the head of the
 //! open thread's ⋯. The owner comes first, then the order they subscribed in.
 
-use rune::{Cx, El, ScrollSpec, col, el, row, text};
+use rune::{Cx, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{Kit, Popover};
 
 use super::{Read, Thread};
@@ -87,8 +87,15 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
         .center()
         .radius(8.0)
         .role("button")
+        .focusable(true)
         .label(format!("Subscribers: {names}"))
         .help(names)
+        // Focus alone opens no tooltip in Rune's look, so the keyboard holds this one open.
+        .help_open(t.subscribers_focused && !open)
+        .on_focus_change(move |st: &mut State, focused, tx: &mut Tx| {
+            let keyboard = focused && tx.focus_visible();
+            with(st, id, |t| t.subscribers_focused = keyboard);
+        })
         .child(pictures)
         .child(text(all.len().to_string()).font(k.ty.small).color(k.c.text_muted))
         .on_press(move |st: &mut State| set_open(st, id, !open));
@@ -101,11 +108,16 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
 }
 
 fn set_open(st: &mut State, id: u64, open: bool) {
+    with(st, id, |t| t.subscribers_open = open);
+}
+
+/// Changes each screen of thread `id`.
+fn with(st: &mut State, id: u64, change: impl Fn(&mut Thread)) {
     for (_, s) in &mut st.screens {
         if let Screen::Thread(t) = s
             && t.id == id
         {
-            t.subscribers_open = open;
+            change(t);
         }
     }
 }

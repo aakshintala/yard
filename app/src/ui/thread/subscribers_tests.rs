@@ -53,6 +53,29 @@ fn hovering_the_bars_pictures_names_everyone_and_a_press_lists_them_owner_first(
         }),
         "the count is beside the pictures"
     );
+    // The first three of the six, left to right, and no fourth.
+    let pictured: Vec<Option<f32>> = ALL
+        .iter()
+        .map(|who| {
+            let key = format!("mark-{who}");
+            crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .find(|e| {
+                    e.key.as_deref() == Some(key.as_str())
+                        && e.rect[0] >= x
+                        && e.rect[0] + e.rect[2] <= x + w
+                        && e.rect[1] >= y
+                        && e.rect[1] + e.rect[3] <= y + h
+                })
+                .map(|e| e.rect[0])
+        })
+        .collect();
+    // ALL is the order drawn: the owner, then the order they subscribed in.
+    let [a, b, c, rest @ ..] = &pictured[..] else {
+        panic!("{pictured:?}")
+    };
+    assert!(a.is_some() && a < b && b < c, "{pictured:?}");
+    assert!(rest.iter().all(Option::is_none), "{pictured:?}");
     assert!(x + w <= rect(&rt, "thread-more")[0], "before the ⋯");
     rt.pointer_move(x + w / 2.0, y + h / 2.0);
     for _ in 0..120 {
@@ -85,6 +108,57 @@ fn hovering_the_bars_pictures_names_everyone_and_a_press_lists_them_owner_first(
     settle(&mut rt);
     assert!(!has(&rt, "thread-subscriber-0"), "Escape closes the list");
     assert!(has(&rt, "thread-bar"), "and leaves the thread open");
+}
+
+#[test]
+fn keyboard_focus_on_the_bars_pictures_names_everyone() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 10);
+    let focused = |rt: &Runtime<State>| {
+        crate::ui_tests::on_screen(rt)
+            .into_iter()
+            .any(|e| e.focused && e.key.as_deref() == Some("thread-subscribers"))
+    };
+    for _ in 0..200 {
+        if focused(&rt) {
+            break;
+        }
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Tab,
+            mods: rune::Mods {
+                shift: true,
+                ..Default::default()
+            },
+        });
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(focused(&rt), "Tab reaches the pictures");
+    for _ in 0..120 {
+        rt.frame(1.0 / 60.0);
+    }
+    let everyone = ALL.map(name).join(", ");
+    assert_eq!(
+        rt.help_tooltip().map(|(t, _)| t.to_owned()),
+        Some(everyone)
+    );
+    // They go as the keyboard moves on.
+    rt.key(rune::KeyEvent {
+        key: rune::Key::Tab,
+        mods: rune::Mods {
+            shift: true,
+            ..Default::default()
+        },
+    });
+    for _ in 0..120 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!focused(&rt));
+    assert_eq!(rt.help_tooltip().map(|(t, _)| t.to_owned()), None);
+    crate::ui_tests::press(&mut rt, rune::Key::Tab);
+    assert!(focused(&rt), "and back");
+    crate::ui_tests::press(&mut rt, rune::Key::Text(" ".into()));
+    settle(&mut rt);
+    assert!(has(&rt, "thread-subscriber-0"), "Space presses them");
 }
 
 #[test]

@@ -124,6 +124,8 @@ pub struct Thread {
     rail_open: bool,
     /// The list of its subscribers is dropped under the bar (`subscribers.rs`).
     subscribers_open: bool,
+    /// The keyboard is on the bar's subscribers.
+    subscribers_focused: bool,
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
@@ -352,6 +354,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         ticks: HashSet::new(),
         rail_open: false,
         subscribers_open: false,
+        subscribers_focused: false,
         find,
         quoting: None,
         mention: None,
