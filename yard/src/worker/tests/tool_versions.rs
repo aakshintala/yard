@@ -818,6 +818,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         revision: 1,
         findings: Vec::new(),
         authors: Vec::new(),
+        family_preference: None,
         builder: None,
         tier: crate::types::Tier::Normal,
         repair: None,

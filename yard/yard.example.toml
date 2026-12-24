@@ -356,7 +356,11 @@ models = ["muse/"]
 # alone.
 # Each review, behaviour and verify list needs an entry of a family outside
 # every build and fix list. A fix prefers the build's family.
+# review_family = "prefer_different" (default "different") makes that a
+# preference: lists of one family load, and a review runs on an author's
+# family when no other is usable (docs/design/models.md, section 1).
 [models]
+# review_family = "different"
 diagnose = { model = "model-a", effort = "high", family = "family-a" }
 questions = { model = "model-a", family = "family-a" }
 # Optional: the model a console thread summary runs on, as a small job.

@@ -1,6 +1,7 @@
 //! Each step's arm: build, check, rerun, merge of main, reviews, fix and verify.
 
 use super::*;
+use crate::config::ReviewFamily;
 
 impl Conductor<'_> {
     /// [`Self::step`]'s `Diagnose` arm, in its own frame.
@@ -366,6 +367,7 @@ impl Conductor<'_> {
             revision: ticket.revision,
             findings: Vec::new(),
             authors: Vec::new(),
+            family_preference: None,
             builder: None,
             tier: self.tier(ticket.id, step)?,
             repair: None,
@@ -929,6 +931,7 @@ impl Conductor<'_> {
                     revision: ticket.revision,
                     findings: Vec::new(),
                     authors: authors.to_vec(),
+                    family_preference: None,
                     builder: None,
                     tier: self.tier(ticket.id, step)?,
                     repair: None,
@@ -1086,15 +1089,22 @@ impl Conductor<'_> {
         };
         let last_first = reviews(false).max();
         let earlier_seconds: Vec<JobId> = reviews(true).collect();
-        let mut families = authors.to_vec();
+        let mut firsts: Vec<String> = Vec::new();
         for job in self.store.jobs(ticket.id)? {
             if let Some(family) = job.family
                 && matches!(job.kind, JobKind::Review | JobKind::Behaviour)
                 && Some(job.id) <= last_first
                 && !earlier_seconds.contains(&job.id)
-                && !families.contains(&family)
+                && !firsts.contains(&family)
             {
-                families.push(family);
+                firsts.push(family);
+            }
+        }
+        let prefers = self.settings().models().review_family == ReviewFamily::PreferDifferent;
+        let mut families = authors.to_vec();
+        for family in &firsts {
+            if !families.contains(family) {
+                families.push(family.clone());
             }
         }
         let role = self
@@ -1112,26 +1122,28 @@ impl Conductor<'_> {
                 )),
             )
         };
+        // Under `prefer_different` no family is barred: the authors stay
+        // the authors, and the first reviewers' families rank before them.
         let third = StepRun {
-            authors: &families,
+            authors: if prefers { authors } else { &families },
             ..at
         };
-        let (job, result) = match self.step_job(
-            third,
-            JobKind::Review,
-            worktree,
-            brief,
-            Vec::new(),
-            Some(&commit),
-        ) {
+        let ran = self
+            .step_spec(third, JobKind::Review, worktree, brief, Vec::new())
+            .and_then(|mut spec| {
+                spec.family_preference = prefers.then(|| Box::new(firsts.clone()));
+                self.job(at.step, at.run, &spec, Some(&commit))
+            });
+        let (job, result) = match ran {
             Ok(done) => done,
-            Err(Halt::Wait(step, Wait::NoModel(_))) => return Err(none_left(step)),
+            Err(Halt::Wait(step, Wait::NoModel(_))) if !prefers => return Err(none_left(step)),
             Err(Halt::Wait(step, Wait::Quota(_, out)))
-                if out.iter().all(|why| {
-                    families
-                        .iter()
-                        .any(|family| *why == crate::ports::job_runner::live::family_why(family))
-                }) =>
+                if !prefers
+                    && out.iter().all(|why| {
+                        families.iter().any(|family| {
+                            *why == crate::ports::job_runner::live::family_why(family)
+                        })
+                    }) =>
             {
                 return Err(none_left(step));
             }
