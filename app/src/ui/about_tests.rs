@@ -53,6 +53,9 @@ fn row(id: u64) -> Value {
     row["title"] = format!("Thread {id}").into();
     row["root_text"] = "Headless screenshot for this finding.".into();
     row["root_more"] = false.into();
+    // Read already: an unread entry with no reply is read after a second on screen, which is
+    // as long as `compare` draws, so the pill would be in the drawing only some of the time.
+    row["unread"] = false.into();
     row["ticket"] = Value::Null;
     row["ticket_title"] = Value::Null;
     row
@@ -223,5 +226,19 @@ fn inbox_rows_name_their_tickets_and_still_open_the_thread() {
                 .any(|s| matches!(s, Screen::Thread(_)))),
             "the row opens the thread"
         );
+    }
+}
+
+/// The unread pill the drawing is taken with must not change with the frames drawn after it.
+#[test]
+fn a_channel_opened_for_its_drawing_has_settled_its_unread_pill() {
+    for (size, width) in WIDTHS {
+        let mut rt = open_channel(size, TITLE);
+        let opened = has(&rt, "new-replies");
+        // Past the second an entry with no reply takes to be read.
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(opened, has(&rt, "new-replies"), "{width}: the pill changed");
     }
 }
