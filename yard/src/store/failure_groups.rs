@@ -441,6 +441,20 @@ mod tests {
         assert!(posts[0].body.contains("\nTest: same_test\n"));
     }
 
+    /// A job that checks each branch's own diff fails under one name for
+    /// unrelated causes: the name alone is no shared failure (t-1720).
+    #[test]
+    fn one_job_name_with_no_known_cause_is_no_shared_failure() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let job = "job:Mutants (shard 2, base 39e2e7ea)";
+        failed_with(&store, a, &[], &[job]);
+        failed_with(&store, b, &[], &[job]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+    }
+
     /// An open fix for red main covers only the tests its filing names, and
     /// of several the one naming this test is the one the alert names
     /// (F-5393).
