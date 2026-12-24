@@ -628,7 +628,9 @@ pub struct HoldArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
     /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
-    /// With --clear, no day.
+    /// With --clear, no day. With --merge-only, a one-shot trigger
+    /// (`ticket:<id>:merged`, `main:<owner>/<name>:green:<sha>` and the rest)
+    /// that clears the merge hold when it fires, with no run.
     #[arg(long, num_args = 0..=1, default_missing_value = "")]
     pub until: Option<String>,
     /// Until a sighting comment lands on the ticket's issue.
@@ -640,9 +642,9 @@ pub struct HoldArgs {
     #[arg(long)]
     pub clear: bool,
     /// Hold the merge only: jobs, checks, reviews and fix rounds run, and
-    /// the ticket waits at merge until --merge-only --clear. Takes
-    /// --why when set; may be set on a running ticket.
-    #[arg(long, conflicts_with_all = ["until", "sighting", "issue"])]
+    /// the ticket waits at merge until --merge-only --clear or its --until
+    /// fires. Takes --why when set; may be set on a running ticket.
+    #[arg(long, conflicts_with_all = ["sighting", "issue"])]
     pub merge_only: bool,
     /// Why the merge waits, one line of at most 200 bytes. With
     /// --merge-only only.

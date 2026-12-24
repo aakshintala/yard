@@ -2,8 +2,9 @@
 //! it with no run (`docs/design/parks.md`, section 2, "A stop can say when
 //! to unpark").
 //!
-//! Holds: the triggers `--until` takes, their checks before anything stops,
-//! the trigger held while the stop runs and pending once it is recorded, what
+//! Holds: the triggers `--until` takes and where one stands, which a merge
+//! hold's `--until` shares; their checks before anything stops, the trigger
+//! held while the stop runs and pending once it is recorded, what
 //! drops it, and the tick that fires it or starts the taker when it can no
 //! longer fire.
 //!
@@ -26,7 +27,7 @@ const HELD_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// What `--until` waits for: a one-shot trigger of roles.md section 2a.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum When {
+pub(super) enum When {
     /// A form commitments take too.
     Shared(Trigger),
     /// The `answer` to the question with this post id.
@@ -38,7 +39,7 @@ enum When {
 }
 
 impl When {
-    fn parse(written: &str) -> Result<When, StoreError> {
+    pub(super) fn parse(written: &str) -> Result<When, StoreError> {
         let parts: Vec<&str> = written.split(':').collect();
         let bad = || StoreError::BadTrigger(written.to_string());
         let post = |id: &str| id.parse().ok().filter(|id| *id > 0).ok_or_else(bad);
@@ -69,24 +70,26 @@ impl When {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Until {
     /// Its row in `park_untils_held`; 0 for one that is pending.
-    held: i64,
+    pub(super) held: i64,
     /// The trigger as stored, and as every surface shows it.
     pub trigger: String,
-    set_seq: i64,
-    set_post: i64,
-    set_at: i64,
+    pub(super) set_seq: i64,
+    pub(super) set_post: i64,
+    pub(super) set_at: i64,
 }
 
 /// A pending row.
-struct Pending {
-    ticket: TicketId,
-    by: String,
-    until: Until,
-    met: bool,
+pub(super) struct Pending {
+    pub(super) ticket: TicketId,
+    pub(super) by: String,
+    pub(super) until: Until,
+    pub(super) met: bool,
+    /// The ticket whose park notices do not count: a stop's own.
+    pub(super) skip_parks: Option<TicketId>,
 }
 
 /// Where a trigger stands.
-enum Stands {
+pub(super) enum Stands {
     Waiting,
     Fired,
     /// It can no longer fire, and why.
@@ -125,24 +128,8 @@ impl Store {
                 "--until {written} is refused: {why}; nothing was stopped"
             ))
         };
-        if written.starts_with("every:") || written.contains('*') {
-            return Err(refused(
-                "it matches more than once, and --until takes a one-shot trigger".to_string(),
-            ));
-        }
-        let forms = |error| match error {
-            StoreError::BadTrigger(_) => refused(format!(
-                "it is not a one-shot trigger; the forms are: {TRIGGER_FORMS}, \
-                 question:<id>:answered, ticket:<id>:unparked, alert:<id>:resolved"
-            )),
-            error => error,
-        };
         let now = self.now();
-        let mut stored = resolve_in(written, now).map_err(forms)?;
-        let mut when = When::parse(&stored).map_err(forms)?;
-        if matches!(when, When::Shared(Trigger::Post(PostKind::Due, _))) {
-            return Err(due_refused());
-        }
+        let (stored, when) = self.read_until(written, Some(ticket), &refused)?;
         if matches!(when, When::Shared(Trigger::CiEnded(_))) {
             return Err(refused("only a commitment waits for ci_ended".to_string()));
         }
@@ -157,12 +144,80 @@ impl Store {
         {
             return Err(refused(format!("job {job} is a job of {ticket}, stopped")));
         }
+        let (set_seq, set_post) = self.conn.query_row(
+            "SELECT (SELECT COALESCE(MAX(seq), 0) FROM events),
+                    (SELECT COALESCE(MAX(id), 0) FROM posts)",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let mut pending = Pending {
+            ticket,
+            by: by.to_string(),
+            until: Until {
+                held: 0,
+                trigger: stored,
+                set_seq,
+                set_post,
+                set_at: now.0,
+            },
+            met: false,
+            skip_parks: Some(ticket),
+        };
+        let hosts: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
+        match self.stands(&pending, &when, &hosts)? {
+            Stands::Waiting => {}
+            Stands::Fired => return Err(refused("it has happened already".to_string())),
+            Stands::Never(why) => {
+                return Err(refused(format!("it can no longer happen: {why}")));
+            }
+        }
+        self.conn.execute(
+            "DELETE FROM park_untils_held WHERE set_at < ?1",
+            [now.0 - HELD_MS],
+        )?;
+        let until = &mut pending.until;
+        until.held = self.conn.query_row(
+            "INSERT INTO park_untils_held (trigger, set_at) VALUES (?1, ?2) RETURNING id",
+            params![until.trigger, until.set_at],
+            |row| row.get(0),
+        )?;
+        Ok(pending.until)
+    }
+
+    /// Parse `written` as a one-shot `--until`, returning it as stored: `in:`
+    /// resolved, a reply's topic as its root. A post, question, alert or
+    /// topic it names is read here; one about `stopped` is refused.
+    pub(super) fn read_until(
+        &self,
+        written: &str,
+        stopped: Option<TicketId>,
+        refused: &dyn Fn(String) -> StoreError,
+    ) -> Result<(String, When), StoreError> {
+        if written.starts_with("every:") || written.contains('*') {
+            return Err(refused(
+                "it matches more than once, and --until takes a one-shot trigger".to_string(),
+            ));
+        }
+        let forms = |error| match error {
+            StoreError::BadTrigger(_) => refused(format!(
+                "it is not a one-shot trigger; the forms are: {TRIGGER_FORMS}, \
+                 question:<id>:answered, ticket:<id>:unparked, alert:<id>:resolved"
+            )),
+            error => error,
+        };
+        let mut stored = resolve_in(written, self.now()).map_err(forms)?;
+        let mut when = When::parse(&stored).map_err(forms)?;
+        if matches!(when, When::Shared(Trigger::Post(PostKind::Due, _))) {
+            return Err(due_refused());
+        }
         if let When::Shared(Trigger::TopicClosed(id)) | When::Answered(id) | When::Resolved(id) =
             when
         {
             let post = self.post(id)?;
             let root = self.topic(id)?.root;
-            if post.ticket == Some(ticket) || root.ticket == Some(ticket) {
+            if let Some(ticket) = stopped
+                && (post.ticket == Some(ticket) || root.ticket == Some(ticket))
+            {
                 return Err(refused(format!(
                     "post {id} is about {ticket}, the ticket stopped"
                 )));
@@ -187,43 +242,7 @@ impl Store {
                 _ => {}
             }
         }
-        let (set_seq, set_post) = self.conn.query_row(
-            "SELECT (SELECT COALESCE(MAX(seq), 0) FROM events),
-                    (SELECT COALESCE(MAX(id), 0) FROM posts)",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let mut pending = Pending {
-            ticket,
-            by: by.to_string(),
-            until: Until {
-                held: 0,
-                trigger: stored,
-                set_seq,
-                set_post,
-                set_at: now.0,
-            },
-            met: false,
-        };
-        let hosts: BTreeSet<&str> = hosts.iter().map(String::as_str).collect();
-        match self.stands(&pending, &when, &hosts)? {
-            Stands::Waiting => {}
-            Stands::Fired => return Err(refused("it has happened already".to_string())),
-            Stands::Never(why) => {
-                return Err(refused(format!("it can no longer happen: {why}")));
-            }
-        }
-        self.conn.execute(
-            "DELETE FROM park_untils_held WHERE set_at < ?1",
-            [now.0 - HELD_MS],
-        )?;
-        let until = &mut pending.until;
-        until.held = self.conn.query_row(
-            "INSERT INTO park_untils_held (trigger, set_at) VALUES (?1, ?2) RETURNING id",
-            params![until.trigger, until.set_at],
-            |row| row.get(0),
-        )?;
-        Ok(pending.until)
+        Ok((stored, when))
     }
 
     /// Make `until`, held by [`Store::check_until`], pending on `ticket` for
@@ -306,7 +325,9 @@ impl Store {
             "SELECT EXISTS (SELECT 1 FROM park_untils
                             WHERE trigger = ?1 AND outcome IS NULL AND met_at IS NULL)
                  OR EXISTS (SELECT 1 FROM park_untils_held
-                            WHERE trigger = ?1 AND met_at IS NULL)",
+                            WHERE trigger = ?1 AND met_at IS NULL)
+                 OR EXISTS (SELECT 1 FROM merge_holds
+                            WHERE until_trigger = ?1 AND until_met_at IS NULL)",
             [trigger],
             |row| row.get(0),
         )?;
@@ -324,6 +345,11 @@ impl Store {
                 "UPDATE park_untils_held SET met_at = ?2 WHERE trigger = ?1 AND met_at IS NULL",
                 met,
             )?;
+            self.conn.execute(
+                "UPDATE merge_holds SET until_met_at = ?2
+                 WHERE until_trigger = ?1 AND until_met_at IS NULL",
+                met,
+            )?;
             Ok(())
         })
     }
@@ -337,7 +363,9 @@ impl Store {
             "SELECT trigger FROM park_untils
              WHERE outcome IS NULL AND trigger LIKE 'ticket:%:job_ended'
              UNION SELECT trigger FROM park_untils_held
-             WHERE trigger LIKE 'ticket:%:job_ended'",
+             WHERE trigger LIKE 'ticket:%:job_ended'
+             UNION SELECT until_trigger FROM merge_holds
+             WHERE until_trigger LIKE 'ticket:%:job_ended'",
         )?;
         let waiting = statement
             .query_map([], |row| row.get::<_, String>(0))?
@@ -371,6 +399,7 @@ impl Store {
                         set_at: row.get(5)?,
                     },
                     met: row.get(6)?,
+                    skip_parks: Some(TicketId(row.get(0)?)),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -466,7 +495,7 @@ impl Store {
     }
 
     /// Where `row`'s trigger, `when`, stands, from what the record holds.
-    fn stands(
+    pub(super) fn stands(
         &self,
         row: &Pending,
         when: &When,
@@ -531,7 +560,7 @@ impl Store {
                     super::text(kind)?,
                     row.by,
                     on.map(|on| on.0),
-                    row.ticket.0
+                    row.skip_parks.map(|ticket| ticket.0)
                 ],
                 |found| found.get(0),
             )?,
@@ -560,7 +589,7 @@ impl Store {
                 }
                 row.met
             }
-            // `--until` refuses `ci_ended` and `main:`, so no row holds one.
+            // Only a merge hold's `--until` holds `ci_ended` or `main:`.
             Trigger::TicketJobEnded(_)
             | Trigger::DeployDone
             | Trigger::CiEnded(_)

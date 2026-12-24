@@ -246,8 +246,23 @@ pub(super) fn ticket_command(
             merge_only: true,
             why,
             by,
+            until,
             ..
-        }) => merge_hold(store, *ticket, *clear, why.as_deref(), named(by)?),
+        }) => {
+            let by = named(by)?;
+            let Some(until) = until else {
+                return merge_hold(store, *ticket, *clear, why.as_deref(), by);
+            };
+            if *clear {
+                return Err(CliError::Usage(
+                    "--clear takes no --until: it removes the hold and its trigger".to_string(),
+                ));
+            }
+            let hosts: Vec<String> = config.hosts.keys().cloned().collect();
+            let why = why.as_deref();
+            store.set_merge_hold_until(*ticket, by, why, until, &hosts)?;
+            merge_held_output(store, *ticket, by)
+        }
         TicketCommand::Hold(HoldArgs { why: Some(_), .. }) => Err(CliError::Usage(
             "--why goes with --merge-only: a start hold needs no reason".to_string(),
         )),
@@ -803,12 +818,19 @@ pub(super) fn merge_hold(
     by: &str,
 ) -> Result<Output, CliError> {
     store.set_merge_hold(ticket, !clear, by, why)?;
+    if !clear {
+        return merge_held_output(store, ticket, by);
+    }
     let mut output = show(store, ticket)?;
-    output.text = match clear {
-        true => format!("{ticket}'s merge hold cleared by {by}\n{}", output.text),
-        false => format!("{ticket}'s merge held by {by}\n{}", output.text),
-    };
-    if !clear && store.ticket(ticket)?.fixes_main {
+    output.text = format!("{ticket}'s merge hold cleared by {by}\n{}", output.text);
+    Ok(output)
+}
+
+/// What setting a merge hold prints.
+fn merge_held_output(store: &Store, ticket: TicketId, by: &str) -> Result<Output, CliError> {
+    let mut output = show(store, ticket)?;
+    output.text = format!("{ticket}'s merge held by {by}\n{}", output.text);
+    if store.ticket(ticket)?.fixes_main {
         output.notes.push(format!(
             "{ticket} is marked as fixing main: while its merge is held, a red main stays red"
         ));
@@ -904,6 +926,12 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             format_at(hold.since),
             hold.why
         );
+        if let Some((until, never)) = store.merge_hold_until(id)? {
+            text += &match never {
+                false => format!("\nmerge hold clears when {until}"),
+                true => format!("\nmerge hold stays: {until} can no longer fire"),
+            };
+        }
     }
     // Why it waits now (worker.md section 6b).
     let waiting = store.open_wait(id)?;

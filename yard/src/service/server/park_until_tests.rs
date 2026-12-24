@@ -11,7 +11,7 @@ use crate::store::{NewPost, PostKind};
 
 /// A world where `surveyor` takes a stopped park, with one claimed ticket
 /// running a build.
-fn stoppable(name: &str) -> (deploy_tests::World, TicketId) {
+pub(super) fn stoppable(name: &str) -> (deploy_tests::World, TicketId) {
     let mut world = deploy_tests::world(&format!("until-{name}"));
     assert!(world.store.confirm_deploy(world.deploy.id).unwrap());
     let mut config = (*world.server.config.get()).clone();
@@ -31,7 +31,7 @@ fn stoppable(name: &str) -> (deploy_tests::World, TicketId) {
     (world, ticket)
 }
 
-fn running(world: &deploy_tests::World, title: &str) -> TicketId {
+pub(super) fn running(world: &deploy_tests::World, title: &str) -> TicketId {
     let store = &world.store;
     let ticket = crate::store::testing::ticket(store, title, &[]).id;
     let run = store.start_run(ticket, "test-host").unwrap();
@@ -44,7 +44,12 @@ fn running(world: &deploy_tests::World, title: &str) -> TicketId {
 
 /// A post by `surveyor`, or `yardd` for an alert: a question to the owner, a
 /// reply to its thread, any other to `designer`.
-fn post(store: &Store, kind: PostKind, on: Option<TicketId>, reply_to: Option<i64>) -> i64 {
+pub(super) fn post(
+    store: &Store,
+    kind: PostKind,
+    on: Option<TicketId>,
+    reply_to: Option<i64>,
+) -> i64 {
     let (sender, to) = match kind {
         PostKind::Question => ("surveyor", "owner"),
         PostKind::Alert => ("yardd", "designer"),
@@ -62,11 +67,11 @@ fn post(store: &Store, kind: PostKind, on: Option<TicketId>, reply_to: Option<i6
 }
 
 /// The store as yardd opens it: a new one is what a restart reads.
-fn reopened(world: &deploy_tests::World) -> Store {
+pub(super) fn reopened(world: &deploy_tests::World) -> Store {
     Store::open_configured(&world.server.config.get(), world.server.clock.clone()).unwrap()
 }
 
-fn surveyor() -> actor::Actor {
+pub(super) fn surveyor() -> actor::Actor {
     actor::Actor::Identity("role:surveyor".to_string())
 }
 
@@ -88,12 +93,12 @@ fn settle(store: &Store) {
     store.settle_untils(&["lane-b".to_string()]).unwrap();
 }
 
-fn runs_of_surveyor(store: &Store, ticket: TicketId) -> usize {
+pub(super) fn runs_of_surveyor(store: &Store, ticket: TicketId) -> usize {
     let runs = store.activations(Some("surveyor"), None).unwrap();
     runs.iter().filter(|run| run.ticket == Some(ticket)).count()
 }
 
-fn park_another(store: &Store, ticket: TicketId) {
+pub(super) fn park_another(store: &Store, ticket: TicketId) {
     park_here(store, ticket, ParkReason::JobFailed, "red".to_string()).unwrap();
 }
 

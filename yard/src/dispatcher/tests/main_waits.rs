@@ -120,3 +120,27 @@ fn a_wait_on_main_fires_on_a_pass_at_or_after_its_commit_and_not_on_a_failure() 
         [passed("a", "a"), passed("b", "c"), passed("d", "d")]
     );
 }
+
+#[test]
+fn a_merge_hold_on_main_clears_once_main_passes_at_its_commit() {
+    let (config, _dir) = config("main-holds");
+    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let github = Arc::new(Mutex::new(FakeGitHub::new()));
+    let lanes = Arc::new(Main(github.clone()));
+    let dispatcher = Dispatcher::new(config, clock, lanes, Arc::new(Shared::new(1))).unwrap();
+    let store = &dispatcher.store;
+    let held = crate::store::testing::ticket(store, "one", &[]).id;
+    let trigger = format!("main:example/widgets:green:{}", "a".repeat(7));
+    store
+        .set_merge_hold_until(held, "scout", Some("main"), &trigger, &[])
+        .unwrap();
+    let after = |ci: CommitCi| {
+        let commit = CommitSha("a".repeat(40));
+        github.lock().unwrap().set_history(vec![(commit, ci)]);
+        dispatcher.fire_main_waits();
+        store.settle_merge_holds(&[]).unwrap();
+        store.merge_hold(held).unwrap().is_some()
+    };
+    assert!(after(CommitCi::Ended("failure".to_string())));
+    assert!(!after(CommitCi::Green));
+}
