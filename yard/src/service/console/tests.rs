@@ -1420,6 +1420,7 @@ mod ticket_title;
 mod tickets;
 mod topics;
 mod typed_answer;
+mod works;
 mod writes;
 
 /// The system table's caps are the ones the dispatcher enforces: a worker's

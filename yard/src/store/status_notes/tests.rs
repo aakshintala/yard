@@ -331,3 +331,48 @@ fn activity_after_a_note_in_the_same_millisecond_still_counts() {
     clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
     assert_eq!(store.queue_due_status(4).unwrap().len(), 1);
 }
+
+#[test]
+fn a_status_channel_is_numbered_when_another_channel_shows_its_name() {
+    let (store, _clock) = activating();
+    let mut routing = crate::store::testing::routing();
+    routing.activating = store.routing.activating.clone();
+    routing
+        .repo_roles
+        .insert(REPO.to_string(), ROLE.to_string());
+    let store = store.with_routing(routing);
+    store
+        .open_work(&NewWork {
+            slug: "other".to_string(),
+            name: format!("{REPO} Status"),
+            scope: "Taken by hand.".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        })
+        .unwrap();
+    store.note_status(REPO, OWNER).unwrap();
+    assert_eq!(
+        store.work(&status_slug(REPO)).unwrap().name,
+        format!("2: {REPO} status")
+    );
+}
+
+#[test]
+fn a_failed_read_of_the_channels_ends_the_note_with_its_error() {
+    let (store, _clock) = activating();
+    store
+        .open_work(&NewWork {
+            slug: "other".to_string(),
+            name: "Other".to_string(),
+            scope: "Any.".to_string(),
+            keeper: None,
+            by: OWNER.to_string(),
+        })
+        .unwrap();
+    execute(&store, "UPDATE works SET scope = CAST(x'ff' AS TEXT)", []);
+    let error = store.note_status(REPO, OWNER).unwrap_err();
+    assert!(matches!(error, StoreError::Sqlite(_)), "{error}");
+    // The note's transaction ended with it.
+    assert!(store.conn.is_autocommit());
+    assert!(status_subjects(&store).is_empty());
+}
