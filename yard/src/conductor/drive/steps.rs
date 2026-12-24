@@ -462,6 +462,7 @@ impl Conductor<'_> {
                 if let Some(red) = red
                     && red.covers(&failed)
                 {
+                    self.ci_ended_on_red_main(ticket, facts, pr)?;
                     return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                 }
                 // A newer main commit still running its push run lists no
@@ -470,6 +471,7 @@ impl Conductor<'_> {
                 if running {
                     match self.newest_red_main(ticket)? {
                         Some(red) if red.covers(&failed) => {
+                            self.ci_ended_on_red_main(ticket, facts, pr)?;
                             return Err(Halt::Wait(step, Wait::MainRed(red.what())));
                         }
                         // A red that does not cover what failed: the
@@ -482,6 +484,7 @@ impl Conductor<'_> {
                         None => {
                             let waiting = format!("main:{}", ticket.repo);
                             if self.store.conditions_held(ticket.id)?.contains(&waiting) {
+                                self.ci_ended_on_red_main(ticket, facts, pr)?;
                                 let what = "the checks still running on main".to_string();
                                 return Err(Halt::Wait(step, Wait::MainRed(what)));
                             }
@@ -645,6 +648,14 @@ impl Conductor<'_> {
                 checks.push(name.to_string());
             }
         }
+        let on_main: Vec<String> = failed_names(pr)
+            .into_iter()
+            .filter(|name| !checks.iter().any(|check| check == name))
+            .map(str::to_string)
+            .collect();
+        if !checks.is_empty() || !on_main.is_empty() {
+            self.ci_end(ticket, facts, pr, checks.clone(), on_main)?;
+        }
         // Every failure is main's own: the red main waits, not a fix.
         if checks.is_empty() {
             return Ok(false);
@@ -682,6 +693,26 @@ impl Conductor<'_> {
             },
         )?;
         Ok(true)
+    }
+
+    /// A head that fails only what main fails has ended, as a pass, once no
+    /// check is still pending.
+    fn ci_ended_on_red_main(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), ConductorError> {
+        if let Some(PrRead::Ready(snapshot)) = pr
+            && snapshot
+                .checks
+                .iter()
+                .all(|check| check.state != CheckState::Pending)
+        {
+            let on_main = failed_names(pr).into_iter().map(str::to_string).collect();
+            self.ci_end(ticket, facts, pr, Vec::new(), on_main)?;
+        }
+        Ok(())
     }
 
     /// [`Self::step`]'s `MergeMain` arm, in its own frame (t-470).

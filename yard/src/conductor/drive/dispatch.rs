@@ -283,7 +283,7 @@ impl Conductor<'_> {
                 self.post_earlier_notes(ticket, pr)?;
                 Event::PrOpened { pr }
             }
-            Step::WaitCi => return self.wait_ci_step(ticket, facts),
+            Step::WaitCi => return self.wait_ci_step(ticket, facts, pr),
             // CI builds the merge with main. When main moved, a rerun cannot
             // help: merge main and let the check, push and CI wait run on the
             // merged head, with its own check repair. Only a branch that has

@@ -18,6 +18,8 @@ mod cache_suspect;
 mod check_failures;
 #[path = "end_to_end/check_repeat.rs"]
 mod check_repeat;
+#[path = "end_to_end/ci_ended.rs"]
+mod ci_ended;
 #[path = "end_to_end/ci_fix.rs"]
 mod ci_fix;
 #[path = "end_to_end/ci_mac.rs"]

@@ -68,6 +68,11 @@ impl Store {
                     Some(None) => {}
                 }
             }
+            Trigger::CiEnded(id) if self.merged(*id)? => {
+                return Err(StoreError::Board(format!(
+                    "ticket:{id}:ci_ended is refused: {id} merged, so no CI wait is left"
+                )));
+            }
             _ => {}
         }
         Ok(())

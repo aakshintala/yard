@@ -257,6 +257,7 @@ Trigger forms. Each names something `yardd` already records.
 | `live:<ticket>` | The start of the first `yardd` run whose build carries the ticket's merge commit: the run's version names a commit (`<version>+<hex>`) that is the merge commit of a `merge.done` on the same repo no earlier than the ticket's. Main is linear (squash merges), so an earlier merge is in a later build. A build of a commit no `merge.done` names, as a hand push, makes nothing live until the next deploy of a yard merge. Waited after the close: a merged ticket's close does not fire it |
 | `job:<id>:ended` | The end of that job, in the store call that writes it. `yard job run --keep` records one by itself, which starts the role on its subject again in place of a `due` post (section 3, An activation delegates) |
 | `ticket:<id>:job_ended` | The end of the next job on the ticket |
+| `ticket:<id>:ci_ended` | The end of CI on the ticket's current head: the draft checks while its PR is a draft, else the required checks (CI ending on a head, below) |
 | `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
 | `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
 | `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. For a real deadline only (below) |
@@ -281,6 +282,25 @@ Rules:
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 - A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep, up to 10 minutes". With an event trigger: "--on-time works with at: or in: only; an event reminder starts its run when the event happens". A refused add stores nothing. Event reminders start their run when they fire.
+
+#### CI ending on a head
+
+`ticket:<id>:ci_ended` wakes a role once, with a result it can act on (t-1580, D-1469-1, D-1580-1). The check set is the one yard judges the head by, picked by the function the pipeline uses: `draft_checks` while the PR is a draft and `required_checks` once it is ready (move.md, Draft pull requests). yard's own `yard/ci` status is not waited for. The set is picked by the PR's state when the head's checks end, so a PR marked ready first goes on with `required_checks`. If the head moves first, the wait follows the new head.
+
+The `due` post's event line says "draft checks" or "required checks", the head, pass or fail, and the failed checks. It is one-shot: a role that was told of the draft checks and also wants the full CI adds it again once the PR is ready.
+
+Which of two cases applies is decided when the checks end, not at `add`:
+
+- While yard is in its CI wait for the ticket (not parked or held, and at its wait, rerun or merge step), it fires on yard's own verdict for the head. A rerun means the checks haven't ended; a merge of main moves the head, and the wait follows it. Failures main already has don't count as failed: the post says pass and names them as "also failing on main". A verdict that fails fires for that head, also when a CI fix round then pushes a new one. A failure can park the ticket or send it to a fix while other checks in the set still run: that is not the end of CI, so nothing fires yet and the case below applies.
+- Otherwise (parked, held or at another step) it fires when every check in the set has ended on the current head, with GitHub's results as they stand, and the post adds "yard has not judged this head". A verdict yard gave on the head before is not used: a rerun may have changed the result. A check that still shows the attempt before a rerun yard asked for has not ended. The dispatcher reads these PRs on its periodic refresh; when the ticket's record changed during the read, it fires nothing and looks again on the next one, since the head it read may be an old one.
+
+`add` is refused, saying so:
+
+- when the head's set is empty;
+- when the head's checks have ended already: yard has given its verdict on it, or, while yard isn't waiting, every check in the set has ended;
+- when the ticket is closed or merged, or GitHub shows its PR merged before yard has recorded it.
+
+With no head pushed yet the add is accepted, and waits for the first one; it is refused only when both sets are empty. If the set that then applies is empty, it fires once and says there were no checks to wait for. A ticket that closes or merges before the commitment fires leaves it `met`, as the other `ticket:<id>:` triggers. `yard park --until` does not take this trigger. `yardd` keeps each verdict in table `ci_ends` (migration `202612232300_ci_ends`), by ticket, head and set.
 
 Table `commitments`:
 

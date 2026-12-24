@@ -487,7 +487,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
 /// A conductor for a repo whose PRs open as drafts labelled `yard`. The
 /// draft waits for `ci` only; once ready, for `ci` and `late`, which GitHub
 /// also requires to merge.
-fn draft_conductor(world: &World) -> Conductor<'_> {
+pub(super) fn draft_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
     conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
     conductor.repo_mut().pull_requests = yard::config::PullRequests {
@@ -500,7 +500,7 @@ fn draft_conductor(world: &World) -> Conductor<'_> {
 }
 
 /// The fake's PR at `c1` with `ci` and `late` both passed.
-fn late_passed() -> PrSnapshot {
+pub(super) fn late_passed() -> PrSnapshot {
     let mut snapshot = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
     snapshot.checks.push(Check {
         name: "late".to_string(),
