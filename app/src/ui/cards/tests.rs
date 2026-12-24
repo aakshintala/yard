@@ -1234,3 +1234,20 @@ fn a_date_that_is_not_on_the_calendar_or_outside_its_bounds_is_not_sent() {
 }
 
 mod close;
+
+#[test]
+fn a_word_key_is_not_drawn_on_the_card() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, 10, |t| {
+        let options = &mut post(t, 18)["question"]["options"];
+        options[0]["key"] = "done".into();
+        options[0]["label"] = "Done, it worked".into();
+    });
+    let rt = opened(&fake, TALL, 10);
+    assert!(has(&rt, "pick-18-done"), "the card offers the option");
+    let drawn: Vec<String> = texts(&rt)
+        .into_iter()
+        .filter(|t| t == "done" || t.starts_with("done, "))
+        .collect();
+    assert!(drawn.is_empty(), "the key is drawn: {drawn:?}");
+}
