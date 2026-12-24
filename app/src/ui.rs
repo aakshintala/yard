@@ -142,6 +142,8 @@ use nav::{rail, rail_covers, solo, thread, ticket_card};
 #[cfg(test)]
 mod display_names_tests;
 #[cfg(test)]
+mod every_role_tests;
+#[cfg(test)]
 mod find_lint_tests;
 #[cfg(test)]
 mod foot_tests;

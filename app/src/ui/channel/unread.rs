@@ -4,10 +4,9 @@
 use rune::{El, Tx, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
-use super::{Channel, Place, Read, Screen, State, find, home, load, top_shown};
+use super::{Channel, Place, Read, Screen, State, find, home, load, names_of, top_shown};
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Row};
-use crate::ui::compose::Names;
 
 impl Channel {
     /// The loaded threads that are unread, in the order drawn: the rows, and in a Direct
@@ -367,7 +366,7 @@ pub(in crate::ui) fn nav_landed(st: &mut State) {
         && !nav.roles.is_empty()
     {
         shown.roles = nav.roles;
-        c.names = Names::of(shown);
+        c.names = names_of(&c.place, Some(shown));
     }
     if c.all.is_none() && !c.nav_hold {
         return;

@@ -79,7 +79,7 @@ impl Pick {
 pub struct Panel {
     pub sign: char,
     pub at: usize,
-    pub marked: usize,
+    pub marked: Mark,
     /// Something was pasted after the sign: a name written so is plain text, not a pick.
     pub pasted: bool,
 }
@@ -101,6 +101,48 @@ pub struct Choice {
     pub named: Named,
     /// What the row reads.
     pub shown: String,
+}
+
+/// The name that names every role. `yardd` expands it when the post is written (console-api.md,
+/// Tags), so a box sends it as it sends a role's id.
+pub const ALL: &str = "all";
+
+/// `roles` with "all" after them, for a box that offers it: every box but a Direct one. It stands
+/// with no role too: the nav may be out of date, and `yardd` knows the roles.
+pub fn with_all(mut roles: Vec<String>) -> Vec<String> {
+    if !roles.iter().any(|r| r == ALL) {
+        roles.push(ALL.into());
+    }
+    roles
+}
+
+/// The row an `@` list marks: the one Up and Down moved to, else the first. A typed name that is
+/// exactly "all" marks the "all" row instead, until the mark is moved from it (app.md, The box on
+/// the Mac).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Mark {
+    row: usize,
+    /// Moved while the typed name was "all".
+    on_all: bool,
+}
+
+impl Mark {
+    /// The marked one of `n` rows, where `all` is the row of "all".
+    pub fn row(self, query: &str, all: Option<usize>, n: usize) -> usize {
+        match all {
+            Some(i) if !self.on_all && query.trim_end().eq_ignore_ascii_case(ALL) => i,
+            _ => self.row.min(n.saturating_sub(1)),
+        }
+    }
+
+    /// The mark one row down, or up, round the ends.
+    pub fn step(self, down: bool, query: &str, all: Option<usize>, n: usize) -> Mark {
+        let by = if down { 1 } else { n.saturating_sub(1) };
+        Mark {
+            row: (self.row(query, all, n) + by) % n.max(1),
+            on_all: query.trim_end().eq_ignore_ascii_case(ALL),
+        }
+    }
 }
 
 /// The roles and channels the panels list, from the nav.
@@ -425,7 +467,7 @@ impl Draft {
                 self.panel = Some(Panel {
                     sign,
                     at: start,
-                    marked: 0,
+                    marked: Mark::default(),
                     pasted: false,
                 });
             }
@@ -734,19 +776,22 @@ impl Draft {
     pub fn key(&mut self, names: &Names, ev: &KeyEvent) -> bool {
         self.names = names.clone();
         let rows = self.choices(names);
+        let query = self.query().unwrap_or_default().to_owned();
+        let all = all_row(&rows);
         let Some(panel) = self.panel.as_mut() else {
             return false;
         };
         let n = rows.len();
         match ev.key {
             Key::Escape => self.panel = None,
-            Key::Down if n > 0 => panel.marked = (panel.marked + 1) % n,
-            Key::Up if n > 0 => panel.marked = (panel.marked + n - 1) % n,
+            Key::Down | Key::Up if n > 0 => {
+                panel.marked = panel.marked.step(ev.key == Key::Down, &query, all, n);
+            }
             // Tab picks as Return does; Shift-Tab is still the way back through the controls.
             Key::Enter | Key::Tab
                 if !(ev.mods.shift || ev.mods.cmd || ev.mods.alt || ev.mods.ctrl) =>
             {
-                match rows.get(panel.marked.min(n.saturating_sub(1))) {
+                match rows.get(panel.marked.row(&query, all, n)) {
                     Some(c) => self.pick(c.named.clone()),
                     None => self.panel = None,
                 }
@@ -882,6 +927,12 @@ pub(super) fn diff(old: &str, new: &str) -> (usize, usize, usize) {
     (start, old.len() - tail, new.len() - tail)
 }
 
+/// Where the "all" row stands in `rows`.
+fn all_row(rows: &[Choice]) -> Option<usize> {
+    rows.iter()
+        .position(|c| matches!(&c.named, Named::Tag(role) if role == ALL))
+}
+
 /// The panel above the box: one row per choice, the marked one shaded. A role's row ends in
 /// "Copy", which copies the role in.
 pub fn panel<S: 'static>(
@@ -917,7 +968,8 @@ pub fn panel<S: 'static>(
             ),
         );
     }
-    let marked = panel.marked.min(rows.len() - 1);
+    let query = draft.query().unwrap_or_default();
+    let marked = panel.marked.row(query, all_row(&rows), rows.len());
     for (i, c) in rows.into_iter().enumerate() {
         let token = c.named.token();
         let named = c.named.clone();
@@ -941,7 +993,10 @@ pub fn panel<S: 'static>(
         if i == marked {
             line = line.fill(k.c.bg_base);
         }
-        if let Named::Tag(role) = &c.named {
+        // A copied "cc @all" would read as reaching every role and reach none (app.md).
+        if let Named::Tag(role) = &c.named
+            && role != ALL
+        {
             let copy = Named::Copy(role.clone());
             line = line.child(
                 Button::new("Copy")

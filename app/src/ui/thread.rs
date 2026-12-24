@@ -1290,7 +1290,8 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
         let names = t.nav.as_ref().map(|n| n.display_names()).unwrap_or_default();
-        if rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), &names, at) {
+        let roles = mention::offered(t, roles(t.nav.as_ref()));
+        if rich::typed(&mut t.draft, &t.before, &roles, &names, at) {
             // The name the list was open on is picked: the list is done with.
             mention::picked(t);
         }

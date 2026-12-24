@@ -87,6 +87,16 @@ impl Place {
     }
 }
 
+/// What the box of `place` lists, with or without a nav read. A role's page has the Direct box,
+/// which offers no "all".
+fn names_of(place: &Place, nav: Option<&Nav>) -> Names {
+    let mut names = nav.map(Names::of).unwrap_or_default();
+    if !matches!(place, Place::Role(_)) {
+        names.roles = compose::with_all(names.roles);
+    }
+    names
+}
+
 pub enum Read {
     Loading,
     Ready,
@@ -188,7 +198,7 @@ pub struct Channel {
 
 impl Channel {
     pub fn new(place: Place, nav: Option<Nav>, saved: Option<Saved>) -> Channel {
-        let names = nav.as_ref().map(Names::of).unwrap_or_default();
+        let names = names_of(&place, nav.as_ref());
         let draft = match saved {
             Some(saved) => Draft::restored(saved).placed(place.start()),
             None => Draft::at(place.start()),
@@ -302,7 +312,7 @@ pub(super) fn edited(st: &mut State, slug: &str, change: &Change) {
             && let Some(w) = nav.works.iter_mut().find(|w| w.slug == slug)
         {
             change.apply(w);
-            c.names = Names::of(nav);
+            c.names = names_of(&c.place, Some(nav));
         }
     }
 }
@@ -662,7 +672,10 @@ pub(super) fn draft(st: &mut State) -> Option<&mut TextEdit> {
 /// Takes the roles and channels of the nav as it stands: a role may have been named since the
 /// screen opened.
 pub(super) fn rename(st: &mut State) {
-    if let Some(names) = home::nav_now(st).map(Names::of)
+    let Some(place) = find(st).map(|c| c.place.clone()) else {
+        return;
+    };
+    if let Some(names) = home::nav_now(st).map(|n| names_of(&place, Some(n)))
         && let Some(c) = find(st)
     {
         c.names = names;

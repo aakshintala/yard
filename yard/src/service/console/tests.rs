@@ -1385,6 +1385,7 @@ mod command;
 mod cost;
 mod dismiss;
 mod drops;
+mod every_role;
 mod fiber_end;
 mod files;
 mod fuel;

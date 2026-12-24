@@ -949,7 +949,7 @@ pub fn run(
             let text = format!("Marked {marked} threads read");
             Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
-        Target::Reply(id) => reply_write(store, id, body, by),
+        Target::Reply(id) => reply_write(store, roles, id, body, by),
         Target::Answer(id) => answer_write(store, id, body, by.signed),
         Target::Close(id) => close_write(store, id, body),
         Target::Note(name) => {
@@ -1115,10 +1115,11 @@ fn open_write(
         text,
         work,
         to,
-        mut tags,
+        tags,
         continues,
         files,
     } = parse(body)?;
+    let mut tags = every_role(tags, roles);
     if to.is_some() && work.is_some() {
         return Err(Refusal::new(
             400,
@@ -1134,13 +1135,9 @@ fn open_write(
         Some(To::Many(names)) if names.is_empty() => {
             return Err(Refusal::new(400, "`to` is an empty list: name a role"));
         }
-        Some(To::Many(names)) => names.into_iter().fold(Vec::new(), |mut once, name| {
-            if !once.contains(&name) {
-                once.push(name);
-            }
-            once
-        }),
+        Some(To::Many(names)) => once(names),
     };
+    let named = every_role(named, roles);
     for name in &named {
         if !roles.contains(&name.as_str()) {
             return Err(Refusal::new(400, format!("no role is named {name}")));
@@ -1221,6 +1218,30 @@ fn open_write(
         "topic": post.topic.unwrap_or(post.id),
     });
     Ok((reply, Some(post.id)))
+}
+
+/// `names` with each name once, in the order given.
+fn once(names: Vec<String>) -> Vec<String> {
+    names.into_iter().fold(Vec::new(), |mut once, name| {
+        if !once.contains(&name) {
+            once.push(name);
+        }
+        once
+    })
+}
+
+/// The names of the owner's post, with `all` standing for every role
+/// configured as the post is written, each once (console-api.md, Tags). The
+/// server reads it, so an app whose nav is out of date misses no role.
+fn every_role(names: Vec<String>, roles: &[&str]) -> Vec<String> {
+    if !names.iter().any(|name| name == "all") {
+        return names;
+    }
+    let spread = names.into_iter().flat_map(|name| match name.as_str() {
+        "all" => roles.iter().map(|role| role.to_string()).collect(),
+        _ => vec![name],
+    });
+    once(spread.collect())
 }
 
 /// [`run`]'s `Works` write, in its own frame (t-470).
@@ -1305,6 +1326,7 @@ fn write_answer(store: &Store, question: i64, body: String) -> Result<Post, Stor
 /// same transaction, unless `signed_writes` is on (identities.md section 4).
 fn reply_write(
     store: &Store,
+    roles: &[&str],
     id: &str,
     body: &[u8],
     by: By<'_>,
@@ -1317,6 +1339,7 @@ fn reply_write(
         files,
         to,
     } = parse(body)?;
+    let tags = every_role(tags, roles);
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
     // owner chose to quote; without it the reply answers the root and quotes
