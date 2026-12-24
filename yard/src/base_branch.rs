@@ -107,8 +107,14 @@ mod tests {
             );
         let config = Config::parse(&text, scratch.path()).unwrap();
         assert_eq!(config.github.api, stub.url);
+        // Checked before the store opens: a shared path such as
+        // `/tmp/yard.db` can hold a migration this build does not know.
+        let database = scratch.path().join("yard.db");
+        assert_eq!(config.database, database);
+        assert!(!database.exists(), "the store is not this test's own");
         let port =
             import_port(&config, &github("example/widgets"), &TokenCache::default()).unwrap();
+        assert!(database.exists(), "the port opened its store elsewhere");
         let head = port.base_head("example/widgets").unwrap().unwrap();
         assert_eq!(head.0, "d1", "{:?}", stub.lines());
         assert!(
