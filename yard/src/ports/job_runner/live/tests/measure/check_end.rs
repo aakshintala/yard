@@ -330,3 +330,23 @@ fn a_check_that_ends_leaves_no_process_it_started_running() {
     assert!(!same, "the check ended but its background child still runs");
     assert!(!escaped, "the check ended but its setsid child still runs");
 }
+
+/// t-1757: a model job's end leaves nothing its command started, a child
+/// that left the session and cleared its environment included.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_model_job_ends_a_detached_child_with_no_environment() {
+    let setup = Setup::new("model-job-ends-bare");
+    setup.record("DONE", "built");
+    let pid = setup.root.join("escaped");
+    fs::write(setup.bin("claude.pre"), escaped_sleeper(&pid, true)).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert!(
+        !reap(&pid),
+        "the model job ended but its setsid child still runs"
+    );
+}
