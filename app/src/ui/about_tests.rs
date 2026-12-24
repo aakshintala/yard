@@ -225,3 +225,17 @@ fn inbox_rows_name_their_tickets_and_still_open_the_thread() {
         );
     }
 }
+
+/// The unread pill the drawing is taken with must not change with the frames drawn after it.
+#[test]
+fn a_channel_opened_for_its_drawing_has_settled_its_unread_pill() {
+    for (size, width) in WIDTHS {
+        let mut rt = open_channel(size, TITLE);
+        let opened = has(&rt, "new-replies");
+        // Past the second an entry with no reply takes to be read.
+        for _ in 0..90 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(opened, has(&rt, "new-replies"), "{width}: the pill changed");
+    }
+}
