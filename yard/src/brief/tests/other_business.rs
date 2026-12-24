@@ -142,6 +142,57 @@ fn headlines_keep_what_other_sessions_did_on_the_subject_and_nothing_else() {
 }
 
 #[test]
+fn an_action_whose_event_the_subject_leaves_out_keeps_its_headline() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "subject", &[]).id;
+    let parked = park(&store, t1);
+    let store = another_session(store, t1);
+    let event = |name: &str| store.append_event(t1, name, &json!({})).unwrap().seq;
+    // Two of one kind in one minute, more events apart than the subject lists.
+    let left_out = event("unparked");
+    (0..EVENTS_CAP).for_each(|_| {
+        event("noted");
+    });
+    let listed = event("unparked");
+    let built = brief(&store, &format!("park:{parked}"));
+    let subject = part(&built, "Subject");
+    assert!(!subject.contains(&format!("- E-{left_out} ")), "{subject}");
+    assert!(subject.contains(&format!("- E-{listed} ")), "{subject}");
+    let headlines = part(&built, HEADLINES);
+    assert_eq!(
+        headlines.matches("- unparked on ").count(),
+        1,
+        "{headlines}"
+    );
+}
+
+#[test]
+fn split_work_leaves_out_the_decisions_of_a_ticket_it_blocks() {
+    let (store, _) = store();
+    let t1 = ticket(&store, "slice", &[]).id;
+    let blocker = ticket(&store, "slice before", &[]).id;
+    let dependent = ticket(&store, "waits on the slice", &[]).id;
+    store.block(t1, blocker).unwrap();
+    store.block(dependent, t1).unwrap();
+    store
+        .append_event(t1, crate::store::TICKET_SPLIT, &json!({"parent": "t-9"}))
+        .unwrap();
+    let seq = park(&store, t1);
+    let store = another_session(store, blocker);
+    let before = ruled(&store, blocker, "Read at: none.\nThe shared shape.");
+    let after = ruled(&store, dependent, "Read at: none.\nIts own matter.");
+    // No room in the decisions part, so only the headlines could tell.
+    let role = Role {
+        decisions_max_bytes: 100,
+        ..Role::default()
+    };
+    let built = brief_with(&store, &role, &format!("park:{seq}"));
+    let headlines = part(&built, HEADLINES);
+    assert!(headlines.contains(&format!("P-{before}")), "{headlines}");
+    assert!(!headlines.contains(&format!("P-{after}")), "{headlines}");
+}
+
+#[test]
 fn split_work_lists_a_joined_tickets_decision_first() {
     let (store, clock) = store();
     let t1 = ticket(&store, "slice two", &[]).id;

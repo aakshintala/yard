@@ -53,6 +53,10 @@ pub struct Write {
     pub at: Timestamp,
     /// Empty for an action.
     pub text: String,
+    /// The seq of the ticket event an action is. `None` for any other write,
+    /// an action that is no event, and one noted before this was kept.
+    #[serde(skip)]
+    pub event: Option<i64>,
 }
 
 /// The SQL that reads the writes a role made, with each one's ticket, topic,
@@ -105,7 +109,8 @@ const AND_REPLIES: &str = "(w.kind != 'post'
 /// Headlines): not a label, a milestone or a note. `ticket.merge_hold` is how
 /// a merge hold and its release were both noted before t-1472.
 const ACTIONS: &str = "
-    SELECT ta.seq, ta.ticket_id, ta.action, ta.activation, a.session_id, ta.at, t.repo
+    SELECT ta.seq, ta.ticket_id, ta.action, ta.activation, a.session_id, ta.at, t.repo,
+           ta.event
     FROM ticket_actions AS ta
     JOIN activations AS a ON a.id = ta.activation
     JOIN tickets AS t ON t.id = ta.ticket_id
@@ -188,6 +193,7 @@ fn row_write(row: &Row<'_>) -> rusqlite::Result<Write> {
         session_id: row.get(5)?,
         at: Timestamp(row.get(6)?),
         text: row.get(14)?,
+        event: None,
     })
 }
 
@@ -211,6 +217,7 @@ fn row_action(row: &Row<'_>) -> rusqlite::Result<Write> {
         session_id: row.get(4)?,
         at: Timestamp(row.get(5)?),
         text: String::new(),
+        event: row.get(7)?,
     })
 }
 

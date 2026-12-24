@@ -712,11 +712,22 @@ impl Store {
         ticket: TicketId,
         action: &str,
     ) -> Result<(), StoreError> {
+        self.note_event_action(ticket, action, None)
+    }
+
+    /// [`Store::note_ticket_action`] for an action that is the ticket event
+    /// `event`.
+    pub(super) fn note_event_action(
+        &self,
+        ticket: TicketId,
+        action: &str,
+        event: Option<i64>,
+    ) -> Result<(), StoreError> {
         if let Some((activation, _)) = &self.activation {
             self.conn.execute(
-                "INSERT INTO ticket_actions (ticket_id, action, activation, at)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![ticket.0, action, activation, self.now().0],
+                "INSERT INTO ticket_actions (ticket_id, action, activation, at, event)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ticket.0, action, activation, self.now().0, event],
             )?;
         }
         Ok(())

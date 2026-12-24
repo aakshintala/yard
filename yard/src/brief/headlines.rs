@@ -65,10 +65,9 @@ pub(super) struct Since {
 /// first, being decisions, topics opened, replies and the ticket actions
 /// that change what happens next, less what `shown`, the prompt's other
 /// parts, gives already. A ticket of split work also has the decisions on
-/// the tickets a blocker edge joins to it, ahead of the rest. For any other
-/// subject: every write but a reply,
-/// journal lines left out of a full brief because the journal part carries
-/// them, those in its repo first.
+/// the tickets that block it, ahead of the rest. For any other subject:
+/// every write but a reply, journal lines left out of a full brief because
+/// the journal part carries them, those in its repo first.
 #[allow(clippy::too_many_arguments)] // one brief and one boundary prompt call it
 pub(super) fn headlines(
     store: &Store,
@@ -83,19 +82,21 @@ pub(super) fn headlines(
     let seq = after.as_ref().map(|since| since.seq);
     let mut writes: Vec<crate::store::Write>;
     if about.ticket.is_some() || about.thread.is_some() {
-        let parts = match about.ticket {
-            Some(ticket) if store.is_split_work(ticket)? => store.joined_tickets(ticket)?,
+        let blockers = match about.ticket {
+            Some(ticket) if store.is_split_work(ticket)? => store.blocked_by(ticket)?,
             _ => Vec::new(),
         };
-        let of_part = |write: &crate::store::Write| {
+        let of_blocker = |write: &crate::store::Write| {
             write.kind == WriteKind::Decision
-                && write.ticket.is_some_and(|ticket| parts.contains(&ticket))
+                && write
+                    .ticket
+                    .is_some_and(|ticket| blockers.contains(&ticket))
         };
         writes = store.role_posts(name, session, seq)?;
         writes.retain(|write| {
             (about.ticket.is_some() && write.ticket == about.ticket)
                 || (about.thread.is_some() && write.topic == about.thread)
-                || of_part(write)
+                || of_blocker(write)
         });
         if let Some(ticket) = about.ticket {
             let action = after.as_ref().map(|since| since.action);
@@ -106,7 +107,7 @@ pub(super) fn headlines(
             WriteKind::Action => !listed_event(shown, write),
             _ => !given.contains(write.name.as_str()),
         });
-        writes.sort_by_key(|write| (!of_part(write), std::cmp::Reverse((write.at, write.seq))));
+        writes.sort_by_key(|write| (!of_blocker(write), std::cmp::Reverse((write.at, write.seq))));
     } else {
         writes = store.role_writes(name, session, seq)?;
         writes.retain(|write| after.is_some() || write.kind != WriteKind::Journal);
@@ -147,13 +148,12 @@ fn given(text: &str) -> BTreeSet<&str> {
 }
 
 /// Whether `text` lists the event a ticket action is, as a subject part
-/// lists a ticket's events.
+/// lists a ticket's events. By the event's own seq: two of one kind can fall
+/// in one minute, and `text` may hold only one of them.
 fn listed_event(text: &str, action: &crate::store::Write) -> bool {
-    let event = format!("{} {}: ", when(action.at), action.name);
-    text.lines().any(|line| {
-        line.strip_prefix("- E-")
-            .and_then(|line| line.split_once(' '))
-            .is_some_and(|(_, rest)| rest.starts_with(&event))
+    action.event.is_some_and(|seq| {
+        let event = format!("- E-{seq} {} {}: ", when(action.at), action.name);
+        text.lines().any(|line| line.starts_with(&event))
     })
 }
 

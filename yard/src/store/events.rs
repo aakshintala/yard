@@ -84,7 +84,7 @@ impl Store {
             true => super::merge_holds::hold_action(&row.payload),
             false => name,
         };
-        self.note_ticket_action(ticket, action)?;
+        self.note_event_action(ticket, action, Some(row.seq))?;
         self.after_append(&row, after)?;
         self.note_round_alert(ticket)?;
         self.want_merged_tools(ticket, name, &row.payload)?;
