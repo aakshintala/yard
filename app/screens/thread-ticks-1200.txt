@@ -81,6 +81,9 @@ thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 648 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "Design" 714 52 43 20 bg=#e0e0e0 ink=#606060 label="Design"
+mark-owner "" 935 50 24 24 bg=#e0e0e0 ink=#202020
+- "Y" 943 56 8 12 bg=#e0e0e0 ink=#202020
+- "2" 983 56 7 12 bg=#e0e0e0 ink=#606060
 thread-more "" 1002 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"

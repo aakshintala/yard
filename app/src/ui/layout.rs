@@ -152,6 +152,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     moved::sheet(st, &k, cx.window_size().0, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
+    thread::subscribers::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }

@@ -29,6 +29,7 @@ pub(super) mod mention;
 pub(super) mod menu;
 pub(crate) mod tick;
 pub(crate) mod rail;
+pub(super) mod subscribers;
 mod post_link;
 mod standup;
 mod unsure;
@@ -126,6 +127,10 @@ pub struct Thread {
     ticks: HashSet<u64>,
     /// Its rail's panel is dropped under the bar (`rail.rs`).
     rail_open: bool,
+    /// The list of its subscribers is dropped under the bar (`subscribers.rs`).
+    subscribers_open: bool,
+    /// The keyboard is on the bar's subscribers.
+    subscribers_focused: bool,
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
@@ -355,6 +360,8 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         detail: HashSet::new(),
         ticks: HashSet::new(),
         rail_open: false,
+        subscribers_open: false,
+        subscribers_focused: false,
         find,
         quoting: None,
         mention: None,
