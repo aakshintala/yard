@@ -13,7 +13,9 @@
 //!   footprint and of the screen in front, rewritten at most every `EVERY_MS` while in front
 //!   (t-1197). If it is still there at the next launch, with no `panic` and no `exit`, the process
 //!   was ended from outside while in front: a kill, a watchdog, a memory limit or a signal; the
-//!   footprint tells a memory kill from the others.
+//!   footprint tells a memory kill from the others. It also names the installed copy (`copy`,
+//!   read at launch, t-1705): a `running` left with no panic and no exit, whose copy differs from
+//!   the one this launch finds, was ended by an install, and the report says so first.
 //! - `collected-<id>.<mark>...`: a report whose `panic`, `exit` and `running` are still being
 //!   removed, so a launch ended part way through does not report the same end twice. The marks
 //!   are hashes of those files, so a later launch's are not taken for them.
@@ -67,6 +69,7 @@ pub fn install(dir: PathBuf, version: &str) {
         build: version.to_string(),
         launched: now_ms(),
         platform: probe::platform(),
+        copy: probe::copy(),
     });
     front(true);
     let previous = std::panic::take_hook();
@@ -132,6 +135,9 @@ struct Mark {
     launched: u128,
     /// The platform, device model and OS version (`probe::platform`).
     platform: String,
+    /// The installed copy, read once at launch (`probe::copy`), not at each rewrite: an install
+    /// replaces the files under the running process.
+    copy: Option<String>,
 }
 
 impl Mark {
@@ -156,8 +162,9 @@ fn marker(mark: &Mark, r: &Reading<'_>) -> String {
     } else {
         r.screen
     };
+    let copy = mark.copy.as_deref().unwrap_or("unknown");
     format!(
-        "build: {}\nlaunched: {}\nplatform: {}\nfootprint: {footprint}\nscreen: {screen}\nat: {}\n",
+        "build: {}\nlaunched: {}\nplatform: {}\ncopy: {copy}\nfootprint: {footprint}\nscreen: {screen}\nat: {}\n",
         mark.build, mark.launched, mark.platform, r.at
     )
 }
@@ -172,6 +179,9 @@ struct Running {
     screen: Option<String>,
     /// How long the launch ran, launch to the last reading, in milliseconds.
     ran: Option<u128>,
+    /// The installed copy the launch named (`probe::copy`); `None` for a marker that names none,
+    /// or `unknown`.
+    copy: Option<String>,
 }
 
 impl Running {
@@ -199,6 +209,7 @@ impl Running {
             footprint: field("footprint").map(String::from),
             screen: field("screen").map(String::from),
             ran: launched.zip(at).map(|(l, a)| a.saturating_sub(l)),
+            copy: field("copy").filter(|c| *c != "unknown").map(String::from),
         }
     }
 }
@@ -399,7 +410,7 @@ pub fn collect(dir: &Path) {
     report::finish(dir, &LEFT);
     let left = LEFT.map(|name| report::left(dir, name));
     let [panic, exit, running] = left.each_ref().map(|f| f.as_ref().map(|f| f.text.as_str()));
-    if let Some(text) = describe(panic, exit, running) {
+    if let Some(text) = describe(panic, exit, running, probe::copy().as_deref()) {
         let from = left.iter().flatten();
         if report::collected(dir, &fit(&text, MAX_REPORT), now_ms(), from).is_ok() {
             report::finish(dir, &LEFT);
@@ -408,8 +419,14 @@ pub fn collect(dir: &Path) {
     report::trim(dir);
 }
 
-/// The text of a report on how the last launch ended, or `None` when it ended as asked.
-pub fn describe(panic: Option<&str>, exit: Option<&str>, running: Option<&str>) -> Option<String> {
+/// The text of a report on how the last launch ended, or `None` when it ended as asked. `copy`
+/// is the installed copy this launch finds (`probe::copy`).
+pub fn describe(
+    panic: Option<&str>,
+    exit: Option<&str>,
+    running: Option<&str>,
+    copy: Option<&str>,
+) -> Option<String> {
     let (what, log) = match (panic, exit) {
         (Some(p), _) => ("panicked", p),
         (None, Some(e)) => ("called exit() without a quit", e),
@@ -422,8 +439,21 @@ pub fn describe(panic: Option<&str>, exit: Option<&str>, running: Option<&str>) 
     if panic.is_none() && exit.is_none() && running.is_none() {
         return None;
     }
-    let mut text = format!("The app {what}.");
-    if let Some(r) = running.map(Running::parse).filter(|r| !r.head.is_empty()) {
+    let parsed = running.map(Running::parse).filter(|r| !r.head.is_empty());
+    let mut text = String::new();
+    // Only an end from outside: a panic or an exit has its cause, so an install did not end it.
+    let reinstalled = matches!(
+        (panic, exit, parsed.as_ref().and_then(|r| r.copy.as_deref()), copy),
+        (None, None, Some(left), Some(now)) if left != now
+    );
+    if reinstalled {
+        text.push_str(
+            "The app was installed again between its last launch and this one, so an install \
+             probably ended it.\n",
+        );
+    }
+    let _ = write!(text, "The app {what}.");
+    if let Some(r) = &parsed {
         let _ = write!(text, " Build {}.", r.head);
         if let Some(p) = &r.platform {
             let _ = write!(text, "\nPlatform: {p}.");
@@ -513,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_clean_end_leaves_nothing_to_report() {
-        assert_eq!(describe(None, None, None), None);
+        assert_eq!(describe(None, None, None, None), None);
         let dir = scratch("clean");
         collect(&dir);
         assert!(reports(&dir).is_empty());
@@ -548,11 +578,113 @@ mod tests {
     #[test]
     fn an_end_from_outside_by_another_installed_copy_says_it_was_installed_again() {
         let dir = scratch("installed-again");
-        let running = "build: 0.1.0\nlaunched: 5\ninstalled: another copy\nat: 9\n";
+        let running = "build: 0.1.0\nlaunched: 5\ncopy: another copy\nat: 9\n";
         std::fs::write(dir.join(RUNNING), running).unwrap();
         collect(&dir);
         let report = only_report(&dir);
         assert!(report.contains("installed again"), "{report}");
+    }
+
+    /// The installed copy this test binary runs from, as `collect` finds it.
+    fn this_copy() -> String {
+        probe::copy().expect("the test binary's copy is readable")
+    }
+
+    #[test]
+    fn an_end_from_outside_by_the_same_copy_says_nothing_of_an_install() {
+        let dir = scratch("same-copy");
+        let running = format!("build: 0.1.0\nlaunched: 5\ncopy: {}\nat: 9\n", this_copy());
+        std::fs::write(dir.join(RUNNING), running).unwrap();
+        collect(&dir);
+        let report = only_report(&dir);
+        assert!(!report.contains("installed again"), "{report}");
+        assert!(
+            report.starts_with("The app was ended from outside"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn an_end_from_outside_by_another_copy_of_the_same_build_says_so_first_and_keeps_the_rest() {
+        let dir = scratch("reinstalled");
+        let running = "build: 0.1.0\nlaunched: 5\nplatform: iOS, device iPhone15,2, OS 18.2\n\
+                       copy: /old/Yard inode 7 modified 1\nfootprint: 1048576\n\
+                       screen: Thread\nat: 5005\n";
+        std::fs::write(dir.join(RUNNING), running).unwrap();
+        collect(&dir);
+        let report = only_report(&dir);
+        assert!(
+            report.starts_with("The app was installed again between its last launch and this one, so an install probably ended it.\n"),
+            "{report}"
+        );
+        assert!(
+            report.contains("The app was ended from outside while in front"),
+            "{report}"
+        );
+        assert!(report.contains(" Build 0.1.0, launched 5."), "{report}");
+        assert!(
+            report.contains("\nPlatform: iOS, device iPhone15,2, OS 18.2."),
+            "{report}"
+        );
+        assert!(
+            report.contains("\nMemory footprint at the last reading: 1.0 MB"),
+            "{report}"
+        );
+        assert!(
+            report.contains("\nScreen in front at the last reading: Thread."),
+            "{report}"
+        );
+        assert!(
+            report.contains("\nThe launch ran at least 5 s,"),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_copy_on_either_side_says_nothing_of_an_install() {
+        let named = "build: 0.1.0\nlaunched: 5\ncopy: /old/Yard inode 7 modified 1\nat: 9\n";
+        let unknown = "build: 0.1.0\nlaunched: 5\ncopy: unknown\nat: 9\n";
+        let older = "0.1.0, launched 5";
+        for (running, now) in [
+            (named, None),
+            (unknown, Some("/new/Yard inode 8 modified 2")),
+            (unknown, None),
+            (older, Some("/new/Yard inode 8 modified 2")),
+        ] {
+            let text = describe(None, None, Some(running), now).unwrap();
+            assert!(!text.contains("installed again"), "{text}");
+            assert!(text.starts_with("The app was ended from outside"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_panic_or_an_exit_says_nothing_of_an_install_even_with_another_copy() {
+        let running = "build: 0.1.0\nlaunched: 5\ncopy: /old/Yard inode 7 modified 1\nat: 9\n";
+        let now = Some("/new/Yard inode 8 modified 2");
+        let panic = describe(
+            Some("A panic on thread main: boom"),
+            None,
+            Some(running),
+            now,
+        )
+        .unwrap();
+        assert!(panic.starts_with("The app panicked."), "{panic}");
+        assert!(!panic.contains("installed again"), "{panic}");
+        let exit = describe(None, Some("0: exit"), Some(running), now).unwrap();
+        assert!(exit.starts_with("The app called exit()"), "{exit}");
+        assert!(!exit.contains("installed again"), "{exit}");
+    }
+
+    #[test]
+    fn a_kill_followed_by_an_install_is_still_reported() {
+        let dir = scratch("kill-then-install");
+        std::fs::write(
+            dir.join(RUNNING),
+            "build: 0.1.0\nlaunched: 5\ncopy: /old inode 7 modified 1\n",
+        )
+        .unwrap();
+        collect(&dir);
+        assert!(only_report(&dir).contains("installed again"));
     }
 
     #[test]
@@ -767,6 +899,7 @@ mod tests {
             build: "0.1.0 (test)".into(),
             launched: 1_000,
             platform: "test".into(),
+            copy: None,
         });
         let dir = scratch("focus-marker");
         let running = dir.join(RUNNING);
@@ -960,13 +1093,14 @@ mod tests {
             build: "0.2.0 (abc)".into(),
             launched: 1_000,
             platform: "iOS, device iPhone15,2, OS 18.2".into(),
+            copy: None,
         };
         let reading = Reading {
             footprint: Some(1_500 * 1024 * 1024),
             screen: "Thread",
             at: 1_000 + 3_723_000,
         };
-        let text = describe(None, None, Some(&marker(&mark, &reading))).unwrap();
+        let text = describe(None, None, Some(&marker(&mark, &reading)), None).unwrap();
         assert!(
             text.contains(" Build 0.2.0 (abc), launched 1000."),
             "{text}"
