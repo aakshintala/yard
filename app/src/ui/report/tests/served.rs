@@ -46,20 +46,24 @@ fn an_empty_list_of_standing_reports_says_there_are_none_yet() {
 
 #[test]
 fn the_standing_reports_yardd_answers_are_the_apps() {
+    // Each path is written from `fixtures/` on, as `fixture_audit` looks for it.
     macro_rules! served {
-        ($name:literal) => {
+        ($path:literal) => {
             include_str!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/../yard/console/fixtures/reports/",
-                $name
+                "/../yard/console/",
+                $path
             ))
         };
     }
-    let list: Vec<Listed> = serde_json::from_str(served!("served-standing.json")).unwrap();
+    let list: Vec<Listed> =
+        serde_json::from_str(served!("fixtures/reports/served-standing.json")).unwrap();
     assert_eq!(list.len(), 2);
-    let full: Standing = serde_json::from_str(served!("served-standing-full.json")).unwrap();
+    let full: Standing =
+        serde_json::from_str(served!("fixtures/reports/served-standing-full.json")).unwrap();
     assert!(full.path[1].here && full.findings[0].figure.is_some());
     // Written with only what is required.
-    let least: Standing = serde_json::from_str(served!("served-standing-least.json")).unwrap();
+    let least: Standing =
+        serde_json::from_str(served!("fixtures/reports/served-standing-least.json")).unwrap();
     assert!(least.findings[0].doing.is_none() && least.path.is_empty());
 }
