@@ -6,7 +6,6 @@
 mod hermetic;
 
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -52,8 +51,7 @@ const AT: i64 = 1_798_146_780_000;
 const SHOWN: &str = "2026-12-24 1:13 pm PST";
 
 fn yard(config: &Path, args: &[&str]) -> String {
-    let output = Command::new(env!("CARGO_BIN_EXE_yard"))
-        .env_clear()
+    let output = hermetic::command(env!("CARGO_BIN_EXE_yard"))
         .env("TZ", "UTC")
         .arg("--config")
         .arg(config)
