@@ -2,8 +2,10 @@ use serde_json::json;
 
 use super::*;
 use crate::ports::clock::fake::FakeClock;
+use crate::ports::job_runner::{JobKind, JobState, Usage};
 use crate::store::testing::{execute, store, ticket};
 use crate::store::{Activating, ParkRouting};
+use crate::types::JobId;
 use std::sync::Arc;
 
 const REPO: &str = "example/widgets";
@@ -394,8 +396,8 @@ fn a_busy_days_higher_spend_is_left_out_of_the_cost_section() {
         );
         execute(
             &store,
-            "INSERT INTO jobs (run_id, kind, key, started_at, cost_usd)
-             VALUES (last_insert_rowid(), 'build', ?1, ?2, ?3)",
+            "INSERT INTO jobs (run_id, kind, key, started_at, ended_at, cost_usd)
+             VALUES (last_insert_rowid(), 'build', ?1, ?2, ?2, ?3)",
             rusqlite::params![format!("job-{}", id.0), at, cost],
         );
         clock.step(Timestamp(at));
@@ -419,7 +421,7 @@ fn a_busy_days_higher_spend_is_left_out_of_the_cost_section() {
     );
 }
 
-/// One ticket with one job of `kind` and `cost` started at `at`, merged then
+/// One ticket with one job of `kind` and `cost` started and ended at `at`, merged then
 /// when `merge` is set. Call in time order: the clock only moves on.
 fn work(store: &Store, clock: &FakeClock, at: i64, kind: &str, cost: f64, merge: bool) {
     let id = ticket(store, &format!("Work {kind} {at} {cost}"), &[]).id;
@@ -430,8 +432,8 @@ fn work(store: &Store, clock: &FakeClock, at: i64, kind: &str, cost: f64, merge:
     );
     execute(
         store,
-        "INSERT INTO jobs (run_id, kind, key, model, started_at, cost_usd)
-         VALUES (last_insert_rowid(), ?1, ?2, 'opus', ?3, ?4)",
+        "INSERT INTO jobs (run_id, kind, key, model, started_at, ended_at, cost_usd)
+         VALUES (last_insert_rowid(), ?1, ?2, 'opus', ?3, ?3, ?4)",
         rusqlite::params![kind, format!("job-{}", id.0), at, cost],
     );
     if merge {
@@ -454,6 +456,11 @@ fn ordinary_week(store: &Store, clock: &FakeClock, now: i64, merges: u32) {
 /// The Cost section of a note started now.
 fn cost_now(store: &Store) -> String {
     let activation = store.note_status(REPO, OWNER).unwrap();
+    cost_of(store, activation)
+}
+
+/// The Cost section of the pack built now for `activation`, which then settles.
+fn cost_of(store: &Store, activation: i64) -> String {
     let subject = store.activation(activation).unwrap().subject;
     let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
     let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
@@ -532,4 +539,58 @@ fn a_rise_the_last_note_covered_is_not_news_again() {
     assert!(cost_now(&store).starts_with("News:"));
     clock.step(Timestamp(now + 4 * HOUR_MS));
     assert_eq!(cost_now(&store), "As expected: leave cost out of the note.");
+}
+
+/// An ordinary day so far, with a review started an hour ago still running.
+fn day_with_a_running_review(store: &Store, clock: &FakeClock, now: i64) -> JobId {
+    ordinary_week(store, clock, now, 1);
+    work(store, clock, now - 2 * HOUR_MS, "build", 10.0, true);
+    clock.step(Timestamp(now - HOUR_MS));
+    let id = ticket(store, "In review", &[]).id;
+    let run = store.start_run(id, "test").unwrap();
+    let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+    clock.step(Timestamp(now));
+    job
+}
+
+fn finish(store: &Store, job: JobId, cost: f64) {
+    let usage = Usage {
+        cost_usd: Some(cost),
+        ..Usage::default()
+    };
+    store
+        .finish_job_using(job, JobState::Succeeded, "", None, &usage)
+        .unwrap();
+}
+
+#[test]
+fn a_rise_from_a_job_that_ended_after_the_last_note_is_news() {
+    let (store, clock) = activating();
+    let now = store.now().0;
+    let review = day_with_a_running_review(&store, &clock, now);
+    assert_eq!(cost_now(&store), "As expected: leave cost out of the note.");
+    clock.step(Timestamp(now + HOUR_MS));
+    finish(&store, review, 20.0);
+    clock.step(Timestamp(now + 4 * HOUR_MS));
+    let cost = cost_now(&store);
+    assert!(cost.contains("Last 24 hours: $30.00 spent"), "{cost}");
+    // That note told it.
+    clock.step(Timestamp(now + 8 * HOUR_MS));
+    assert_eq!(cost_now(&store), "As expected: leave cost out of the note.");
+}
+
+#[test]
+fn a_job_that_ends_before_a_late_pack_is_built_is_told_by_the_next_note_only() {
+    let (store, clock) = activating();
+    let now = store.now().0;
+    let review = day_with_a_running_review(&store, &clock, now);
+    let activation = store.note_status(REPO, OWNER).unwrap();
+    clock.step(Timestamp(now + HOUR_MS));
+    finish(&store, review, 20.0);
+    assert_eq!(
+        cost_of(&store, activation),
+        "As expected: leave cost out of the note."
+    );
+    clock.step(Timestamp(now + 4 * HOUR_MS));
+    assert!(cost_now(&store).starts_with("News:"));
 }

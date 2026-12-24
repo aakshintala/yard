@@ -435,7 +435,7 @@ impl Store {
         );
         out.push_str(&format!(
             "### Cost\n\n{}\n\n",
-            self.cost_section(repo, now, since)?
+            self.cost_section(repo, note.at, since)?
         ));
         section(
             &mut out,

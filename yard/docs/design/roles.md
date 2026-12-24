@@ -766,6 +766,7 @@ When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the not
 - Both against the daily average of the 7 days before: the last 24 hours' spend is at least 25% higher, and its spend per merged ticket is at least 25% higher. Spend alone would report a busy day; spend per merged ticket alone would report a quiet one. Spend counts the repo's jobs; a merge is a ticket's `merge.done` event, each ticket once; a fix round is a `fix.done` event of a ticket merged in the period.
 - With no merges in the last 24 hours, spend at least 25% higher is enough. With no merges in the 7 days before, or a first job less than 7 days old, there is nothing to compare with and it is not news.
 - A note runs every few hours over the same 24, so when the last settled note was started under 24 hours ago and the same rule, worked out as of its start, was already true, it is not news again.
+- Every note is judged as of its start, even when its pack is built later. A job's cost is recorded when it ends, so a job still running at a note's start counts as $0 for that note, also when a later note works the rule out again. A rise that shows only once such a job ends is therefore news to the next note.
 
 The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack is held whole to 24,000 bytes). It carries no lessons, commitments, headlines, journal or factory lines, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
 

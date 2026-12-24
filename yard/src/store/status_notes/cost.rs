@@ -57,20 +57,22 @@ impl Compared {
 }
 
 impl Store {
-    /// The Cost section of a pack built at `now`, the last settled note
-    /// having been started at `last`. A rise that note already had under 24
-    /// hours ago is not news again.
+    /// The Cost section of the pack of a note started at `started`, the last
+    /// settled note having been started at `last`. A rise that note already
+    /// had under 24 hours ago is not news again. Each note is judged as of
+    /// its own start, however late its pack is built, so the next note works
+    /// out the same answer for it.
     pub(super) fn cost_section(
         &self,
         repo: &str,
-        now: Timestamp,
+        started: Timestamp,
         last: Option<Timestamp>,
     ) -> Result<String, StoreError> {
-        let compared = self.compared(repo, now)?;
+        let compared = self.compared(repo, started)?;
         if !compared.news() {
             return Ok(AS_EXPECTED.to_string());
         }
-        if let Some(at) = last.filter(|at| now.0 - at.0 < DAY_MS)
+        if let Some(at) = last.filter(|at| started.0 - at.0 < DAY_MS)
             && self.compared(repo, at)?.news()
         {
             return Ok(AS_EXPECTED.to_string());
@@ -78,6 +80,7 @@ impl Store {
         Ok(render(&compared))
     }
 
+    /// The two periods as they stood at `as_of`.
     fn compared(&self, repo: &str, as_of: Timestamp) -> Result<Compared, StoreError> {
         let day_start = as_of.0 - DAY_MS;
         let first: Option<i64> = self.conn.query_row(
@@ -89,22 +92,30 @@ impl Store {
         )?;
         Ok(Compared {
             // The end is exclusive: `as_of` itself is in the last 24 hours.
-            day: self.period(repo, day_start, as_of.0 + 1)?,
-            week: self.period(repo, day_start - WEEK_MS, day_start)?,
+            day: self.period(repo, day_start, as_of.0 + 1, as_of)?,
+            week: self.period(repo, day_start - WEEK_MS, day_start, as_of)?,
             seasoned: first.is_some_and(|at| at <= as_of.0 - WEEK_MS),
         })
     }
 
     /// The jobs `repo` started and the tickets it merged from `from` up to
-    /// `to`.
-    fn period(&self, repo: &str, from: i64, to: i64) -> Result<Period, StoreError> {
+    /// `to`. A job's cost is recorded when it ends, so one that had not ended
+    /// before `as_of` counts as $0, whatever its row says now.
+    fn period(
+        &self,
+        repo: &str,
+        from: i64,
+        to: i64,
+        as_of: Timestamp,
+    ) -> Result<Period, StoreError> {
         let mut period = Period::default();
         let mut jobs = self.conn.prepare(
-            "SELECT j.kind, COALESCE(j.model, '(model not recorded)'), COALESCE(j.cost_usd, 0.0)
+            "SELECT j.kind, COALESCE(j.model, '(model not recorded)'),
+                    CASE WHEN j.ended_at < ?4 THEN COALESCE(j.cost_usd, 0.0) ELSE 0.0 END
              FROM jobs j JOIN runs r ON r.id = j.run_id JOIN tickets t ON t.id = r.ticket_id
              WHERE t.repo = ?1 AND j.started_at >= ?2 AND j.started_at < ?3",
         )?;
-        let mut rows = jobs.query(params![repo, from, to])?;
+        let mut rows = jobs.query(params![repo, from, to, as_of.0])?;
         while let Some(row) = rows.next()? {
             let cost: f64 = row.get(2)?;
             period.spend += cost;
