@@ -476,8 +476,13 @@ pub(super) fn activation_command(
         });
         return Output::raw(value, text);
     }
+    let names = crate::brief::role_names(store, config)?;
+    let names: Vec<(&str, &str)> = names
+        .iter()
+        .map(|(id, name)| (id.as_str(), name.as_str()))
+        .collect();
     let preamble =
-        crate::briefs::activation_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
+        crate::briefs::activation_preamble(&config.jobs.briefs, &names).map_err(CliError::Usage)?;
     let triage = crate::brief::triage_for(store, config, role, subject).map_err(CliError::Usage)?;
     let mut brief = crate::brief::build(
         store, role, &settings, subject, &preamble, &authority, &charter, &triage,

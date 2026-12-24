@@ -337,7 +337,13 @@ pub(crate) fn brief_of(
             &charter,
         ),
         _ => {
-            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
+            let names =
+                crate::brief::role_names(store, config).map_err(|error| error.to_string())?;
+            let names: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(id, name)| (id.as_str(), name.as_str()))
+                .collect();
+            let preamble = crate::briefs::activation_preamble(&config.jobs.briefs, &names)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
             crate::brief::build_carrying(
                 store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
