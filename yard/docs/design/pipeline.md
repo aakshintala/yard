@@ -35,7 +35,7 @@ A pipeline is a set of named nodes. Each node has a type. The type fixes what th
 | Type | What the engine does | Outcomes |
 |---|---|---|
 | `job` | Starts a model job on the author side, in the lane's worktree, with a brief. Section 4 says which session it runs in | `done`, `question`, `blocked` |
-| `review` | Starts a reviewer job: fresh, on a family other than the author's, with no write to the worktree. Its findings are recorded as today. After a fix it runs the scoped verify of that fix (below) | `approved`, `findings` |
+| `review` | Starts a reviewer job: fresh, on a family other than the author's (a preference under `review_family = "prefer_different"`, models.md section 1), with no write to the worktree. Its findings are recorded as today. After a fix it runs the scoped verify of that fix (below) | `approved`, `findings` |
 | `check` | Runs the repo's `check` on the worktree's head, with the receipt of section 5 | `pass`, `fail` |
 | `command` | Runs one configured command in the worktree, through the build slot, with the check's environment and timeout. It must leave the worktree as it found it: a run that changes or adds a file is `fail`, naming the files. A file means what `git status` reports: a changed tracked file or an untracked file that is not ignored. Ignored files, where build outputs live, do not count, and a receipt's clean tree means the same | `pass`, `fail` |
 | `publish` | Pushes the head and opens the PR if there is none | `done` |

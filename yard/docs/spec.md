@@ -126,7 +126,7 @@ Alerts and brakes:
 - A behaviour review runs on every PR. Every blocking finding blocks (a reviewer's `note` is posted on the PR and never a fix; review-rounds.md, section 1j): the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
-- Reviews come from a different model family than the author.
+- Reviews come from a different model family than the author. A setting, on by default, can make that a preference; every review is still a fresh session that did not write the code (models.md section 1).
 - Question pass: on every ticket at claim, a job lists every question no doc answers; the ticket's repo's role settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
 - A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through the repo's role and blocks nothing. There is no line-count gate.
 

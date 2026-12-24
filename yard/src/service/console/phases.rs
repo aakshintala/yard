@@ -77,7 +77,8 @@ pub(super) fn phases(
     let mut fixes = 0;
     let mut merged = false;
     let mut shown: BTreeSet<FindingId> = BTreeSet::new();
-    for (event, row) in events.iter().zip(rows) {
+    let families = on_author_family(&jobs, events);
+    for (n, (event, row)) in events.iter().zip(rows).enumerate() {
         let last = &phases[phases.len() - 1].name;
         if let Some(name) = entered(event, last, fixes, merged) {
             let mut phase = Phase::new(&name, row.at);
@@ -101,6 +102,9 @@ pub(super) fn phases(
             && let Some(head) = text.strip_suffix(name.as_str())
         {
             text = format!("{head}{said} ({name})");
+        }
+        if let Some(wrote) = families.get(&n) {
+            text = format!("{text}, {wrote}");
         }
         let mut step = entry(row.at, &row.name, text);
         stands_out(store, &jobs, event, &mut step)?;
@@ -160,6 +164,51 @@ pub(super) fn phases(
             })
         })
         .collect())
+}
+
+/// What to add to the step where a job that ran on an author's family ended
+/// (`author_family` of its latest pick), by the step's index in `events`: its
+/// result, else the last record of its end.
+fn on_author_family(
+    jobs: &BTreeMap<JobId, (String, JobKind)>,
+    events: &[Event],
+) -> BTreeMap<usize, &'static str> {
+    let mut picked: BTreeSet<JobId> = BTreeSet::new();
+    let mut ends: BTreeMap<JobId, (bool, usize)> = BTreeMap::new();
+    for (n, event) in events.iter().enumerate() {
+        let (job, result) = match event {
+            Event::JobModelPicked {
+                job, author_family, ..
+            } => {
+                match author_family {
+                    true => picked.insert(*job),
+                    false => picked.remove(job),
+                };
+                continue;
+            }
+            Event::Reviewed { job, .. }
+            | Event::Verified { job, .. }
+            | Event::PlanVerified { job, .. } => (job, true),
+            Event::JobEnded { job, .. }
+            | Event::JobRetried { job, .. }
+            | Event::JobStopped { job, .. } => (job, false),
+            _ => continue,
+        };
+        if ends.get(job).is_none_or(|(had, _)| result || !had) {
+            ends.insert(*job, (result, n));
+        }
+    }
+    picked
+        .iter()
+        .filter_map(|job| {
+            let (_, n) = ends.get(job)?;
+            let wrote = match jobs.get(job) {
+                Some((_, JobKind::PlanVerify)) => "on a family that wrote the plan",
+                _ => "on a family that wrote the change",
+            };
+            Some((*n, wrote))
+        })
+        .collect()
 }
 
 /// A job's start, which `step_text` leaves out for it names no job: the kind

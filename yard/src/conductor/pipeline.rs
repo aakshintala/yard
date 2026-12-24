@@ -392,7 +392,7 @@ impl Pipeline {
             NodeType::Job(Brief::Questions),
             &[("done", "diagnose")],
         );
-        // A review by a third model family, for a head that touches the
+        // The second review (move.md section 10), for a head that touches the
         // repo's `second_review` paths: the merge step finds the head does.
         let mut second_review = Node::new(
             "second_review",
