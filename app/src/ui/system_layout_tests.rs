@@ -2,6 +2,7 @@
 //! (console-api.md, "System").
 
 use rune::Runtime;
+use rune::color::srgb_encode;
 use serde_json::{Value, json};
 
 use super::State;
@@ -367,9 +368,11 @@ fn a_fuel_bar_fills_the_percent_left() {
 fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
     // Each subscription's rate with two days to its reset: lasting, running out and not known.
     let rates = [Some(0.0), Some(1000.0), None];
-    for size in [PHONE, WIDE] {
-        let mut colours = Vec::new();
-        for rate in rates {
+    for (size, dark) in [(PHONE, false), (PHONE, true), (WIDE, false), (WIDE, true)] {
+        let k = crate::ui::theme::kit(dark);
+        // In the order of `rates`.
+        let outcomes = [k.c.success.fg, k.c.warning.fg, k.c.text_faint];
+        for (rate, colour) in rates.into_iter().zip(outcomes) {
             for left in [0, 1, 48, 100] {
                 let body = edited(SYSTEM, |v| {
                     v["quota"][0]["left"] = left.into();
@@ -380,6 +383,8 @@ fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
                 let name = all["quota"][0]["name"].as_str().unwrap().to_owned();
                 let (track, fill) = (format!("fuel-{name}-runway"), format!("fuel-{name}-fill"));
                 let (_, mut rt) = system(&body, size);
+                rt.set_system_dark(dark);
+                rt.frame(1.0 / 60.0);
                 tab(&mut rt, "fuel");
                 scrolled(&mut rt, &format!("fuel-{name}"));
                 let whole = rect(&rt, &track)[2];
@@ -401,16 +406,15 @@ fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
                         .to_rgba()
                         .expect("the render has pixels");
                     let middle = (8 * w + w / 2) as usize * 4;
-                    colours.push(rgba[middle..middle + 4].to_vec());
+                    let drawn = &rgba[middle..middle + 3];
+                    let themed = [colour.r, colour.g, colour.b]
+                        .map(|c| (srgb_encode(c) * 255.0).round() as u8);
+                    assert!(
+                        drawn.iter().zip(themed).all(|(d, t)| d.abs_diff(t) <= 1),
+                        "{size:?} dark {dark} {rate:?}: drawn {drawn:?}, not {themed:?}"
+                    );
                 }
             }
         }
-        let [lasts, short, unknown] = &colours[..] else {
-            panic!("{colours:?}")
-        };
-        assert!(
-            lasts != short && lasts != unknown && short != unknown,
-            "{size:?}: {colours:?}"
-        );
     }
 }

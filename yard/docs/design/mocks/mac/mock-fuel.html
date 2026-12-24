@@ -86,19 +86,14 @@ a { color: var(--owner); }
 .wt a.id { color: var(--quiet); text-decoration: none; } .wt a.id:hover { text-decoration: underline; }
 .wt .ti { line-height: 1.4; } .wt a.id { white-space: nowrap; }
 .wt .e { justify-content: flex-end; }
-/* fuel: runway from now to reset */
+/* fuel: the runway is how much is left */
 .ft { grid-template-columns: 112px 78px 236px minmax(0, 1fr) auto; column-gap: 0; }
 .ft > .r > * { height: 36px; }
-.ft > .r.first > * { height: 48px; } .ft > .r.first > .rw { padding-bottom: 12px; }
 .ft .nm { font-weight: 700; }
 .ft .lft.risk { font-weight: 700; } .ft .lft:not(.risk) { color: var(--ink); }
 .rway { position: relative; width: 220px; height: 6px; border-radius: 3px; background: var(--track); }
 .rway .fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 3px; background: var(--fine); }
-.rway.short .fill { background: var(--limit); border-radius: 3px 0 0 3px; }
-.rway.short .gap { position: absolute; top: 0; bottom: 0; right: 0; border-radius: 0 3px 3px 0; background: repeating-linear-gradient(135deg, var(--hatch) 0 2px, transparent 2px 5px); }
-.rway .stop { position: absolute; top: 50%; transform: translate(-50%, -50%); }
-.rway .lab { position: absolute; top: 10px; font-size: 11px; color: var(--quiet); }
-.rway .lab.r { right: 0; } .rway .lab.l { left: 0; }
+.rway.short .fill { background: var(--limit); }
 .ft .out.risk { color: var(--lamp-ink); font-weight: 700; }
 </style>
 <meta http-equiv="Cache-Control" content="no-cache">
@@ -200,7 +195,7 @@ const rows = WORK === "parked"
   : `<div class="tb wt">${ST.running.map(([id, t, s, el]) => `<div class="r">${tk(id)}<span class="ti">${t}</span><span class="q">${s}</span><span class="q">the Mac</span><span class="q n e">${el}</span></div>`).join("")}</div>`;
 const work = sect("work", "Work", `${ST.running.length} running, ${ST.parks.length} parked, ${ST.unplaced.length} waiting`, rows, seg);
 
-// 5. fuel: the runway is now to reset; the fill is how long the quota lasts at the current rate.
+// 5. fuel: the runway's fill is the percent left; its colour says whether that lasts to the reset.
 // left is QuotaBar's reading; burn per day and days to reset are illustrative.
 const DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const when = days => { const d = new Date(NOW + days * 864e5), h = d.getHours(); return `${DAY[d.getDay()]} ${h < 12 ? "morning" : h < 17 ? "afternoon" : h < 22 ? "evening" : "night"}`; };
@@ -208,12 +203,11 @@ const FUEL = [["Claude", 39, 35, 3.1, "Sat"], ["Claude Fable", 84, 6, 3.1, "Sat"
   ["Muse", 86, 4, 3.1, "Sat"], ["OpenCode Go", 58, 1.5, 21, "29 Dec"], ["Cursor", 98, 0.1, 17, "25 Dec"]]
   .map(([n, left, burn, days, reset]) => ({ n, left, burn, days, reset, lasts: left / burn, spare: left - burn * days }))
   .sort((a, b) => a.spare - b.spare);
-const fuelRow = (f, i) => {
-  const short = f.lasts < f.days, pct = Math.min(1, f.lasts / f.days) * 100, early = Math.round(f.days - f.lasts);
+const fuelRow = f => {
+  const short = f.lasts < f.days, early = Math.round(f.days - f.lasts);
   const tip = `${f.burn}% a day over the last 24 hours`;
-  return `<div class="r${i === 0 ? " first" : ""}" title="${tip}"><span class="nm">${f.n}</span><span class="n lft${short ? " risk" : ""}">${f.left}% left</span>
-    <span class="rw"><div class="rway${short ? " short" : ""}" title="${short ? `Runs out ${when(f.lasts)}, ${early} days before its reset` : `Lasts to its reset`}"><div class="fill" style="width:${pct}%"></div>${short ? `<div class="gap" style="width:${100 - pct}%"></div><span class="stop" style="left:${pct}%">${g("watch", "Runs out here")}</span>` : ""}
-    ${i === 0 ? `<span class="lab l">now</span><span class="lab r">reset</span>` : ""}</div></span>
+  return `<div class="r" title="${tip}"><span class="nm">${f.n}</span><span class="n lft${short ? " risk" : ""}">${f.left}% left</span>
+    <span class="rw"><div class="rway${short ? " short" : ""}" title="${short ? `Runs out ${when(f.lasts)}, ${early} days before its reset` : `Lasts to its reset`}">${f.left > 0 ? `<div class="fill" style="width:${f.left}%;min-width:2px"></div>` : ""}</div></span>
     <span class="out${short ? " risk" : " q"}">${short ? `${g("watch", "Runs out before its reset")}runs out ${when(f.lasts)}, ${early} days early` : `lasts, ${Math.round(f.spare)}% to spare`}</span>
     <span class="q">resets ${f.reset}</span></div>`;
 };
