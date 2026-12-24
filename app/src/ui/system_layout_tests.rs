@@ -331,3 +331,31 @@ fn a_fuel_row_is_its_name_over_the_runway_over_what_is_left() {
         nothing_past(&rt, size.0);
     }
 }
+
+#[test]
+fn a_fuel_bar_fills_the_percent_left() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][0]["left"] = 48.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
+        v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+    });
+    let all: Value = serde_json::from_str(&body).unwrap();
+    let name = all["quota"][0]["name"].as_str().unwrap().to_owned();
+    let (_, mut rt) = system(&body, PHONE);
+    tab(&mut rt, "fuel");
+    scrolled(&mut rt, &format!("fuel-{name}"));
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels(&format!("fuel-{name}-runway"))
+        .expect("the bar renders")
+        .to_rgba()
+        .expect("the render has pixels");
+    // The track is 8 points high at the bar's top: its middle row, at the headless scale of 2.
+    let line: Vec<&[u8]> = rgba
+        .chunks(4)
+        .skip(8 * w as usize)
+        .take(w as usize)
+        .collect();
+    let fill = line[10];
+    let share = line.iter().filter(|p| **p == fill).count() as f32 / w as f32;
+    assert!((share - 0.48).abs() < 0.03, "48% left fills {share} of the bar");
+}
