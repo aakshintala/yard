@@ -950,7 +950,8 @@ impl Store {
 
     /// [`Self::condition_role`] and the other roles sent the same.
     fn condition_roles_now(&self, name: &str) -> (String, Vec<String>) {
-        match self.routing.alerts.condition(name) {
+        let alerts = &self.routing.alerts;
+        match alerts.condition(name, |repo| self.repo_role(repo)) {
             Some(list) => (list.first().to_string(), list.rest().to_vec()),
             None => (OWNER.to_string(), Vec::new()),
         }
@@ -1463,13 +1464,13 @@ mod tests {
             "github",
             "github:r",
             "host:h",
-            "main:r",
+            "main:example/widgets",
             "ci:r",
             "ci-queued:r",
         ] {
             store.condition_hold(name, a).unwrap();
             // A red main's alert waits for the checks it names.
-            if name == "main:r" {
+            if name == "main:example/widgets" {
                 assert!(!store.condition_alert(name, 0, None).unwrap(), "{name}");
             }
             // A host's wait raises no alert: worker.md's host alert covers
@@ -1478,7 +1479,7 @@ mod tests {
                 assert!(!store.condition_alert(name, 0, None).unwrap(), "{name}");
                 continue;
             }
-            let detail = (name == "main:r").then_some("Failed: ci.");
+            let detail = (name == "main:example/widgets").then_some("Failed: ci.");
             assert!(store.condition_alert(name, 0, detail).unwrap(), "{name}");
         }
         let names = |to: &str| -> Vec<String> {
@@ -1510,7 +1511,10 @@ mod tests {
             .iter()
             .map(|open| (open.name.as_str(), open.role.as_str()))
             .collect();
-        assert!(roles.contains(&("main:r", "flywheel")), "{roles:?}");
+        assert!(
+            roles.contains(&("main:example/widgets", "flywheel")),
+            "{roles:?}"
+        );
         assert!(roles.contains(&("github:r", "switchyard")), "{roles:?}");
     }
 
@@ -1532,7 +1536,7 @@ mod tests {
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
         store
-            .condition_set("main:r", &[a, b], Some("Failed: ci (run 7)"))
+            .condition_set("main:example/widgets", &[a, b], Some("Failed: ci (run 7)"))
             .unwrap();
         clock.advance(std::time::Duration::from_secs(31 * 60));
         assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
@@ -1540,8 +1544,8 @@ mod tests {
         let alert = &posts_to(&store, "flywheel")[0];
         assert!(whole(alert).contains("2 tickets"), "{}", whole(alert));
         assert!(whole(alert).contains("ci (run 7)"), "{}", whole(alert));
-        assert!(store.condition_close("main:r").unwrap());
-        assert!(!store.condition_close("main:r").unwrap());
+        assert!(store.condition_close("main:example/widgets").unwrap());
+        assert!(!store.condition_close("main:example/widgets").unwrap());
         let posts = posts_to(&store, "flywheel");
         assert_eq!(posts.len(), 2);
         // t-1194: the clearing line resolves the alert's own thread, never a

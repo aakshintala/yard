@@ -1375,3 +1375,66 @@ fn config_check_compares_a_questions_kind_and_a_spec_gaps_filer() {
         "{found:?}"
     );
 }
+
+/// t-1597: with `[alerts] main` and `release` unset, a repo's red main and
+/// red release run go to that repo's role (console-api.md, Alerts a role
+/// acts on).
+#[test]
+fn unset_main_and_release_alerts_go_to_each_repos_role() {
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n",
+        testing::text("yard.db")
+    );
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    let mut other = config.repos["example/widgets"].clone();
+    other.role = Some("design".to_string());
+    config.repos.insert("example/gadgets".to_string(), other);
+    config.repos.get_mut("example/widgets").unwrap().role = Some("ops".to_string());
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = crate::store::Store::in_memory(clock)
+        .unwrap()
+        .with_routing(config.park_routing());
+    let taken: Vec<String> = [
+        "main:example/widgets",
+        "release:example/widgets",
+        "main:example/gadgets",
+        "release:example/gadgets",
+    ]
+    .into_iter()
+    .map(|name| store.condition_role(name))
+    .collect();
+    assert_eq!(taken, ["ops", "ops", "design", "design"]);
+}
+
+/// t-1597: a set `main`, `release` or `check_outside_main` wins over the
+/// repo's role, its first role taking the alert and the rest a copy.
+#[test]
+fn a_set_repo_alert_key_wins_over_the_repos_role() {
+    let text = format!(
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
+         main = [\"ops\", \"design\"]\nrelease = \"design\"\ncheck_outside_main = \"ops\"\n",
+        testing::text("yard.db")
+    );
+    let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
+    let of = |name: &str| routing.alerts.condition(name, |_| "surveyor".to_string());
+    let main = of("main:example/widgets").unwrap();
+    assert_eq!(main.names(), ["ops", "design"]);
+    assert_eq!(of("release:example/widgets").unwrap().names(), ["design"]);
+    let outside = routing.alerts.outside_main(|| "surveyor".to_string());
+    assert_eq!(outside.names(), ["ops"]);
+}
+
+/// t-1597: a config that configures no flywheel table and leaves the three
+/// repo alert keys unset loads.
+#[test]
+fn unset_repo_alert_keys_need_no_flywheel_role() {
+    let text = testing::text("yard.db").replace("role = \"flywheel\"", "role = \"ops\"");
+    let text = format!("{text}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n");
+    assert!(!text.contains("[roles.flywheel]"));
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.alerts.main, None);
+    assert_eq!(config.alerts.release, None);
+    assert_eq!(config.alerts.check_outside_main, None);
+}
