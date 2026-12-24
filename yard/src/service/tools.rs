@@ -387,8 +387,8 @@ pub enum Stage {
 }
 
 /// `yard job retool`: move a running job to another tools version on its
-/// host, append `tools.changed`, and report to flywheel when another name
-/// moved it.
+/// host, append `tools.changed`, and report to the chief of staff when another
+/// name moved it.
 pub fn retool(
     store: &Store,
     config: &Config,
@@ -527,7 +527,7 @@ pub fn retool_staged(
 }
 
 /// Append `tools.changed` for `job`'s move from `from` to `to`, record the
-/// version, clear the written move and report to flywheel, in one
+/// version, clear the written move and report to the chief of staff, in one
 /// transaction.
 #[allow(clippy::too_many_arguments)]
 fn record_move(
@@ -552,16 +552,16 @@ fn record_move(
         // The event `tools.changed` {`job`, `from`, `to`, `by`, `why`}: `yard job retool` moved
         // the running job `job` from tools version `from` to `to` on its host
         // (`docs/design/worker.md`, section 9). Appended by yardd after the worker moved the
-        // job's link, with the job's recorded version and, when `by` is not flywheel, a
-        // `report` to flywheel, in one transaction. The conductor skips it.
+        // job's link, with the job's recorded version and, when `by` is not the chief of
+        // staff, a `report` to the chief of staff, in one transaction. The conductor skips it.
         store.append_event(ticket, "tools.changed", &payload)?;
         store.set_job_tools(job, to, unpinned)?;
         store.end_job_move(job)?;
-        if by != FLYWHEEL && config.role_names().contains(&FLYWHEEL) {
+        if let Some(chief) = config.chief().filter(|chief| *chief != by) {
             store.new_post_headed(
                 &NewPost {
                     sender: by.to_string(),
-                    addressee: Some(FLYWHEEL.to_string()),
+                    addressee: Some(chief.to_string()),
                     kind: PostKind::Post,
                     ticket: Some(ticket),
                     reply_to: None,
@@ -653,8 +653,6 @@ pub fn settle_moves(
 
 /// Held by [`retool`] from its read of a job's record to its commit.
 static MOVING: Mutex<()> = Mutex::new(());
-
-const FLYWHEEL: &str = "flywheel";
 
 /// `yard job show`: a job's record and the tools version it runs with.
 pub fn show(
@@ -1091,12 +1089,16 @@ mod tests {
     ) {
         let mut config = config();
         config.roles = Some(std::collections::BTreeMap::new());
-        for role in ["flywheel", "surveyor"] {
+        for role in ["chief", "surveyor"] {
+            let table = crate::config::Role {
+                chief: role == "chief",
+                ..Default::default()
+            };
             config
                 .roles
                 .as_mut()
                 .unwrap()
-                .insert(role.to_string(), Default::default());
+                .insert(role.to_string(), table);
         }
         let store = testing::store().0;
         let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
@@ -1151,8 +1153,8 @@ mod tests {
         let report = posts
             .iter()
             .find(|post| post.kind == PostKind::Post)
-            .expect("the report to flywheel");
-        assert_eq!(report.addressee, "flywheel");
+            .expect("the report to the chief of staff");
+        assert_eq!(report.addressee, "chief");
         assert!(report.body.contains(why.trim_end()), "{}", report.body);
         assert!(report.headline().len() <= 140);
     }
