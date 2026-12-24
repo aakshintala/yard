@@ -1021,6 +1021,27 @@ fn quote_sits_beside_the_selection_not_the_post() {
 }
 
 #[test]
+fn the_floating_quote_is_opaque_and_its_hint_stays_off_the_selection() {
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", &long());
+    let mut rt = opened(&fake, WIDE, 700);
+    drag_in_the_middle(&mut rt, 702);
+    let fill = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("quote-702"))
+        .and_then(|e| e.effective_fill);
+    let quote = rect(&rt, "quote-702");
+    // The selection starts just under the button.
+    let selection = quote[1] + quote[3] + QUOTE_GAP;
+    let hint = tooltip(&mut rt, "quote-702");
+    let tip = rt.help_tooltip().map(|(_, r)| r);
+    assert!(
+        fill.is_some_and(|c| c.a == 1.0) && tip.is_none_or(|r| r[1] + r[3] <= selection),
+        "fill {fill:?}; hint {hint:?} at {tip:?}, the selection starts at {selection}"
+    );
+}
+
+#[test]
 fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
     let fake = Arc::new(Fake::console());
     ordinary(&fake, 700, "Root", "Answer");
