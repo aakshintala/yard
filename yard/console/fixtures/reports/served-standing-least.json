@@ -1,0 +1,21 @@
+{
+  "at": 1798110000000,
+  "by": "flywheel",
+  "detail": [],
+  "findings": [
+    {
+      "body": "",
+      "claim": "Nothing parks.",
+      "doing": null,
+      "figure": null,
+      "state": "good"
+    }
+  ],
+  "path": [],
+  "repo": "example/gadgets",
+  "title": "Gadgets",
+  "verdict": {
+    "line": "On track.",
+    "state": "good"
+  }
+}

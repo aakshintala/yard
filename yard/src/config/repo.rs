@@ -229,6 +229,10 @@ pub struct Repo {
     /// merges. Absent: no release run holds anything, and none is read.
     #[serde(default)]
     pub release_hold: Option<ReleaseHold>,
+    /// `[repos.<repo>.report]` (console-api.md, Standing reports): who
+    /// writes the repo's standing report. Absent: it has none.
+    #[serde(default)]
+    pub report: Option<ReportSetting>,
     /// Whether a red main holds the repo's merges, all but a `fixes_main`
     /// ticket's (order.md, Amendment 2026-12-12). `false` turns off the
     /// hold alone: main is still red by `main_checks`, alerts, orders its
@@ -564,6 +568,17 @@ fn default_receipt_days() -> u32 {
 
 fn default_overlap_wait_minutes() -> u64 {
     240
+}
+
+/// `[repos.<repo>.report]` (console-api.md, Standing reports).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReportSetting {
+    /// The role that writes it. Config load fails when it names no
+    /// configured role.
+    pub owner: String,
+    /// The report's name on the page.
+    pub title: String,
 }
 
 /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).

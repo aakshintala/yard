@@ -1231,6 +1231,16 @@ impl Config {
                 "[alerts] present_minutes is 0: it is at least 1",
             ));
         }
+        for (name, repo) in &config.repos {
+            if let Some(report) = &repo.report
+                && !config.role_names().contains(&report.owner.as_str())
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "[repos.{name:?}.report] owner = {:?} names no configured role",
+                    report.owner
+                )));
+            }
+        }
         if let Some(console) = &config.console {
             if let Some(role) = &console.yardd_replies_to
                 && !config.role_names().contains(&role.as_str())

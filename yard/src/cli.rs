@@ -58,6 +58,7 @@ pub use entry::{EntryCommand, repo_role as entry_repo_role};
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
+pub use report::ReportCommand;
 pub use shelf::ShelfCommand;
 
 mod activation;
@@ -65,6 +66,7 @@ mod args;
 mod board;
 mod post_edits;
 mod post_refs;
+mod report;
 pub use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
@@ -457,6 +459,11 @@ pub enum Command {
     Shelf {
         #[command(subcommand)]
         command: ShelfCommand,
+    },
+    /// Write a repo's standing report (console-api.md, Standing reports).
+    Report {
+        #[command(subcommand)]
+        command: ReportCommand,
     },
     /// Full-text search over the text of posts, decisions, journal lines,
     /// lessons and commitments, newest first (roles.md, section 10). A
@@ -1448,6 +1455,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         Command::Entry {
             command: EntryCommand::Set { file, .. },
         } => Some(file),
+        Command::Report {
+            command: ReportCommand::Write { file, .. },
+        } => Some(file),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => form_path::checked(form)?,
@@ -1802,6 +1812,7 @@ pub fn execute_store_on(
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
         Command::Shelf { command } => shelf::shelf_command(command, store, config),
+        Command::Report { command } => report::report_command(command, store, config, stdin),
         Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {

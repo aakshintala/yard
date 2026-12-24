@@ -660,10 +660,11 @@ impl Server {
                         && self.config.get().grants(claimed).is_some())
                 })
                 // So does its entry write (roles.md, section 2d): the store
-                // holds the named role to the write rule.
+                // holds the named role to the write rule. And its standing
+                // report, which the config's owner check then holds.
                 .filter(|claimed| {
                     !(name == "admin"
-                        && matches!(command, Command::Entry { .. })
+                        && matches!(command, Command::Entry { .. } | Command::Report { .. })
                         && self.config.get().grants(claimed).is_some())
                 })
                 .map(|claimed| {

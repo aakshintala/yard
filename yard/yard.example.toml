@@ -173,6 +173,13 @@ merge_uncounted = ["Cargo.lock"]
 # owner's (docs/design/pipeline.md, section 1).
 # pipeline = "default"
 
+# Optional: the repo's standing report on the app's Reports page. `owner`,
+# a configured role, writes it with `yard report write`; `title` is its name
+# there (docs/design/console-api.md, Standing reports).
+# [repos."example/widgets".report]
+# owner = "flywheel"
+# title = "Widgets"
+
 # Optional: the repo docs every model job's brief names, by file name, never
 # their text, in this order: `always`, the job kind's `by_step` list, the
 # lists of the labels the ticket carries, then, for a fix, review or verify,

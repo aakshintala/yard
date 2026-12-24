@@ -1,0 +1,46 @@
+{
+  "at": 1798113600000,
+  "by": "flywheel",
+  "detail": [
+    {
+      "body": "| run | minutes |",
+      "name": "Checks",
+      "summary": "Every run"
+    }
+  ],
+  "findings": [
+    {
+      "body": "It would change at **10** minutes.",
+      "claim": "The check takes too long.",
+      "doing": "Splitting it, t-1.",
+      "figure": {
+        "series": [
+          30,
+          28,
+          26.5
+        ],
+        "unit": "minutes",
+        "value": 26.5
+      },
+      "state": "bad"
+    }
+  ],
+  "path": [
+    {
+      "here": false,
+      "name": "Measure",
+      "note": "done"
+    },
+    {
+      "here": true,
+      "name": "Speed up",
+      "note": null
+    }
+  ],
+  "repo": "example/widgets",
+  "title": "Widgets",
+  "verdict": {
+    "line": "Checks are slow.",
+    "state": "watch"
+  }
+}

@@ -658,6 +658,13 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("change a channel's shelf: only a role or the owner may"),
         },
+        // The command refuses a role that is not the repo's report owner
+        // (console-api.md, Standing reports).
+        Command::Report { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("write a standing report: only a role or admin may"),
+        },
         // Anyone reads an entry; a role writes one where the write rule
         // lets it, the owner and admin anywhere (roles.md, section 2d). A
         // scope that does not parse is the command's refusal.
@@ -1285,6 +1292,8 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Journal { .. }
             // New with the shelf (console-api.md, The channel's shelf).
             | Command::Shelf { .. }
+            // New with standing reports (console-api.md).
+            | Command::Report { .. }
             // New with entries (roles.md, section 2d).
             | Command::Entry { .. }
             // New with the stand-up (roles.md, section 4).
