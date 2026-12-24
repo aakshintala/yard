@@ -687,3 +687,15 @@ fn put_on_shelf_is_drawn_on_the_mac_and_the_iphone() {
         compare(&mut rt, drawing);
     }
 }
+
+#[test]
+fn typing_finds_a_role_by_letters_from_the_middle_of_a_word() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = forward_to(&fake, WIDE, false);
+    type_in(&mut rt, "dinat");
+    assert!(
+        names(&rt, "forward-list")
+            .iter()
+            .any(|n| n == "Coordinator")
+    );
+}

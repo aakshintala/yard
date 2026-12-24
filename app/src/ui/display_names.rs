@@ -3,7 +3,7 @@
 //! the match that reads a name typed after `@` (app.md, Role names).
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::client::nav::Nav;
 
@@ -41,20 +41,72 @@ fn starts(of: &str, text: &str) -> bool {
     of.to_lowercase().starts_with(&text.to_lowercase())
 }
 
-/// Whether a picker lists `role` for the letters `q`: they start its id or its display name.
+/// Whether the `@` list lists `role` for the letters `q`: they start its id, its display name, or
+/// any later word of its display name (Role names).
 pub(super) fn listed(role: &str, names: &Display, q: &str) -> bool {
-    starts(role, q) || names.get(role).is_some_and(|n| starts(n, q))
+    starts(role, q)
+        || names
+            .get(role)
+            .is_some_and(|n| word_starts(n).any(|at| starts(&n[at..], q)))
+}
+
+/// The places a word of a name starts at: its start, and each place after a space or a hyphen.
+fn word_starts(name: &str) -> impl Iterator<Item = usize> + '_ {
+    std::iter::once(0).chain(name.match_indices([' ', '-']).map(|(at, _)| at + 1))
+}
+
+/// Every run of whole words of a name: from a word's start to a word's end, with the separators
+/// the name has between them.
+fn runs(name: &str) -> Vec<&str> {
+    let ends: Vec<usize> = name
+        .match_indices([' ', '-'])
+        .map(|(at, _)| at)
+        .chain([name.len()])
+        .collect();
+    word_starts(name)
+        .flat_map(|from| {
+            ends.iter()
+                .filter(move |&&to| to > from)
+                .map(move |&to| &name[from..to])
+        })
+        .collect()
+}
+
+/// Each run of words that exactly one role's display name holds, lower-cased, with that role.
+/// A run two or more roles hold names nobody (Role names).
+fn unique<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)> {
+    let mut holders: BTreeMap<String, Vec<&'a str>> = BTreeMap::new();
+    for id in ids {
+        let Some(name) = names.get(id) else {
+            continue;
+        };
+        let own: BTreeSet<String> = runs(name).into_iter().map(str::to_lowercase).collect();
+        for run in own {
+            holders.entry(run).or_default().push(id.as_str());
+        }
+    }
+    holders
+        .into_iter()
+        .filter(|(_, by)| by.len() == 1)
+        .map(|(run, by)| (run, by[0], true))
+        .collect()
 }
 
 /// Each way to write a role: the text, the id, and whether the text is its display name.
-fn keys<'a>(
-    ids: &'a [String],
-    names: &'a Display,
-) -> impl Iterator<Item = (&'a str, &'a str, bool)> {
-    ids.iter().flat_map(move |id| {
-        let name = names.get(id).map(|n| (n.as_str(), id.as_str(), true));
-        name.into_iter().chain([(id.as_str(), id.as_str(), false)])
-    })
+fn keys<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)> {
+    ids.iter()
+        .flat_map(|id| {
+            let name = names.get(id).map(|n| (n.clone(), id.as_str(), true));
+            name.into_iter().chain([(id.clone(), id.as_str(), false)])
+        })
+        .collect()
+}
+
+/// Every way to write a role that `@` can take: its names and ids, and the unique runs of words.
+fn every<'a>(ids: &'a [String], names: &Display) -> Vec<(String, &'a str, bool)> {
+    let mut all = keys(ids, names);
+    all.extend(unique(ids, names));
+    all
 }
 
 /// A role's name or id written at the start of a text.
@@ -73,17 +125,13 @@ pub(super) fn runs_on(c: char, named: bool) -> bool {
     c.is_alphanumeric() || (!named && (c == '-' || c == '_'))
 }
 
-/// The longest display name or id that `text` starts with and that ends there: nothing follows,
-/// or a space or punctuation does ([`runs_on`]). A name is read whatever its case, and so is an
-/// id unless `exact_ids`.
-pub(super) fn longest<'a>(
-    text: &str,
-    ids: &'a [String],
-    names: &'a Display,
-    exact_ids: bool,
-) -> Option<Match<'a>> {
+/// The longest of `ways` that `text` starts with and that ends there: nothing follows, or a space
+/// or punctuation does ([`runs_on`]). A name is read whatever its case, and so is an id unless
+/// `exact_ids`.
+fn best<'a>(ways: &[(String, &'a str, bool)], text: &str, exact_ids: bool) -> Option<Match<'a>> {
     let mut best: Option<Match<'a>> = None;
-    for (key, id, named) in keys(ids, names) {
+    for (key, id, named) in ways {
+        let key = key.as_str();
         let Some(head) = text.get(..key.len()) else {
             continue;
         };
@@ -94,22 +142,35 @@ pub(super) fn longest<'a>(
         let ends = !text[key.len()..]
             .chars()
             .next()
-            .is_some_and(|c| runs_on(c, named));
+            .is_some_and(|c| runs_on(c, *named));
         // A role's name may be its own id: the name is taken.
         if same && ends && best.is_none_or(|b| key.len() > b.len) {
             best = Some(Match {
                 id,
                 len: key.len(),
-                named,
+                named: *named,
             });
         }
     }
     best
 }
 
-/// Whether `text` could still grow into a longer name or id.
+/// The longest display name or id that `text` starts with and that ends there, else the longest
+/// run of words one role holds ([`unique`]). A full name or an id always wins over a run.
+pub(super) fn longest<'a>(
+    text: &str,
+    ids: &'a [String],
+    names: &Display,
+    exact_ids: bool,
+) -> Option<Match<'a>> {
+    best(&keys(ids, names), text, exact_ids).or_else(|| best(&unique(ids, names), text, exact_ids))
+}
+
+/// Whether `text` could still grow into a longer name, id or run of words.
 pub(super) fn waiting(text: &str, ids: &[String], names: &Display) -> bool {
-    keys(ids, names).any(|(key, _, _)| key.len() > text.len() && starts(key, text))
+    every(ids, names)
+        .iter()
+        .any(|(key, _, _)| key.len() > text.len() && starts(key, text))
 }
 
 /// Whether a picker stays open on the text typed after its `@`: while it may still become a
@@ -157,7 +218,9 @@ pub(super) fn typed<'a>(
     }
     let held = || {
         let written = &text[..m.len];
-        keys(ids, names).any(|(k, _, _)| k.len() > m.len && starts(k, written))
+        every(ids, names)
+            .iter()
+            .any(|(k, _, _)| k.len() > m.len && starts(k, written))
     };
     match m.named || rest.starts_with(' ') || held() {
         true => Typed::Role(m),
@@ -224,6 +287,107 @@ mod tests {
         assert_eq!(read("design ", false), role("design", 6));
         assert_eq!(read("design,", false), Some(None));
         assert_eq!(read("design", true), Some(None));
+    }
+
+    /// Reads `text` against the roles `ids` and `names`, as [`typed`] does.
+    fn read_in(
+        ids: &[String],
+        names: &Display,
+        text: &str,
+        ended: bool,
+    ) -> Option<Option<(String, usize)>> {
+        match typed(text, ids, names, false, ended) {
+            Typed::Wait => None,
+            Typed::Role(m) => Some(Some((m.id.to_owned(), m.len))),
+            Typed::Nothing => Some(None),
+        }
+    }
+
+    /// Three roles, with `chief` shown as `name` and the other two with no display name. No id is
+    /// a word of a name, so a word is read as a run and not as an id.
+    fn one(name: &str) -> (Vec<String>, Display) {
+        let ids = vec![
+            "sunrise".to_owned(),
+            "chief".to_owned(),
+            "design".to_owned(),
+        ];
+        let names = [("chief".to_owned(), name.to_owned())].into();
+        (ids, names)
+    }
+
+    fn role(id: &str, len: usize) -> Option<Option<(String, usize)>> {
+        Some(Some((id.to_owned(), len)))
+    }
+
+    #[test]
+    fn a_last_word_names_its_role_whatever_its_case() {
+        let (ids, names) = one("Chief Night Owl");
+        assert_eq!(read_in(&ids, &names, "owl ", false), role("chief", 3));
+        assert_eq!(read_in(&ids, &names, "OWL,", false), role("chief", 3));
+        assert_eq!(read_in(&ids, &names, "owl", true), role("chief", 3));
+        assert_eq!(read_in(&ids, &names, "Night Owl ", false), role("chief", 9));
+        assert_eq!(read_in(&ids, &names, "night owl-", false), role("chief", 9));
+        assert_eq!(read_in(&ids, &names, "chief night owl", false), None);
+        assert_eq!(
+            read_in(&ids, &names, "chief night owl", true),
+            role("chief", 15)
+        );
+    }
+
+    #[test]
+    fn a_word_two_roles_hold_names_nobody_and_both_are_listed() {
+        let ids = vec!["chief".to_owned(), "design".to_owned()];
+        let names: Display = [
+            ("chief".to_owned(), "Night Owl".to_owned()),
+            ("design".to_owned(), "Keeper Owl".to_owned()),
+        ]
+        .into();
+        assert_eq!(read_in(&ids, &names, "owl ", false), Some(None));
+        assert_eq!(read_in(&ids, &names, "owl", true), Some(None));
+        assert_eq!(read_in(&ids, &names, "keeper x", false), role("design", 6));
+        assert!(listed("chief", &names, "owl"));
+        assert!(listed("design", &names, "owl"));
+    }
+
+    #[test]
+    fn an_id_beats_another_roles_word() {
+        let ids = vec!["night".to_owned(), "chief".to_owned()];
+        let names: Display = [("chief".to_owned(), "Chief Night Owl".to_owned())].into();
+        assert_eq!(read_in(&ids, &names, "night", true), role("night", 5));
+        assert_eq!(read_in(&ids, &names, "night x", false), role("night", 5));
+    }
+
+    #[test]
+    fn a_full_name_still_wins_over_a_run() {
+        let (ids, names) = one("Night Owl");
+        assert_eq!(read_in(&ids, &names, "Night Owl ", false), role("chief", 9));
+        assert_eq!(read_in(&ids, &names, "Owl ", false), role("chief", 3));
+    }
+
+    #[test]
+    fn a_run_waits_for_its_next_word_and_settles_when_ruled_out() {
+        let (ids, names) = one("Chief Night Owl");
+        assert_eq!(read_in(&ids, &names, "Night ", false), None);
+        assert_eq!(read_in(&ids, &names, "Night x", false), role("chief", 5));
+        assert_eq!(read_in(&ids, &names, "Night", true), role("chief", 5));
+    }
+
+    #[test]
+    fn a_word_followed_by_punctuation_counts_and_one_inside_a_word_does_not() {
+        let (ids, names) = one("Chief Night Owl");
+        assert_eq!(read_in(&ids, &names, "Owl,", false), role("chief", 3));
+        assert_eq!(read_in(&ids, &names, "Owlet ", false), Some(None));
+        assert_eq!(read_in(&ids, &names, "Owlet", true), Some(None));
+        assert_eq!(read_in(&ids, &names, "wl ", false), Some(None));
+    }
+
+    #[test]
+    fn a_word_of_a_name_is_listed_from_its_start_and_not_mid_word() {
+        let (_, names) = one("Chief Night Owl");
+        assert!(listed("chief", &names, "ow"));
+        assert!(listed("chief", &names, "night o"));
+        assert!(!listed("chief", &names, "hief n"));
+        assert!(!listed("chief", &names, "wl"));
     }
 
     #[test]

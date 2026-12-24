@@ -340,3 +340,38 @@ fn the_reply_list_is_drawn_with_names() {
     rt.frame(1.0);
     crate::ui_tests::compare(&mut rt, "reply-named-phone");
 }
+
+#[test]
+fn a_word_of_a_name_names_its_role_on_both_boxes() {
+    for (size, typed, body, tags) in [
+        (PHONE, "@owl go", "@design go", json!(["design"])),
+        (PHONE, "@OWL, go", "@design, go", json!(["design"])),
+        (PHONE, "@Owlet go", "@Owlet go", json!([])),
+        (MAC, "@owl go", "@design go", json!(["design"])),
+        (MAC, "@OWL, go", "@design, go", json!(["design"])),
+        (MAC, "@Owlet go", "@Owlet go", json!([])),
+    ] {
+        let fake = named();
+        let mut rt = reply(&fake, size);
+        type_in(&mut rt, typed);
+        crate::ui_tests::tap(&mut rt, "send");
+        let sent = sent(&mut rt, &fake);
+        assert_eq!((sent[0].0.as_str(), &sent[0].1), (body, &tags), "{typed}");
+    }
+}
+
+#[test]
+fn the_list_finds_a_role_by_a_later_word_but_not_by_letters_inside_one() {
+    let fake = named();
+    let mut rt = reply(&fake, PHONE);
+    type_in(&mut rt, "@owl");
+    assert!(has(&rt, "reply-choice-design"));
+    crate::ui_tests::compare(&mut rt, "reply-word-phone");
+    crate::ui_tests::tap(&mut rt, "reply-choice-design");
+    assert_eq!(draft(&mut rt), "@Night Owl ");
+
+    let fake = named();
+    let mut rt = reply(&fake, PHONE);
+    type_in(&mut rt, "@wl");
+    assert!(!has(&rt, "reply-choice-design"));
+}
