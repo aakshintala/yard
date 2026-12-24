@@ -118,6 +118,18 @@ fn the_text_filter_keeps_the_rows_whose_title_or_id_holds_it() {
 }
 
 #[test]
+fn a_menu_opens_with_a_ticket_beside_the_list() {
+    let mut rt = listed(WIDEST);
+    click(&mut rt, "tickets-row-t-55");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Ticket(t)
+            if !matches!(t.read, crate::ui::ticket::Read::Loading))
+    });
+    click(&mut rt, "tickets-state");
+    assert!(has(&rt, "pick-state-0"), "the State menu's choices are not drawn");
+}
+
+#[test]
 fn the_menus_set_each_filter_on_the_mac() {
     let mut rt = listed(WIDEST);
     for pill in [
