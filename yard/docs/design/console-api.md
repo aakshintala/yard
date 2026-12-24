@@ -2364,9 +2364,15 @@ Then its events in order, each with its time. `usage` and `call1_usage` are not 
 
 - Told: folded to one line, "Instructions" and their first words, for the first instructions and later ones alike. The line is a button, named by those words, with an open or closed state, and works from the keyboard. Open, the text whole is under it, drawn as a message is.
 - Said: the message whole, with no name.
-- Tool: a command, folded to one line that says what it did, and opening to what went in and then what came out (below).
+- Tool: a command, folded to one line that says what it did, and opening to what went in and then what came out. Commands with no other listed event between them are one group, folded to one line together (both below).
 - Compacted: one quiet line, "Context compacted", with the sizes before and after when the harness gave them.
 - End: "Ended", the status, the limit when one stopped it, the retries when there were any, and the harness's text, as plain text, when it isn't the last message again.
+
+**Group.** Two or more consecutive commands make a group, folded at first to one line: the count, "<n> failed" in the danger colour when any did, and how long they took, as "3 commands", "1 failed", "4 min". Only a listed event ends a group: `usage` and `call1_usage` between or after commands are inside it. A failed command is folded like the rest. A command with no other beside it is shown as the command itself, with no group line. Events keep the order of their numbers, whatever their times.
+
+- Its time runs from its first command to the next listed event after it. With none after it, a running run shows the time so far, brought up to date by each refresh, and an ended run the time up to `ended_at`, usage events after its last command or not (D-1572-1). A time that isn't known is left out: a job that ended while its run has no `ended_at` gives none.
+- The line is a button named by its words ("3 commands, 1 failed, 4 min"), with an open or closed state, and works from the keyboard. Open, a line for each command is under it, each folding and opening by itself.
+- While the run goes on, a new command joins the last group, or starts the next one after a message. When a second command joins a lone one, the group is folded, unless the reader had the lone command open: then the group is open with that command still open, so what was being read stays in view and doesn't move (D-1572-1). Once formed, the group folds and opens like any other.
 
 **Command.** The line is "Ran" and the command, "Read" and the path, "Edited" or "Wrote" and the path, otherwise the tool's name and its input as stored, and "Failed" in the danger colour when it failed. It is one line, cut with "…", and at larger text sizes wraps as other cut lines do; it says the first line that isn't blank, and no more than 120 characters of it. It is a button with an open or closed state that works from the keyboard, and its name is the words the line draws at its width, up to the "…" where it is cut, and ", Failed" when it failed; never the words the cut hides. Open, it shows in the fixed-width face, as plain text, in this order:
 
@@ -2380,7 +2386,7 @@ The line is read from the input by the tool's name and fields: a shell is `Bash`
 
 A message and opened instructions are drawn exactly as a post on the board is, by the same code: Markdown, with links, and `#<n>`, `t-<n>` and the rest going where they go in a post of the run's ticket; HTML shows as text and no picture is loaded. The same agents write the posts, so a run's messages need no stricter rule. A command's input and output stay plain, because they are not Markdown. A run whose events were deleted by age says so in place of its events.
 
-While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes, as the ticket page reads its current phase. What was opened stays open. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move; the run's last events are no exception. Opening or folding instructions or a command leaves its line where it is. A search hit in folded instructions or a folded command, in what went in or what came out, opens it, scrolls to its line and marks it. Once `ended_at` is set the page stops asking. There is no Refresh control.
+While `ended_at` is `null` the page asks `after=<the last n it holds>` on each refresh and appends what comes, as the ticket page reads its current phase. What was opened stays open. When the end of the events was in view before the append it is in view after it; otherwise the reader's place does not move; the run's last events are no exception. Opening or folding instructions, a command or a group leaves its line where it is. A search hit in folded instructions or a folded command, in what went in or what came out, opens it, and the group it is in, scrolls to its line and marks it. Once `ended_at` is set the page stops asking. There is no Refresh control.
 
 ### GET /api/sessions/search
 

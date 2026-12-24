@@ -237,6 +237,7 @@ fn a_post_written_while_a_prompt_is_built_is_listed_only_by_the_next() {
         shown_seq: held.shown_seq.unwrap(),
         read_at,
         shown_event: held.shown_event,
+        shown_action: 0,
         fixed_hash: held.fixed_hash,
     };
     let subject = Subject::parse(&row.subject).unwrap();
@@ -250,7 +251,7 @@ fn a_post_written_while_a_prompt_is_built_is_listed_only_by_the_next() {
 
     // The prompt recorded `read_at`: the next lists the rest, once.
     h.store
-        .record_prompt(held.id, read_at, held.shown_event, "", "job")
+        .record_prompt(held.id, read_at, held.shown_event, 0, "", "job")
         .unwrap();
     let next = next_brief(&h, "two");
     let listed = section(&next, UNSTARTED_PART);
@@ -371,4 +372,38 @@ fn a_lone_roles_unnamed_reply_is_taken_in_a_thread_yardd_wrote() {
     let own = h.post(ROLE, "owner", PostKind::Post, None);
     let refused = unnamed(&h, ROLE, own).unwrap_err().to_string();
     assert!(refused.contains("reach nobody"), "{refused}");
+}
+
+/// t-1472: a resumed session's prompt keeps to its subject's ticket as a
+/// fresh brief does, and the unstarted posts are listed still.
+#[test]
+fn a_resumed_prompt_keeps_to_its_ticket_and_still_lists_an_unstarted_post() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let t2 = ticket(&h.store, "two", &[]).id;
+    h.settled_park(t1);
+    h.jobs.hold(true);
+    h.park(t2);
+    let [other] = h.tick().try_into().unwrap();
+    h.writing(Some(other));
+    let kept = h.post_on(ROLE, "surveyor", t1);
+    let unrelated = h.post_on(ROLE, "surveyor", t2);
+    h.writing(None);
+    let post = fyi(&h, None, "Read this later");
+    let prompt = h.resumed_park(t1);
+    let headlines = section(&prompt, crate::brief::HEADLINES);
+    assert!(
+        headlines.contains(&format!("topic opened P-{kept}")),
+        "{prompt}"
+    );
+    assert!(!headlines.contains(&format!("P-{unrelated}")), "{prompt}");
+    let listed = section(&prompt, UNSTARTED_PART);
+    assert!(
+        listed.contains(&format!("- P-{post} in thread")),
+        "{prompt}"
+    );
+    let factory = section(&prompt, "The factory now");
+    assert!(!factory.contains("t-2"), "{prompt}");
+    assert!(factory.contains("1 parked,"), "{prompt}");
 }

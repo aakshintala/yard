@@ -13,7 +13,8 @@ fn with_keys(keys: &str) -> String {
 }
 
 fn subjects(text: &str) -> Result<Subjects, String> {
-    let config = Config::parse(text, Path::new("/tmp")).map_err(|e| e.to_string())?;
+    let config =
+        Config::parse(text, &crate::testing::temp_path("subjects")).map_err(|e| e.to_string())?;
     Ok(Subjects::of(config.repos.get("example/widgets")))
 }
 

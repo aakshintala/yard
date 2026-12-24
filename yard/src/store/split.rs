@@ -147,6 +147,15 @@ impl Store {
         }))
     }
 
+    /// Whether `ticket` is part of split work: a `ticket.split` is on its
+    /// record, as a slice or as the ticket that was split.
+    pub fn is_split_work(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .any(|row| row.name == TICKET_SPLIT))
+    }
+
     /// Whether the ticket's newest questions pass asked questions with no
     /// estimate, or one over `split_lines`, and no split: once they are answered the
     /// pass runs again, and the size check with it.
