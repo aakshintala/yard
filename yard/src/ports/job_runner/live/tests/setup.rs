@@ -612,3 +612,32 @@ pub(super) fn recorded(name: &str) -> String {
 pub(super) fn running(pid: &str) -> bool {
     process_start(pid.trim().parse().unwrap()).is_some()
 }
+
+/// `log` of a check without the note the supervisor appends off Linux for an
+/// unrelated orphan of the user whose environment it could not read: the
+/// blank line before the note, and the note alone on the last line. Any other
+/// text stays, the note for processes the check started that still run too.
+pub(super) fn without_unread_note(log: &str) -> &str {
+    const START: &str = "yard: could not tell whether processes [";
+    const END: &str =
+        "] belong to the check: they began while it ran and their environment is hidden";
+    let body = log.strip_suffix('\n').unwrap_or(log);
+    let Some((head, last)) = body.rsplit_once('\n') else {
+        return log;
+    };
+    let Some(pids) = last
+        .strip_prefix(START)
+        .and_then(|rest| rest.strip_suffix(END))
+    else {
+        return log;
+    };
+    let listed = !pids.is_empty()
+        && pids
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',' || c == ' ');
+    if listed && (head.is_empty() || head.ends_with('\n')) {
+        &log[..head.len()]
+    } else {
+        log
+    }
+}
