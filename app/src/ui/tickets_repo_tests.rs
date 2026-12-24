@@ -5,7 +5,7 @@ use std::sync::Arc;
 use rune::Runtime;
 use rune::prefs::Prefs;
 
-use super::super::{Filter, Tab, arrive, drawn, open, settled};
+use super::super::{Act, Filter, Tab, apply, arrive, drawn, open, settled};
 use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
@@ -196,6 +196,44 @@ fn the_choice_holds_after_a_relaunch_and_a_filtered_arrival_leaves_it() {
         until(&mut rt, settled);
         assert_eq!(rows(&rt), fiber, "{size:?}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[test]
+fn a_kept_repository_holds_after_a_relaunch_while_it_is_the_only_one_read() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/tickets", page(&[(10, "a/fiber", "ready")], None));
+        fake.serve(
+            CLOSED,
+            page(&[(9, "a/yard", "done"), (8, "a/fiber", "done")], None),
+        );
+        fake.serve(
+            "/api/tickets?state=closed&repo=a/fiber",
+            page(&[(8, "a/fiber", "done")], None),
+        );
+        let mut prefs = kept(KEPT);
+        crate::prefs::set(&mut prefs, KEPT_REPO, &Some("a/fiber")).unwrap();
+        let mut rt = listed_on(&fake, prefs, size);
+        assert!(!has(&rt, ALL), "{size:?}");
+        assert_eq!(rows(&rt), ["t-10"], "{size:?}");
+        assert_eq!(times(&rt, "Fiber"), 0, "{size:?}");
+
+        rt.update(|st, _| {
+            let uid = drawn(st).unwrap().uid;
+            apply(st, uid, Act::Tab(Tab::Done));
+        });
+        until(&mut rt, done_read);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rows(&rt), ["t-8"], "{size:?}");
+        assert_eq!(times(&rt, "Fiber"), 0, "{size:?}");
+        let asked = fake.asked();
+        let closed: Vec<_> = asked.iter().filter(|u| u.contains("state=closed")).collect();
+        assert!(!closed.is_empty(), "{size:?}");
+        assert!(
+            closed.iter().all(|u| u.ends_with("&repo=a/fiber")),
+            "{closed:?}"
+        );
     }
 }
 

@@ -38,12 +38,13 @@ impl Choice {
         choice
     }
 
-    /// The repository shown, `None` for every one. With fewer than two read there is no switch,
-    /// and a kept choice waits, stored, for a ticket of its repository to be read.
+    /// The repository shown, `None` for every one. A kept choice waits, stored, for a ticket of
+    /// its repository to be read; it then holds even while that is the only one read and no
+    /// switch is drawn.
     pub(super) fn current(&self) -> Option<&str> {
         self.picked
             .as_deref()
-            .filter(|p| self.pressed || (self.seen.len() > 1 && self.seen.iter().any(|s| s == p)))
+            .filter(|p| self.pressed || self.seen.iter().any(|s| s == p))
     }
 
     /// Whether a row of the repository `full` is shown.
