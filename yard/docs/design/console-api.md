@@ -1116,6 +1116,7 @@ A channel is a place to talk: something such as one design being built, or a flo
 | `yard work open --keeper <role> ...` | Adds a channel with a keeper | Any role and the owner; the triage role is asked first |
 | `yard topic place <topic> --work <slug>`, or `--general` | Sets the root's `work`, and writes an `event` in the thread | Any role and the owner; the triage role is asked first |
 | `yard post ... --work <slug>` on a root | Opens the thread already placed | Anyone who may post the root |
+| `yard work edit <slug> [--name <text>] [--scope <one line>] [--keeper <role> \| --no-keeper]` | Changes a channel's name, purpose or keeper ("Editing and names") | The owner; a role, for the name and purpose of a channel it opened or keeps |
 | `yard work hide <slug>`, `yard work show <slug>` | Hides or shows a channel | The owner |
 
 The triage role is `[console] triage`; unset, the role of the first repo in config order (amended: owner 2026-12-19, one role per repo).
@@ -1131,7 +1132,13 @@ The triage role is `[console] triage`; unset, the role of the first repo in conf
 | Finding it | "Hidden channels" is a row at the foot of Channels while any is hidden. It lists them by latest post; a press opens the channel, whose header then offers "Show in sidebar". Search finds a hidden channel and its threads |
 | Alerts | An alert to the owner is a thread root. `yardd` places an alert about a ticket by a rule it can compute: the channel (never one with a keeper) of the newest thread whose `ticket` is that ticket and whose root has a `work`; General when there is none, and for an alert about no ticket. There is no alerts channel: Needs you already says what needs the owner |
 
-Editing and names (t-1507, D-1507-1). `POST /api/works/{slug}` changes a channel's `name`, `scope` and `keeper`. Only the owner changes a channel. Its slug never changes, so its threads, tickets, shelf and links stay.
+Editing and names (t-1507, D-1507-1). `POST /api/works/{slug}` and `yard work edit` change a channel's `name`, `scope` (its purpose) and `keeper`. Its slug never changes, so its threads, tickets, shelf and links stay. Who may change what (D-1562-1):
+
+- The owner changes any channel's name, purpose and keeper, in the app or with `yard work edit`.
+- A configured role changes the name and purpose of a channel it opened or keeps, with `yard work edit`. Being keeper now is what counts: a former keeper who didn't open it can't.
+- Only the owner changes a keeper. From a role, `--keeper` or `--no-keeper` is refused whole: a name or purpose in the same command isn't changed either.
+- A build or review job, or a role that neither opened nor keeps the channel, is refused, and the message says who may change it.
+- The role is taken from the caller's token, never from an option. Every change is recorded in `work_events` with who made it, as the console's write is.
 
 | Item | Rule |
 |---|---|

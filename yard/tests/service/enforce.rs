@@ -662,6 +662,43 @@ fn a_lane_files_no_ticket_with_a_host_mark_under_any_enforce() {
     }
 }
 
+/// t-1562: `work edit` records the role its token names, under every
+/// `enforce` value, whatever name the request carries; a lane is refused.
+#[test]
+fn work_edit_takes_its_writer_from_the_token() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("work-edit-{enforce}"), enforce);
+        let flywheel = role_token(&world, "flywheel");
+        let open = [
+            "work", "open", "--name", "Kiln", "--slug", "kiln", "--scope", "S",
+        ];
+        let response = ask_as(&world, &open, role_uid(), Some(&flywheel));
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
+
+        let args = [
+            "yard", "--config", "c", "work", "edit", "kiln", "--name", "Ovens",
+        ];
+        let mut command = Cli::try_parse_from(args).unwrap().command;
+        yard::cli::set_by(&mut command, "owner", true);
+        let request = Request {
+            command,
+            stdin: String::new(),
+            token: Some(flywheel.clone()),
+        };
+        let response = world.server().answer_from(&request, role_uid());
+        assert!(matches!(response, Response::Ok(_)), "{response:?}");
+        let events = world.store.work_events().unwrap();
+        assert_eq!(events[0].payload["by"], "flywheel", "{enforce}");
+
+        let ticket = world.ticket("Fire it", TicketKind::Task);
+        let lane = lane_token(&world, ticket);
+        let edit = ["work", "edit", "kiln", "--name", "Hearth"];
+        let error = refusal(ask_as(&world, &edit, role_uid(), Some(&lane)));
+        assert!(error.contains("opened or keeps it"), "{enforce}: {error}");
+        assert_eq!(world.store.work("kiln").unwrap().name, "Ovens");
+    }
+}
+
 /// t-1188: `card withdraw` is held to the caller's own name under every
 /// `enforce` value. Another role naming the asker with `--by` is refused and
 /// the question stays; the asker's own call, with or without `--by`, works.

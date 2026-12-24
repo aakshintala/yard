@@ -13,9 +13,8 @@ use serde_json::{Value, json};
 
 use crate::store::OWNER;
 use crate::store::{
-    ANSWER_MAX_BYTES, DecisionKind, Edited, NewPost, NewWork, Post, PostKind, Pressed,
-    QuestionBody, QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit,
-    check_title,
+    ANSWER_MAX_BYTES, DecisionKind, NewPost, NewWork, Post, PostKind, Pressed, QuestionBody,
+    QuestionCard, ShelfPlace, Store, StoreError, SummaryLimits, WorkEdit, check_title,
 };
 use crate::types::TicketId;
 
@@ -484,13 +483,9 @@ fn edit_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option<i
         scope,
         keeper,
     };
-    let Edited { work, staying } = store.edit_work(slug, &edit, OWNER)?;
-    let text = match staying {
-        0 => format!("Channel {} saved", work.name),
-        1 => "1 ticket stays in this channel; new ones can't be added".to_string(),
-        n => format!("{n} tickets stay in this channel; new ones can't be added"),
-    };
-    Ok((json!({ "ok": true, "text": text, "slug": work.slug }), None))
+    let edited = store.edit_work(slug, &edit, OWNER)?;
+    let (text, slug) = (edited.text(), edited.work.slug);
+    Ok((json!({ "ok": true, "text": text, "slug": slug }), None))
 }
 
 #[derive(Deserialize)]

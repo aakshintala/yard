@@ -385,7 +385,10 @@ impl Server {
                 }
             );
             let typed = files && matches!(caller.actor, super::actor::Actor::Admin);
-            set_by(&mut request.command, &caller.actor.name(), files && !typed);
+            // `work edit` takes no `--by`: a request carrying one is
+            // overwritten too.
+            let overwrite = (files && !typed) || authz::edits_a_channel(&request.command);
+            set_by(&mut request.command, &caller.actor.name(), overwrite);
             if let Command::Claim(ClaimArgs { holder, .. }) = &mut request.command
                 && holder.is_none()
             {

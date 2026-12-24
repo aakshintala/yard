@@ -78,6 +78,7 @@ mod ticket_args;
 mod tickets;
 mod topic_list;
 pub mod variant_args;
+mod works;
 pub use activation::*;
 pub use args::*;
 pub use board::*;
@@ -348,7 +349,7 @@ pub enum Command {
     /// the reactions of 5 seconds. Reacting twice with one emoji does
     /// nothing.
     React(ReactArgs),
-    /// Open, list, hide and show channels.
+    /// Open, edit, list, hide and show channels.
     Work {
         #[command(subcommand)]
         command: WorkCommand,
@@ -1958,6 +1959,9 @@ pub fn execute_store_on(
             let text = work.slug.clone();
             Output::new(work, text)
         }
+        Command::Work {
+            command: command @ WorkCommand::Edit { .. },
+        } => works::edit(command, store),
         Command::Role {
             command:
                 RoleCommand::Mark {
