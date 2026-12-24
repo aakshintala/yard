@@ -300,19 +300,23 @@ Decided (P-12472, ratified with conditions in P-12474; D-1727-1), not built: rol
 3. What goes through it. Start, stop, messages to a running session, results, and finding running sessions after a `yardd` restart. The role's plain helper jobs run there too. `yardd` opens no file in a role's home.
 4. Token. Each session's token is bound to the role's account and used over the local socket, not the network address. It is refused from any other account.
 5. Files the role may read but not change. Its charter, the authority file, and the hooks and permission rules `yardd` writes for each session. They sit in a folder `yardd` owns, outside the role's home.
-6. Files the role owns. Job folders, temp, saved conversations, its Claude login and its own clone of each repo it uses. Conversations start fresh once; nothing is copied.
+6. Files the role owns. Job folders, temp, saved conversations and saved memory, its Claude login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run. `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
 7. Building. Role accounts get no Rust tools and no access to lane worktrees. A role that must build uses `yard job run --slot`.
-8. `fiber-qa`. The key moves to Fiber's account and is removed from `yard`'s. That account also gets the `fiber-qa` SSH config block, with its `IdentityFile` path changed, its `known_hosts` entries and the `.gitconfig` settings. The key leaves `yard`'s home only after login and a test push work from the new account.
-9. Switch. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
+8. Keys and settings. Every role account, not only Fiber's, has its own SSH key for its test machine: `fiber-qa` for Fiber's role and `yard-test` for yard's. It also has the matching SSH config block, with its `IdentityFile` path changed to that key, the `known_hosts` entries, and the `.gitconfig` settings: name and email, the `yard credential` helper, and the rewrite from SSH to HTTPS. Each key leaves `yard`'s home only after login works from the new account, and for `fiber-qa` a test push too.
+9. Switch. Fiber's role moves first. Yard's role follows after a day without trouble, so it can still fix yard if the first move breaks something. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
 10. Enforcement. `enforce = "on"` is refused while any role session would still run as `yardd`'s user.
 
 Deploys: before the first role moves, every role runner is in the update helper's `services`, behind its gate, and checked by `yard doctor`.
 
 Proof on the VM, before rh2. From a role account, each of these fails: reading the store, the keys, another role's home or a lane worktree; connecting to another role's runner; using another role's token; ratifying its own decision; and changing its charter. A session can be stopped, messaged, and picked up after a `yardd` restart. A deploy and a rollback are each made while a role session runs: the session survives both and the runner ends on the right build.
 
+Two more tests, both passed before any role moves. Each needs a real harness login on the VM, which needs the owner's yes first:
+- A conversation started under the old account resumes in the new one with its memory.
+- A conversation is deleted on purpose, and the role starts again from yard alone. What it no longer knows is listed, and whatever matters becomes a ticket on what yard keeps.
+
 Not closed by this: a role can still change its own Claude settings in its home, as it can today.
 
-Cost: one Claude login per role, done by the owner, and one fresh start per role. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+Cost: one Claude login per role, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
 
 ### Lanes share one user
 
