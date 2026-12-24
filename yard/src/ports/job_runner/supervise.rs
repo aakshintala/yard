@@ -195,6 +195,8 @@ struct Args {
     /// A builtin job's supervisor listens here too, for a worker that
     /// cannot enter the job's directory.
     send_socket: Option<PathBuf>,
+    /// The one user it takes a `send` from, when given.
+    sender_uid: Option<u32>,
     /// A split check's `check_test`, run once the command passes.
     then: Option<OsString>,
     /// With `--then`: a limit on both halves together, besides each
@@ -219,6 +221,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         builtin: false,
         own_uid_sends: false,
         send_socket: None,
+        sender_uid: None,
         then: None,
         total: None,
         command: Vec::new(),
@@ -266,6 +269,11 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
             Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
+            Some("--sender-uid") => {
+                let uid = value()?;
+                let uid = uid.to_str().and_then(|uid| uid.parse().ok());
+                parsed.sender_uid = Some(uid.ok_or("bad --sender-uid")?);
+            }
             Some("--total-timeout-ms") => {
                 let ms = value()?;
                 let ms = ms.to_str().and_then(|ms| ms.parse().ok());
@@ -283,7 +291,7 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         || parsed.command.is_empty() != parsed.builtin
         || (parsed.builtin && parsed.then.is_some())
     {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms> [--total-timeout-ms <ms>]] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] [--runner <pid>] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms> [--total-timeout-ms <ms>]] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] [--runner <pid>] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>] [--sender-uid <uid>])".into());
     }
     Ok(parsed)
 }
@@ -348,6 +356,7 @@ pub fn main(args: &[OsString]) -> i32 {
                     args.job_timeout,
                     args.own_uid_sends,
                     args.send_socket.as_deref(),
+                    args.sender_uid,
                 )
             }),
         false => run(&args, check),

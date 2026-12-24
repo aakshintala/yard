@@ -130,6 +130,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         review: false,
         socket: None,
         remote: None,
+        role: None,
     }
 }
 
@@ -1256,6 +1257,7 @@ mod refused_host;
 mod restarts;
 mod results;
 mod review;
+mod role;
 mod rotation;
 mod seed;
 mod serving;

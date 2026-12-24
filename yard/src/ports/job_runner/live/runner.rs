@@ -343,6 +343,9 @@ impl LiveJobRunner {
         if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
             command.arg("--send-socket").arg(sends.join(key));
         }
+        if let Some(uid) = self.config.sender_uid {
+            command.arg("--sender-uid").arg(uid.to_string());
+        }
         command.env("PATH", &self.config.path);
         if kind == JobKind::Activation {
             let mut git = self.git.clone();

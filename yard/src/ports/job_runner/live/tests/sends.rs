@@ -64,6 +64,47 @@ fn a_send_from_the_jobs_own_uid_is_refused_and_counted() {
     assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(1));
 }
 
+/// worker.md section 7: under a role runner the supervisor takes a `send`
+/// from the one user it was started with. Here that is another uid, so the
+/// test, which is the supervisor's own user and not the named one, is
+/// refused on `ctl` and on the send socket, even on a one-user host.
+#[test]
+fn a_role_sessions_supervisor_takes_a_send_from_the_named_user_alone() {
+    let setup = Setup::new("sendrole");
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.before"), init + "\n").unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "cat \"$dir/claude.before\"\ncat > \"$dir/claude.read\" &\n",
+    )
+    .unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.own_uid_sends = true;
+    // SAFETY: geteuid cannot fail.
+    config.sender_uid = Some(unsafe { libc::geteuid() }.wrapping_add(1));
+    let sends = setup.root.join("sends");
+    config.send_dir = Some(sends.clone());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let _witness = Witness::new(setup.job_dir(key));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    wait_for_session(&setup.job_dir(key));
+
+    let on_ctl = runner.send(&job, DECISION);
+    assert!(on_ctl.is_err(), "{on_ctl:?}");
+    let on_socket = builtin::post(&sends.join(key), DECISION).unwrap().answer();
+    assert!(on_socket.is_err(), "{on_socket:?}");
+    runner.stop(key).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
+    assert_eq!(fs::read_to_string(setup.bin("claude.read")).unwrap(), "");
+    assert_eq!(runner.result(&job).unwrap().usage.sends_refused, Some(2));
+}
+
 /// harness.md section 2: where the worker and the jobs are one user, the
 /// supervisor is started to take a `send` from its own uid, and a decision
 /// reaches the running session before its result.

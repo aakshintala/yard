@@ -47,10 +47,12 @@ mod cargo;
 mod edit;
 mod git;
 mod remove;
+mod role;
 mod tools;
 mod watch;
 
 use git::{git, git_out};
+pub use role::RoleRunner;
 pub use tools::TOOLS_GONE;
 pub(crate) use tools::link_version;
 
@@ -245,8 +247,8 @@ impl Runner {
             if self.stopping.load(Ordering::SeqCst) {
                 break;
             }
-            if self.confined && !from_another_user(&stream) {
-                eprintln!("yard runner: refusing a connection from the runner's own user");
+            if let Some(who) = role::refusal(self.config.role.as_ref(), self.confined, &stream) {
+                eprintln!("yard runner: refusing a connection from {who}");
                 continue;
             }
             let runner = self.clone();
@@ -730,7 +732,8 @@ impl Runner {
                     "launch {key}: the order was not started within its {within} s"
                 )));
             }
-            if lease_past(&self.config.lease()) {
+            // A role runner has no worker, so no lease.
+            if self.config.role.is_none() && lease_past(&self.config.lease()) {
                 return Err(failed(format!(
                     "launch {key}: the host's lease with yardd has ended"
                 )));
@@ -781,7 +784,7 @@ impl Runner {
             // the worker's `send` comes from the jobs' own uid.
             let config = LiveConfig {
                 token,
-                own_uid_sends: !self.confined,
+                own_uid_sends: !self.confined && self.config.role.is_none(),
                 ..self.config.live()
             };
             let config = match &order.check {
@@ -1152,7 +1155,9 @@ pub(crate) fn peer_ids(fd: RawFd) -> Option<(u32, u32)> {
 /// Why a confined runner will not start: what it can reach that only the
 /// worker's user may. The token file must be unreadable to it, and the lease
 /// file and its directory unwritable, so a lane can neither read the
-/// worker's token nor extend its own lease. Empty when it is confined.
+/// worker's token nor extend its own lease. A role runner has no lease, and
+/// reaches neither the store nor a key ([`RoleRunner`]). Empty when it is
+/// confined.
 pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
     let mut found = Vec::new();
     if fs::File::open(&config.token_file).is_ok() {
@@ -1160,6 +1165,10 @@ pub fn unconfined(config: &WorkerConfig) -> Vec<String> {
             "it can read the worker's token file {}",
             config.token_file.display()
         ));
+    }
+    if let Some(role) = &config.role {
+        found.extend(role.unconfined());
+        return found;
     }
     let lease = config.lease();
     let writable = |path: &Path| {
@@ -1205,6 +1214,11 @@ struct Args {
 pub fn cli(args: impl IntoIterator<Item = std::ffi::OsString>) -> Result<(), super::WorkerError> {
     let args = <Args as clap::Parser>::parse_from(args);
     let config = WorkerConfig::load(&args.config)?;
+    if config.role.is_some() && !args.confined {
+        return Err(super::WorkerError::Unconfined(
+            "a role's runner starts only with --confined".to_string(),
+        ));
+    }
     if args.confined {
         let found = unconfined(&config);
         if !found.is_empty() {

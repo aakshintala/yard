@@ -24,8 +24,10 @@
 //!   enters when it cannot enter the job's own (`docs/design/worker.md`). A `send` is taken only from a
 //!   user other than the supervisor's own, the worker's, unless the
 //!   supervisor was started with `--own-uid-sends`, as on a host where the
-//!   worker and the jobs are one user; a refused one is closed unanswered
-//!   and counted in the record's `/yard/sendsRefused`.
+//!   worker and the jobs are one user. With `--sender-uid <uid>`, as under a
+//!   role runner, a `send` is taken from that user alone, its own included
+//!   in those refused. A refused one is closed unanswered and counted in the
+//!   record's `/yard/sendsRefused`.
 //!
 //! The harness's own error or limit message goes to `stderr` as it is, and
 //! to the `end` event with its secrets removed: unredacted text is never
@@ -120,13 +122,15 @@ fn invalid(message: String) -> io::Error {
 /// beside it, and a lease that has ended stops the job as [`LOST`].
 /// With `own_uid_sends` a `send` on `ctl` is taken from the supervisor's
 /// own user too. With `send_socket` the supervisor listens there as well,
-/// for a worker that cannot enter the job's directory.
+/// for a worker that cannot enter the job's directory. With `sender_uid` a
+/// `send` on either is taken from that user alone.
 pub fn run(
     dir: &Path,
     lease: Option<(&Path, Duration)>,
     job_timeout: Option<Duration>,
     own_uid_sends: bool,
     send_socket: Option<&Path>,
+    sender_uid: Option<u32>,
 ) -> io::Result<String> {
     let text = fs::read_to_string(dir.join(ORDER))?;
     let order: Order = serde_json::from_str(&text).map_err(|e| invalid(format!("{ORDER}: {e}")))?;
@@ -268,12 +272,17 @@ pub fn run(
         });
     }
     let refused = Arc::new(AtomicU32::new(0));
-    listen(dir, &dir.join(CTL), &handle, own_uid_sends, &refused);
+    let senders = match sender_uid {
+        Some(uid) => Senders::Only(uid),
+        None if own_uid_sends => Senders::Any,
+        None => Senders::Others,
+    };
+    listen(dir, &dir.join(CTL), &handle, senders, &refused);
     if let Some(path) = send_socket {
         if let Some(parent) = path.parent() {
             let _ = make_dir(parent);
         }
-        listen(dir, path, &handle, own_uid_sends, &refused);
+        listen(dir, path, &handle, senders, &refused);
     }
 
     let session = dir.join(SESSION);
@@ -821,7 +830,7 @@ fn make_dir(dir: &Path) -> io::Result<()> {
 /// thread, once it can be. A socket that cannot be made, such as for a path
 /// too long for one, is noted in `supervise.log`: the runner then stops the
 /// job by its session, as for a check, and no message reaches it.
-fn listen(dir: &Path, path: &Path, handle: &Handle, own_uid_sends: bool, refused: &Arc<AtomicU32>) {
+fn listen(dir: &Path, path: &Path, handle: &Handle, senders: Senders, refused: &Arc<AtomicU32>) {
     let _ = fs::remove_file(path);
     let bound = UnixListener::bind(path).and_then(|listener| {
         use std::os::unix::fs::PermissionsExt;
@@ -842,13 +851,35 @@ fn listen(dir: &Path, path: &Path, handle: &Handle, own_uid_sends: bool, refused
             // A client that connects and says nothing holds the loop only
             // this long.
             let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            serve(stream, &handle, own_uid_sends, &refused);
+            serve(stream, &handle, senders, &refused);
         }
     });
 }
 
+/// Whose `send` a supervisor takes.
+#[derive(Clone, Copy)]
+enum Senders {
+    Any,
+    /// Any user but the supervisor's own.
+    Others,
+    /// The user with this uid alone.
+    Only(u32),
+}
+
+impl Senders {
+    fn take(self, stream: &UnixStream) -> bool {
+        use std::os::fd::AsRawFd;
+        match self {
+            Senders::Any => true,
+            Senders::Others => from_another_user(stream),
+            Senders::Only(uid) => crate::worker::runner::peer_ids(stream.as_raw_fd())
+                .is_some_and(|(peer, _)| peer == uid),
+        }
+    }
+}
+
 /// One line on a socket, and its answer.
-fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &AtomicU32) {
+fn serve(stream: UnixStream, handle: &Handle, senders: Senders, refused: &AtomicU32) {
     let mut line = String::new();
     if BufReader::new(&stream).read_line(&mut line).is_err() {
         return;
@@ -860,7 +891,7 @@ fn serve(stream: UnixStream, handle: &Handle, own_uid_sends: bool, refused: &Ato
         "stopping"
     } else if let Some(text) = line.strip_prefix("send ") {
         // A message has a decision's standing: never from a job.
-        if !own_uid_sends && !from_another_user(&stream) {
+        if !senders.take(&stream) {
             refused.fetch_add(1, Ordering::SeqCst);
             return;
         }
@@ -1172,7 +1203,7 @@ mod tests {
             },
         });
         fs::write(job.join(ORDER), order.to_string()).unwrap();
-        let _ = run(&job, None, None, false, None);
+        let _ = run(&job, None, None, false, None, None);
         let sent = fs::read_to_string(job.join("stdin")).unwrap();
         assert!(sent.contains("do the subject"), "{sent}");
         assert!(
