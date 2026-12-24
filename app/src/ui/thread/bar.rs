@@ -369,6 +369,21 @@ mod tests {
     }
 
     #[test]
+    fn escape_closes_a_thread_beside_its_channel() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, WIDE, 10);
+        crate::ui_tests::tap(&mut rt, "thread-place");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "thread-bar"), "a thread is open beside its channel");
+        rt.key(rune::KeyEvent {
+            key: rune::Key::Escape,
+            mods: Default::default(),
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "thread-bar"), "Escape closes the thread");
+    }
+
+    #[test]
     fn close_closes_an_expanded_thread_and_the_channel_takes_the_window() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 10);
