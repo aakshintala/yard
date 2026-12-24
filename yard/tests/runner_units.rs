@@ -1,0 +1,20 @@
+//! What the runner units under `deploy/systemd/` must say (`docs/design/worker.md`,
+//! section 7).
+
+use std::fs;
+use std::path::Path;
+
+/// t-1734: a stopped unit loses its `RuntimeDirectory`, and with it the send
+/// sockets of the jobs still running.
+#[test]
+fn a_runner_unit_keeps_its_runtime_directory_over_a_stop() {
+    let units = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/systemd");
+    for name in ["yard-runner.service", "yard-review-runner.service"] {
+        let unit = fs::read_to_string(units.join(name)).unwrap();
+        let has = |start: &str| unit.lines().any(|line| line.starts_with(start));
+        assert!(
+            !has("RuntimeDirectory=") || has("RuntimeDirectoryPreserve=yes"),
+            "{name} has a RuntimeDirectory= and no RuntimeDirectoryPreserve=yes"
+        );
+    }
+}
