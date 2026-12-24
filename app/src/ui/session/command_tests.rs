@@ -93,16 +93,16 @@ fn a_row_says_the_first_line_with_words_and_no_more_than_it_needs() {
 }
 
 /// Tool event `n`: `name` called with `input`, which answered `result`.
-fn tool(n: i64, name: &str, input: &str, result: &str, failed: bool, left_out: u64) -> Value {
+pub(in crate::ui::session) fn tool(n: i64, name: &str, input: &str, result: &str, failed: bool, left_out: u64) -> Value {
     let meta = json!({"name": name, "result": result, "failed": failed, "left_out": left_out});
     json!({"run": 21, "n": n, "at": 1765380600000_i64 + n, "kind": "tool", "text": input, "meta": meta})
 }
 
-fn said(n: i64) -> Value {
+pub(in crate::ui::session) fn said(n: i64) -> Value {
     json!({"run": 21, "n": n, "at": 1765380600000_i64 + n, "kind": "said", "text": "A line of the log.", "meta": {}})
 }
 
-fn serve(fake: &Fake, tail: &str, ended: Option<i64>, events: &[Value]) {
+pub(in crate::ui::session) fn serve(fake: &Fake, tail: &str, ended: Option<i64>, events: &[Value]) {
     let mut run = serde_json::from_str::<Value>(crate::fixtures::sessions::RUNS[2].1).unwrap()["run"].clone();
     run["id"] = json!(21);
     run["ended_at"] = json!(ended);
@@ -110,7 +110,7 @@ fn serve(fake: &Fake, tail: &str, ended: Option<i64>, events: &[Value]) {
 }
 
 /// Run 21, ended, with `events`, drawn on the phone.
-fn ran(events: &[Value]) -> Runtime<State> {
+pub(in crate::ui::session) fn ran(events: &[Value]) -> Runtime<State> {
     let fake = Arc::new(Fake::console());
     serve(&fake, "", ENDED, events);
     let mut rt = opened(&fake, PHONE, 21, true);
@@ -119,7 +119,7 @@ fn ran(events: &[Value]) -> Runtime<State> {
 }
 
 /// Run 21 with `events` opened by a search hit in event `n`.
-fn hit(n: i64, events: &[Value]) -> Runtime<State> {
+pub(in crate::ui::session) fn hit(n: i64, events: &[Value]) -> Runtime<State> {
     let fake = Arc::new(Fake::console());
     serve(&fake, "", ENDED, events);
     let mut rt = home(&fake, PHONE, true);
@@ -129,8 +129,14 @@ fn hit(n: i64, events: &[Value]) -> Runtime<State> {
     rt
 }
 
-fn toggle(rt: &mut Runtime<State>, n: i64) {
+pub(in crate::ui::session) fn toggle(rt: &mut Runtime<State>, n: i64) {
     rt.click(&format!("command-{n}"));
+    frames(rt);
+}
+
+/// Opens or folds the group whose first command is `id`.
+pub(in crate::ui::session) fn fold_group(rt: &mut Runtime<State>, id: i64) {
+    rt.click(&format!("group-{id}"));
     frames(rt);
 }
 
@@ -146,7 +152,7 @@ fn label(rt: &Runtime<State>, n: i64) -> String {
     rt.elements().into_iter().find(|e| e.path.ends_with(&key)).and_then(|e| e.label).unwrap_or_default()
 }
 
-const EDIT: &str = r#"{"file_path":"src/parser.rs","old_string":"let n = 1;\nlet m = n;","new_string":"let n = 2;"}"#;
+pub(in crate::ui::session) const EDIT: &str = r#"{"file_path":"src/parser.rs","old_string":"let n = 1;\nlet m = n;","new_string":"let n = 2;"}"#;
 
 fn some() -> Vec<Value> {
     vec![
@@ -161,6 +167,7 @@ fn draws(size: (f32, f32), name: &str) {
     let fake = Arc::new(Fake::console());
     serve(&fake, "", ENDED, &some());
     let mut rt = opened(&fake, size, 21, true);
+    fold_group(&mut rt, 1);
     toggle(&mut rt, 1);
     toggle(&mut rt, 2);
     compare(&mut rt, name);
@@ -179,6 +186,7 @@ fn an_edit_and_a_failed_command_draw_open_wide() {
 #[test]
 fn a_command_folds_to_a_named_button_that_the_keyboard_opens() {
     let mut rt = ran(&some());
+    fold_group(&mut rt, 1);
     assert_eq!(said_by(&rt, 2), ["Ran cargo test parser", "Failed"]);
     assert_eq!(said_by(&rt, 3), [r#"Grep {"pattern":"fn parse","path":"src"}"#]);
     assert_eq!(label(&rt, 1), "Edited src/parser.rs");
@@ -223,6 +231,7 @@ fn a_cursor_edit_and_a_write_open_to_their_text_with_no_marks() {
     let edit = r#"{"path":"calc.py","streamContent":"    return a + b"}"#;
     let write = r#"{"file_path":"notes.md","content":"One\nTwo"}"#;
     let mut rt = ran(&[tool(1, "edit", edit, "updated", false, 0), tool(2, "Write", write, "", false, 0)]);
+    fold_group(&mut rt, 1);
     toggle(&mut rt, 1);
     toggle(&mut rt, 2);
     assert_eq!(said_by(&rt, 1), ["Edited calc.py", "calc.py", "    return a + b", "updated"]);
@@ -235,6 +244,7 @@ fn a_command_of_several_lines_is_one_line_until_it_opens() {
     let long = format!("echo {}", "y ".repeat(300));
     let input = |c: &str| json!({ "command": c }).to_string();
     let mut rt = ran(&[tool(1, "Bash", &input(&command), "", false, 0), tool(2, "Bash", &input(&long), "", false, 0)]);
+    fold_group(&mut rt, 1);
     assert_eq!(said_by(&rt, 1), ["Ran cd app"]);
     assert_eq!(label(&rt, 1), "Ran cd app");
     assert_eq!(rect(&rt, "command-1")[3], rect(&rt, "command-2")[3], "both are one line high");
@@ -290,6 +300,7 @@ fn cut_input_and_an_unknown_tool_show_as_they_are() {
     let cut = "{\"content\":\"One\\nTwo";
     let input = r#"{"globPattern":"**/calc.py"}"#;
     let mut rt = ran(&[tool(1, "Write", cut, "", false, 1), tool(2, "glob", input, "./calc.py", false, 0)]);
+    fold_group(&mut rt, 1);
     assert_eq!(said_by(&rt, 1), [format!("Write {cut}")]);
     toggle(&mut rt, 1);
     toggle(&mut rt, 2);
@@ -302,6 +313,7 @@ fn a_long_tool_name_keeps_its_row_to_one_line_and_large_text_overlaps_nothing() 
     let name = "mcp__a_connector_with_a_long_name__and_a_tool_with_a_long_name";
     let events = [tool(1, name, r#"{"id":1}"#, "", true, 0), tool(2, "Bash", r#"{"command":"cargo test parser"}"#, "", true, 0)];
     let mut rt = ran(&events);
+    fold_group(&mut rt, 1);
     assert_eq!(rect(&rt, "command-1")[3], rect(&rt, "command-2")[3]);
     for scale in [2.0, 3.0] {
         rt.set_system_text_scale(scale);

@@ -9,26 +9,31 @@ session-ticket "t-49" 16 88 27 40 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
 - "review · codex/gpt-6-luna on fiber · started 10 Dec 15:30 · ended 10 Dec 18:06 · 3 events" 49 88 325 40 bg=#e0e0e0 ink=#606060
 - "10 Dec 15:30" 16 140 66 12 bg=#e0e0e0 ink=#808080
 - "A line of the log." 16 156 358 22 bg=#e0e0e0 ink=#202020
-command-1 "" 16 190 358 32 bg=#e0e0e0 ink=#202020 label="Edited src/parser.rs"
-- "10 Dec 15:30" 16 200 66 12 bg=#e0e0e0 ink=#808080
-- "Edited src/parser.rs" 90 196 267 20 bg=#e0e0e0 ink=#202020
+group-1 "" 16 190 358 32 bg=#e0e0e0 ink=#202020 label="3 commands, 1 failed, 2 h 37 min"
+- "3 commands" 16 196 80 20 bg=#e0e0e0 ink=#202020
+- "1 failed" 104 196 43 20 bg=#e0e0e0 ink=#a04040
+- "2 h 37 min" 155 196 64 20 bg=#e0e0e0 ink=#606060
 - "▾" 365 196 9 20 bg=#e0e0e0 ink=#808080
-- "src/parser.rs" 16 226 358 18 bg=#e0e0e0 ink=#202020
-- "− let n = 1;\n− let m = n;" 16 248 358 44 bg=#e0e0e0 ink=#a04040
-- "+ let n = 2;" 16 296 358 26 bg=#e0e0e0 ink=#008020
-- "The file src/parser.rs has been updated." 16 326 358 18 bg=#e0e0e0 ink=#606060
-command-2 "" 16 356 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
-- "10 Dec 15:30" 16 366 66 12 bg=#e0e0e0 ink=#808080
-- "Ran cargo test parser" 90 362 223 20 bg=#e0e0e0 ink=#202020
-- "Failed" 321 362 36 20 bg=#e0e0e0 ink=#a04040
-- "▾" 365 362 9 20 bg=#e0e0e0 ink=#808080
-- "cargo test parser" 16 392 358 18 bg=#e0e0e0 ink=#202020
-- "running 3 tests\ntest parser::empty ... FAILED" 16 414 358 36 bg=#e0e0e0 ink=#606060
-- "1,412 more bytes were not kept" 16 454 358 12 bg=#e0e0e0 ink=#606060
-command-3 "" 16 478 358 32 bg=#e0e0e0 ink=#202020 label="Grep {\"pattern\":\"fn parse\",\"path\":\"…"
-- "10 Dec 15:30" 16 488 66 12 bg=#e0e0e0 ink=#808080
-- "Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}" 90 484 267 20 bg=#e0e0e0 ink=#202020
-- "▸" 365 484 9 20 bg=#e0e0e0 ink=#808080
+command-1 "" 16 234 358 32 bg=#e0e0e0 ink=#202020 label="Edited src/parser.rs"
+- "10 Dec 15:30" 16 244 66 12 bg=#e0e0e0 ink=#808080
+- "Edited src/parser.rs" 90 240 267 20 bg=#e0e0e0 ink=#202020
+- "▾" 365 240 9 20 bg=#e0e0e0 ink=#808080
+- "src/parser.rs" 16 270 358 18 bg=#e0e0e0 ink=#202020
+- "− let n = 1;\n− let m = n;" 16 292 358 44 bg=#e0e0e0 ink=#a04040
+- "+ let n = 2;" 16 340 358 26 bg=#e0e0e0 ink=#008020
+- "The file src/parser.rs has been updated." 16 370 358 18 bg=#e0e0e0 ink=#606060
+command-2 "" 16 400 358 32 bg=#e0e0e0 ink=#202020 label="Ran cargo test parser, Failed"
+- "10 Dec 15:30" 16 410 66 12 bg=#e0e0e0 ink=#808080
+- "Ran cargo test parser" 90 406 223 20 bg=#e0e0e0 ink=#202020
+- "Failed" 321 406 36 20 bg=#e0e0e0 ink=#a04040
+- "▾" 365 406 9 20 bg=#e0e0e0 ink=#808080
+- "cargo test parser" 16 436 358 18 bg=#e0e0e0 ink=#202020
+- "running 3 tests\ntest parser::empty ... FAILED" 16 458 358 36 bg=#e0e0e0 ink=#606060
+- "1,412 more bytes were not kept" 16 498 358 12 bg=#e0e0e0 ink=#606060
+command-3 "" 16 522 358 32 bg=#e0e0e0 ink=#202020 label="Grep {\"pattern\":\"fn parse\",\"path\":\"…"
+- "10 Dec 15:30" 16 532 66 12 bg=#e0e0e0 ink=#808080
+- "Grep {\"pattern\":\"fn parse\",\"path\":\"src\"}" 90 528 267 20 bg=#e0e0e0 ink=#202020
+- "▸" 365 528 9 20 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
