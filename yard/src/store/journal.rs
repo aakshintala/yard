@@ -104,6 +104,25 @@ impl Store {
         self
     }
 
+    /// The ticket whose id `text` opens with, when there is one.
+    fn opening_ticket(&self, text: &str) -> Result<Option<TicketId>, StoreError> {
+        let digits = text.trim_start().strip_prefix("t-").map(|rest| {
+            rest.split(|letter: char| !letter.is_ascii_digit())
+                .next()
+                .unwrap_or_default()
+        });
+        let Some(id) = digits.and_then(|digits| format!("t-{digits}").parse().ok()) else {
+            return Ok(None);
+        };
+        let TicketId(number) = id;
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tickets WHERE id = ?1)",
+            [number],
+            |row| row.get(0),
+        )?;
+        Ok(known.then_some(id))
+    }
+
     /// Write a journal line for the activation whose token made the call
     /// ([`Store::with_activation`]), stamped from its row; or, outside any
     /// activation, for the chief calling with its role token, stamped with
@@ -153,7 +172,13 @@ impl Store {
                     SubjectKind::Topic => subject.id,
                     _ => None,
                 };
-                (Some(session), row.ticket, topic)
+                // A preparation run is about many tickets: its line is on the
+                // one it opens with, so the status note's pack holds it.
+                let ticket = match subject.kind {
+                    SubjectKind::StatusPrep => self.opening_ticket(&text)?,
+                    _ => row.ticket,
+                };
+                (Some(session), ticket, topic)
             }
             None => (None, None, None),
         };

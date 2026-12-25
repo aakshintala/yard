@@ -10,13 +10,14 @@
 //! schedule. The template the role writes to is `briefs/status.md`. The
 //! pack's Cost section is `status_notes/cost.rs`; its merges and role's
 //! actions are `status_notes/done.rs`; its running tickets and repeats are
-//! `status_notes/failures.rs`; its byte limit is `status_notes/trim.rs`.
+//! `status_notes/failures.rs`; its byte limit is `status_notes/trim.rs`. The
+//! run a role gets before its note is `status_notes/prep.rs`.
 
 use rusqlite::{OptionalExtension, params};
 
 use super::import::GATE_BODY;
 use super::merge_holds::TICKET_MERGE_HOLD;
-use super::parks::park_headline;
+use super::parks::{Park, park_headline};
 use super::posts::{OWNER, Post, PostKind, QuestionBody};
 use super::works::NewWork;
 use super::{Store, StoreError, Subject, SubjectKind};
@@ -26,9 +27,11 @@ use crate::types::{TicketId, Timestamp};
 mod cost;
 mod done;
 mod failures;
+mod prep;
 mod trim;
 
 use done::Since;
+pub use prep::StatusPrep;
 use trim::{Kind, Line, Section, Why, fit};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
@@ -221,8 +224,14 @@ impl Store {
 
     /// Write a note row for `repo` and queue its role's `status` activation
     /// on it, opening the repo's status channel first when no channel has
-    /// its slug. Returns the activation's id. For the caller's transaction.
-    fn queue_status_note(&self, repo: &str, role: &str, by: &str) -> Result<i64, StoreError> {
+    /// its slug. Returns the activation's id and the note's. For the caller's
+    /// transaction.
+    fn queue_status_note(
+        &self,
+        repo: &str,
+        role: &str,
+        by: &str,
+    ) -> Result<(i64, i64), StoreError> {
         let slug = status_slug(repo);
         if self.find_work(&slug)?.is_none() {
             // Another channel may have been given this name: number it.
@@ -262,14 +271,16 @@ impl Store {
             |row| row.get(0),
         )?;
         let subject = Subject::of(SubjectKind::Status, Some(note));
-        self.insert_activation(role, subject, None, false, by, None, None)
+        let activation = self.insert_activation(role, subject, None, false, by, None, None)?;
+        Ok((activation, note))
     }
 
     /// Start `repo`'s status note now (`yard status --note <repo>`): refused,
     /// naming the reason, when the repo has no role, its role has
-    /// activations off, or one of its notes is queued or running. A note on
-    /// demand resets the schedule's clock (D-1181-1, 2). Returns the
-    /// activation's id; it does not wait for the post.
+    /// activations off, or one of its notes or preparation runs is queued or
+    /// running. A note on demand resets the schedule's clock (D-1181-1, 2).
+    /// Returns the activation's id, the preparation run's when one goes
+    /// first ([`Store::is_status_prep`]); it does not wait for the post.
     pub fn note_status(&self, repo: &str, by: &str) -> Result<i64, StoreError> {
         let role = self.status_role(repo).map_err(StoreError::Activation)?;
         let tx = self.transaction()?;
@@ -278,13 +289,19 @@ impl Store {
                 "{repo}'s status note is already queued or running: A-{live}"
             )));
         }
-        let id = self.queue_status_note(repo, &role, by)?;
+        if let Some(prep) = self.open_status_prep(repo)? {
+            return Err(StoreError::Activation(format!(
+                "{repo}'s status note is already on its way: it follows its preparation run, A-{prep}"
+            )));
+        }
+        let id = self.queue_prep_or_note(repo, &role, by)?;
         tx.commit()?;
         Ok(id)
     }
 
-    /// Queue a `status` activation for each repo whose note is due: its role
-    /// can activate, none of its notes is queued or running, `every_hours`
+    /// Queue a `status` activation, or the preparation run before it, for
+    /// each repo whose note is due: its role can activate, none of its notes
+    /// or preparation runs is queued or running, `every_hours`
     /// have passed since its last note, and something that changes its pack
     /// happened since its last settled note ([`Store::status_activity`]); a
     /// repo with no settled note counts all it has. Any other repo is skipped with no
@@ -314,10 +331,13 @@ impl Store {
                 .last_good_status_note(&repo, None)?
                 .map(|(_, through)| through)
                 .unwrap_or_default();
-            if self.live_status_note(&repo)?.is_some() || !self.status_activity(&repo, since)? {
+            if self.live_status_note(&repo)?.is_some()
+                || self.open_status_prep(&repo)?.is_some()
+                || !self.status_activity(&repo, since)?
+            {
                 continue;
             }
-            queued.push(self.queue_status_note(&repo, &role, "yardd")?);
+            queued.push(self.queue_prep_or_note(&repo, &role, "yardd")?);
         }
         tx.commit()?;
         Ok(queued)
@@ -428,22 +448,15 @@ impl Store {
 
         let mut parked = Vec::new();
         for park in parks.iter().filter(|park| park.taker != OWNER) {
-            // A park with no detail has its headline for a cause: say it once.
-            let headline = park_headline(&park.reason);
-            let cause = park.cause.trim();
-            let cause = if cause.trim_end_matches('.') == headline.trim_end_matches('.') {
-                String::new()
-            } else {
-                format!(" {}", one_line(cause, LINE_MAX))
-            };
             let marks = self.park_marks(park.ticket, &park.reason, false, &note.role)?;
             parked.push(format!(
-                "- {} {}: `{}`, taken by {}, since {}. {headline}.{cause}{marks}",
+                "- {} {}: `{}`, taken by {}, since {}. {}{marks}",
                 park.ticket,
                 self.ticket_title(park.ticket)?,
                 park.reason,
                 park.taker,
                 when(park.since),
+                park_says(park),
             ));
         }
         sections.push(Section::plain("Parked (taken by a role)", parked));
@@ -598,6 +611,18 @@ impl Store {
     }
 }
 
+/// What a park is: its headline, then its cause. A park with no detail has
+/// its headline for a cause, said once.
+fn park_says(park: &Park) -> String {
+    let headline = park_headline(&park.reason);
+    let cause = park.cause.trim();
+    if cause.trim_end_matches('.') == headline.trim_end_matches('.') {
+        format!("{headline}.")
+    } else {
+        format!("{headline}. {}", one_line(cause, LINE_MAX))
+    }
+}
+
 /// What a question or alert says, in one line: a question's title, context,
 /// options and recommendation, or an alert's whole body, fitted to
 /// [`BODY_MAX`] bytes. The pack's own cap bounds the whole.
@@ -636,5 +661,9 @@ fn one_line(text: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod pack_tests;
+#[cfg(test)]
+mod prep_migration_tests;
+#[cfg(test)]
+mod prep_tests;
 #[cfg(test)]
 mod tests;
