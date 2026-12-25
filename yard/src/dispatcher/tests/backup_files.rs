@@ -3,6 +3,42 @@
 use super::*;
 
 #[test]
+fn backup_survives_a_purge_after_its_database_snapshot() {
+    let (config, dir) = config("backup-purge-race");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        Arc::new(Failing),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let limits = crate::store::FileLimits {
+        floor_bytes: 0,
+        ..Default::default()
+    };
+    let file = dispatcher.store.add_file("a.txt", b"kept", "owner", &limits).unwrap();
+    let id = file.id;
+    let database = config.database.clone();
+    let pause = Box::new(move || {
+        let store = Store::open(&database, clock.clone()).unwrap();
+        store.remove_file(id, "owner").unwrap();
+        store.purge_files(true).unwrap();
+    });
+    let copy = dispatcher.write_backup_pausing(Timestamp(1_000), Some(pause)).unwrap();
+    let restored_db = dir.path().join("restored.db");
+    crate::store::unpack_copy(&copy, &restored_db).unwrap();
+    let restored_clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let restored = Store::open(&restored_db, restored_clock).unwrap();
+    if let Some(row) = restored.file(id).unwrap().filter(|row| !row.removed) {
+        let bytes = std::fs::read(config.service.backup_dir.join("files").join(&row.hash));
+        assert_eq!(bytes.unwrap(), b"kept", "backup lost a referenced attachment");
+    }
+}
+
+#[test]
 fn files_are_not_synced_while_a_push_runs() {
     let (config, _dir) = config("backup-files-push");
     let clock: Arc<dyn Clock> =
