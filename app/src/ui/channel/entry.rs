@@ -536,9 +536,9 @@ mod tests {
     fn stand_up(standup: Value) -> Runtime<State> {
         let fake = Arc::new(Fake::console());
         let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
-        for role in ["yardd", "chief"] {
+        for (role, hash) in [("yardd", "yard-hash"), ("chief", "chief-hash")] {
             nav["roles"][role] =
-                json!({"mark": {"glyph": "key", "colour": "green"}, "picture": "abc"});
+                json!({"mark": {"glyph": "key", "colour": "green"}, "picture": hash});
         }
         fake.serve("/api/nav", nav.to_string());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
@@ -561,8 +561,9 @@ mod tests {
     #[test]
     fn a_stand_ups_entry_shows_who_wrote_its_text_and_when() {
         let mut rt = stand_up(json!({"post": 501, "post_sender": "chief", "post_at": WRITTEN}));
-        // The roles' picture has loaded.
-        crate::ui::mark::land("abc", 1, 1, vec![0; 4]);
+        // Both roles' pictures have loaded.
+        crate::ui::mark::land("yard-hash", 1, 1, vec![0; 4]);
+        crate::ui::mark::land("chief-hash", 1, 1, vec![255; 4]);
         rt.update(|_, _| {});
         rt.frame(1.0 / 60.0);
         let words = texts(&rt);
@@ -573,14 +574,15 @@ mod tests {
             "{words:?}"
         );
         assert!(!words.contains(&super::hm(OPENED)), "{words:?}");
-        // The picture is the writer's, and opens it.
-        let named = |role: &str| {
-            let label = format!("{}, picture", crate::ui::home::name(role));
-            rt.elements()
-                .iter()
-                .any(|e| e.label.as_deref() == Some(label.as_str()))
-        };
-        assert!(named("chief") && !named("yardd"));
+        // The picture is the writer's, and a press opens it.
+        crate::ui_tests::tap(&mut rt, "face-chief");
+        let mut opened = None;
+        rt.update(|st, _| {
+            if let Screen::Image(i) = st.top() {
+                opened = i.face.as_ref().map(|f| (f.role.clone(), f.hash.clone()));
+            }
+        });
+        assert_eq!(opened, Some(("chief".to_owned(), "chief-hash".to_owned())));
     }
 
     #[test]
