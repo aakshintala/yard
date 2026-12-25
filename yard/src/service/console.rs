@@ -4,9 +4,13 @@
 //! has sign-in.
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
-//! the cap is closed unanswered. A heavy read leaves that count once its
-//! reader is known, for a cap of its own ([`heavy`]). One request per connection, answered with
-//! `Connection: close`. `GET` and `HEAD` read; under `/api/` a read runs
+//! the cap is closed unanswered. Once its request is read, a command counts
+//! against [`MAX_COMMANDS`] and any other request against [`MAX_REQUESTS`],
+//! so neither takes the other's room; a heavy read counts against a cap of
+//! its own instead ([`heavy`]). One over any of these is answered 503. One
+//! request per connection, answered with `Connection: close`.
+//!
+//! `GET` and `HEAD` read; under `/api/` a read runs
 //! only past [`Console::reader`]: the owner's session or a role's token, a
 //! job's token on the session log's reads alone (401 `sign_in` with no
 //! credential, 403 `forbidden` past its scope). Every other method under
@@ -28,7 +32,6 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -39,13 +42,8 @@ use crate::dispatcher::host_lanes;
 use crate::ports::clock::Clock;
 use crate::store::Store;
 use crate::types::{JobId, TicketId, Timestamp};
+use places::{MAX_COMMANDS, MAX_CONNECTIONS, MAX_REQUESTS, MAX_WAITS};
 
-/// Connections served at once, the heavy reads ([`heavy::MAX_OPEN`]) apart.
-pub const MAX_CONNECTIONS: usize = 16;
-/// Of those, the `wait` commands of `POST /v1/command` served at once. A wait
-/// holds its connection for minutes, so the rest stay free for the console
-/// and for every other command; a wait over this cap is told to retry.
-pub const MAX_WAITS: usize = MAX_CONNECTIONS / 2;
 /// The request line and headers together.
 pub const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
@@ -127,23 +125,6 @@ pub fn bind(addr: SocketAddr) -> std::io::Result<TcpListener> {
     TcpListener::bind(addr)
 }
 
-/// One connection's count against [`MAX_CONNECTIONS`], given back once.
-struct Slot(Option<Arc<AtomicUsize>>);
-
-impl Slot {
-    fn leave(&mut self) {
-        if let Some(open) = self.0.take() {
-            open.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-}
-
-impl Drop for Slot {
-    fn drop(&mut self) {
-        self.leave();
-    }
-}
-
 struct Answer {
     status: u16,
     content_type: &'static str,
@@ -164,6 +145,8 @@ struct Answer {
     csp: Option<String>,
     /// An `X-Frame-Options` in place of `DENY`.
     frame: Option<&'static str>,
+    /// `Retry-After: 1`: a cap was full, and nothing has run.
+    retry: bool,
     /// A `Location`, for a 303.
     location: Option<String>,
     /// The helper job whose end this tells its own role: read once written
@@ -215,6 +198,7 @@ impl Answer {
             disposition: None,
             csp: None,
             frame: None,
+            retry: false,
             location: None,
             read_job: None,
         }
@@ -234,6 +218,14 @@ impl Answer {
         // Serialising ends here, so the "write" part is the socket's alone.
         timing::mark("serialize");
         Answer::new(status, "application/json", body)
+    }
+
+    /// The coded 503 for a request over a cap.
+    fn busy(detail: &str) -> Answer {
+        Answer {
+            retry: true,
+            ..writes::Refusal::coded(503, "busy", detail).answer()
+        }
     }
 
     fn error(status: u16, api: bool) -> Answer {
@@ -323,8 +315,6 @@ impl Console {
             }
         };
         let console = Arc::new(self);
-        let open = Arc::new(AtomicUsize::new(0));
-        let waits = Arc::new(AtomicUsize::new(0));
         for stream in listener.incoming() {
             let stream = match stream {
                 Ok(stream) => stream,
@@ -334,14 +324,12 @@ impl Console {
                 }
             };
             let peer = tcp_peer(&stream);
-            if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-                open.fetch_sub(1, Ordering::SeqCst);
+            let Some(place) = console.shared.places.connections.place() else {
                 let reason = format!("{MAX_CONNECTIONS} connections are open");
                 console.shared.drops.note(&peer, &reason);
                 continue;
-            }
-            let (us, mut slot) = (console.clone(), Slot(Some(open.clone())));
-            let waits = waits.clone();
+            };
+            let us = console.clone();
             // No thread for it: the connection drops, the loop goes on.
             let spawned = std::thread::Builder::new()
                 .name("console-request".to_string())
@@ -352,12 +340,12 @@ impl Console {
                     let origin = config.console.as_ref().and_then(|c| c.origin.clone());
                     let rp_id = config.console.as_ref().and_then(|c| c.rp_id.clone());
                     let names = Names::new(listen, origin.as_deref(), rp_id.as_deref());
-                    us.connection(&stream, &names, &waits, &mut slot);
+                    us.connection(&stream, &names);
                     // Before the stream closes, so a client that saw its answer
-                    // end finds the slot free.
-                    slot.leave();
+                    // end finds the place free.
+                    drop(place);
                 });
-            // The closure that was not run gave its slot back as it dropped.
+            // The closure that was not run gave its place back as it dropped.
             if let Err(error) = spawned {
                 let reason = format!("no thread for its connection: {error}");
                 console.shared.drops.note(&peer, &reason);
@@ -365,7 +353,7 @@ impl Console {
         }
     }
 
-    fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize, slot: &mut Slot) {
+    fn connection(&self, stream: &TcpStream, names: &Names) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
         timing::start();
@@ -454,6 +442,40 @@ impl Console {
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
         timing::mark("request");
+        let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
+        let heavy = api_read && heavy::is(path);
+        // Held until the answer is written. The reasons name the cap before
+        // their first `: `, so each cap has its own line in the log.
+        let places = &self.shared.places;
+        let mut place = None;
+        let over = if path == COMMAND {
+            place = places.commands.place();
+            place.is_none().then(|| {
+                dropped(&format!("{MAX_COMMANDS} commands are open: answered 503"));
+                // No body: the client asks again on a 503 with no yard
+                // answer, and takes one that carries an error as final.
+                Answer {
+                    retry: true,
+                    ..Answer::new(503, "text/plain; charset=utf-8", "")
+                }
+            })
+        } else if !heavy {
+            place = places.requests.place();
+            place.is_none().then(|| {
+                dropped(&format!("{MAX_REQUESTS} requests are open: answered 503"));
+                Answer::busy("too many requests at once, retry")
+            })
+        } else {
+            // A heavy read takes its own place once its reader is known.
+            None
+        };
+        if let Some(answer) = over {
+            let mut out = Timed::new(stream, self.timeout);
+            if let Err(error) = write(&mut out, &answer, method == "HEAD", true) {
+                dropped(&format!("its answer could not be written: {error}"));
+            }
+            return;
+        }
         // The network API takes a bearer token, never the session: the
         // console's Host, Origin and session checks guard cookies, so they
         // do not apply to it.
@@ -467,7 +489,6 @@ impl Console {
                 authorization.as_deref(),
                 &body,
                 &from,
-                waits,
                 &mut || peer_closed(stream),
             );
             // A write to a client that already left still succeeds here, so
@@ -489,7 +510,6 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
-        let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         // The app association file is public and read-only, and a device
         // fetches it from the `rp_id` host on port 443, where the owner may
         // forward it from (app.md, Server): that host is also taken for it.
@@ -498,9 +518,6 @@ impl Console {
             && host
                 .as_ref()
                 .is_some_and(|host| names.association.contains(host));
-        // A heavy read's own place, held until its answer is written.
-        let heavy = api_read && heavy::is(path);
-        let mut place = None;
         let answer = if !association && !host.is_some_and(|host| names.hosts.contains(&host)) {
             dropped("421: its Host names no address of the console");
             Answer::error(421, api)
@@ -541,9 +558,10 @@ impl Console {
         {
             dropped("403: its Origin is not the console's");
             Answer::error(403, api)
-        } else if heavy && !self.leave_for_heavy(&mut place, slot) {
-            dropped(&format!("503: {} heavy reads are open", heavy::MAX_OPEN));
-            writes::Refusal::coded(503, "busy", "too many large reads at once, retry").answer()
+        } else if heavy && !self.hold_heavy(&mut place) {
+            let open = heavy::MAX_OPEN;
+            dropped(&format!("{open} large reads are open: answered 503"));
+            Answer::busy("too many large reads at once, retry")
         } else {
             self.route(&Request {
                 method: &method,
@@ -573,17 +591,10 @@ impl Console {
         }
     }
 
-    /// Move a connection from the shared count to the heavy reads' own, as it
-    /// may wait long for its turn; `false`, moving nothing, when that is full.
-    fn leave_for_heavy<'a>(
-        &'a self,
-        place: &mut Option<heavy::Place<'a>>,
-        slot: &mut Slot,
-    ) -> bool {
+    /// Take a heavy read's place, held until its answer is written; `false`
+    /// when they are all taken.
+    fn hold_heavy(&self, place: &mut Option<places::Place>) -> bool {
         *place = self.shared.heavy.place();
-        if place.is_some() {
-            slot.leave();
-        }
         place.is_some()
     }
 
@@ -985,7 +996,6 @@ impl Console {
     /// socket's `Response`: 200 once the token is accepted, whatever the
     /// command came to, and 401 when it is not. A request with a session
     /// cookie and no bearer is refused like any other with no bearer.
-    #[allow(clippy::too_many_arguments)]
     fn command(
         &self,
         method: &str,
@@ -993,7 +1003,6 @@ impl Console {
         authorization: Option<&str>,
         body: &[u8],
         from: &str,
-        waits: &AtomicUsize,
         gone: &mut dyn FnMut() -> bool,
     ) -> Answer {
         use super::server::{Request as Command, Response};
@@ -1036,17 +1045,19 @@ impl Console {
             );
         }
         // A wait holds its connection and a thread for as long as it lasts, so
-        // only so many at once: the rest of the slots stay for everything else.
+        // only so many at once: the other places stay for shorter commands.
         let waiting = matches!(request.command, crate::cli::Command::Wait(_));
-        if waiting && waits.fetch_add(1, Ordering::SeqCst) >= MAX_WAITS {
-            waits.fetch_sub(1, Ordering::SeqCst);
+        let place = waiting.then(|| self.shared.places.waits.place());
+        if let Some(None) = place {
+            self.shared.drops.note(
+                super::server::from_ip(from),
+                &format!("{MAX_WAITS} waits are open: answered 503"),
+            );
             return error(503, "busy: too many waits at once, retry");
         }
         let (accepted, response, read_job) =
             self.server().answer_bearer(&request, bearer, from, gone);
-        if waiting {
-            waits.fetch_sub(1, Ordering::SeqCst);
-        }
+        drop(place);
         let status = match accepted {
             true => 200,
             false => 401,
@@ -2016,6 +2027,9 @@ fn write(
     } else if answer.inline {
         out += "Content-Disposition: inline\r\n";
     }
+    if answer.retry {
+        out += "Retry-After: 1\r\n";
+    }
     if let Some(location) = &answer.location {
         out += &format!("Location: {location}\r\n");
     }
@@ -2038,6 +2052,7 @@ mod fuel;
 pub(super) mod heavy;
 mod passkey;
 mod phases;
+pub(super) mod places;
 mod post_edits;
 mod push;
 mod refs;
@@ -2056,6 +2071,8 @@ mod timing;
 /// records (t-1036).
 #[cfg(test)]
 pub(crate) use tickets::step_text;
+/// Where a record puts a ticket, for the status note's running list.
+pub(crate) use tickets::{doing_of, step_of};
 /// A body's text before `## Done when` and under a `## <name>` heading, for
 /// the store's split, which copies a parent's problem onto its slices (t-1250),
 /// and for the check of a body's opening parts.

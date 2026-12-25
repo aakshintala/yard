@@ -197,6 +197,16 @@ impl LiveJobRunner {
                 .map_err(failed)?;
             template = format!("{}\n\n{template}", method.trim_end());
         }
+        // A fix sent a finding that survived a fix is told to check what
+        // that fix assumed, at the start of its findings, after all static
+        // text; from the shipped briefs alone (t-1816).
+        if spec.lane.fix_again {
+            let method = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(FIX_AGAIN_BRIEF)
+                .map_err(failed)?;
+            let section = format!("{}\n\n{{{{findings}}}}", method.trim_end());
+            template = template.replacen("{{findings}}", &section, 1);
+        }
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         // What a merge says of its generated files: the static rules join
