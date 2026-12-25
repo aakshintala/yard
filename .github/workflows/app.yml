@@ -89,6 +89,24 @@ jobs:
       # or moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
         run: bash ../yard/scripts/quarantine-skips.sh app --check-listed target/nextest/ci/binaries.json
+      # The web build: its release bundle, opened in the runner's Chrome, has to draw the sample
+      # Home with no error in the browser's console. wasm-bindgen's command has to be the version
+      # Cargo.lock holds; `ring` compiles with the runner's clang.
+      - id: bindgen
+        if: steps.scope.outputs.skip != 'true'
+        run: |
+          echo "version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
+          rustup target add wasm32-unknown-unknown
+      - if: steps.scope.outputs.skip != 'true'
+        uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: wasm-bindgen@${{ steps.bindgen.outputs.version }}
+      - if: steps.scope.outputs.skip != 'true'
+        run: |
+          start=$(date +%s)
+          ./build-web.sh "$RUNNER_TEMP/web"
+          CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
+          echo "web: $(( $(date +%s) - start )) s"
       # A skipped job reports zero tests, as yard.yml does for a docs-only change.
       - if: ${{ !cancelled() && steps.scope.outputs.skip == 'true' }}
         run: |
