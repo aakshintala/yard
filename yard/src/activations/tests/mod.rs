@@ -17,6 +17,7 @@ mod edit;
 mod ends;
 mod failing;
 mod failures;
+mod hand_up;
 mod handoff;
 mod helpers;
 mod kept;
