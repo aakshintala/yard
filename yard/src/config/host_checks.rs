@@ -63,7 +63,7 @@ mod tests {
     use super::super::{Config, testing};
 
     fn with(checks: &str) -> String {
-        let text = testing::text("yard.db");
+        let text = testing::full("yard.db");
         let set = text.replacen(
             "# host_checks = []\n",
             &format!("host_checks = {checks}\n"),
@@ -128,7 +128,7 @@ mod tests {
     /// check applies to a ticket built elsewhere whose diff a glob matches.
     #[test]
     fn a_host_check_loads_and_applies_to_a_diff_built_elsewhere() {
-        let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+        let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
         assert!(config.repos["example/widgets"].host_checks.is_empty());
         let config = Config::parse(
             &with(

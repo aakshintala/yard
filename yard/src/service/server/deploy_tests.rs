@@ -67,14 +67,16 @@ pub(super) struct World {
 /// Its config has a worker host, `lane-b`, beside its own.
 pub(super) fn world(name: &str) -> World {
     let dir = crate::testing::TempDir::new("deploy", name);
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "\n[service]\n",
         "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
         1,
     ) + "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
     let config = Config::parse(&text, dir.path()).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
     store.deploy_step(deploy.id, DeployStep::Workers).unwrap();
     let lanes = Arc::new(Asked::default());

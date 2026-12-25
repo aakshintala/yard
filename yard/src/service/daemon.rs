@@ -792,7 +792,7 @@ mod tests {
     fn an_expired_hold_stays_until_its_host_confirms_the_set_aside() {
         let root = crate::testing::TempDir::new("daemon", "record-expired");
         let db = root.join("yard.db");
-        let text = crate::config::testing::text(&db.display().to_string());
+        let text = crate::config::testing::full(&db.display().to_string());
         let config = Config::parse(&text, &root).unwrap();
         let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
         let id = crate::store::testing::ticket(&store, "t", &[]).id;

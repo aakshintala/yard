@@ -12,8 +12,12 @@ fn yardd_refuses_a_standup_chair_that_names_no_role_and_names_the_key() {
     let dir = PathBuf::from("/tmp").join(format!("yardd-chair-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let text = include_str!("../yard.example.toml").to_string()
-        + "\n[roles]\nstandup_chair = \"nobody\"\n\n[roles.design]\nmax_parallel = 1\n";
+    let text = include_str!("../yard.example.toml").replacen(
+        "\nstandup_chair = \"surveyor\"\n",
+        "\nstandup_chair = \"nobody\"\n",
+        1,
+    ) + "\n[roles.design]\nmax_parallel = 1\n";
+    assert!(text.contains("\"nobody\""));
     std::fs::write(dir.join("yard.toml"), &text).unwrap();
     let out = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")

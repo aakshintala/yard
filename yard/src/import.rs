@@ -217,7 +217,7 @@ fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportEr
         .unwrap_or_else(|| triage.to_string());
     let mut takers = vec![
         ("triage", triage),
-        ("scheduler", import.scheduler.as_str()),
+        ("scheduler", config.repo_scheduler(repo)),
         ("unmapped_blocker", unmapped.as_str()),
     ];
     for state in import.state.values() {
@@ -880,7 +880,7 @@ pub fn plan(
             parks.file = Some((
                 file.taker
                     .clone()
-                    .unwrap_or_else(|| import.scheduler.clone()),
+                    .unwrap_or_else(|| config.repo_scheduler(repo).to_string()),
                 file.seen.clone(),
             ));
         }
@@ -1323,7 +1323,7 @@ then = { park = "owner" }
 "#;
 
     fn config() -> Config {
-        let text = crate::config::testing::text("yard.db").replacen(
+        let text = crate::config::testing::full("yard.db").replacen(
             "[repos.\"example/widgets\"]\n",
             "[repos.\"example/widgets\"]\nlabels = [\"bug\", \"area:*\"]\nonly_label = \"yard\"\n\
              team_logins = [\"owner-login\", \"flywheel-bot\", \"planner\", \"member\"]\n",
@@ -1652,7 +1652,7 @@ then = { park = "owner" }
     #[test]
     fn an_import_without_a_triage_key_parks_for_the_repos_role() {
         let (store, _) = store();
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             + &IMPORT.replace("triage = \"surveyor\"\n", "")
             + "\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n";
         let console = Config::parse(&text, Path::new("etc")).unwrap();

@@ -16,7 +16,7 @@ fn temp_dir(name: &str) -> PathBuf {
 #[test]
 fn yardd_will_not_start_without_a_key_credential_systemd_loaded() {
     let dir = temp_dir("credentials");
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "key_path = \"keys/agents.pem\"",
         "key_credential = \"agents.pem\"",
         1,
@@ -52,13 +52,13 @@ fn yardd_will_not_start_without_a_key_credential_systemd_loaded() {
 /// setup.md section 8, the table's cases, at the key load.
 #[test]
 fn yardd_needs_a_key_only_where_one_is_configured() {
-    use crate::config::testing::{text, unconnected};
+    use crate::config::testing::{full, unconnected};
     let dir = temp_dir("unconnected");
     let load = |text: &str, credentials: &Path| {
         let config = Config::parse(text, &dir).unwrap();
         load_keys_in(&config, Some(credentials))
     };
-    let github = text("yard.db");
+    let github = full("yard.db");
     let start = github.find("[repos.").unwrap();
     let end = github.find("[hosts.").unwrap();
     let no_repo = format!("{}[repos]\n{}", &github[..start], &github[end..]);
@@ -100,7 +100,7 @@ fn yardd_needs_a_key_only_where_one_is_configured() {
 #[test]
 fn yardd_will_not_start_without_its_briefs() {
     let dir = temp_dir("briefs");
-    let text = crate::config::testing::text("yard.db");
+    let text = crate::config::testing::full("yard.db");
     let config = Config::parse(&text, &dir).unwrap();
     let error = check_install(&config).unwrap_err().to_string();
     assert!(error.contains("[jobs] briefs review.md: "), "{error}");
@@ -188,7 +188,7 @@ fn a_socket_path_near_the_address_limit_still_binds() {
 fn adopt_reads_a_remote_hosts_worktree_through_its_worker() {
     use crate::ports::git::Worktree;
     let dir = temp_dir("adopt-git");
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "builds = 1\n",
             "builds = 1\nworker_token = \"keys/lane.token\"\n",
@@ -233,7 +233,7 @@ fn a_pass_store_can_start_roles_even_when_its_lane_worker_is_disconnected() {
         crate::config::testing::authority(&dir),
         charter.display().to_string()
     );
-    let local = crate::config::testing::text("yard.db") + &roles;
+    let local = crate::config::testing::full("yard.db") + &roles;
     // The same service host, run by a worker no one has connected.
     let remote = local
         .replacen(
@@ -247,7 +247,7 @@ fn a_pass_store_can_start_roles_even_when_its_lane_worker_is_disconnected() {
             1,
         );
     let lanes = |text: &str| LiveLanes {
-        config: crate::config::Live::from(Config::parse(text, &dir).unwrap()),
+        config: crate::config::Live::from(crate::config::testing::parse(text, &dir).unwrap()),
         yard: PathBuf::from("yard"),
         workers: Arc::new(Workers::default()),
         tokens: TokenCache::default(),
@@ -274,7 +274,7 @@ fn a_pass_store_can_start_roles_even_when_its_lane_worker_is_disconnected() {
 #[test]
 fn a_ticket_placed_on_a_host_gone_from_the_config_is_stopped_and_adopted_nowhere() {
     let dir = temp_dir("gone-host");
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
     let id = crate::store::testing::ticket(&store, "t", &[]).id;
     let payload = serde_json::json!({"host": "gone-host"});
@@ -314,7 +314,7 @@ fn adopting_a_ticket_placed_on_a_remote_host_reads_its_worktree_through_that_hos
     use crate::types::{CommitSha, PrNumber};
     let dir = temp_dir("adopt-placed");
     // yardd's own host runs in this process; far-host has a worker.
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "\n[github]\n",
             "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"keys/far.token\"\n\n[github]\n",
@@ -391,7 +391,7 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
     use crate::cli::{JobStop, stop_jobs};
     use crate::service::hosts::{lease_end, stop_or_lease};
     let dir = temp_dir("stop-down");
-    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
     let shared = Shared::new(1);
     let host = "lane-host";
@@ -471,7 +471,7 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
 #[test]
 fn a_registration_whose_lost_jobs_cannot_be_ended_fails() {
     let dir = temp_dir("lost-unreadable");
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let mut config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     // A directory is no database.
     config.database = dir.clone();
     let shared = Shared::new(1);

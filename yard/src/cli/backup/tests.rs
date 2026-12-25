@@ -222,7 +222,7 @@ fn ticket_reads_over_a_plain_copy_start_with_the_copys_line() {
     let header = format!(
         "backup: {}, taken {}",
         copy.display(),
-        format_at(Timestamp(1_766_232_000_000))
+        crate::store::shown_at(Timestamp(1_766_232_000_000))
     );
     let shown = over(
         &copy,

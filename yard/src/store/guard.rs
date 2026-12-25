@@ -22,10 +22,10 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::commitments::format_at;
 use super::posts::COLUMNS;
 use super::posts::row_post;
 use super::reach::RepoDecision;
+use super::shown_at;
 use super::{Post, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -38,7 +38,7 @@ fn listed(name: &str, by: &str, at: i64, text: &str) -> String {
         Some((end, _)) => format!("{}...", &text[..end]),
         None => text,
     };
-    format!("- {name} by {by}, {}: {text}", format_at(Timestamp(at)))
+    format!("- {name} by {by}, {}: {text}", shown_at(Timestamp(at)))
 }
 
 impl Store {
@@ -137,7 +137,7 @@ impl Store {
         }
         Err(StoreError::UnreadDecisions(format!(
             "decisions recorded since you last read them ({}):\n{}\nread them with {}, then decide again",
-            format_at(Timestamp(seen)),
+            shown_at(Timestamp(seen)),
             lines.join("\n"),
             reads.join(" and ")
         )))

@@ -41,7 +41,7 @@ pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
      post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
      ticket:<id>:job_ended, ticket:<id>:ci_ended, main:<owner>/<name>:green:<sha>, \
-     host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
+     host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MM>[Z], \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -278,11 +278,15 @@ pub(super) fn due_refused() -> StoreError {
 }
 
 /// `in:<n>m`, `in:<n>h` or `in:<n>d` as `at:` from `now`, rounded up to the
-/// minute so the stored trigger and `fire_at` agree. Any other trigger is
-/// returned as written.
+/// minute so the stored trigger and `fire_at` agree; `at:` without `Z`, a
+/// time in the owner's zone, as `at:...Z`. Any other trigger is returned as
+/// written.
 pub(super) fn resolve_in(written: &str, now: Timestamp) -> Result<String, StoreError> {
     let Some(span) = written.strip_prefix("in:") else {
-        return Ok(written.to_string());
+        return match super::local_time::typed_at(written) {
+            Some(typed) => typed.map_err(|time| StoreError::SkippedTime(time.to_string())),
+            None => Ok(written.to_string()),
+        };
     };
     let bad = || StoreError::BadTrigger(written.to_string());
     let unit = match span.chars().last() {
@@ -716,7 +720,7 @@ impl Store {
                 trigger = Trigger::TopicClosed(root.root.id);
             }
             Trigger::At(at) if at <= now => {
-                return Err(StoreError::PastTime(written));
+                return Err(StoreError::PastTime(super::shown_trigger(&written)));
             }
             _ => {}
         }
@@ -984,7 +988,7 @@ impl Store {
                 "{} is due at {} and has not fired; finish it after it fires, or drop it \
                  with --why",
                 commitment.name(),
-                format_at(due)
+                super::shown_at(due)
             )));
         }
         // It stays open until the role drops it (section 2a).
@@ -1179,7 +1183,11 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut posts = Vec::new();
         for commitment in &due {
-            posts.extend(self.fire(commitment, &format!("time: {}", format_at(now)), None)?);
+            posts.extend(self.fire(
+                commitment,
+                &format!("time: {}", super::shown_at(now)),
+                None,
+            )?);
         }
         drop(statement);
         tx.commit()?;
@@ -1336,7 +1344,7 @@ impl Store {
                     "{}: {}\ntrigger: {}\n{matched}",
                     commitment.name(),
                     commitment.text,
-                    commitment.trigger
+                    super::shown_trigger(&commitment.trigger)
                 ),
             ),
             topic: None,
@@ -1695,10 +1703,10 @@ mod tests {
     /// with such a commitment does.
     #[test]
     fn a_withdrawn_question_fires_its_topic_commitment_and_starts_no_activation() {
-        use crate::store::{Activating, NewPost, ParkRouting};
+        use crate::store::{Activating, NewPost};
 
         let (store, _) = store();
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {
@@ -2068,9 +2076,10 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             format!(
-                "C-{} is due at 1970-01-01T00:10Z and has not fired; finish it after it \
+                "C-{} is due at {} and has not fired; finish it after it \
                  fires, or drop it with --why",
-                at.id
+                at.id,
+                crate::store::shown_at(Timestamp(600_000))
             )
         );
         assert_eq!(
@@ -2086,9 +2095,10 @@ mod tests {
             .unwrap_err();
         assert!(
             refused.to_string().contains(&format!(
-                "C-{} is due at 1970-01-01T01:00Z and has not fired; finish it after it \
+                "C-{} is due at {} and has not fired; finish it after it \
                  fires, or drop it with --why",
-                every.id
+                every.id,
+                crate::store::shown_at(Timestamp(3_600_000))
             )),
             "{refused}"
         );
@@ -2363,8 +2373,9 @@ mod tests {
         assert_eq!(
             below(&fired[0]),
             format!(
-                "C-{}: a\ntrigger: at:1970-01-01T00:06Z\ntime: 1970-01-01T00:06Z",
-                sooner.id
+                "C-{}: a\ntrigger: at:{due}\ntime: {due}",
+                sooner.id,
+                due = crate::store::shown_at(Timestamp(360_000))
             )
         );
         assert!(store.fire_due().unwrap().is_empty());
@@ -2387,11 +2398,12 @@ mod tests {
             let error = store
                 .add_commitment("surveyor", past, "x", CAP)
                 .unwrap_err();
+            let shown = crate::store::shown_trigger(past);
             assert!(
-                matches!(&error, StoreError::PastTime(t) if t == past),
+                matches!(&error, StoreError::PastTime(t) if *t == shown),
                 "{past}"
             );
-            assert!(error.to_string().contains(past));
+            assert!(error.to_string().contains(&shown));
         }
         assert!(
             store
@@ -2652,9 +2664,9 @@ mod tests {
     /// A store where `surveyor` takes a stopped park, and it and `flywheel`
     /// are both woken by any park.
     fn stops() -> Store {
-        use crate::store::{Activating, ParkRouting};
+        use crate::store::Activating;
 
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing
             .parks
             .insert("stopped".to_string(), "surveyor".to_string());

@@ -198,7 +198,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
 | `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "name", "picture"}`, for the marks drawn beside a sender; `name` is the role's display name, or `null` (Display names); `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; role_names; pictures |
-| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and still has a row in pictures, role_names or role_marks. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | role_marks, else derived; role_names; pictures |
+| `retired` | object | Shaped as `roles`, holding only retired roles: a name other than `owner` that is not configured and has written a post or still has a row in pictures, role_names or role_marks. `owner`, `admin`, `yardd`, `lane`, a ticket's own sender (`t-<n>`) and a lane (`lane-t-<n>`) are no roles, whatever they post. A retired role is in neither `roles` nor `direct`; configured again, it is back in `roles` only | posts.sender; role_marks, else derived; role_names; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
 
@@ -1180,7 +1180,7 @@ A channel is a place to talk: something such as one design being built, or a flo
 | `yard work edit <slug> [--name <text>] [--scope <one line>] [--keeper <role> \| --no-keeper]` | Changes a channel's name, purpose or keeper ("Editing and names") | The owner; a role, for the name and purpose of a channel it opened or keeps |
 | `yard work hide <slug>`, `yard work show <slug>` | Hides or shows a channel | The owner |
 
-The triage role is `[console] triage`; unset, the role of the first repo in config order (amended: owner 2026-12-19, one role per repo).
+The triage role is `[console] triage`; unset, or with no console, the role `[tickets] unknown_filer` names (D-1708-1). It is not the chief of staff: triage is done in an activation, and the chief has none.
 
 | Item | Rule |
 |---|---|
@@ -1384,7 +1384,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `yardd:memory`, `yardd:cpu` | `yardd`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
 | `stall:<ticket>`, `churn:<ticket>` (pipeline.md section 8, the watch) | `stall`, `churn`, each unset: the role of the ticket's repo (`[repos.<name>] role`) |
-| `idle:<host>` (the watch) | `idle = "<chief of staff>"`; unset, the `coordinator` role when the config configures one |
+| `idle:<host>` (the watch) | `idle = "<chief of staff>"` |
 | A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
@@ -1878,7 +1878,7 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 | What is stored | One row per post, reactor and emoji, in `reactions` (`post_id`, `by`, `emoji`, `at`; key `post_id, by, emoji`). Any single emoji, and yard's own "+1", which is drawn as a "+1" chip and means agreement. 👍 means "go ahead" or "OK" and is a separate reaction. Reacting twice with the same emoji does nothing; removing one that is not there does nothing |
 | Writes | `POST /api/posts/{id}/reactions` `{"emoji": "..."}` and `DELETE` with the same body, from the owner. `yard react <post> <emoji> --from <role>`, and `--remove`. A reactor is any configured role or the owner, as for a post |
 | Reads | Every post in a thread read, and each entry's root, carries `reactions`: a list of `{"emoji", "by": [...]}` in the order each emoji was first used |
-| Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
+| Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Each chip is a pill, its corners half its height at every text size (24 points at the default, the kit's Regular button, growing with the text), with a hairline border; the tinted one keeps its fill, and its hover, pressed and focus shapes follow the same corners (UNVERIFIED for focus). Chips wrap onto a second line rather than run off the post. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
 | Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a `wake_on` match of a post would: a `due` activation on the item, which a clean exit settles with no reply, and which is the same activation as the author's own `wake_on = ["post:post"]` match, not a second. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
 | What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs carry one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly |
 

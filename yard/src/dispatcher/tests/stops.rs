@@ -130,7 +130,9 @@ impl Rig {
         }
         let clock: Arc<dyn Clock> =
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
-        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let store = Store::open(&config.database, clock.clone())
+            .unwrap()
+            .with_routing(crate::store::testing::team());
         let ticket = ticket(&store, "a", &[]);
         if let Some(node) = node {
             let record = [

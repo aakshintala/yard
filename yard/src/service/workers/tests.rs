@@ -107,7 +107,7 @@ fn listening_counted(name: &str, token: &str) -> (PathBuf, String, Arc<AtomicUsi
 fn config(dir: &Path, listen: &str, token: &str) -> Config {
     let file = dir.join("yardd.token");
     std::fs::write(&file, token).unwrap();
-    let text = crate::config::testing::text("yard.db")
+    let text = crate::config::testing::full("yard.db")
         .replacen(
             "builds = 1\n",
             &format!("builds = 1\nworker_token = {file:?}\n"),

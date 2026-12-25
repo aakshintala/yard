@@ -66,7 +66,7 @@ fn mode(path: &Path, mode: u32) {
 /// `socket_group`, a worker token, `key_credential` and a role token file,
 /// and the worker's config. Returns both configs and the credentials dir.
 fn the_box(dir: &Path) -> (Config, WorkerConfig, PathBuf) {
-    let text = crate::config::testing::text("store/yard.db")
+    let text = crate::config::testing::full("store/yard.db")
         .replacen(
             "builds = 1\n",
             "builds = 1\nworker_token = \"yardd-worker.token\"\n",
@@ -306,7 +306,7 @@ fn what_cannot_be_checked_exits_2_and_says_why() {
 #[test]
 fn a_single_host_install_skips_the_box_only_lines() {
     let dir = temp_dir("single");
-    let text = crate::config::testing::text("store/yard.db");
+    let text = crate::config::testing::full("store/yard.db");
     let config = Config::parse(&text, &dir).unwrap();
     let store = dir.join("store");
     fs::create_dir_all(&store).unwrap();

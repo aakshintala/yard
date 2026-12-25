@@ -11,7 +11,7 @@ use crate::store::OWNER;
 /// be set, and a client token file, which the read must not show; with a
 /// passkey enrolled and signed in.
 fn settings_world(name: &str) -> (World, Authenticator) {
-    let text = crate::config::testing::text("yard.db").replace(
+    let text = crate::config::testing::full("yard.db").replace(
         "# token_file = \"surveyor.token\"",
         "token_file = \"keys/owner.token\"",
     ) + "\n[console]\nlisten = \"127.0.0.1:7878\"\n";

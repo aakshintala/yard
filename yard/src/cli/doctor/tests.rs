@@ -67,7 +67,7 @@ pub(super) fn install(dir: &Path) -> PathBuf {
     );
     git(&clone, &["push", "--quiet", "origin", "main"]);
     let path = format!("{}:/usr/bin:/bin", bin.display());
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen("\"briefs\"", &format!("{:?}", crate_briefs()), 1)
         .replacen(
             "check = \"cargo test\"",
@@ -401,7 +401,7 @@ fn the_example_config_in_a_directory_yardd_cannot_write_fails_naming_each_path()
     let dir = temp_dir("readonly");
     let etc = dir.join("etc");
     fs::create_dir_all(&etc).unwrap();
-    fs::write(etc.join("yard.toml"), testing::text("yard.db")).unwrap();
+    fs::write(etc.join("yard.toml"), testing::full("yard.db")).unwrap();
     fs::set_permissions(&etc, fs::Permissions::from_mode(0o555)).unwrap();
     if fs::write(etc.join("probe"), "").is_ok() {
         eprintln!("skipped: root writes a mode 555 directory");
@@ -782,8 +782,10 @@ fn the_doctor_fails_a_config_that_runs_jobs_in_process_with_no_api_address() {
             1,
         );
     fs::write(&path, &remote).unwrap();
-    let config = Config::load(&path).unwrap();
+    let mut config = Config::load(&path).unwrap();
     assert!(!config.runs_in_process());
+    // A config with no role cannot load: take them out of the loaded one.
+    config.roles = None;
     let skipped = check(&config);
     assert_eq!(skipped.problem, None);
     assert!(skipped.note.unwrap().starts_with("not applicable"));
@@ -845,7 +847,7 @@ fn a_milestones_list_in_the_config_is_named_as_no_longer_read() {
 #[test]
 fn doctor_says_how_each_worker_token_stands_and_who_can_read_it() {
     let dir = temp_dir("worker-token");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "[hosts.lane-host]\n",
             "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
@@ -1099,7 +1101,7 @@ fn shared_lock_held(database: &Path) -> bool {
 #[test]
 fn the_token_checks_migrate_and_write_no_store() {
     let dir = temp_dir("token-checks-read-only");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "[hosts.lane-host]\n",
             "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
@@ -1178,7 +1180,7 @@ fn snapshot(path: &Path) -> Vec<String> {
 #[test]
 fn the_token_checks_write_nothing_to_a_live_store() {
     let dir = temp_dir("token-checks-live");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "[hosts.lane-host]\n",
             "[hosts.lane-host]\nworker_token = \"yardd-worker.token\"\n",
@@ -1597,7 +1599,10 @@ fn the_doctor_fails_a_worker_only_config_with_a_role_and_no_api_address() {
     assert_eq!(check.note.as_deref(), Some("http://127.0.0.1:7878"));
 
     fs::write(&path, &remote).unwrap();
-    let check = job_api_check(&Config::load(&path).unwrap());
+    let mut config = Config::load(&path).unwrap();
+    // A config with no role cannot load: take them out of the loaded one.
+    config.roles = None;
+    let check = job_api_check(&config);
     assert_eq!(check.problem, None);
     assert!(check.note.unwrap().starts_with("not applicable"));
     let _ = fs::remove_dir_all(&dir);

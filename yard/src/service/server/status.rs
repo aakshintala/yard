@@ -552,7 +552,7 @@ pub fn status(
                     }),
                     format!(
                         "release: red since {}, run {}, {held} merges held",
-                        crate::store::format_at(run.since),
+                        crate::store::shown_at(run.since),
                         run.run
                     ),
                 ),
@@ -806,6 +806,7 @@ pub fn status(
             age(minutes)
         );
         if let Some(trigger) = unparks {
+            let trigger = crate::store::shown_trigger(trigger);
             text += &format!("\tunparks when {trigger}");
         }
     }

@@ -112,7 +112,7 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
         commitment.name(),
         commitment.role,
         state,
-        commitment.trigger,
+        crate::store::shown_trigger(&commitment.trigger),
         escape(&commitment.text)
     )
 }
@@ -958,13 +958,19 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!(
             "\nmerge held by {} since {}: {}",
             hold.by,
-            format_at(hold.since),
+            crate::store::shown_at(hold.since),
             hold.why
         );
         if let Some((until, never)) = store.merge_hold_until(id)? {
             text += &match never {
-                false => format!("\nmerge hold clears when {until}"),
-                true => format!("\nmerge hold stays: {until} can no longer fire"),
+                false => format!(
+                    "\nmerge hold clears when {}",
+                    crate::store::shown_trigger(&until)
+                ),
+                true => format!(
+                    "\nmerge hold stays: {} can no longer fire",
+                    crate::store::shown_trigger(&until)
+                ),
             };
         }
     }
@@ -1004,7 +1010,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!("\n\n{}", post_text(&park));
     }
     if let Some(trigger) = &unparks {
-        text += &format!("\nunparks when {trigger}");
+        text += &format!("\nunparks when {}", crate::store::shown_trigger(trigger));
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -1132,7 +1138,7 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     if report.held_from > since {
         text += &format!(
             " (since {})",
-            &crate::store::format_at(report.held_from)[..10]
+            crate::store::cards::local_date(report.held_from)
         );
     }
     if report.held.is_empty() {
@@ -1160,7 +1166,7 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     if blocked.blocked_from > since {
         text += &format!(
             " (since {})",
-            &crate::store::format_at(blocked.blocked_from)[..10]
+            crate::store::cards::local_date(blocked.blocked_from)
         );
     }
     match blocked.blocked.is_empty() {

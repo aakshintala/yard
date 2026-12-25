@@ -447,7 +447,7 @@ mod tests {
     use crate::ports::job_runner::fake::FakeJobRunner;
     use crate::service::actor::{self, Actor};
     use crate::service::authz;
-    use crate::service::reload::tests::{live, write};
+    use crate::service::reload::tests::{live, write, write_from};
     use crate::store::{LessonKind, NewLesson, NewPost, NewToken, PostKind};
     use crate::testing::TempDir;
     use crate::types::{TicketId, Timestamp};
@@ -590,6 +590,11 @@ mod tests {
         store.add_lesson(&new, 8000).unwrap().id
     }
 
+    /// [`write`] with no role table, for a test whose one role is scout.
+    fn write_scouts(dir: &Path, edit: impl Fn(String) -> String) -> PathBuf {
+        write_from(dir, crate::config::testing::only("yard.db", "scout"), edit)
+    }
+
     /// A role token for `role`, as `yard token issue` makes one.
     fn token(store: &Store, role: &str) -> String {
         let token = actor::generate(actor::Kind::Role).unwrap();
@@ -609,7 +614,7 @@ mod tests {
     #[test]
     fn a_role_in_roles_d_is_a_role_to_the_brief_and_the_activation_start() {
         let dir = TempDir::new("roles-d", "load");
-        let path = write(&dir, |text| text);
+        let path = write_scouts(&dir, |text| text);
         role_files(&path, "scout", &table("scout"));
         let live = live(&path);
         let config = live.get();
@@ -621,7 +626,7 @@ mod tests {
         assert!(config.move_warnings().is_empty());
         // The same table in the config file gives the same role.
         let other = TempDir::new("roles-d", "load-file");
-        let in_file = write(&other, |text| text + "\n[roles.scout]\n" + &table("scout"));
+        let in_file = write_scouts(&other, |text| text + "\n[roles.scout]\n" + &table("scout"));
         let charter = other.join("roles.d/scout.md");
         std::fs::create_dir_all(charter.parent().unwrap()).unwrap();
         std::fs::write(&charter, CHARTER).unwrap();
@@ -663,7 +668,7 @@ mod tests {
     #[test]
     fn a_table_in_the_config_file_loads_with_one_warning_naming_where_it_moves() {
         let dir = TempDir::new("roles-d", "warn");
-        let path = write(&dir, |text| {
+        let path = write_scouts(&dir, |text| {
             text + "\n[roles.scout]\nmax_tokens_per_day = 5\n"
         });
         let config = Config::load(&path).unwrap();
@@ -690,7 +695,7 @@ mod tests {
         std::fs::write(charters.join("scout.md"), CHARTER).unwrap();
         let keys = "model = { model = \"model-a\", family = \"family-a\" }\n\
                     max_tokens_per_day = 1000000\nwake_on = [\"ticket:*:new\"]\n";
-        let path = write(&dir, |text| {
+        let path = write_scouts(&dir, |text| {
             text + "\n[roles.scout]\ncharter = \"roles/scout.md\"\n" + keys
         });
         let live = live(&path);
@@ -702,7 +707,7 @@ mod tests {
         let session = store.activations(Some("scout"), None).unwrap();
         assert_eq!(session.len(), 1);
         // The move: the table's lines without the header, the charter beside it.
-        write(&dir, |text| text);
+        write_scouts(&dir, |text| text);
         role_files(
             &path,
             "scout",
@@ -1045,8 +1050,11 @@ mod tests {
     fn remove_refuses_a_role_in_the_config_file_and_one_the_config_names_elsewhere() {
         let dir = TempDir::new("roles-d", "remove-refused");
         let path = write(&dir, |text| {
-            text.replacen("\n[roles]\n", "\n[roles]\nstandup_chair = \"scout\"\n", 1)
-                + "\n[roles.lookout]\nmax_tokens_per_day = 5\n"
+            text.replacen(
+                "[roles]\nauthority = ",
+                "[roles]\nstandup_chair = \"scout\"\nauthority = ",
+                1,
+            ) + "\n[roles.lookout]\nmax_tokens_per_day = 5\n"
         });
         role_files(&path, "scout", &table("scout"));
         let live = live(&path);

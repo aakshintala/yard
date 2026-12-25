@@ -893,7 +893,9 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
     let repo = config.repos.keys().next().unwrap().clone();
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
-    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let store = Store::open(&config.database, clock.clone())
+        .unwrap()
+        .with_routing(crate::store::testing::team());
     let mut new = crate::store::testing::new_ticket("t", &[]);
     new.repo = repo.clone();
     let id = store.new_ticket(&new).unwrap().id;
