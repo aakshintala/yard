@@ -761,7 +761,7 @@ Reports is System's fifth tab and draws console-api.md's Reports: the "Standing"
 
 Every screen and control of console-api.md's page, as built in the app or left out with its reason (t-309). A screen built by its own ticket names it; what t-309 built, and each difference it made, is said in the row. A link between two built screens is never missing: a row that opens another screen opens the built one, and the only stub left is the Notifications sheet's, which t-306 replaces.
 
-The dark theme's text/surface pairs must meet the highest WCAG contrast step reached by the corresponding neutral-dark pair: 7:1, 4.5:1 or 3:1; this includes each text colour over the selection, compared with neutral dark's own selection (D-1202-3). Ghostty's #606060 selection is darkened to #585858 so #feffff text reaches the required 7:1 step (D-1202-6).
+The dark theme's text/surface pairs must meet the highest WCAG contrast step reached by the corresponding neutral-dark pair: 7:1, 4.5:1 or 3:1; this includes each text colour over the selection, compared with neutral dark's own selection (D-1202-3). Ghostty's #606060 selection is darkened to #585858 so #feffff text reaches the required 7:1 step (D-1202-6). In dark, the fill of a selected item (a selected tab, a selected row) and of a field (the search capsule) is #333333: at least 1.5:1 against the page #040404, so it is seen there, and text over it keeps the same contrast steps (D-1944-1).
 
 | Of the page | In the app |
 |---|---|
