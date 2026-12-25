@@ -1,9 +1,9 @@
 home "" 0 28 300 692 bg=#202020 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
 home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
-side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
-- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
-- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+side-search "" 16 69 268 32 bg=#404040 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#404040 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#404040 ink=#c0c0c0
 home-list "" 0 109 300 567 bg=#202020 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
@@ -42,13 +42,13 @@ channel-list "" 301 89 790 470 bg=#000000 ink=#e0e0e0
 - "needs you" 397 398 55 12 bg=#202020 ink=#e0a060
 - "12:58" 466 398 28 12 bg=#000000 ink=#c0c0c0
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 418 720 22 bg=#000000 ink=#e0e0e0
-- "Y" 454 446 8 12 bg=#000000 ink=#e0e0e0
+- "Y" 454 446 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 13:00" 471 446 82 12 bg=#000000 ink=#c0c0c0
 mark-owner "" 317 476 28 28 bg=#202020 ink=#e0e0e0
 - "12:30" 387 480 28 12 bg=#202020 ink=#e0e0e0
 - "Nothing has merged since noon. What's stuck?" 355 500 720 22 bg=#000000 ink=#e0e0e0
-mark-owner "" 451 527 16 16 bg=#000000 ink=#e0e0e0
-- "Y" 455 529 8 12 bg=#000000 ink=#e0e0e0
+mark-owner "" 451 527 16 16 bg=#404040 ink=#e0e0e0
+- "Y" 455 529 8 12 bg=#404040 ink=#e0e0e0
 - "Last reply 12:48" 473 529 83 12 bg=#000000 ink=#c0c0c0
 new-replies "" 571 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
 - "1 unread thread" 600 103 96 20 bg=#000000 ink=#e0e0e0
