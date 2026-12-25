@@ -47,6 +47,7 @@ impl Dispatcher {
                 .remove_scratch_checkout(host, repo, ticket)
                 .map_err(|error| error.to_string())
         };
+        progress.step("sweeping slot helpers");
         for failure in crate::activations::sweep_slot_helpers(&self.store, &remove) {
             eprintln!("yardd: activations: {failure}");
         }

@@ -705,7 +705,6 @@ impl Dispatcher {
         if let Err(error) = self.watch_idle() {
             eprintln!("yardd: idle watch: {error}");
         }
-        progress.step("starting role activations");
         self.activate(&progress);
         progress.step("finishing the edits of posts");
         self.finish_edits();

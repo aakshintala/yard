@@ -122,3 +122,73 @@ fn a_tick_that_panics_logs_its_line() {
         "{lines:?}"
     );
 }
+
+/// Removing an ended slot helper's worktree takes 2 seconds; no ticket
+/// activates, so only the sweep is slow.
+struct SlowSweep(Arc<FakeClock>);
+
+impl Lanes for SlowSweep {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no pass in this test")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn remove_scratch_checkout(&self, _: &str, _: &str, _: TicketId) -> Result<(), PortError> {
+        self.0.advance(Duration::from_secs(2));
+        Ok(())
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+#[test]
+fn a_slow_sweep_of_slot_helpers_logs_its_own_step() {
+    let (mut config, _dir) = config("tick-timing-sweep");
+    config.roles = None;
+    let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let (store, _) = crate::store::testing::as_running_activation(
+        Store::open(&config.database, clock.clone()).unwrap(),
+        "coordinator",
+    );
+    let helper = store.new_helper("model-a").unwrap();
+    store
+        .place_helper(helper.id, "example/widgets", "build-host")
+        .unwrap();
+    store
+        .finish_helper(
+            helper.id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "",
+            (None, &Default::default()),
+            None,
+        )
+        .unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let lines: Lines = Arc::new(Mutex::new(Vec::new()));
+    let sink = lines.clone();
+    shared
+        .tick
+        .log_to(move |line| sink.lock().unwrap().push(line.to_string()));
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(SlowSweep(fake)), shared).unwrap();
+    dispatcher.tick().unwrap();
+    let lines = std::mem::take(&mut *lines.lock().unwrap());
+    let [line] = &lines[..] else {
+        panic!("{lines:?}")
+    };
+    assert!(
+        line.contains("): sweeping slot helpers 2.00 s (cpu "),
+        "{line}"
+    );
+}
