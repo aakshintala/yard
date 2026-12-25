@@ -298,7 +298,7 @@ One model cannot run in all three drivers on the subscriptions: Fiber's subscrip
 
 ### An activation check (designed, not built)
 
-The canary plays a plain job, so it can't show that a role would still run. harness.md, "When a tool updates", designs a second check per tool for that, run when the tool's version changes.
+The canary plays a plain job, so it can't show that a role would still run. harness.md, "When a tool updates", designs a second check per tool for that, run when the tool's version changes. The short check before a release runs both, on all seven tools (release.md section 3).
 
 ### Scheduling (proposed, not installed)
 

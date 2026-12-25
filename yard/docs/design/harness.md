@@ -526,6 +526,8 @@ These tools change almost daily and yard pins none of them (`worker.md`, section
 2. **On a new version.** Before each activation, yard reads the installed version of its tool. A version passes when no required step of the activation check below fails on it. When the installed one differs from the last that passed, yard runs the check, and no activation on that tool starts until that version passes. A check that can't run yet holds the activation; it never runs first and gets checked after.
 3. **Once a day.** The canary plays each driver (`eval.md`, section 12). It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
 
+Before each release, all seven tools also get this check and a lane's job (release.md section 3; not built).
+
 The **activation check** is one short run per tool on a cheap model:
 
 - a codeword in the fixed part comes back;
