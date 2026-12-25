@@ -130,6 +130,21 @@ pub fn deliver_job(store: &Store, job: &str, send: &SendFn<'_>) -> Result<(), St
     }
 }
 
+/// `text` as the session is given it: one marked as not for it
+/// (`harness::NO_MORE_TURN`) goes with yard's line saying so.
+pub(crate) fn as_sent(briefs: &std::path::Path, text: &str) -> String {
+    if !text.starts_with(harness::NO_MORE_TURN) {
+        return text.to_string();
+    }
+    match crate::briefs::shared(briefs, crate::briefs::HAND_OVER_MESSAGE_FILE) {
+        Ok(line) => format!("{text}\n\n{}", line.trim_end()),
+        Err(error) => {
+            eprintln!("yardd: the line sent with a message: {error}");
+            text.to_string()
+        }
+    }
+}
+
 /// The thread that queues and delivers messages to running jobs.
 pub struct Deliverer {
     pub config: crate::config::Live,
@@ -201,7 +216,7 @@ impl Deliverer {
             crate::service::named_thread("deliver-job", move || {
                 let sent = Self::store(&config, &clock).and_then(|store| {
                     deliver_job(&store, &job, &|ticket, handle, text| {
-                        lanes.send(ticket, handle, text)
+                        lanes.send(ticket, handle, &as_sent(&config.jobs.briefs, text))
                     })
                 });
                 if let Err(error) = sent {

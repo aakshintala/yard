@@ -73,9 +73,8 @@ block2 = "0.6"
 # (`src/platform/notify.rs`). Apple only: on Linux it pulls D-Bus, which the app does not use.
 rune-notify = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 
-# Rune's open panel on the Mac: `Tx::open_file` and `Tx::open_files` show AppKit's `NSOpenPanel`
-# as a sheet, never modally (t-827). Off the Mac it would add D-Bus, which nothing here uses.
-[target.'cfg(target_os = "macos")'.dependencies]
+# Rune's desktop file dialogs: AppKit on the Mac and the desktop portal on Linux.
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["native-file-dialog"] }
 
 [dev-dependencies]

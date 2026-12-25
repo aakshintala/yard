@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part) and steps 5a to 5c of `yard-setup base` (`deploy/setup/yard-setup`). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -98,6 +98,7 @@ It is safe, and it is the first thing to try after a broken install. Each step l
 
 - An account, group or folder that is right is left. One that exists with another owner or mode stops the script, which names it: it may be someone else's.
 - `/etc/yard/*` is never overwritten. A missing file is written.
+- The accounts `yard`, `yard-lane` and `yard-worker` get the git identity `yard` (`user.name`) and `yard@localhost` (`user.email`), set as each account and only where unset. A value already there is kept.
 - A token whose file is there and which `yard token list` shows as live is left.
 - Missing or damaged programs are put back from the release that is installed. When this script's release is newer and `yardd` answers, the script says which build runs, asks, and starts the upgrade through the update helper, so there is an undo. It never writes a newer build over a yard that is down: that is a repair, and section 6's.
 - A login that passes its check is not asked for again.

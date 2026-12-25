@@ -122,7 +122,7 @@ pub fn press(st: &mut State, url: &str, tx: &mut Tx) {
             open_place(st, place);
         }
         Some(Target::Role(role)) => open_place(st, Place::Role(role.to_owned())),
-        None => drop(tx.open_url(url)),
+        None => crate::platform::open_url(st, tx, url),
     }
 }
 

@@ -412,6 +412,17 @@ impl Lanes for MainFailing {
         Ok(*self.ci.lock().unwrap())
     }
 
+    fn main_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        Ok(vec![crate::ports::github::FinishedMainRun {
+            commit: crate::types::CommitSha("test-commit".to_string()),
+            run: Some(9),
+            failed: self.main_failed(repo)?,
+        }])
+    }
+
     fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
         Ok(self
             .failed

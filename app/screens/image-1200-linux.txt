@@ -1,0 +1,4 @@
+back "" 83 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "wide.png" 135 42 931 21 bg=#e0e0e0 ink=#202020
+image-share "" 1074 30 110 44 bg=#e0e0e0 ink=#202020 label="Save a copy…"
+- "Save a copy…" 1086 42 86 20 bg=#e0e0e0 ink=#202020

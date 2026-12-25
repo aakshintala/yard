@@ -496,8 +496,8 @@ pub(super) fn card(c: &Cards, a: &Recorded, at: At, inert: bool, k: &Kit) -> El 
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
             .selectable(true)
-            .on_link_tx(|_: &mut State, url: &str, tx: &mut Tx| {
-                let _ = tx.open_url(url);
+            .on_link_tx(|st: &mut State, url: &str, tx: &mut Tx| {
+                crate::platform::open_url(st, tx, url);
             }),
         &a.text,
         k,

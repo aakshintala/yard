@@ -1,0 +1,386 @@
+"""Hermetic tests of yard-setup.
+
+The script works under a temp folder that stands for `/`. Its commands that
+need root are fakes on its PATH: they keep accounts in a file, and `chown` and
+`stat` keep each path's owner beside the file's real mode. No account, package
+or service is touched.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = Path(__file__).parent
+SCRIPT = HERE / "yard-setup"
+PACKAGES = ["git", "curl", "zstd", "python3"]
+
+# One program for every fake: it goes by the name it was run as.
+FAKE = r'''
+import json, os, signal, subprocess, sys
+
+name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
+root = os.environ["YARD_SETUP_TEST_ROOT"]
+store = os.environ["FAKE_STORE"]
+with open(store) as opened:
+    data = json.load(opened)
+
+def save():
+    with open(store, "w") as written:
+        json.dump(data, written)
+
+def record():
+    with open(os.environ["FAKE_LOG"], "a") as log:
+        log.write(" ".join([name] + args).replace(root, "") + "\n")
+
+def own(path, owner):
+    data["owners"][str(os.lstat(path).st_ino)] = owner
+    save()
+
+# FAKE_KILL is `<command>:<end of one of its arguments>`: the script that ran
+# it is killed where the command would have acted, or just after, for useradd.
+kill = os.environ.get("FAKE_KILL", "").partition(":")
+killed = kill[0] == name and any(arg.endswith(kill[2]) for arg in args)
+def die_now():
+    if name == "apt-get":
+        data["interrupted"] = True
+        save()
+    if name == "runuser":
+        home = next(arg[5:] for arg in args if arg.startswith("HOME="))
+        open(home + "/.gitconfig.lock", "x").close()
+    os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(1)
+if killed and name != "useradd":
+    die_now()
+
+if name == "id":
+    if args == ["-u"]:
+        print(os.environ.get("FAKE_UID", "0"))
+    else:
+        user = data["users"][args[1]]
+        print(" ".join([user["group"]] + user["groups"]))
+elif name == "uname":
+    print("Linux")
+elif name == "getent":
+    database, key = args
+    if database == "passwd" and key in data["users"]:
+        user = data["users"][key]
+        print(f"{key}:x:{user['uid']}:{user['uid']}::{user['home']}:/usr/sbin/nologin")
+    elif database == "group" and key in data["groups"]:
+        print(f"{key}:x:100:")
+    else:
+        sys.exit(2)
+elif name == "groupadd":
+    record()
+    data["groups"].append(args[-1])
+    save()
+elif name == "useradd":
+    record()
+    user, home = args[-1], args[args.index("--home-dir") + 1]
+    if "--user-group" in args:
+        assert user not in data["groups"]
+        data["groups"].append(user)
+    data["users"][user] = {"uid": 1001 + len(data["users"]), "home": home,
+                           "group": user, "groups": []}
+    save()
+    if not os.path.isdir(root + home):
+        os.mkdir(root + home)
+        os.chmod(root + home, 0o750)
+        own(root + home, f"{user}:{user}")
+    if killed:
+        die_now()
+elif name == "usermod":
+    record()
+    data["users"][args[2]]["groups"].append(args[1])
+    save()
+elif name == "chown":
+    record()
+    own(args[1], args[0])
+elif name == "stat":
+    found = os.lstat(args[2])
+    owner = data["owners"].get(str(found.st_ino), "root:root")
+    print(owner, format(found.st_mode & 0o7777, "o"))
+elif name == "runuser":
+    user, command = args[1], args[3:]
+    code = subprocess.run(command).returncode
+    if code == 0 and command[0] == "mkdir":
+        record()
+        own(command[-1], f"{user}:{data['users'][user]['group']}")
+    sys.exit(code)
+elif name == "dpkg-query":
+    if args[-1] not in data["packages"]:
+        sys.exit(1)
+    print("install ok installed", end="")
+elif name == "apt-get":
+    record()
+    if args[0] == "install":
+        if data.get("interrupted"):
+            sys.exit("E: dpkg was interrupted")
+        data["packages"] += [arg for arg in args[1:] if not arg.startswith("-")]
+        save()
+elif name == "dpkg":
+    record()
+    data["interrupted"] = False
+    save()
+elif name == "loginctl":
+    record()
+    linger = root + "/var/lib/systemd/linger"
+    os.makedirs(linger, exist_ok=True)
+    open(f"{linger}/{args[1]}", "w").close()
+elif name == "mv":
+    os.execv("/bin/mv", ["mv"] + args)
+'''
+FAKES = ("id", "uname", "getent", "groupadd", "useradd", "usermod", "chown", "stat",
+         "runuser", "dpkg-query", "dpkg", "apt-get", "loginctl", "mv")
+FOLDERS = {
+    "/var/lib/yard-setup": ("root:root", 0o755),
+    "/var/lib/yard": ("yard:yard", 0o700),
+    "/var/lib/yard-worker": ("yard-worker:yard-worker", 0o750),
+    "/var/lib/yard-lane": ("yard-lane:yard-worker", 0o710),
+    **{f"/var/lib/yard/{name}": ("yard:yard", 0o750)
+       for name in ("clones", "worktrees", "jobs", "tmp")},
+    **{f"/var/lib/yard-lane/{name}": ("yard-lane:yard-lane", 0o700)
+       for name in ("clones", "worktrees", "jobs", "tmp")},
+    "/srv/backup/yard": ("yard:yard", 0o700),
+    "/etc/yard": ("root:root", 0o755),
+    "/etc/yard/credentials": ("root:root", 0o700),
+    "/usr/local/share/yard": ("root:root", 0o755),
+    "/usr/local/share/yard/briefs": ("root:root", 0o755),
+}
+
+
+def program(commit, note=""):
+    return f"#!/bin/sh\n# {note}\necho 'yard 0.1.0+{commit}'\n"
+
+
+@unittest.skipUnless(sys.platform == "linux", "yard-setup is for Linux")
+class SetupTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.temp = Path(os.path.realpath(temp.name))
+        old_mask = os.umask(0o022)
+        self.addCleanup(os.umask, old_mask)
+        self.fakes = self.temp / "fakes"
+        self.fakes.mkdir()
+        for name in FAKES:
+            (self.fakes / name).write_text(f"#!{sys.executable} -I\n{FAKE}")
+            (self.fakes / name).chmod(0o755)
+        self.root = self.temp / "root"
+        for path in ("etc", "var/lib", "usr/local/bin", "usr/local/share", "srv"):
+            (self.root / path).mkdir(parents=True)
+        self.store = self.temp / "store.json"
+        self.store.write_text(json.dumps(
+            {"users": {}, "groups": [], "owners": {}, "packages": ["python3"]}))
+        self.log = self.temp / "log"
+        self.log.write_text("")
+        self.release = self.temp / "release"
+        (self.release / "briefs").mkdir(parents=True)
+        for name in ("yard", "yardd"):
+            (self.release / name).write_text(program("aaaa", name))
+            (self.release / name).chmod(0o755)
+        for name in ("build.md", "review.md"):
+            (self.release / "briefs" / name).write_text(f"{name}\n")
+
+    def run_setup(self, *args, **env):
+        args = args or ("base", str(self.release))
+        return subprocess.run(
+            ["sh", str(SCRIPT), *args], capture_output=True, text=True, cwd=self.temp,
+            env={"PATH": f"{self.fakes}:/usr/bin:/bin", "YARD_SETUP_TEST_ROOT": str(self.root),
+                 "FAKE_STORE": str(self.store), "FAKE_LOG": str(self.log), **env})
+
+    def base(self, **env):
+        result = self.run_setup(**env)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result.stdout
+
+    def data(self):
+        return json.loads(self.store.read_text())
+
+    def path(self, name):
+        return self.root / name.lstrip("/")
+
+    def owner(self, name):
+        found = os.lstat(self.path(name))
+        return (self.data()["owners"].get(str(found.st_ino), "root:root"),
+                stat.S_IMODE(found.st_mode))
+
+    def snapshot(self):
+        """Every file, mode and content, and every account and owner command."""
+        files = {}
+        for path in sorted(self.root.rglob("*")):
+            found = path.lstat()
+            content = (hashlib.sha256(path.read_bytes()).hexdigest()
+                       if stat.S_ISREG(found.st_mode) else None)
+            files[str(path.relative_to(self.root))] = (
+                found.st_mode, found.st_ino, content)
+        return files, self.data(), self.log.read_text()
+
+    def assert_installed(self):
+        for name, wanted in FOLDERS.items():
+            self.assertEqual(self.owner(name), wanted, name)
+        users = self.data()["users"]
+        self.assertEqual(
+            {name: (user["home"], sorted(user["groups"])) for name, user in users.items()},
+            {"yard": ("/var/lib/yard", ["yard-clients", "yard-worker"]),
+             "yard-worker": ("/var/lib/yard-worker", ["yard-clients"]),
+             "yard-lane": ("/var/lib/yard-lane", ["yard-clients"])})
+        self.assertIn("yard-clients", self.data()["groups"])
+        self.assertLessEqual(set(PACKAGES), set(self.data()["packages"]))
+        for name in ("yard", "yardd"):
+            installed = f"/usr/local/bin/{name}"
+            self.assertEqual(self.path(installed).read_bytes(),
+                             (self.release / name).read_bytes())
+            self.assertEqual(self.owner(installed), ("root:root", 0o755))
+        for name in ("build.md", "review.md"):
+            installed = f"/usr/local/share/yard/briefs/{name}"
+            self.assertEqual(self.path(installed).read_text(), f"{name}\n")
+            self.assertEqual(self.owner(installed), ("root:root", 0o644))
+        self.assertTrue(self.path("/var/lib/systemd/linger/yard-lane").exists())
+        for user in ("yard", "yard-worker", "yard-lane"):
+            config = self.path(f"/var/lib/{user}/.gitconfig").read_text()
+            self.assertIn("name = yard\n", config)
+            self.assertIn("email = yard@localhost\n", config)
+        self.assertEqual(list(self.path("/etc/yard/credentials").iterdir()), [])
+        self.assertFalse(self.path("/var/lib/yard-setup/making").exists())
+
+    def test_first_run_installs_and_second_changes_nothing(self):
+        out = self.base()
+        self.assert_installed()
+        self.assertIn("The agent tool is not installed", out)
+        self.assertIn("Not built yet", out)
+        self.assertIn("apt-get install -y -f git curl zstd\n", self.log.read_text())
+        before = self.snapshot()
+        again = self.base()
+        self.assertEqual(self.snapshot(), before)
+        self.assertNotIn("[done]", again)
+        self.assertIn("[already done] account yard\n", again)
+
+    def test_tool_in_the_folder_is_installed(self):
+        (self.release / "tools").mkdir()
+        (self.release / "tools/claude").write_text("tool\n")
+        self.base()
+        self.assertEqual(self.path("/usr/local/bin/claude").read_text(), "tool\n")
+        self.assertEqual(self.owner("/usr/local/bin/claude"), ("root:root", 0o755))
+
+    def test_git_identity_already_set_is_kept(self):
+        self.base()
+        config = self.path("/var/lib/yard/.gitconfig")
+        config.write_text("[user]\n\tname = mine\n\temail = mine@example.com\n")
+        self.base()
+        self.assertIn("name = mine", config.read_text())
+
+    def killed_then_finishes(self, kill):
+        result = self.run_setup(FAKE_KILL=kill)
+        self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+        self.base()
+        self.assert_installed()
+        before = self.snapshot()
+        self.base()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_killed_in_5a(self):
+        self.killed_then_finishes("apt-get:zstd")
+
+    def test_killed_while_git_writes_an_identity(self):
+        self.killed_then_finishes("runuser:yard@localhost")
+
+    def test_a_lock_that_is_not_from_a_stopped_run_is_left(self):
+        self.base()
+        self.path("/var/lib/yard/.gitconfig").unlink()
+        lock = self.path("/var/lib/yard/.gitconfig.lock")
+        lock.write_text("")
+        self.assertNotEqual(self.run_setup().returncode, 0)
+        self.assertTrue(lock.exists())
+
+    def test_killed_between_useradd_and_the_home_mode(self):
+        self.killed_then_finishes("useradd:yard-lane")
+
+    def test_killed_at_the_owner_of_a_home(self):
+        self.killed_then_finishes("chown:/var/lib/yard")
+
+    def test_killed_between_mkdir_and_the_owner(self):
+        self.killed_then_finishes("chown:/srv/backup/yard")
+
+    def test_killed_at_the_rename_in_5c(self):
+        self.killed_then_finishes("mv:/usr/local/bin/yardd")
+
+    def refused(self, *words, args=(), **env):
+        """It fails, says each of `words`, and changes nothing."""
+        before = self.snapshot()
+        result = self.run_setup(*args, **env)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for word in words:
+            self.assertIn(word, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_wrong_owner_stops_by_name(self):
+        self.base()
+        for name in ("/var/lib/yard-lane/jobs", "/usr/local/bin/yard"):
+            with self.subTest(name):
+                good = self.store.read_text()
+                data = self.data()
+                data["owners"][str(self.path(name).lstat().st_ino)] = "other:other"
+                self.store.write_text(json.dumps(data))
+                self.refused(name, "other:other")
+                self.store.write_text(good)
+
+    def test_wrong_mode_stops_by_name(self):
+        self.base()
+        for name, mode in (("/var/lib/yard-worker", 0o755), ("/etc/yard/credentials", 0o755)):
+            with self.subTest(name):
+                old = stat.S_IMODE(self.path(name).stat().st_mode)
+                self.path(name).chmod(mode)
+                self.refused(name, "755")
+                self.path(name).chmod(old)
+
+    def test_account_with_another_home_stops_by_name(self):
+        self.base()
+        data = self.data()
+        data["users"]["yard-worker"]["home"] = "/home/someone"
+        self.store.write_text(json.dumps(data))
+        self.refused("account yard-worker", "/home/someone")
+
+    def test_folder_there_before_its_account_is_refused(self):
+        self.path("/var/lib/yard").mkdir()
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("/var/lib/yard is there", result.stderr)
+        self.assertEqual(self.data()["users"], {})
+
+    def test_hand_made_install_is_refused(self):
+        self.path("/etc/yard").mkdir()
+        self.path("/etc/yard/yard.toml").write_text("mine\n")
+        self.refused("by hand")
+
+    def test_non_root_is_refused(self):
+        self.refused("run it as root", FAKE_UID="1000")
+
+    def test_other_subcommands_are_refused_by_name(self):
+        self.refused("no subcommand upgrade", args=("upgrade",))
+        self.refused("status is not built yet", args=("status",))
+        self.refused("login is not built yet", args=("login", "yard-lane", "claude"))
+
+    def test_another_commit_installed_is_refused(self):
+        self.base()
+        (self.release / "yard").write_text(program("bbbb"))
+        self.refused("aaaa", "bbbb")
+
+    def test_missing_and_damaged_programs_are_put_back(self):
+        self.base()
+        self.path("/usr/local/bin/yard").write_text("damaged\n")
+        self.path("/usr/local/bin/yardd").unlink()
+        self.path("/usr/local/share/yard/briefs/build.md").write_text("damaged\n")
+        self.base()
+        self.assert_installed()
+
+
+if __name__ == "__main__":
+    unittest.main()
