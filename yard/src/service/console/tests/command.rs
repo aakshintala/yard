@@ -1407,3 +1407,67 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     assert_eq!(status(&quick), "200", "{quick}");
     drop(clients);
 }
+
+/// t-1848: lanes waiting for a build slot leave the app's reads answered.
+#[test]
+fn slot_takes_that_wait_leave_the_app_its_connections() {
+    use std::io::Write as _;
+    let world = world_from(
+        "command-take-crowd",
+        Duration::from_secs(30),
+        None,
+        None,
+        &crate::config::testing::text("yard.db"),
+    );
+    tokens(&world);
+    let host = world.config.service.host.clone();
+    let id = crate::store::testing::ticket(&world.store, "t", &[]).id;
+    let run = world.store.start_run(id, &host).unwrap();
+    let job = world
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap()
+        .key;
+    world.shared.slots(&host).set_cap(1);
+    let take = |run: &str| {
+        let request = Command {
+            command: crate::cli::Command::Build(crate::cli::BuildCommand::Slot {
+                command: crate::cli::SlotCommand::Take {
+                    job: job.clone(),
+                    wait_ms: None,
+                    run: Some(run.to_string()),
+                },
+            }),
+            stdin: String::new(),
+            token: None,
+        };
+        let body = serde_json::to_string(&request).unwrap();
+        format!(
+            "POST {COMMAND} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {LANE}\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            world.addr,
+            body.len()
+        )
+    };
+    // One lane holds the only slot.
+    let first = send(world.addr, take("1").as_bytes());
+    assert!(first.contains("key"), "{first}");
+    let waiting: Vec<TcpStream> = (0..16)
+        .map(|n| {
+            let mut client = TcpStream::connect(world.addr).unwrap();
+            client
+                .write_all(take(&format!("{}", n + 2)).as_bytes())
+                .unwrap();
+            client
+        })
+        .collect();
+    let read = owner_get(&world, "/api/nav");
+    // None of the takes was answered: each still holds its connection.
+    for client in &waiting {
+        client.set_nonblocking(true).unwrap();
+        let peeked = client.peek(&mut [0; 1]);
+        assert!(peeked.is_err(), "a take was answered: {peeked:?}");
+    }
+    assert_eq!(status(&read), "200", "{read}");
+    drop(waiting);
+}
