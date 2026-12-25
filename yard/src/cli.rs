@@ -47,6 +47,7 @@ pub mod doctor;
 mod entry;
 pub(crate) mod file;
 mod form_path;
+mod job_end;
 mod journal;
 mod ledger;
 mod lessons;
@@ -1055,6 +1056,17 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             &mut |line| eprintln!("yard: {line}"),
         );
     }
+    if let Command::Job {
+        command: JobCommand::End { .. },
+    } = &cli.command
+    {
+        return job_end::retrying(
+            &Pace::real(),
+            &request,
+            &mut |request, within| send_to_within(config.as_ref(), request, url.clone(), within),
+            &mut |line| eprintln!("yard: {line}"),
+        );
+    }
     written(&cli.command, send(config.as_ref(), &request)?)
 }
 
@@ -1358,6 +1370,10 @@ fn check_arguments(command: &Command) -> Result<(), CliError> {
 /// the caller, and sent as stdin, so yardd needs no access to the caller's
 /// files.
 pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
+    request_with_input(command, &mut std::io::stdin())
+}
+
+fn request_with_input(command: &Command, input: &mut dyn Read) -> Result<Request, CliError> {
     let mut command = command.clone();
     let mut stdin = String::new();
     // A park directory's files go as JSON `[[name, text], ...]`.
@@ -1378,9 +1394,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         stdin = match charter.as_os_str() == "-" {
             true => {
                 let mut text = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut text)
-                    .map_err(CliError::Body)?;
+                input.read_to_string(&mut text).map_err(CliError::Body)?;
                 text
             }
             false => std::fs::read_to_string(&*charter).map_err(CliError::Body)?,
@@ -1399,9 +1413,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         let bytes = match path.as_os_str() == "-" {
             true => {
                 let mut bytes = Vec::new();
-                std::io::stdin()
-                    .read_to_end(&mut bytes)
-                    .map_err(CliError::Body)?;
+                input.read_to_end(&mut bytes).map_err(CliError::Body)?;
                 bytes
             }
             false => std::fs::read(&*path).map_err(CliError::Body)?,
@@ -1418,11 +1430,11 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         command: ActivationCommand::Restore,
     } = &command
     {
-        let mut input = String::new();
-        std::io::stdin()
-            .read_to_string(&mut input)
+        let mut hook_input = String::new();
+        input
+            .read_to_string(&mut hook_input)
             .map_err(CliError::Body)?;
-        let hook: Value = serde_json::from_str(input.trim()).unwrap_or(Value::Null);
+        let hook: Value = serde_json::from_str(hook_input.trim()).unwrap_or(Value::Null);
         let (before, after, mark) = crate::activations::compaction_of(&hook);
         stdin = json!({ "before": before, "after": after, "mark": mark }).to_string();
     }
@@ -1484,7 +1496,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
                 && let Some(path) = ruling_file.take()
             {
                 both_stdin(Some(&path), body.as_deref())?;
-                *ruling = Some(read_text(&path, &mut std::io::stdin())?);
+                *ruling = Some(read_text(&path, input)?);
             }
             match body.is_some() {
                 true => Some(body),
@@ -1501,9 +1513,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         stdin = match path.as_os_str() == "-" {
             true => {
                 let mut body = String::new();
-                std::io::stdin()
-                    .read_to_string(&mut body)
-                    .map_err(CliError::Body)?;
+                input.read_to_string(&mut body).map_err(CliError::Body)?;
                 body
             }
             false => std::fs::read_to_string(path).map_err(CliError::Body)?,

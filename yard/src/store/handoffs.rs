@@ -950,9 +950,14 @@ impl Store {
                 "job {key} is {ticket}'s, not this lane's ({lane})"
             )));
         }
-        if self.handoff(JobId(job))?.is_some() {
+        if let Some(handoff) = self.handoff(JobId(job))? {
+            if handoff.outcome == outcome
+                && serde_json::from_str::<Value>(form_text).ok().as_ref() == Some(&handoff.form)
+            {
+                return Ok(handoff);
+            }
             return Err(refuse(format!(
-                "job {key} already recorded its result: `yard job end` runs once"
+                "job {key} already recorded its result: a different result cannot replace it"
             )));
         }
         if state.is_some() {
@@ -1323,10 +1328,22 @@ mod tests {
     fn identical_job_end_returns_the_recorded_handoff() {
         let (store, _) = store();
         let (ticket, _, key) = running(&store, "work");
-        let first = store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD).unwrap();
-        let second = store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD).unwrap();
+        let first = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
+        let second = store
+            .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
+            .unwrap();
         assert_eq!(first, second);
-        assert_eq!(store.events(ticket).unwrap().iter().filter(|row| row.name == JOB_ENDED).count(), 1);
+        assert_eq!(
+            store
+                .events(ticket)
+                .unwrap()
+                .iter()
+                .filter(|row| row.name == JOB_ENDED)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -1337,8 +1354,9 @@ mod tests {
             .end_job_with_form(ticket, Some(&key), &key, "done", GOOD)
             .unwrap();
 
-        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", GOOD));
-
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "question", GOOD));
+        assert!(reason.contains("already recorded"), "{reason}");
+        let reason = refusal(store.end_job_with_form(ticket, Some(&key), &key, "done", "{}"));
         assert!(reason.contains("already recorded"), "{reason}");
         let ended = store.events(ticket).unwrap();
         assert_eq!(ended.iter().filter(|row| row.name == JOB_ENDED).count(), 1);
