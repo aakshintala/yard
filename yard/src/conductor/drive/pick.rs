@@ -190,7 +190,9 @@ impl Conductor<'_> {
         };
         let plan = match plan {
             LanePlan::Fresh(why) => LanePlan::Fresh(why),
-            _ if moved => LanePlan::New(Some("gave_up")),
+            // A context retry stays one: its brief and compaction restore
+            // carry the reading limits.
+            _ if moved && plan.why() != Some("context") => LanePlan::New(Some("gave_up")),
             plan => plan,
         };
         // A job that an earlier pass started on an entry in `barred`, and

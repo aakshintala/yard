@@ -1,4 +1,6 @@
 use super::*;
+use fix_ci::failed_after_rerun;
+use job_retries::limited;
 
 /// How one start of a build job goes.
 #[derive(Clone, Copy)]
@@ -114,10 +116,69 @@ fn a_build_that_quits_with_no_edit_moves_to_the_next_model() {
     assert_eq!(moves[0]["model"], "a-1");
     assert_eq!(moves[0]["text"], "not in this run");
     assert_eq!(moves[0]["next"], "b-1");
+    let picks = payloads(&world, ticket, "job.model_picked");
+    let moved = picks.iter().find(|pick| pick["model"] == "b-1").unwrap();
+    assert_eq!(
+        (&moved["session"], &moved["why"]),
+        (&"new".into(), &"gave_up".into())
+    );
     // The model that quit wrote nothing, so a reviewer may be of its family.
     let started = world.jobs.started();
     let review = started.iter().find(|s| s.kind == JobKind::Review).unwrap();
     assert_eq!(review.authors, ["b"]);
+}
+
+/// Two entries of one model: the session the quitting job was prompted in
+/// could be resumed by the next, and is not.
+#[test]
+fn the_next_entry_of_the_same_model_starts_a_fresh_session() {
+    let (world, ticket) = listed();
+    let effort = |effort: &str| yard::ports::job_runner::live::Model {
+        effort: Some(effort.to_string()),
+        ..entry("a-1", "a")
+    };
+    world.jobs.use_list(
+        JobKind::Build,
+        Tier::Normal,
+        vec![effort("low"), effort("high")],
+    );
+    let builds = Cell::new(0);
+    let started = |kind| {
+        if kind == JobKind::Build && builds.replace(builds.get() + 1) == 0 {
+            quit(&world, ticket, "gave up");
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    assert_eq!(conductor.run(ticket).unwrap(), done());
+
+    assert_eq!(built_on(&world, ticket), ["a-1:low", "a-1:high"]);
+    let started = world.jobs.started();
+    let builds: Vec<_> = started
+        .iter()
+        .filter(|s| s.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds[1].lane.resume, None);
+    let picks = payloads(&world, ticket, "job.model_picked");
+    let moved = picks
+        .iter()
+        .find(|pick| pick["model"] == "a-1:high")
+        .unwrap();
+    assert_eq!(
+        (&moved["session"], &moved["why"]),
+        (&"new".into(), &"gave_up".into())
+    );
 }
 
 #[test]
@@ -215,4 +276,129 @@ fn a_restart_after_the_move_still_moves_once() {
     assert_eq!(world.run(ticket), done());
     assert_eq!(built_on(&world, ticket), ["a-1", "b-1"]);
     assert_eq!(payloads(&world, ticket, "job.retried").len(), 1);
+}
+
+/// The entry left is only out of quota: the ticket waits for it. The wait ends
+/// the pass after the move is recorded and before the next job starts, so the
+/// pass that takes it up picks from the record.
+#[test]
+fn a_move_to_an_entry_out_of_quota_waits_and_then_moves_once() {
+    let (world, ticket) = listed();
+    take(&world, LIST);
+    let started = |kind| {
+        if kind == JobKind::Build {
+            quit(&world, ticket, "gave up");
+            // Another ticket's job runs into the limit while this one runs.
+            world
+                .store
+                .quota_depleted("p-b", Timestamp(10_000_000))
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                on: Wait::Quota(JobKind::Build, _),
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert_eq!(built_on(&world, ticket), ["a-1"]);
+    let moves = payloads(&world, ticket, "job.retried");
+    assert_eq!(moves.len(), 1, "{moves:?}");
+    assert!(moves[0].get("next").is_none(), "{moves:?}");
+
+    world.store.quota_depleted("p-b", Timestamp(0)).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(built_on(&world, ticket), ["a-1", "b-1"]);
+    assert_eq!(payloads(&world, ticket, "job.retried").len(), 1);
+    let picks = payloads(&world, ticket, "job.model_picked");
+    let moved = picks.iter().find(|pick| pick["model"] == "b-1").unwrap();
+    assert_eq!(
+        (&moved["session"], &moved["why"]),
+        (&"new".into(), &"gave_up".into())
+    );
+}
+
+/// The retry of a full context that quits moves on and is still that retry.
+#[test]
+fn a_context_retry_that_quits_keeps_its_reading_limits_on_the_next_model() {
+    let (world, ticket) = listed();
+    world
+        .jobs
+        .script_text(JobKind::Build, JobState::Failed, JobOutput::None, "");
+    world.jobs.script_errors(
+        JobKind::Build,
+        "Autocompact is thrashing: the context refilled to the limit within 3 turns \
+         of the previous compact, 3 times in a row.",
+    );
+    let starts = [Start::Goes, Start::Quits("gave up")];
+    assert_eq!(run(&world, ticket, LIST, &starts).unwrap(), done());
+    assert_eq!(built_on(&world, ticket), ["a-1", "a-1", "b-1"]);
+    assert_eq!(limited(&world, JobKind::Build), [false, true, true]);
+    let picks = payloads(&world, ticket, "job.model_picked");
+    let moved = picks.iter().find(|pick| pick["model"] == "b-1").unwrap();
+    assert_eq!(moved["why"], "context");
+}
+
+/// Only a build moves: a fix job that ends the same way parks, though its
+/// list has another entry.
+#[test]
+fn a_fix_job_that_quits_with_no_edit_parks() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let list = || LIST.iter().map(|(m, f)| entry(m, f)).collect();
+    world.jobs.use_list(JobKind::Fix, Tier::Normal, list());
+    world.jobs.use_list(JobKind::Build, Tier::Normal, list());
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    let started = |kind| {
+        if kind == JobKind::Fix {
+            let jobs = world.store.jobs(ticket).unwrap();
+            let job = jobs.last().unwrap().id;
+            let form = serde_json::json!({
+                "blocked": {"kind": "other", "details": "gave up"},
+                "summary": "could not finish",
+            });
+            world
+                .store
+                .insert_handoff(job, ticket, "fix", "blocked", &form)
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    let conductor = Conductor {
+        fresh: None,
+        hosts: None,
+        others: None,
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    };
+    parked(conductor.run(ticket).unwrap());
+    assert_eq!(payloads(&world, ticket, "job.retried").len(), 0);
+    let jobs = world.store.jobs(ticket).unwrap();
+    assert_eq!(jobs.iter().filter(|j| j.kind == JobKind::Fix).count(), 1);
+    assert_eq!(payloads(&world, ticket, "fix_ci.blocked").len(), 1);
 }

@@ -1430,7 +1430,7 @@ const LIMITS: [&str; 5] = [
 
 /// Which of the `kind` jobs so far carried the reading limits: every one of
 /// them, in its brief and in what a compaction puts back, or none in either.
-fn limited(world: &World, kind: JobKind) -> Vec<bool> {
+pub(super) fn limited(world: &World, kind: JobKind) -> Vec<bool> {
     let carried = |job: &JobSpec| {
         let restore = job.lane.restore.as_deref().unwrap_or_default();
         let held = LIMITS.map(|limit| [job.brief.contains(limit), restore.contains(limit)]);

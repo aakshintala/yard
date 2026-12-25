@@ -187,7 +187,7 @@ A build that quits with no edit moves to the next model by itself:
 | A pinned model | When a role chose the model and it quits, the ticket parks: the role's choice is not overridden |
 | Reviews | The job that quit wrote nothing, so its family does not count as an author's |
 | Other limits | The quota retry and the no-model retry are counted apart. The job that quit keeps its cost on the ticket |
-| The record | `job.retried` with `rule` `gave_up`: the job, its `model`, its `text`, and `next`, the entry it moved to, absent when the ticket is to wait for one. `yard ticket show` prints it like the other retries |
+| The record | `job.retried` with `rule` `gave_up`: the job, its `model`, its `text`, and `next`, the entry it moved to, absent when the ticket is to wait for one. `yard ticket show` prints a line with the job, its model, the next entry and the text |
 
 The spend brake and a list. The brake stops a ticket whose cost is more than eight times the upper median of the cost of its repo's merged tickets (spec section 4.4, contracts.md). It counts cost, not tokens: with a list, a ticket moved to a stronger entry uses fewer, dearer tokens, and one moved to a cheaper entry would trip a token brake on tokens that cost little. The brake counts each job's recorded cost, estimated by the runner or not, on both sides of the comparison. The price list's cost is what a token on an entry costs, so an entry carries no weight of its own. `spend.stopped` always has `measure` `cost` and carries `cost_usd` and `median_cost_usd` beside the raw token counts.
 

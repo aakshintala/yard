@@ -11,7 +11,7 @@ pub(super) const GAVE_UP: &str = "gave_up";
 
 /// The record of the worktree as a build job found it, one per start:
 /// `{job, head, clean}`.
-const START_STATE: &str = "build.start_state";
+pub(super) const START_STATE: &str = "build.start_state";
 
 /// The move a ticket's record holds.
 struct Moved {
@@ -237,7 +237,12 @@ impl Conductor<'_> {
         let mut probe = Box::new(spec.clone());
         probe.not_harness = ticket.not_harness;
         probe.lane.session_model = None;
-        probe.quota.same = None;
+        // Readings may have changed while the job ran: the next pick reads
+        // them again, and this one must name the same entry.
+        probe.quota = QuotaView {
+            tried: spec.quota.tried.clone(),
+            ..self.store.quota_view(&self.started().quota())?
+        };
         probe.quota.gave_up = Some(quit.to_string());
         probe.quota.stopped = self.store.dispatch_stopped(&host, &node)?;
         let Some(pick) = self.jobs.pick(&probe) else {
