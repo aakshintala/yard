@@ -136,6 +136,11 @@ pub(super) fn reconcile_ticket_prs(
 impl Dispatcher {
     /// Refresh on startup and once a minute, before watching or admitting.
     pub(super) fn refresh_ticket_prs(&mut self) {
+        // With no `[github]` a pull request an old ticket left open is not
+        // read: it would be one failed read each minute.
+        if self.config.github.is_none() {
+            return;
+        }
         let now = self.clock.monotonic();
         if self
             .last_pr_refresh

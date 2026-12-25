@@ -1,0 +1,104 @@
+home "" 0 28 300 692 bg=#202020 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
+home-list "" 0 109 300 567 bg=#202020 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "General" 48 185 221 20 bg=#202020 ink=#e0e0e0
+- "Identities" 48 221 221 20 bg=#202020 ink=#e0e0e0
+- "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
+- "Fiber cutover" 48 293 236 20 bg=#202020 ink=#e0e0e0
+- "Release notes" 48 329 236 20 bg=#202020 ink=#e0e0e0
+- "Flaky tests" 48 365 236 20 bg=#202020 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#202020 ink=#e0e0e0
+working-coordinator "" 30 447 11 11 bg=#000000 ink=#40e080
+- "Coordinator" 48 434 236 20 bg=#202020 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#202020 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#000000 ink=#e060a0
+- "Flywheel" 48 510 236 20 bg=#202020 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#000000 ink=#e0a0a0
+- "Switchyard" 48 548 236 20 bg=#202020 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#202020 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#202020 ink=#e0e0e0
+home-tickets "" 0 647 300 36 bg=#202020 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#202020 ink=#e0e0e0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
+side-settings "" 5 676 44 44 bg=#000000 ink=#e0e0e0 label="Settings"
+side-glance "" 49 676 44 44 bg=#000000 ink=#e0e0e0 label="System at a glance"
+main "" 300 28 800 692 bg=#000000 ink=#e0e0e0
+channel "" 301 36 790 676 bg=#000000 ink=#e0e0e0
+- "#General" 317 52 74 21 bg=#000000 ink=#e0e0e0
+channel-counts "2 threads, 1 needs you" 399 56 117 12 bg=#000000 ink=#c0c0c0
+channel-shelf "" 1031 40 44 44 bg=#000000 ink=#e0e0e0 label="Shelf"
+channel-list "" 301 89 790 470 bg=#000000 ink=#e0e0e0
+- "2 Dec" 681 370 30 12 bg=#000000 ink=#c0c0c0
+- "needs you" 397 398 55 12 bg=#202020 ink=#e0a060
+- "12:58" 466 398 28 12 bg=#000000 ink=#c0c0c0
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 418 720 22 bg=#000000 ink=#e0e0e0
+- "Y" 454 446 8 12 bg=#000000 ink=#e0e0e0
+- "Last reply 13:00" 471 446 82 12 bg=#000000 ink=#c0c0c0
+mark-owner "" 317 476 28 28 bg=#202020 ink=#e0e0e0
+- "12:30" 387 480 28 12 bg=#202020 ink=#e0e0e0
+- "Nothing has merged since noon. What's stuck?" 355 500 720 22 bg=#000000 ink=#e0e0e0
+mark-owner "" 451 527 16 16 bg=#000000 ink=#e0e0e0
+- "Y" 455 529 8 12 bg=#000000 ink=#e0e0e0
+- "Last reply 12:48" 473 529 83 12 bg=#000000 ink=#c0c0c0
+new-replies "" 571 101 137 24 bg=#000000 ink=#e0e0e0 label="1 unread thread"
+- "1 unread thread" 600 103 96 20 bg=#000000 ink=#e0e0e0
+- "Mark all read" 728 103 81 20 bg=#000000 ink=#e0e0e0
+compose "" 313 563 766 138 bg=#000000 ink=#e0e0e0
+compose-text "" 315 609 762 34 bg=#000000 ink=#c0c0c0
+compose-send "" 1021 642 44 44 bg=#606060 ink=#000000 label="Send"
+glance-panel "" 61 173 336 487 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 61 173 50 21 bg=#202020 ink=#e0e0e0
+panel-word "running" 119 174 47 20 bg=#202020 ink=#e0e0e0
+panel-attention "" 61 210 336 82 bg=#202020 ink=#e0e0e0
+- "Needs attention" 61 210 336 12 bg=#202020 ink=#e0e0e0
+- "Codex Weekly runs out Fri afternoon, 3 days before it resets" 85 230 312 40 bg=#202020 ink=#e0e0e0
+- "Work goes to the other subscriptions first." 85 272 312 12 bg=#202020 ink=#e0e0e0
+panel-fuel "" 61 308 336 232 bg=#202020 ink=#e0e0e0
+- "Fuel" 61 308 336 12 bg=#202020 ink=#e0e0e0
+- "Claude" 61 326 336 20 bg=#202020 ink=#e0e0e0
+- "Claude Weekly, 90 percent left, resets in 6 days" 61 352 336 20 bg=#202020 ink=#e0e0e0 label="Claude Weekly, 90 percent left, resets in 6 days"
+- "Weekly" 61 352 45 20 bg=#202020 ink=#e0e0e0
+- "90% left" 304 352 53 20 bg=#202020 ink=#e0e0e0
+- "6d" 381 352 16 20 bg=#202020 ink=#e0e0e0
+- "Claude Session, 40 percent left, resets in 3 hours" 61 378 336 20 bg=#202020 ink=#e0e0e0 label="Claude Session, 40 percent left, resets in 3 hours"
+- "Session" 61 378 48 20 bg=#202020 ink=#e0e0e0
+- "40% left" 304 378 53 20 bg=#202020 ink=#e0e0e0
+- "3h" 381 378 16 20 bg=#202020 ink=#e0e0e0
+- "Codex" 61 404 336 20 bg=#202020 ink=#e0e0e0
+- "Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon" 61 430 336 32 bg=#202020 ink=#e0e0e0 label="Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon"
+- "Weekly" 81 430 45 20 bg=#202020 ink=#e0e0e0
+- "20% left" 304 430 53 20 bg=#202020 ink=#e0a060
+- "5d" 381 430 16 20 bg=#202020 ink=#e0e0e0
+- "runs out Fri afternoon" 61 450 336 12 bg=#202020 ink=#e0a060
+- "Codex Session, 7 percent left, resets in 40 minutes" 61 468 336 20 bg=#202020 ink=#e0e0e0 label="Codex Session, 7 percent left, resets in 40 minutes"
+- "Session" 61 468 48 20 bg=#202020 ink=#e0e0e0
+- "7% left" 313 468 44 20 bg=#202020 ink=#e0e0e0
+- "40m" 369 468 28 20 bg=#202020 ink=#e0e0e0
+- "Muse" 61 494 336 20 bg=#202020 ink=#e0e0e0
+- "Muse Monthly, 88 percent left" 61 520 336 20 bg=#202020 ink=#e0e0e0 label="Muse Monthly, 88 percent left"
+- "Monthly" 61 520 50 20 bg=#202020 ink=#e0e0e0
+- "88% left" 304 520 53 20 bg=#202020 ink=#e0e0e0
+panel-machines "" 61 556 336 64 bg=#202020 ink=#e0e0e0
+- "Machines" 61 556 51 12 bg=#202020 ink=#e0e0e0
+- "lanes" 317 556 28 12 bg=#202020 ink=#e0e0e0
+- "builds" 366 556 31 12 bg=#202020 ink=#e0e0e0
+- "box, 2 lanes in use, limit 4, 1 build in use, limit 2" 61 574 336 20 bg=#202020 ink=#e0e0e0 label="box, 2 lanes in use, limit 4, 1 build in use, limit 2"
+- "box" 61 574 23 20 bg=#202020 ink=#e0e0e0
+- "2/4" 324 574 21 20 bg=#202020 ink=#e0e0e0
+- "1/2" 379 574 18 20 bg=#202020 ink=#e0e0e0
+- "mac, lanes off, builds off" 61 600 336 20 bg=#202020 ink=#e0e0e0 label="mac, lanes off, builds off"
+- "mac" 61 600 26 20 bg=#202020 ink=#e0e0e0
+- "Off" 329 604 16 12 bg=#202020 ink=#c0c0c0
+- "Off" 381 604 16 12 bg=#202020 ink=#c0c0c0
+panel-full "" 61 636 115 24 bg=#202020 ink=#e0e0e0 label="Open full page"
+- "Open full page" 73 638 91 20 bg=#202020 ink=#e0e0e0

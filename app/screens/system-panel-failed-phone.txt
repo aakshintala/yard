@@ -1,0 +1,26 @@
+home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+home-list "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 7 61 34 bg=#c0c0c0 ink=#202020
+home-health "" 85 17 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
+home-glance "" 278 2 44 44 bg=#a0a0a0 ink=#202020 label="System at a glance"
+home-settings "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
+- "Channels" 0 54 390 32 bg=#e0e0e0 ink=#a0a0a0
+working-coordinator "" 30 356 11 11 bg=#e0e0e0 ink=#e0e0e0
+idle-surveyor "" 30 394 11 11 bg=#e0e0e0 ink=#e0e0e0
+working-flywheel "" 30 432 11 11 bg=#e0e0e0 ink=#e0e0e0
+stuck-switchyard "" 30 470 11 11 bg=#e0e0e0 ink=#e0e0e0
+home-tickets "" 0 556 390 36 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
+home-system "" 0 592 390 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
+home-new "" 322 718 52 52 bg=#e0e0e0 ink=#e0e0e0 label="New thread"
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Inbox, 4 need you"
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
+glance-panel "" 16 96 358 153 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 32 96 50 21 bg=#e0e0e0 ink=#202020
+panel-failed "Could not read System" 32 133 326 20 bg=#e0e0e0 ink=#606060
+panel-retry "" 32 169 57 24 bg=#e0e0e0 ink=#202020 label="Retry"
+- "Retry" 44 171 33 20 bg=#e0e0e0 ink=#202020
+panel-full "" 32 209 115 24 bg=#e0e0e0 ink=#202020 label="Open full page"
+- "Open full page" 44 211 91 20 bg=#e0e0e0 ink=#202020

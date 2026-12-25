@@ -4,9 +4,13 @@
 use super::*;
 
 impl LiveGitHub {
-    /// The key of `app`. The agents App has none in a worker.
+    /// The key of `app`. The agents App has none in a worker, and neither
+    /// has one with no `[github]`.
     pub(super) fn app(&self, app: App) -> Result<&AppConfig, PortError> {
         match (app, &self.config.agents) {
+            (_, TokenSource::NotConnected) => {
+                Err(failed(crate::ports::github::NOT_CONNECTED.to_string()))
+            }
             (App::Agents, TokenSource::Key(config)) => Ok(config),
             (App::Agents, TokenSource::GhToken { .. }) => Err(failed(
                 "the agents App's key is in yardd, not here".to_string(),

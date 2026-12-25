@@ -1,6 +1,7 @@
 home "" 0 0 390 778 bg=#c0c0c0 ink=#202020
 home-list "" 0 0 390 778 bg=#c0c0c0 ink=#202020
 home-title "Yard" 16 7 61 34 bg=#c0c0c0 ink=#202020
+home-glance "" 278 2 44 44 bg=#c0c0c0 ink=#202020 label="System at a glance"
 home-settings "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
 home-loading "Loading" 16 62 358 20 bg=#c0c0c0 ink=#404040
 home-new "" 322 718 52 52 bg=#c0c0c0 ink=#202020 label="New thread"

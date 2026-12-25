@@ -77,8 +77,17 @@ impl Checks<'_> {
         self.hosts()
     }
 
+    /// Refuse what reads yard's own repo while there is no `[github]`.
+    fn connected(&self) -> Result<(), CliError> {
+        match self.config.github {
+            Some(_) => Ok(()),
+            None => Err(self.refused(crate::ports::github::NOT_CONNECTED)),
+        }
+    }
+
     /// Yard's own repo ([`Config::own_repo`]).
     pub(super) fn repo(&self) -> Result<String, CliError> {
+        self.connected()?;
         self.config.own_repo().map(str::to_string).ok_or_else(|| {
             self.refused(
                 "yardd serves more than one repo, and none is named as yard's: set [service] \
@@ -167,6 +176,7 @@ impl Checks<'_> {
         }
         let then = "do the hand step in deploy/INSTALL.md, Upgrade, on each host, then add \
                     `--units-by-hand`";
+        self.connected()?;
         let Some(running) = running else {
             return Err(self.refused(format!(
                 "yardd's build names no commit, so its units cannot be compared: {then}"

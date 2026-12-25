@@ -85,10 +85,9 @@ fn snapshot(
 }
 
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
 /// `GET /api/roles/{name}/activations?days=<n>` (`docs/design/roles.md`,
-/// section 6): per UTC day, newest first, the role's activations and their
+/// section 6): per day in the owner's time zone, newest first, the role's activations and their
 /// usage beside the long session's recorded day, then each activation
 /// queued or ended in those days, newest first. `None` for a name not in `roles` and
 /// not the `owner` identity, whose jobs run outside any role (t-1211).
@@ -130,8 +129,8 @@ pub fn activations(
             })
         })
         .collect();
-    let now = store.now().0;
-    let since = Timestamp(now - now.rem_euclid(DAY_MS) - (i64::from(days) - 1) * DAY_MS);
+    let today = store.today().number;
+    let since = store.day_numbered(today - (i64::from(days) - 1)).start;
     let rows: Vec<Value> = store
         .activations_queued_or_ended_since(Some(name), since)?
         .iter()

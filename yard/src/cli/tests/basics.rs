@@ -815,3 +815,31 @@ fn token_issue_help_names_role_colon_name() {
     );
     assert!(!help.contains("surveyor, flywheel"), "{help}");
 }
+
+/// In the owner's time zone a bare `--since` is that day's midnight there,
+/// and the dates printed are days there.
+#[test]
+fn yard_stats_pipeline_takes_a_date_as_midnight_in_the_owners_zone() {
+    let world = World::new("stats-pipeline-zone");
+    world.clock.set_los_angeles();
+    let at = |text| crate::store::parse_at(text).unwrap();
+    for (title, when) in [
+        ("before", "2026-12-21T07:59Z"),
+        ("after", "2026-12-21T08:00Z"),
+    ] {
+        world.clock.step(at(when));
+        let id = crate::store::testing::ticket(&world.store, title, &[]).id;
+        let merged = serde_json::json!({"pr": 1, "commit": "c"});
+        world.store.append_event(id, "merge.done", &merged).unwrap();
+    }
+    // 4 pm Pacific, when the UTC day has turned.
+    world.clock.step(at("2026-12-25T00:01Z"));
+    let value = world.value(&["stats", "pipeline", "--since", "2026-12-21", "--json"]);
+    assert_eq!(
+        value["windows"]["trial"],
+        serde_json::json!(["2026-12-21", "2026-12-24"])
+    );
+    assert_eq!(value["windows"]["baseline"][0], "2026-11-23");
+    assert_eq!(value["trial"]["all"]["tickets"], 1);
+    assert_eq!(value["baseline"]["all"]["tickets"], 1);
+}

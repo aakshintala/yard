@@ -92,7 +92,8 @@ pub struct Console {
     /// its job may use before `yardd` stops it (console-api.md, Summarise).
     #[serde(default = "summary_reserve_tokens")]
     pub summary_reserve_tokens: u64,
-    /// The tokens summary jobs started in one UTC day may be charged.
+    /// The tokens summary jobs started in one day of the owner's time
+    /// zone may be charged.
     #[serde(default = "max_summary_tokens_per_day")]
     pub max_summary_tokens_per_day: u64,
     /// The role that reads the owner's reply to a post from `yardd` when
