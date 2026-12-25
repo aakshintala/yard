@@ -74,13 +74,16 @@ pub(super) fn run_reason(
     subject: Subject,
 ) -> Result<String, String> {
     let failed = |error: StoreError| error.to_string();
-    if row.standup.is_some() {
-        return Ok("standup".into());
-    }
+    // The improve runs of one tick are stamped with their stand-up, and are
+    // still `improve`.
     if subject.kind == SubjectKind::Improve {
         return Ok("improve".into());
     }
-    if let (SubjectKind::Post | SubjectKind::Topic, Some(id)) = (subject.kind, subject.id)
+    if row.standup.is_some() {
+        return Ok("standup".into());
+    }
+    // The alert or its reminder itself. A run in its thread is `topic`.
+    if let (SubjectKind::Post, Some(id)) = (subject.kind, subject.id)
         && store.post_is_second_review(id).map_err(failed)?
     {
         return Ok("second_review".into());

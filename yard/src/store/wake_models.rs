@@ -95,23 +95,9 @@ impl Store {
         )?)
     }
 
-    /// Whether this post is a second-review alert or reminder.
+    /// Whether post `id` is itself a second-review alert or reminder.
     pub fn post_is_second_review(&self, id: i64) -> Result<bool, StoreError> {
-        let post = self.post(id)?;
-        let root = match post.topic {
-            Some(id) => self.post(id)?,
-            None => post.clone(),
-        };
-        Ok([&post, &root].iter().any(|post| {
-            post.detail
-                .as_deref()
-                .and_then(|detail| detail.lines().last())
-                .is_some_and(|line| {
-                    ["second-review ", "second-review-late "]
-                        .iter()
-                        .any(|key| line.starts_with(&super::cards::key_line(key)))
-                })
-        }))
+        Ok(is_second_review_card(&self.post(id)?))
     }
 
     /// Whether the post with `id` asks more of `role` than a cheap model is
@@ -123,20 +109,7 @@ impl Store {
             Some(root) => self.post(root)?,
             None => post,
         };
-        let second_review = [Some(&root), Some(&self.post(id)?)]
-            .into_iter()
-            .flatten()
-            .any(|post| {
-                // The card's last detail line is its key.
-                post.detail
-                    .as_deref()
-                    .and_then(|detail| detail.lines().last())
-                    .is_some_and(|line| {
-                        ["second-review ", "second-review-late "]
-                            .iter()
-                            .any(|key| line.starts_with(&super::cards::key_line(key)))
-                    })
-            });
+        let second_review = is_second_review_card(&root) || is_second_review_card(&self.post(id)?);
         if second_review {
             return Ok(true);
         }
@@ -187,4 +160,16 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// The card's last detail line is its key.
+fn is_second_review_card(post: &Post) -> bool {
+    post.detail
+        .as_deref()
+        .and_then(|detail| detail.lines().last())
+        .is_some_and(|line| {
+            ["second-review ", "second-review-late "]
+                .iter()
+                .any(|key| line.starts_with(&super::cards::key_line(key)))
+        })
 }

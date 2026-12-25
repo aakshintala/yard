@@ -172,6 +172,13 @@ fn helper_model_and_old_rows_are_attributed_without_changing_totals() {
     });
     h.jobs.hold(false);
     h.tick();
+    // A helper counts under its activation's reason, on its own model.
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!(
+        day.cost_by_wake_model
+            .get(&("post".into(), "another-model".into())),
+        Some(&0.5)
+    );
     crate::store::testing::execute(
         &h.store,
         "UPDATE activations SET wake_reason = NULL WHERE id = ?1",
@@ -185,6 +192,43 @@ fn helper_model_and_old_rows_are_attributed_without_changing_totals() {
     );
     assert_eq!(day.cost_by_wake_model.values().sum::<f64>(), 0.75);
     assert_eq!(day.cost_by_kind.values().sum::<f64>(), 0.75);
+}
+
+#[test]
+fn a_helper_outside_any_activation_is_attributed_to_helper_and_its_model() {
+    let h = harness(
+        "max_tokens_per_day = 100000000\n\n[roles.chief]\nactivations = false\nchief = true\n",
+    );
+    let helper = run_caller_helper(
+        &h.store, &h.config, &h.jobs, "chief", "model-a", "Read.", None, false,
+    )
+    .unwrap();
+    h.store
+        .finish_helper(
+            helper.id,
+            JobState::Succeeded,
+            "",
+            (
+                Some(10),
+                &Usage {
+                    cost_usd: Some(0.5),
+                    ..Usage::default()
+                },
+            ),
+            None,
+        )
+        .unwrap();
+    let [day] = h
+        .store
+        .cost_days(&["chief"], 1)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    assert_eq!(
+        day.cost_by_wake_model,
+        [(("helper".to_string(), "model-a".to_string()), 0.5)].into()
+    );
+    assert_eq!(day.cost_by_kind.values().sum::<f64>(), 0.5);
 }
 
 /// A run in the middle of a resume chain that recorded no cost neither
