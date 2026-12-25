@@ -423,7 +423,17 @@ pub(super) fn ticket_command(
                     Output::new(row, format!("{ticket} closed"))
                 }
                 crate::store::CloseDone::Requested(row) => {
-                    let text = format!("{ticket} close requested; yardd's next pass closes it");
+                    let repo = store.ticket(*ticket)?.repo;
+                    let text = match config.repos.contains_key(&repo) {
+                        true => format!("{ticket} close requested; yardd's next pass closes it"),
+                        // No pass runs over a repo the config no longer names
+                        // (t-1776): yardd closes it with no git or GitHub call.
+                        false => format!(
+                            "{ticket} close requested; its repo {repo} is not in the config, \
+                             so yardd closes it with no git or GitHub call and leaves its \
+                             worktree, branch, PR and issue as they are"
+                        ),
+                    };
                     Output::new(row, text)
                 }
             }

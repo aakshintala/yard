@@ -77,6 +77,7 @@ pub use backup::{BackupRun, BackupRuns};
 pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
 mod fix_first;
+mod gone_close;
 mod hand_ci;
 mod hosts;
 mod kinds;
@@ -590,6 +591,8 @@ impl Dispatcher {
         self.sweep_check_worktrees();
         progress.step("running the console's summary jobs");
         self.summarise();
+        progress.step("closing tickets whose repo left the config");
+        self.close_without_repos();
         progress.step("reading the wait conditions");
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");

@@ -10,6 +10,7 @@ mod cpu;
 mod deploy;
 mod error_counts;
 mod fix_first;
+mod gone_close;
 mod hand_ci;
 mod harness_waits;
 mod host_fit;
