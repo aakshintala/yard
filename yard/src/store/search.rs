@@ -826,6 +826,17 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_column_error_lists_the_tables_columns() {
+        let (store, _files) = on_disk("unknown-column");
+        let why = refusal(&store, "SELECT text FROM posts");
+        assert!(
+            why.lines()
+                .any(|line| line.starts_with("posts: ") && line.contains("body")),
+            "{why}"
+        );
+    }
+
+    #[test]
     fn a_query_reads_a_listed_table_and_caps_its_rows() {
         let (store, _files) = on_disk("rows");
         let store = two_journals(store, "flywheel");
