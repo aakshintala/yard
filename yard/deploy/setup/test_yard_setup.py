@@ -151,6 +151,9 @@ elif name == "systemctl":
         if "--now" in args:
             data["active"] += units
         save()
+    if command == "restart":
+        data["active"] += units
+        save()
 elif name == "fallocate":
     record()
     with open(args[-1], "w") as spare:
@@ -169,7 +172,7 @@ elif name == "yard-cli":
                  and os.path.exists(token_file)
                  and open(token_file).read().strip() in data["tokens"])
     if args == ["status"]:
-        print("launching: paused")
+        print(f"launching: {'paused: set up' if data.get('paused') else 'on'}")
         print(f"host home: {'connected' if connected else 'not connected'}; lanes 0 of 2")
     elif args == ["token", "list"]:
         for number, _ in enumerate(data["tokens"]):
@@ -181,8 +184,18 @@ elif name == "yard-cli":
         data["tokens"].append(token)
         save()
         print(token)
+    elif args[:2] == ["pause", "--reason"]:
+        record()
+        data["paused"] = True
+        save()
     elif args == ["doctor"]:
         assert connected
+        config = open(root + "/etc/yard/yard.toml").read()
+        if 'program = "claude"' in config and not any(
+                os.access(root + place + "/claude", os.X_OK) for place in ("/usr/local/bin", "/usr/bin")):
+            sys.exit("FAIL [harness.claude] claude: not found on PATH")
+        if not os.listdir(root + "/usr/local/share/yard/briefs"):
+            sys.exit("FAIL briefs")
         if data.get("doctor_fails"):
             sys.exit("FAIL harness claude")
     elif args[0] == "check-perms":
@@ -287,6 +300,8 @@ class SetupTests(unittest.TestCase):
                             ignore=shutil.ignore_patterns("*.py", "__pycache__"))
         (self.release / "deploy/install-update-helper.sh").write_text(INSTALLER)
         (self.release / "deploy/yard-update.py").write_text("#!/bin/sh\nexit 0\n")
+        (self.release / "tools").mkdir()
+        (self.release / "tools/claude").write_text("tool\n")
 
     def run_setup(self, *args, **env):
         args = args or ("base", str(self.release))
@@ -368,6 +383,10 @@ class SetupTests(unittest.TestCase):
         self.assertEqual(self.owner(TOKEN), ("yard-worker:yard-worker", 0o400))
         self.assertIn(self.path(TOKEN).read_text().strip(), self.data()["tokens"])
         self.assertTrue(self.path("/usr/local/sbin/yard-update").exists())
+        for name in ("yard-update-boot.service", "yard-update.path"):
+            self.assertIn(name, self.data()["enabled"])
+        self.assertIn("yard-update.path", self.data()["active"])
+        self.assertTrue(self.data()["paused"])
         self.assertEqual(self.owner("/var/lib/yard-setup/spare"), ("root:root", 0o600))
         self.assertIn("fallocate -l 1G ", self.log.read_text())
         self.assertFalse(self.path("/var/lib/yard-setup/making").exists())
@@ -375,12 +394,11 @@ class SetupTests(unittest.TestCase):
     def test_first_run_installs_and_second_changes_nothing(self):
         out = self.base()
         self.assert_installed()
-        self.assertIn("The agent tool is not installed", out)
         self.assertIn("Launching is paused", out)
         log = self.log.read_text()
         self.assertNotIn("secret-", out + log)
         order = [log.index(line) for line in (
-            "enable --now yardd.service", "token issue", "enable --now yard-runner.service",
+            "enable --now yardd.service", "pause --reason", "token issue", "enable --now yard-runner.service",
             "enable --now yard-worker.service", "install-update-helper.sh", "fallocate")]
         self.assertEqual(order, sorted(order))
         self.assertIn("apt-get install -y -f git curl zstd\n", self.log.read_text())
@@ -391,8 +409,6 @@ class SetupTests(unittest.TestCase):
         self.assertIn("[already done] account yard\n", again)
 
     def test_tool_in_the_folder_is_installed(self):
-        (self.release / "tools").mkdir()
-        (self.release / "tools/claude").write_text("tool\n")
         self.base()
         self.assertEqual(self.path("/usr/local/bin/claude").read_text(), "tool\n")
         self.assertEqual(self.owner("/usr/local/bin/claude"), ("root:root", 0o755))
@@ -454,6 +470,32 @@ class SetupTests(unittest.TestCase):
 
     def test_killed_before_the_good_copy(self):
         self.killed_then_finishes("mv:/etc/yard/yard.toml.good")
+
+    def test_killed_at_the_pause(self):
+        self.killed_then_finishes("runuser:waiting for the first repo", code=None)
+
+    def test_a_later_run_leaves_a_resumed_yard_resumed(self):
+        self.assertIn("Launching is paused.", self.base())
+        self.set_data(paused=False)
+        self.assertIn("Launching is on.", self.base())
+        self.assertFalse(self.data()["paused"])
+
+    def test_killed_while_replacing_a_dead_token(self):
+        self.base()
+        self.set_data(tokens=[])
+        # yardd has issued the new one; the file still holds the old.
+        self.killed_then_finishes("mv:/yard-worker/worker.token", code=None)
+
+    def test_no_tool_in_the_folder_or_installed_is_refused(self):
+        (self.release / "tools/claude").unlink()
+        self.refused("tools/claude", "not installed")
+
+    def test_a_tool_already_installed_is_enough(self):
+        (self.release / "tools/claude").unlink()
+        installed = self.path("/usr/local/bin/claude")
+        installed.write_text("tool\n")
+        installed.chmod(0o755)
+        self.assertIn("[already done] the agent tool claude\n", self.base())
 
     def test_killed_before_the_token_is_issued(self):
         self.killed_then_finishes("runuser:--identity worker:home", code=None)

@@ -4,8 +4,8 @@
 #
 #   sudo sh yard-setup base <folder of an unpacked release>
 #
-# The folder holds `yard`, `yardd`, `briefs/*.md`, `deploy/...` and maybe
-# `tools/claude`. `base` makes the packages, accounts, folders, programs,
+# The folder holds `yard`, `yardd`, `briefs/*.md`, `deploy/...` and, unless
+# `claude` is installed already, `tools/claude`. `base` makes the packages, accounts, folders, programs,
 # config files, services, the worker's token, the update helper and the spare
 # file (steps 5a to 5g; 5g's sudoers rule is the chief's, t-1786). `status`
 # and `login <account> <tool>` are not built yet.
@@ -261,7 +261,8 @@ service() {
   fi
 }
 
-# The worker's token is left when its file is right and yardd lists a live one.
+# The worker's token is left when its file is right, yardd lists a live one and
+# no run was stopped while replacing it: then the live one may not be the file's.
 # It is never printed and never an argument of a program: it goes from yardd's
 # answer into a shell variable, and from there down a pipe to yard-worker, which
 # writes the file, so root follows no link in a folder of the worker's.
@@ -271,11 +272,13 @@ issue_worker_token() {
     is_right "$worker_token" yard-worker yard-worker 400 ||
       wrong "$worker_token" yard-worker yard-worker 400
     live=$(as_yard token list) || die "yard token list failed"
-    if printf '%s\n' "$live" | awk -F '\t' '$2 == "worker:home" { found = 1 } END { exit !found }'; then
+    if [ ! -e "$R$state/replacing-token" ] && printf '%s\n' "$live" | awk -F '\t' '$2 == "worker:home" { found = 1 } END { exit !found }'; then
       had "the worker's token"
       return
     fi
   fi
+  # Its own file: `making` may be another step's by the time of a rerun.
+  : >"$R$state/replacing-token"
   token=$(as_yard token issue --identity worker:home) || die "yardd issued no token for the worker"
   [ -n "$token" ] || die "yardd issued no token for the worker"
   # shellcheck disable=SC2016 # The inner shell's own parameter.
@@ -284,6 +287,7 @@ issue_worker_token() {
   token=
   # One that runs read the old one.
   systemctl try-restart yard-worker.service
+  rm -f "$R$state/replacing-token"
   did "the worker's token"
 }
 
@@ -296,6 +300,10 @@ helper_is_installed() {
     yard-worker.service.d/yard-update.conf; do
     [ -f "$R$units/$unit" ] || return 1
   done
+  # The installer starts them last: a run stopped before that left only files.
+  systemctl is-enabled --quiet yard-update-boot.service || return 1
+  systemctl is-enabled --quiet yard-update.path || return 1
+  systemctl is-active --quiet yard-update.path || return 1
   "$R/usr/local/sbin/yard-update" --check >/dev/null 2>&1
 }
 
@@ -322,6 +330,9 @@ for name in setup/yard.toml setup/worker.toml starter/authority.md starter/auto-
   install-update-helper.sh; do
   [ -f "$release/deploy/$name" ] || die "the folder has no deploy/$name"
 done
+# yard.toml names claude, and `yard doctor` fails without it.
+[ -f "$release/tools/claude" ] || [ -x "$R/usr/local/bin/claude" ] || [ -x "$R/usr/bin/claude" ] ||
+  die "the folder has no tools/claude and claude is not installed"
 if [ -e "$R/etc/yard/yard.toml" ] && [ ! -d "$R$state" ]; then
   die "yard was installed here by hand (/etc/yard/yard.toml and no $state): nothing was changed"
 fi
@@ -416,7 +427,7 @@ done
 if [ -f "$release/tools/claude" ]; then
   put "$release/tools/claude" /usr/local/bin/claude 755
 else
-  echo "The agent tool is not installed: the folder has no tools/claude."
+  had "the agent tool claude"
 fi
 
 # 5d: /etc/yard (deploy/INSTALL.md, section 10).
@@ -440,6 +451,16 @@ service yardd.service
 await "yardd does not answer: see journalctl -u yardd" yardd_answers
 # The copy of a config this yardd started with (setup.md, section 5).
 config_file "$R/etc/yard/yard.toml" /etc/yard/yard.toml.good yard-clients
+# A new store starts with launching on, and no work may start before the person
+# says so (setup.md, section 4). Once done, a later run leaves launching as it
+# is, so it never undoes a resume.
+if [ -e "$R$state/paused" ]; then
+  had "launching was paused by the first run"
+else
+  as_yard pause --reason "set up: waiting for the first repo" || die "yard pause failed"
+  : >"$R$state/paused"
+  did "launching paused"
+fi
 issue_worker_token
 # t-1786: the chief's token goes here.
 service yard-runner.service
@@ -473,4 +494,9 @@ else
   did "$spare"
 fi
 
-echo "yard runs, with its worker connected. Launching is paused."
+if as_yard status | grep '^launching: paused' >/dev/null; then
+  launching=paused
+else
+  launching=on
+fi
+echo "yard runs, with its worker connected. Launching is $launching."

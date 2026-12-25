@@ -98,6 +98,7 @@ It is safe, and it is the first thing to try after a broken install. Each step l
 
 - An account, group or folder that is right is left. One that exists with another owner or mode stops the script, which names it: it may be someone else's.
 - `/etc/yard/*` is never overwritten. A missing file is written.
+- The `yard.toml` it writes names the tool, and `yard doctor` needs it. So `base` refuses, before any change, a release folder with no `tools/claude` on a machine where `claude` is not installed. A release archive carries no tool; step 4 puts it in the folder.
 - The accounts `yard`, `yard-lane` and `yard-worker` get the git identity `yard` (`user.name`) and `yard@localhost` (`user.email`), set as each account and only where unset. A value already there is kept.
 - A token whose file is there and which `yard token list` shows as live is left.
 - Missing or damaged programs are put back from the release that is installed. When this script's release is newer and `yardd` answers, the script says which build runs, asks, and starts the upgrade through the update helper, so there is an undo. It never writes a newer build over a yard that is down: that is a repair, and section 6's.
@@ -321,7 +322,7 @@ A step the person skips is recorded as skipped and listed at the end, with the w
 
 Changes to `yard.toml` go one way. The chief writes a proposed file in `notes/`, and the person runs `sudo yard-setup config <file>`, which shows the difference, asks, checks it and installs it (section 5). Operator settings that `yard set` takes need neither.
 
-A new store starts with launching paused (seen in `yard status` on a fresh store), so no work starts by surprise before step 9. Step 9 is `yard resume --why "the first repo is ready"`, which the chief may run after the person's yes to `yard repo on` (repo-add.md section 8): a role may lift any pause but one the owner set.
+A new store starts with launching on, so `yard-setup base` runs `yard pause` as soon as the first `yardd` answers, and no work starts by surprise before step 9. It does so once: a later run of `base` leaves launching as it finds it. Step 9 is `yard resume --why "the first repo is ready"`, which the chief may run after the person's yes to `yard repo on` (repo-add.md section 8): a role may lift any pause but one the owner set.
 
 ### Step 3, one family or two
 
