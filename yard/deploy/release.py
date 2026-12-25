@@ -14,6 +14,7 @@ import tempfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
+CLEAN_ENV = {'PATH': '/usr/bin:/bin:/usr/sbin:/sbin', 'HOME': '/'}
 
 
 class Refusal(Exception):
@@ -131,11 +132,21 @@ def make(repo, commit, tag):
         raise Refusal('commit is not on main')
     if tag_exists(repo, tag) or any(r['tag_name'] == tag for r in releases(repo)):
         raise Refusal('tag or release already exists')
-    runs = pages(f'repos/{repo}/actions/workflows/yard.yml/runs?event=push&branch=main&head_sha={commit}&per_page=100', 'workflow_runs')
-    green = [r for r in runs if r['head_sha'] == commit and r['event'] == 'push' and r['head_branch'] == 'main' and r['status'] == 'completed' and r['conclusion'] == 'success']
-    if not green:
-        raise Refusal('no green push run on main')
-    run_id = green[0]['id']
+    runs = pages(f'repos/{repo}/actions/runs?event=push&branch=main&head_sha={commit}&per_page=100', 'workflow_runs')
+    if not runs or not all(r['head_sha'] == commit and r['event'] == 'push' and r['head_branch'] == 'main' and r['status'] == 'completed' and r['conclusion'] == 'success' for r in runs):
+        raise Refusal('push runs on main are not green')
+    full = [r for r in runs if r['name'] == 'yard' and r['path'] == '.github/workflows/yard.yml']
+    if not full:
+        raise Refusal('no green yard push run on main')
+    checks = pages(f'repos/{repo}/commits/{commit}/check-runs?filter=latest&per_page=100', 'check_runs')
+    statuses = pages(f'repos/{repo}/commits/{commit}/status?per_page=100', 'statuses')
+    if not (checks or statuses) or not all(c['status'] == 'completed' and c['conclusion'] in ('success', 'neutral', 'skipped') for c in checks) or not all(s['state'] == 'success' for s in statuses):
+        raise Refusal('commit checks are not green')
+    selected = max(full, key=lambda r: r['id'])
+    workflow = obj(f'repos/{repo}/actions/workflows/{selected["workflow_id"]}')
+    if workflow['name'] != 'yard' or workflow['path'] != '.github/workflows/yard.yml':
+        raise Refusal('wrong yard workflow')
+    run_id = selected['id']
     artifacts = pages(f'repos/{repo}/actions/runs/{run_id}/artifacts?per_page=100', 'artifacts')
     source = source_files(commit)
     outputs = {}
@@ -159,7 +170,7 @@ def make(repo, commit, tag):
                 for binary in ('yard', 'yardd'):
                     path = Path(td) / binary
                     path.write_bytes(files[binary]); path.chmod(0o755)
-                    if commit[:12] not in run([str(path), '--version']).decode():
+                    if commit[:12] not in run([str(path), '--version'], env=CLEAN_ENV, cwd='/', stdin=subprocess.DEVNULL, timeout=300).decode():
                         raise Refusal(binary + ' reports a different commit')
         files.update(source)
         outputs[output_name] = archive(files)
@@ -207,6 +218,6 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (Refusal, OSError, ValueError, KeyError, zipfile.BadZipFile) as e:
+    except (Refusal, OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.TimeoutExpired) as e:
         print('release refused:', e, file=sys.stderr)
         sys.exit(1)
