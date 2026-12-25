@@ -331,6 +331,29 @@ fn a_status_notes_preparation_run_starts_on_the_normal_model() {
     assert_on(&h, started_on(&h, "status_prep:"), NORMAL);
 }
 
+#[test]
+fn a_preparation_run_has_no_cache_key_and_the_notes_own_run_takes_status() {
+    let mut h = harness("prompt_cache = \"1h\"\nwake_cache.status = \"5m\"\n");
+    let t = ticket(&h.store, "one", &[]).id;
+    h.park(t);
+    for _ in 0..4 {
+        h.tick();
+    }
+    h.jobs.hold(true);
+    h.config.status.every_hours = 4;
+    h.tick();
+    let prep = started_on(&h, "status_prep:");
+    let recorded = |id| {
+        let row = h.row(id);
+        (row.wake_reason, row.prompt_cache)
+    };
+    let pair = |reason: &str, lifetime: &str| (Some(reason.into()), Some(lifetime.into()));
+    assert_eq!(recorded(prep), pair("status_prep", "1h"));
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(recorded(started_on(&h, "status:")), pair("status", "5m"));
+}
+
 /// An older owner post a session was given does not count by itself; one
 /// no session was given does.
 #[test]

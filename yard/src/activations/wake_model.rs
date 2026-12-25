@@ -104,6 +104,8 @@ pub(super) fn run_reason(
         (SubjectKind::Topic, _, _) => "topic".into(),
         (SubjectKind::Alerts, _, _) => "alert".into(),
         (SubjectKind::Status, _, _) => "status".into(),
+        // No `wake_cache` key: `status` is the note's own run (D-1797-2).
+        (SubjectKind::StatusPrep, _, _) => "status_prep".into(),
         (SubjectKind::Park, Some(seq), _) => {
             let event = crate::brief::park_event(store, seq).map_err(|e| e.to_string())?;
             crate::store::stop_reason(&event.name, &event.payload)

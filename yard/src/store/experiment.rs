@@ -170,11 +170,29 @@ pub struct CostDay {
     /// (`ticket`, `topic`, `post`, `dm`, `due`, `improve`).
     pub cost_by_kind: std::collections::BTreeMap<String, f64>,
     /// Cost by the run's recorded wake reason and actual model.
-    #[serde(skip)]
+    #[serde(serialize_with = "wake_model_list")]
     pub cost_by_wake_model: std::collections::BTreeMap<(String, String), f64>,
     /// The median time from a ticket's `parked` event to the role's
     /// `answer` or `unpark` that ended it, over the unparks of that day.
     pub park_answer_median_ms: Option<f64>,
+}
+
+/// JSON has no tuple keys: the pairs are a list, in the map's order.
+fn wake_model_list<S: serde::Serializer>(
+    costs: &std::collections::BTreeMap<(String, String), f64>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    #[derive(Serialize)]
+    struct Pair<'a> {
+        wake_reason: &'a str,
+        model: &'a str,
+        cost_usd: f64,
+    }
+    serializer.collect_seq(costs.iter().map(|((wake_reason, model), &cost_usd)| Pair {
+        wake_reason,
+        model,
+        cost_usd,
+    }))
 }
 
 /// One session's compactions on one day.

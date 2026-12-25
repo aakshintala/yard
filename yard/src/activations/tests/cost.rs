@@ -192,6 +192,23 @@ fn helper_model_and_old_rows_are_attributed_without_changing_totals() {
     );
     assert_eq!(day.cost_by_wake_model.values().sum::<f64>(), 0.75);
     assert_eq!(day.cost_by_kind.values().sum::<f64>(), 0.75);
+    // `--json` gives the same pairs as a list, in the map's order.
+    let pairs: Vec<_> = day
+        .cost_by_wake_model
+        .iter()
+        .map(|((wake, model), cost)| {
+            serde_json::json!({"wake_reason": wake, "model": model, "cost_usd": cost})
+        })
+        .collect();
+    assert_eq!(pairs.len(), 2);
+    let value = serde_json::to_value(&day).unwrap();
+    assert_eq!(value["cost_by_wake_model"], serde_json::Value::from(pairs));
+    let none = crate::store::CostDay {
+        cost_by_wake_model: Default::default(),
+        ..day
+    };
+    let value = serde_json::to_value(&none).unwrap();
+    assert_eq!(value["cost_by_wake_model"], serde_json::json!([]));
 }
 
 #[test]
