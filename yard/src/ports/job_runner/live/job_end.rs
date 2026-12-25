@@ -279,7 +279,13 @@ fn end_with(
         if mark_name == CHECK_ID {
             unmark_hubs(&table, me, &hubs, dir);
         }
-        let known = |pid| carries(pid, dir) || hubs.iter().all(|&hub| began_before(pid, hub));
+        // A Fiber session's mark is its own, so all that carries it is the
+        // session's, whenever it began.
+        let known = |pid| {
+            mark_name == FIBER_MARK
+                || carries(pid, dir)
+                || hubs.iter().all(|&hub| began_before(pid, hub))
+        };
         let sorted = sort(&table, me, &found, &hubs, known, inside);
         if sorted.kill.is_empty() || Instant::now() >= deadline {
             let unread: Vec<i32> = unread
@@ -703,6 +709,49 @@ mod tests {
         assert_eq!(left.unwrap(), None);
         if cfg!(target_os = "linux") {
             assert_eq!(*asked.borrow(), [pid]);
+        }
+    }
+
+    /// A command that carries the session's mark is the session's, begun
+    /// after a hub the session started or not.
+    #[test]
+    fn a_marked_command_begun_after_a_marked_hub_is_ended() {
+        let dir = crate::testing::TempDir::new("job-end", "after-hub");
+        let spawn = || {
+            let child = crate::testing::command("sleep")
+                .arg("300")
+                .env(FIBER_MARK, dir.path())
+                .spawn()
+                .unwrap();
+            // The mark is there once the child has replaced this program's image.
+            let mark = format!("{FIBER_MARK}={}", dir.path().display());
+            let environ = format!("/proc/{}/environ", child.id());
+            let until = Instant::now() + Duration::from_secs(30);
+            while cfg!(target_os = "linux")
+                && !String::from_utf8_lossy(&fs::read(&environ).unwrap_or_default()).contains(&mark)
+                && Instant::now() < until
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+            child
+        };
+        let mut hub = spawn();
+        // A later start tick than the hub's.
+        thread::sleep(Duration::from_millis(50));
+        let mut command = spawn();
+        let pid = hub.id() as i32;
+        let finds = |_: &[i32]| Ok(vec![pid]);
+        let left = end_with(dir.path(), FIBER_MARK, false, None, None, finds);
+        let command_ran = command.try_wait().unwrap().is_none();
+        let hub_ran = hub.try_wait().unwrap().is_none();
+        for child in [&mut hub, &mut command] {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(hub_ran, "the hub was killed");
+        assert_eq!(left.unwrap(), None);
+        if cfg!(target_os = "linux") {
+            assert!(!command_ran, "the session's command was left");
         }
     }
 }

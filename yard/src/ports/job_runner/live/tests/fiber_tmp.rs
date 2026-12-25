@@ -288,6 +288,61 @@ fn stopping_a_fiber_session_ends_its_detached_tool() {
     assert!(other.runs(), "another session's command was ended");
 }
 
+/// What keeps a Fiber job's end from ending the session's commands is named
+/// in its log: at its own end, at the end the runner records for a dead
+/// supervisor, and at a stop of its session. A dir where the mark's record
+/// was cannot be read.
+#[test]
+fn a_fiber_end_that_cannot_look_is_named_in_the_jobs_log() {
+    for end in ["own", "dead", "session"] {
+        let setup = Setup::new("fiber-mark-unread");
+        let home = setup.root.join("f");
+        hub(&home);
+        fs::write(home.join("hold"), "").unwrap();
+        let runner = runner(&setup, &home);
+        let job = runner
+            .start(&key(9), &activation(&setup, 9, "role-token"))
+            .unwrap();
+        wait_for_file(&home.join("turn-1"));
+        let dir = setup.job_dir(&key(9));
+        let spoil = || {
+            fs::remove_file(dir.join("fiber-session-mark")).unwrap();
+            fs::create_dir(dir.join("fiber-session-mark")).unwrap();
+        };
+        match end {
+            "own" => {
+                spoil();
+                fs::remove_file(home.join("hold")).unwrap();
+                assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+            }
+            "dead" => {
+                spoil();
+                kill_supervisor(&setup, &key(9));
+                assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
+            }
+            _ => {
+                fs::remove_file(home.join("hold")).unwrap();
+                assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+                // This test's hub, never the host's own.
+                let path = dir.join(ORDER);
+                let order = fs::read_to_string(&path).unwrap();
+                let mut order: Value = serde_json::from_str(&order).unwrap();
+                order["env"] = json!([["FIBER_HOME", p(&home)]]);
+                fs::write(&path, order.to_string()).unwrap();
+                spoil();
+                let stop = runner.stop_session(&job, SESSION, Duration::from_secs(10));
+                assert!(stop.unwrap().stopped);
+            }
+        }
+        let _ = fs::remove_file(home.join("hold"));
+        let log = fs::read_to_string(dir.join("stderr")).unwrap();
+        assert!(
+            log.contains("could not read the Fiber session's mark"),
+            "{end}: {log}"
+        );
+    }
+}
+
 /// A resumed session's commands carry the mark of the job that started it.
 /// The job that resumes it ends them, and a late stop of the first job, which
 /// has recorded its end, does not.

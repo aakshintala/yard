@@ -39,6 +39,8 @@
 //!   ([`ending`]).
 //! - `session-tmpdir`: on such a harness, the `TMPDIR` an activation's
 //!   session was started with (see [`super::activation_tmp`]).
+//! - `fiber-session-mark`: on Fiber, the mark of the session the job runs,
+//!   absent for a session started before sessions had one.
 //! - `system.md`: an activation's fixed part, on Claude Code, which appends
 //!   it to the system prompt (`Order::system`).
 //!
@@ -52,7 +54,9 @@
 //! Once the harness has ended, however it did, everything the job started is
 //! killed, what left its group, session and environment included, and what
 //! could not be is named in `stderr` ([`super::live::end_started`]). A Fiber
-//! job's end only closes its session (`docs/design/worker.md`, section 7).
+//! job's end closes its session, then kills what carries the session's mark
+//! and names in `stderr` what it could not end ([`super::live::end_fiber`],
+//! `docs/design/worker.md`, section 7).
 //!
 //! Holds: `yard supervise --builtin`, which holds every model job with the
 //! harness layer.
