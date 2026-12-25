@@ -469,9 +469,7 @@ fn image_and_removed_shelf_items_open_or_stay_in_place() {
         frames(&mut rt, 30);
         #[cfg(target_os = "linux")]
         let drawing = format!("{drawing}-linux");
-        #[cfg(target_os = "linux")]
-        let drawing = drawing.as_str();
-        compare(&mut rt, drawing);
+        compare(&mut rt, &drawing);
         assert!(rt.take_url_requests().is_empty());
         rt.update(|st, _| crate::ui::back(st));
         until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
