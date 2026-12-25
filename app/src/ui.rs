@@ -129,6 +129,9 @@ mod system_fuel;
 mod system_glance;
 mod system_machines;
 mod system_page;
+mod system_panel;
+#[cfg(test)]
+mod system_panel_tests;
 mod system_tabs;
 mod system_work;
 mod tabbed;
@@ -204,6 +207,8 @@ pub struct Device {
     pub formatting: bool,
     /// Home's New thread menu is open (`new_thread`). Set from the state when drawn.
     pub new_thread: bool,
+    /// The System panel is open (`system_panel`). Set from the state when drawn.
+    pub system_panel: bool,
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
     pub card: Option<card::Card>,
@@ -230,6 +235,7 @@ impl Device {
             theme: ColorScheme::System,
             formatting: true,
             new_thread: false,
+            system_panel: false,
             card: None,
             reduced_motion: false,
         }
@@ -256,6 +262,8 @@ pub struct State {
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
     rail: thread::rail::Open,
+    /// The System panel and its read (`system_panel.rs`).
+    system_panel: system_panel::Open,
     /// The thread, by its screen's id on the stack, that Expand draws over its channel.
     solo: Option<u64>,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
@@ -480,6 +488,7 @@ impl State {
             destination: Default::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
+            system_panel: system_panel::Open::default(),
             solo: None,
             hiding: Vec::new(),
             attempt: 0,
@@ -917,7 +926,8 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Escape => {
-            thread::subscribers::escape(st)
+            system_panel::escape(st)
+                || thread::subscribers::escape(st)
                 || thread::rail::escape(st)
                 || sheet::escape(st)
                 || search::escape(st)

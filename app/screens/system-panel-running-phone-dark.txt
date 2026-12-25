@@ -1,0 +1,65 @@
+home "" 0 0 390 778 bg=#202020 ink=#e0e0e0
+home-list "" 0 0 390 778 bg=#202020 ink=#e0e0e0
+home-title "Yard" 16 7 61 34 bg=#000000 ink=#c0c0c0
+home-health "" 85 17 14 14 bg=#20a060 ink=#000000 label="Yard running"
+home-glance "" 278 2 44 44 bg=#202020 ink=#c0c0c0 label="System at a glance"
+home-settings "" 330 2 44 44 bg=#000000 ink=#c0c0c0 label="Settings"
+- "Channels" 0 54 390 32 bg=#202020 ink=#404040
+working-coordinator "" 30 356 11 11 bg=#202020 ink=#e0a060
+idle-surveyor "" 30 394 11 11 bg=#202020 ink=#e0e0e0
+working-flywheel "" 30 432 11 11 bg=#202020 ink=#202020
+stuck-switchyard "" 30 470 11 11 bg=#202020 ink=#e0e0e0
+home-tickets "" 0 556 390 36 bg=#202020 ink=#e0e0e0 label="Tickets"
+home-system "" 0 592 390 36 bg=#202020 ink=#202020 label="System"
+home-new "" 322 718 52 52 bg=#202020 ink=#202020 label="New thread"
+home-bar "" 0 778 390 66 bg=#202020 ink=#202020
+bar-home "" 16 786 90 44 bg=#202020 ink=#202020 label="Home"
+bar-inbox "" 106 786 90 44 bg=#202020 ink=#202020 label="Inbox, 4 need you"
+bar-tickets "" 195 786 90 44 bg=#202020 ink=#202020 label="Tickets"
+bar-search "" 285 786 90 44 bg=#202020 ink=#202020 label="Search"
+glance-panel "" 16 96 358 503 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 32 96 50 21 bg=#202020 ink=#e0e0e0
+panel-word "running" 90 96 47 20 bg=#202020 ink=#e0e0e0
+panel-attention "" 32 133 326 82 bg=#202020 ink=#e0e0e0
+- "Needs attention" 32 133 326 12 bg=#202020 ink=#e0e0e0
+- "Codex Weekly runs out Fri afternoon, 3 days before it resets" 56 153 302 40 bg=#202020 ink=#e0e0e0
+- "Work goes to the other subscriptions first." 56 195 302 12 bg=#202020 ink=#e0e0e0
+panel-fuel "" 32 231 326 232 bg=#202020 ink=#e0e0e0
+- "Fuel" 32 231 326 12 bg=#202020 ink=#e0e0e0
+- "Claude" 32 249 326 20 bg=#202020 ink=#e0e0e0
+- "Claude Weekly, 90 percent left, resets in 6 days" 32 275 326 20 bg=#202020 ink=#e0e0e0 label="Claude Weekly, 90 percent left, resets in 6 days"
+- "Weekly" 32 275 45 20 bg=#202020 ink=#e0e0e0
+- "90% left" 265 275 53 20 bg=#202020 ink=#e0e0e0
+- "6d" 342 275 16 20 bg=#202020 ink=#e0e0e0
+- "Claude Session, 40 percent left, resets in 3 hours" 32 301 326 20 bg=#202020 ink=#e0e0e0 label="Claude Session, 40 percent left, resets in 3 hours"
+- "Session" 32 301 48 20 bg=#202020 ink=#e0e0e0
+- "40% left" 265 301 53 20 bg=#202020 ink=#e0e0e0
+- "3h" 342 301 16 20 bg=#202020 ink=#e0e0e0
+- "Codex" 32 327 326 20 bg=#202020 ink=#e0e0e0
+- "Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon" 32 353 326 32 bg=#202020 ink=#e0e0e0 label="Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon"
+- "Weekly" 52 353 45 20 bg=#202020 ink=#e0e0e0
+- "20% left" 265 353 53 20 bg=#202020 ink=#e0a060
+- "5d" 342 353 16 20 bg=#202020 ink=#e0e0e0
+- "runs out Fri afternoon" 32 373 326 12 bg=#202020 ink=#e0a060
+- "Codex Session, 7 percent left, resets in 40 minutes" 32 391 326 20 bg=#202020 ink=#e0e0e0 label="Codex Session, 7 percent left, resets in 40 minutes"
+- "Session" 32 391 48 20 bg=#202020 ink=#e0e0e0
+- "7% left" 274 391 44 20 bg=#202020 ink=#e0e0e0
+- "40m" 330 391 28 20 bg=#202020 ink=#e0e0e0
+- "Muse" 32 417 326 20 bg=#202020 ink=#e0e0e0
+- "Muse Monthly, 88 percent left" 32 443 326 20 bg=#202020 ink=#e0e0e0 label="Muse Monthly, 88 percent left"
+- "Monthly" 32 443 50 20 bg=#202020 ink=#e0e0e0
+- "88% left" 265 443 53 20 bg=#202020 ink=#e0e0e0
+panel-machines "" 32 479 326 64 bg=#202020 ink=#e0e0e0
+- "Machines" 32 479 51 12 bg=#202020 ink=#e0e0e0
+- "lanes" 278 479 28 12 bg=#202020 ink=#e0e0e0
+- "builds" 327 479 31 12 bg=#202020 ink=#e0e0e0
+- "box, 2 lanes in use, limit 4, 1 build in use, limit 2" 32 497 326 20 bg=#202020 ink=#e0e0e0 label="box, 2 lanes in use, limit 4, 1 build in use, limit 2"
+- "box" 32 497 23 20 bg=#202020 ink=#e0e0e0
+- "2/4" 285 497 21 20 bg=#202020 ink=#e0e0e0
+- "1/2" 340 497 18 20 bg=#202020 ink=#e0e0e0
+- "mac, lanes off, builds off" 32 523 326 20 bg=#202020 ink=#e0e0e0 label="mac, lanes off, builds off"
+- "mac" 32 523 26 20 bg=#202020 ink=#e0e0e0
+- "Off" 290 527 16 12 bg=#202020 ink=#c0c0c0
+- "Off" 342 527 16 12 bg=#202020 ink=#c0c0c0
+panel-full "" 32 559 115 24 bg=#202020 ink=#e0e0e0 label="Open full page"
+- "Open full page" 44 561 91 20 bg=#202020 ink=#e0e0e0

@@ -1,0 +1,503 @@
+//! The System panel: how it opens and closes over what is on screen, what it says of each read,
+//! what its rows open, and its drawings.
+
+use std::sync::Arc;
+
+use rune::{Key, Runtime};
+use serde_json::{Value, json};
+
+use super::system_page::DAY;
+use super::system_tabs::Tab;
+use super::system_tests::{edited, settled as page_settled};
+use super::{Screen, State, home};
+use crate::fixtures::Fake;
+use crate::fixtures::system::{PAUSED, QUIET, SYSTEM, TROUBLE};
+use crate::ui_tests::{
+    KEPT, MAC, NOW, PHONE, WIDE, click, compare, element, has, home_settled, kept, on_screen,
+    press, read, rect, runtime, tap, texts, until,
+};
+
+const HOUR: i64 = 3_600_000;
+
+fn console(body: &str) -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", body);
+    fake
+}
+
+fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+fn glyph(size: (f32, f32)) -> &'static str {
+    if size.0 >= super::WIDE {
+        "side-glance"
+    } else {
+        "home-glance"
+    }
+}
+
+/// The panel opened by its glyph over Home, its read landed.
+fn panel(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+    let fake = console(body);
+    let mut rt = home_on(&fake, size);
+    open(&mut rt, glyph(size));
+    (fake, rt)
+}
+
+fn open(rt: &mut Runtime<State>, glyph: &str) {
+    tap(rt, glyph);
+    until(rt, |st| st.system_panel.landed());
+    settle(rt);
+}
+
+/// Lets what opens or closes finish.
+fn settle(rt: &mut Runtime<State>) {
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn shown(rt: &mut Runtime<State>) -> bool {
+    read(rt, |st| st.system_panel.shown())
+}
+
+fn focused(rt: &Runtime<State>) -> Option<String> {
+    on_screen(rt).into_iter().find(|e| e.focused)?.key
+}
+
+/// What a screen reader hears of the lines whose keys start with `prefix`, in order.
+fn heard(rt: &Runtime<State>, prefix: &str) -> Vec<String> {
+    on_screen(rt)
+        .into_iter()
+        .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with(prefix)))
+        .filter_map(|e| e.label)
+        .collect()
+}
+
+fn says(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t == words)
+}
+
+/// The key of the panel's Needs attention row whose words start with `words`.
+fn row(rt: &Runtime<State>, words: &str) -> String {
+    on_screen(rt)
+        .into_iter()
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("panel-attention-"))
+                && e.label.as_deref().is_some_and(|l| l.starts_with(words))
+        })
+        .and_then(|e| e.key)
+        .unwrap_or_else(|| panic!("no row {words:?}: {:?}", texts(rt)))
+}
+
+fn scroll_to(rt: &mut Runtime<State>, key: &str) {
+    let key = key.to_owned();
+    rt.update(move |_, tx| tx.scroll_into_view(&key));
+    settle(rt);
+}
+
+#[test]
+fn the_glyph_sits_beside_the_gear() {
+    let rt = home_on(&console(SYSTEM), WIDE);
+    let (gear, glance) = (rect(&rt, "side-settings"), rect(&rt, "side-glance"));
+    assert_eq!((gear[0] + gear[2], gear[1]), (glance[0], glance[1]));
+    let rt = home_on(&console(SYSTEM), PHONE);
+    let (gear, glance) = (rect(&rt, "home-settings"), rect(&rt, "home-glance"));
+    assert!(glance[0] + glance[2] <= gear[0] && gear[0] - glance[0] - glance[2] <= 8.0);
+    assert_eq!(gear[1], glance[1]);
+}
+
+#[test]
+fn opening_and_closing_keeps_the_thread_its_scroll_and_a_draft() {
+    let fake = console(SYSTEM);
+    let mut rt = crate::ui::thread::tests::opened(&fake, WIDE, 10);
+    tap(&mut rt, "reply");
+    press(&mut rt, Key::Text("half a thought".into()));
+    settle(&mut rt);
+    let at = |rt: &Runtime<State>| -> Vec<(String, [f32; 4])> {
+        on_screen(rt)
+            .into_iter()
+            .filter_map(|e| Some((e.key?, e.rect)))
+            .collect()
+    };
+    let nav = |rt: &mut Runtime<State>| read(rt, |st| st.nav.entries().to_vec());
+    let (was, entries) = (at(&rt), nav(&mut rt));
+    assert!(says(&rt, "half a thought"), "{:?}", texts(&rt));
+    let closes: [fn(&mut Runtime<State>); 3] = [
+        |rt| press(rt, Key::Escape),
+        |rt| {
+            rt.pointer_move(1000.0, 200.0);
+            rt.pointer_down(1000.0, 200.0);
+            rt.pointer_up(1000.0, 200.0);
+            // Off the post it is over, which shows its actions while hovered.
+            rt.pointer_move(150.0, 20.0);
+        },
+        |rt| click(rt, "side-glance"),
+    ];
+    for (n, close) in closes.into_iter().enumerate() {
+        open(&mut rt, "side-glance");
+        assert!(shown(&mut rt) && has(&rt, "glance-panel"), "way {n} opens");
+        assert_eq!(nav(&mut rt), entries);
+        close(&mut rt);
+        settle(&mut rt);
+        assert!(
+            !shown(&mut rt) && !has(&rt, "glance-panel"),
+            "way {n} closes"
+        );
+        assert_eq!(focused(&rt).as_deref(), Some("side-glance"), "way {n}");
+        assert_eq!(nav(&mut rt), entries);
+        assert_eq!(at(&rt), was, "way {n}");
+        assert!(says(&rt, "half a thought"));
+    }
+}
+
+#[test]
+fn the_sheet_closes_by_escape_a_press_outside_and_a_swipe_down() {
+    let closes: [fn(&mut Runtime<State>); 3] = [
+        |rt| press(rt, Key::Escape),
+        |rt| {
+            rt.pointer_move(195.0, 10.0);
+            rt.pointer_down(195.0, 10.0);
+            rt.pointer_up(195.0, 10.0);
+        },
+        |rt| {
+            let [x, y, w, h] = rect(rt, "system-glance-grabber");
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            for step in 1..=10 {
+                rt.pointer_move(x, y + 50.0 * step as f32);
+                rt.frame(1.0 / 60.0);
+            }
+            rt.pointer_up(x, y + 500.0);
+        },
+    ];
+    for (n, close) in closes.into_iter().enumerate() {
+        let (_, mut rt) = panel(SYSTEM, PHONE);
+        let entries = read(&mut rt, |st| st.nav.entries().to_vec());
+        assert!(has(&rt, "glance-panel"));
+        close(&mut rt);
+        settle(&mut rt);
+        assert!(!shown(&mut rt) && !has(&rt, "glance-panel"), "way {n}");
+        assert_eq!(focused(&rt).as_deref(), Some("home-glance"), "way {n}");
+        assert_eq!(read(&mut rt, |st| st.nav.entries().to_vec()), entries);
+    }
+}
+
+#[test]
+fn the_keyboard_opens_the_panel_and_reaches_what_is_in_it() {
+    let fake = console(TROUBLE);
+    let mut rt = home_on(&fake, WIDE);
+    let walk = |rt: &mut Runtime<State>, key: &str| {
+        for _ in 0..100 {
+            if focused(rt).as_deref() == Some(key) {
+                return;
+            }
+            press(rt, Key::Tab);
+        }
+        panic!("Tab never reaches {key}");
+    };
+    walk(&mut rt, "side-glance");
+    press(&mut rt, Key::Text(" ".into()));
+    until(&mut rt, |st| st.system_panel.landed());
+    settle(&mut rt);
+    let rows: Vec<String> = on_screen(&rt)
+        .into_iter()
+        .filter(|e| e.role == "button")
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("panel-attention-"))
+        .collect();
+    assert!(!rows.is_empty());
+    for key in rows.iter().map(String::as_str).chain(["panel-full"]) {
+        walk(&mut rt, key);
+    }
+}
+
+#[test]
+fn open_full_page_closes_the_panel_and_opens_system() {
+    for size in [WIDE, PHONE] {
+        let (_, mut rt) = panel(SYSTEM, size);
+        scroll_to(&mut rt, "panel-full");
+        click(&mut rt, "panel-full");
+        until(&mut rt, page_settled);
+        settle(&mut rt);
+        assert!(!shown(&mut rt) && !has(&rt, "glance-panel"));
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::System(_))));
+        let on = if size == WIDE {
+            "system-tab-overview"
+        } else {
+            "back"
+        };
+        assert_eq!(focused(&rt).as_deref(), Some(on));
+    }
+}
+
+#[test]
+fn a_needs_attention_row_opens_its_ticket_thread_or_tab() {
+    let sys: crate::client::system::System = serde_json::from_str(TROUBLE).unwrap();
+    let rows = super::system_page::attention(&sys, NOW);
+    let (mut tickets, mut threads, mut tabs) = (0, 0, 0);
+    for size in [WIDE, PHONE] {
+        let wide = size.0 >= super::WIDE;
+        for r in &rows {
+            use super::system_page::Opens;
+            let (_, mut rt) = panel(TROUBLE, size);
+            let key = row(&rt, &r.says);
+            if matches!(r.opens, Opens::Nothing) {
+                assert_eq!(element(&rt, &key).unwrap().role, "text");
+                continue;
+            }
+            scroll_to(&mut rt, &key);
+            click(&mut rt, &key);
+            settle(&mut rt);
+            assert!(!shown(&mut rt), "{}", r.says);
+            let on = match &r.opens {
+                Opens::Nothing => unreachable!(),
+                Opens::Ticket(id) => {
+                    tickets += 1;
+                    let id = id.clone();
+                    assert!(read(&mut rt, move |st| st
+                        .open()
+                        .any(|s| matches!(s, Screen::Ticket(t) if t.id == id))));
+                    until(&mut rt, |st| {
+                        st.open().any(|s| matches!(s, Screen::Ticket(t) if !matches!(t.read, super::ticket::Read::Loading)))
+                    });
+                    settle(&mut rt);
+                    if wide { "ticket-tab-overview" } else { "back" }
+                }
+                Opens::Thread(id, _) => {
+                    threads += 1;
+                    let id = *id;
+                    assert!(read(&mut rt, move |st| st
+                        .open()
+                        .any(|s| matches!(s, Screen::Thread(t) if t.id == id))));
+                    if wide { "thread-close" } else { "back" }
+                }
+                Opens::Section(section) => {
+                    tabs += 1;
+                    until(&mut rt, page_settled);
+                    settle(&mut rt);
+                    let tab = Tab::holding(section);
+                    assert_eq!(read(&mut rt, |st| st.system_kept.tab.key()), tab.key());
+                    if wide { tab.key() } else { "back" }
+                }
+            };
+            assert_eq!(focused(&rt).as_deref(), Some(on), "{} at {size:?}", r.says);
+        }
+    }
+    assert!(
+        tickets > 0 && threads > 0 && tabs > 0,
+        "{tickets} {threads} {tabs}"
+    );
+}
+
+#[test]
+fn needs_attention_shows_only_when_there_is_any() {
+    let (_, rt) = panel(TROUBLE, WIDE);
+    assert!(has(&rt, "panel-attention"));
+    let quiet = edited(QUIET, |v| v["quota"] = json!([]));
+    let sys = serde_json::from_str(&quiet).unwrap();
+    assert!(super::system_page::attention(&sys, NOW).is_empty());
+    let (_, rt) = panel(&quiet, WIDE);
+    assert!(!has(&rt, "panel-attention") && !says(&rt, "Needs attention"));
+    assert!(says(&rt, "running") && says(&rt, "Not known"));
+    let (_, rt) = panel(PAUSED, WIDE);
+    assert!(says(&rt, "paused"));
+}
+
+/// Quota lines with every form of time to reset, one of them running out first.
+fn fuel() -> String {
+    let line = |service: &str, limit: &str, left: u32, rate: Value, resets: Value| {
+        json!({"name": format!("raw/{service}/{limit}"), "service": service, "limit": limit,
+            "left": left, "rate_per_day": rate, "resets_at": resets, "reset": ""})
+    };
+    edited(QUIET, |v| {
+        v["quota"] = json!([
+            line(
+                "Claude",
+                "Weekly",
+                90,
+                1.0.into(),
+                (NOW + 6 * DAY + HOUR).into()
+            ),
+            line(
+                "Claude",
+                "Session",
+                40,
+                Value::Null,
+                (NOW + 3 * HOUR).into()
+            ),
+            line("Codex", "Weekly", 20, 10.0.into(), (NOW + 5 * DAY).into()),
+            line(
+                "Codex",
+                "Session",
+                7,
+                Value::Null,
+                (NOW + 40 * 60_000).into()
+            ),
+            line("Muse", "Monthly", 88, Value::Null, Value::Null),
+        ]);
+    })
+}
+
+#[test]
+fn fuel_is_grouped_by_service_and_each_line_is_one_sentence() {
+    let (_, rt) = panel(&fuel(), WIDE);
+    assert_eq!(
+        heard(&rt, "panel-limit-"),
+        [
+            "Claude Weekly, 90 percent left, resets in 6 days",
+            "Claude Session, 40 percent left, resets in 3 hours",
+            "Codex Weekly, 20 percent left, resets in 5 days, runs out Fri afternoon",
+            "Codex Session, 7 percent left, resets in 40 minutes",
+            "Muse Monthly, 88 percent left",
+        ]
+    );
+    let drawn = texts(&rt);
+    for words in ["90% left", "6d", "3h", "40m", "runs out Fri afternoon"] {
+        assert!(says(&rt, words), "{words}: {drawn:?}");
+    }
+    let panel = rect(&rt, "panel-fuel");
+    for service in ["Claude", "Codex", "Muse"] {
+        let heads = on_screen(&rt)
+            .into_iter()
+            .filter(|e| {
+                e.role == "heading" && e.text.as_deref() == Some(service) && e.rect[0] >= panel[0]
+            })
+            .count();
+        assert_eq!(heads, 1, "{service}: {drawn:?}");
+    }
+    assert!(!drawn.iter().any(|t| t.contains("raw/")));
+}
+
+#[test]
+fn a_console_without_service_and_limit_shows_the_name_with_no_groups() {
+    let old = edited(SYSTEM, |v| {
+        v["quota"] = json!([{"name": "claude weekly", "left": 58, "rate_per_day": null,
+            "resets_at": NOW + 2 * DAY, "reset": ""}]);
+    });
+    let (_, rt) = panel(&old, WIDE);
+    assert!(says(&rt, "claude weekly"));
+    assert_eq!(
+        heard(&rt, "panel-limit-"),
+        ["claude weekly, 58 percent left, resets in 2 days"]
+    );
+    let heads = on_screen(&rt)
+        .into_iter()
+        .filter(|e| e.role == "heading" && e.path.contains("panel-fuel"))
+        .count();
+    assert!(heads <= 1, "only Fuel's own heading");
+}
+
+#[test]
+fn machines_say_what_is_in_use_off_and_not_connected() {
+    let body = edited(SYSTEM, |v| {
+        v["hosts"] = json!([
+            {"name": "box", "lanes": 4, "lanes_busy": 2, "builds": 2, "builds_busy": 1},
+            {"name": "mac", "lanes": 0, "lanes_busy": 0, "builds": 1, "builds_busy": 0},
+            {"name": "spare", "lanes": 3, "lanes_busy": 0, "builds": 1, "builds_busy": 0,
+             "connected": false},
+        ]);
+    });
+    let (_, rt) = panel(&body, WIDE);
+    assert_eq!(
+        heard(&rt, "panel-machine-"),
+        [
+            "box, 2 lanes in use, limit 4, 1 build in use, limit 2",
+            "mac, lanes off, 0 builds in use, limit 1",
+            "spare, not connected",
+        ]
+    );
+    for words in ["lanes", "builds", "2/4", "1/2", "Off", "Not connected"] {
+        assert!(says(&rt, words), "{words}: {:?}", texts(&rt));
+    }
+    assert!(!says(&rt, "0/3"), "no figures for a machine not connected");
+}
+
+#[test]
+fn it_says_it_is_reading_or_could_not_and_never_shows_old_figures() {
+    for size in [WIDE, PHONE] {
+        let (fake, mut rt) = panel(SYSTEM, size);
+        assert!(has(&rt, "panel-fuel"));
+        press(&mut rt, Key::Escape);
+        settle(&mut rt);
+        // Opened again, the last read is not drawn while the next is out.
+        fake.hold_reads("/api/system");
+        tap(&mut rt, glyph(size));
+        settle(&mut rt);
+        assert!(has(&rt, "panel-loading") && !has(&rt, "panel-fuel") && !has(&rt, "panel-word"));
+        assert!(has(&rt, "panel-full"));
+        fake.fail_reads("/api/system", Some(500));
+        fake.release_reads();
+        until(&mut rt, |st| st.system_panel.landed());
+        settle(&mut rt);
+        assert!(says(&rt, "Could not read System") && !has(&rt, "panel-fuel"));
+        assert!(has(&rt, "panel-full"));
+        fake.fail_reads("/nothing", None);
+        click(&mut rt, "panel-retry");
+        until(&mut rt, |st| st.system_panel.landed());
+        settle(&mut rt);
+        assert!(has(&rt, "panel-fuel") && !has(&rt, "panel-failed"));
+        assert!(shown(&mut rt));
+    }
+}
+
+#[test]
+fn an_answer_to_an_earlier_opening_is_dropped() {
+    let fake = console(SYSTEM);
+    let mut rt = home_on(&fake, WIDE);
+    fake.hold_next_read("/api/system", PAUSED);
+    tap(&mut rt, "side-glance");
+    settle(&mut rt);
+    press(&mut rt, Key::Escape);
+    open(&mut rt, "side-glance");
+    assert!(says(&rt, "running"));
+    fake.release_next_read();
+    for _ in 0..20 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(says(&rt, "running") && !says(&rt, "paused"));
+}
+
+#[test]
+fn at_the_largest_text_size_it_scrolls_to_open_full_page() {
+    for size in [(900.0, 600.0), MAC, PHONE] {
+        let fake = console(TROUBLE);
+        let mut rt = home_on(&fake, size);
+        rt.set_system_text_scale(3.0);
+        settle(&mut rt);
+        scroll_to(&mut rt, glyph(size));
+        open(&mut rt, glyph(size));
+        scroll_to(&mut rt, "panel-full");
+        let e = element(&rt, "panel-full").unwrap();
+        assert!((e.visible[3] - e.rect[3]).abs() < 1.0, "{size:?}: {e:?}");
+        click(&mut rt, "panel-full");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::System(_))));
+    }
+}
+
+#[test]
+fn the_panel_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
+    for (size, on) in [(PHONE, "phone"), (MAC, "mac")] {
+        for (body, name) in [(fuel(), "running"), (TROUBLE.to_owned(), "trouble")] {
+            for (dark, shade) in [(false, "light"), (true, "dark")] {
+                let (_, mut rt) = panel(&body, size);
+                rt.set_system_dark(dark);
+                settle(&mut rt);
+                compare(&mut rt, &format!("system-panel-{name}-{on}-{shade}"));
+            }
+        }
+        let fake = console(SYSTEM);
+        fake.fail_reads("/api/system", Some(500));
+        let mut rt = home_on(&fake, size);
+        open(&mut rt, glyph(size));
+        compare(&mut rt, &format!("system-panel-failed-{on}"));
+    }
+}
