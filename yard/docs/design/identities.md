@@ -556,9 +556,61 @@ Two more tests, both passed before any role moves. Each needs a real harness log
 - A conversation started under the old account resumes in the new one with its memory.
 - A conversation is deleted on purpose, and the role starts again from yard alone. What it no longer knows is listed, and whatever matters becomes a ticket on what yard keeps.
 
-Not closed by this: a role can still change its own tool's settings in its home, as it can today.
+Not closed by this: a role can still change its own tool's settings in its home, as it can today. How far a root-owned file would close it for Claude Code is below (Managed settings and the role rules).
 
 Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+
+### Managed settings and the role rules (2026-12-24)
+
+The question (t-1733): can Claude Code's managed settings, in a file only root can write, hold the permission rules of role sessions once roles have their own accounts? On Linux the file is `/etc/claude-code/managed-settings.json`, with fragments in `managed-settings.d/` ([managed settings](https://code.claude.com/docs/en/managed-settings)).
+
+**Answer: deny, ask and hooks, yes. Allow and auto-mode rules can be written there, but a role can still add its own.** The file is one policy for every account on the host.
+
+**Evidence.** "Docs" is the published documentation read on 2026-12-24, which describes releases newer than the one tried. "Trial" is Claude Code 2.1.337, the version the harness contract tests were recorded on (yard pins none: harness.md), run with `-p` in a throwaway `bwrap` sandbox with its own `/etc` and home, against a local fake model API. No real host's settings were read or changed.
+
+| yard's rule | Can the file hold it? |
+|---|---|
+| Deny, ask | Yes. A deny at any level cannot be overridden ([permissions](https://code.claude.com/docs/en/permissions)). Trial: a managed deny beat allow rules from the user, trusted project, local, `--settings` and `--allowedTools`; a managed ask beat a user allow. |
+| Allow | Yes, but lists from every level add up, so a role can add more. `allowManagedPermissionRulesOnly` drops every other level's allow, ask and deny ([settings reference](https://code.claude.com/docs/en/settings-reference)), those `yardd` passes included (docs; the trial showed the dropped allows). |
+| Hooks | Yes. Trial: a managed `PreToolUse` hook that blocks still blocked with `disableAllHooks` set by the user, project or `--settings`. `allowManagedHooksOnly` stops other hooks (trial: a user hook), so it would stop the compaction hooks `yardd` writes (roles.md; docs, [hooks](https://code.claude.com/docs/en/hooks)). |
+| Auto mode (`autoMode`) | Entries yes, a fixed set no. Levels are combined and a later `allow` can override a managed `soft_deny`; the docs call this not a hard boundary ([auto mode](https://code.claude.com/docs/en/auto-mode-config)). Trial: user and managed entries were both in the merged rules, also under `allowManagedPermissionRulesOnly`; project and local entries were not. A list without `"$defaults"` replaced the built-in one. |
+
+Today `yardd` writes no allow or deny rules of its own for a session. It passes the owner's auto-mode rules and authority file to activations with `--settings`, and writes the compaction hooks (roles.md).
+
+**Does it win, and can it be turned off?**
+- Managed settings rank above the command line, local, project and user settings ([settings](https://code.claude.com/docs/en/settings)). The documented exceptions for lower levels are for stricter values, and none removes a deny, ask or hook.
+- Trial: the managed deny held with `bypassPermissions`, `--dangerously-skip-permissions`, `--permission-mode auto` (yard's mode), `--bare`, `--safe-mode`, empty `--setting-sources`, and another `HOME`, `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_MANAGED_SETTINGS_PATH`.
+- A pattern rule is not a boundary. Trial: with `Bash(touch:*)` denied, `/usr/bin/touch` was blocked, but `sh -c 'touch …'` and a `python3 -c` that made the file ran.
+- A hook's script gets the role's environment. Trial: a hook that called `id` by name was fooled by a `PATH` in the role's user settings; `/usr/bin/id` was not.
+- It binds Claude Code only. A program the role runs that is not Claude Code, or an altered copy of Claude Code, does not have to read the file. The other harnesses are not covered.
+- Server-managed settings from a claude.ai Team or Enterprise organization rank above the file, which is then ignored apart from a few keys ([server-managed settings](https://code.claude.com/docs/en/server-managed-settings)). UNVERIFIED: whether any account a role uses, or could log in to, delivers them.
+
+**Who it binds, and can roles differ?** Every account: lanes, review runner, roles, the chief, the owner's own sessions on that host, and activations. Allow rules or the owner's auto-mode rules there would widen all of them, lanes included. The two "only" locks would drop the owner's own rules and hooks. The chief has sudo, so root ownership does not stop the chief's session changing the file. A static file has no per-account part, but two things can tell accounts apart:
+- A hook that tests `/usr/bin/id -u`. Trial: it blocked one uid and not another.
+- [`policyHelper`](https://code.claude.com/docs/en/settings-reference#policyhelper), a root-owned program the file names, which prints the managed settings at startup. Trial: it gave one uid a deny, or the rules lock, and another nothing. A `PATH` in user settings did not fool a helper that called `id` by name; one in the process's environment did, so it needs full paths too.
+
+**A version update, or a broken file.** The file is outside the install, so an update leaves it. What a release does with a key or a bad value has changed between releases ([managed settings](https://code.claude.com/docs/en/managed-settings), "Invalid entries"), so a deny needs trying again after an update. Trial on 2.1.337:
+
+| State of the file | What happened |
+|---|---|
+| Not valid JSON, in the file or a fragment | Claude Code refused to start, on every account |
+| Broken while a session ran | The session ended with an error |
+| Empty, missing, or deleted while a session ran | No rules, no error |
+| Not readable by the account | An error was printed; the session ran without the rules |
+| `deny` not a list | A warning; that key was ignored and the command ran |
+| One bad entry in `deny`, a bad value elsewhere, or an unknown key | The good rules held |
+| A hook whose script is missing or exits 1 | The command ran |
+| `policyHelper` exits 1 | Claude Code refused to start |
+| Deny added or removed while a session ran | Applied to that session |
+
+**Recommendation: use part of it, when role accounts are built, if the owner says yes.**
+- A root-owned `policyHelper` that emits, for `yard-role-*` accounts only, the deny and ask rules of that role, and nothing for any other account. Those rules then also bind a session the role starts itself, without `yardd`'s flags.
+- No allow rules, no `autoMode` and no `disableAutoMode` in it (the last would leave yard's auto-mode sessions waiting for approval; trial: the command then needed approval).
+- No "only" lock yet. Locking role accounts would stop a role adding allow rules and hooks, but the helper would then have to emit every rule and hook `yardd` gives the session.
+- The gap that stays: a role can still widen its own allow and auto-mode rules. What protects the host is the role's Unix account, not these rules.
+- The cost: a helper that fails stops Claude Code for every account on the host.
+
+UNVERIFIED: the Mac (its file is under `/Library/Application Support/ClaudeCode/`); interactive sessions; releases other than 2.1.337; how a real auto-mode classifier weighs the combined rules (only the combined list was read); a real root-owned file (the trial used a read-only mount); whether a role's own hook or mod can rewrite a tool call to get past these rules.
 
 ### Lanes share one user
 
