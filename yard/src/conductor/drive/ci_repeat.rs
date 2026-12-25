@@ -16,14 +16,15 @@ impl Conductor<'_> {
     /// What failed in CI on the pushed head: each test a failed check's log
     /// names, and `job:<check>` for a failed check whose log names none or
     /// could not be had. Empty with no failed check. With `only`, just the
-    /// failed checks of those names.
+    /// failed checks of those names. The second list is those of them that
+    /// `fix_first_pattern` names (t-1770).
     pub(super) fn ci_failures(
         &self,
         ticket: &Ticket,
         facts: &Facts,
         pr: Option<&PrRead>,
         only: Option<&[String]>,
-    ) -> Result<Vec<String>, Halt> {
+    ) -> Result<(Vec<String>, Vec<String>), Halt> {
         let failed: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) => snapshot
                 .checks
@@ -34,7 +35,7 @@ impl Conductor<'_> {
             _ => Vec::new(),
         };
         if failed.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Default::default());
         }
         let commit = need(&facts.pushed, "a pushed commit")?;
         let pattern = self
@@ -60,25 +61,68 @@ impl Conductor<'_> {
         } else {
             None
         };
-        Ok(failure_ids(
+        let fix_first = self.fix_first();
+        let named = fix_first_names(
+            fix_first.as_ref(),
+            logs.iter()
+                .filter(|log| failed.iter().any(|check| is_log_of(log, check))),
+        );
+        let failures = failure_ids(
             &failed,
             &logs,
             pattern.as_ref(),
+            fix_first.as_ref(),
             verdict.as_ref(),
-        ))
+        );
+        Ok((failures, named))
     }
+
+    /// The repo's `fix_first_pattern`, compiled; load has checked it.
+    pub(super) fn fix_first(&self) -> Option<FailedTestPattern> {
+        self.settings()
+            .fix_first_pattern()?
+            .compile_for("fix_first_pattern")
+            .ok()
+    }
+}
+
+/// Each name `fix_first` gives in `logs`, once, in the order met. Empty with
+/// no pattern.
+pub(super) fn fix_first_names<'a>(
+    fix_first: Option<&FailedTestPattern>,
+    logs: impl IntoIterator<Item = &'a FailedLog>,
+) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let Some(fix_first) = fix_first else {
+        return names;
+    };
+    for FailedLog { log, .. } in logs {
+        for name in log_failed_tests(Some(fix_first), log) {
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// Whether `log` is `check`'s: by its job's name and, where both give a run,
+/// by its run.
+fn is_log_of(log: &FailedLog, check: &Check) -> bool {
+    log.job == check.name && (log.run == 0 || check.run.is_none_or(|at| at.run == log.run))
 }
 
 /// The identities of `failed`'s failures: each test the logs of a failed
 /// check's job name, each stale quarantine entry they name
-/// (`verdict::stale_quarantine_entries`), and `job:<workflow>/<job>` for a check whose job's log
-/// names none (`job:<job>` where no log says its workflow). A log belongs to
-/// a check by its job's name and, where both give a run, by its run, so two
-/// workflows' jobs of one name stay two failures.
+/// (`verdict::stale_quarantine_entries`), each name `fix_first` gives them,
+/// and `job:<workflow>/<job>` for a check whose job's log names none
+/// (`job:<job>` where no log says its workflow). A log belongs to a check by
+/// [`is_log_of`], so two workflows' jobs of one name stay two failures.
 fn failure_ids(
     failed: &[&Check],
     logs: &[FailedLog],
     pattern: Option<&FailedTestPattern>,
+    fix_first: Option<&FailedTestPattern>,
     verdict: Option<&Posted>,
 ) -> Vec<String> {
     let mut failures: Vec<String> = Vec::new();
@@ -130,21 +174,13 @@ fn failure_ids(
         }
         let mut named = false;
         let mut workflow = "";
-        for FailedLog {
-            run,
-            workflow: from,
-            job,
-            log,
-        } in logs
-        {
-            let same_run = *run == 0 || check.run.is_none_or(|at| at.run == *run);
-            if *job != check.name || !same_run {
-                continue;
-            }
-            workflow = from;
+        for found in logs.iter().filter(|found| is_log_of(found, check)) {
+            workflow = &found.workflow;
             // A stale quarantine entry is the failure, by its file (t-1252).
-            let stale = crate::conductor::verdict::stale_quarantine_entries(log);
-            for test in stale.into_iter().chain(log_failed_tests(pattern, log)) {
+            let stale = crate::conductor::verdict::stale_quarantine_entries(&found.log);
+            let tests = log_failed_tests(pattern, &found.log);
+            let only_fix = fix_first_names(fix_first, [found]);
+            for test in stale.into_iter().chain(tests).chain(only_fix) {
                 named = true;
                 if !failures.contains(&test) {
                     failures.push(test);
@@ -203,7 +239,7 @@ mod tests {
             },
             ..Default::default()
         };
-        let failures = failure_ids(&[&check], &[], None, Some(&verdict));
+        let failures = failure_ids(&[&check], &[], None, None, Some(&verdict));
         let facts = Facts {
             ci_merged_failure: Some((CommitSha("old".into()), vec!["worker::test".into()])),
             ..Facts::default()
@@ -233,11 +269,11 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            failure_ids(&[&check], &[], None, Some(&verdict)),
+            failure_ids(&[&check], &[], None, None, Some(&verdict)),
             ["worker::test", "job:yard/lint"]
         );
         assert_eq!(
-            failure_ids(&[&check], &[], None, Some(&Posted::default())),
+            failure_ids(&[&check], &[], None, None, Some(&Posted::default())),
             ["job:yard/ci"]
         );
     }
@@ -295,11 +331,18 @@ mod tests {
     #[test]
     fn a_failure_naming_no_test_is_the_workflow_s_job_and_two_workflows_stay_two() {
         let build = failed_check("build", 1);
-        let first = failure_ids(&[&build], &[log(1, "A", "build", "error")], None, None);
+        let first = failure_ids(
+            &[&build],
+            &[log(1, "A", "build", "error")],
+            None,
+            None,
+            None,
+        );
         assert_eq!(first, ["job:A/build"]);
         let again = failure_ids(
             &[&failed_check("build", 5)],
             &[log(5, "A", "build", "")],
+            None,
             None,
             None,
         );
@@ -307,6 +350,7 @@ mod tests {
         let other = failure_ids(
             &[&failed_check("build", 6)],
             &[log(6, "B", "build", "")],
+            None,
             None,
             None,
         );
@@ -325,7 +369,7 @@ mod tests {
             log(2, "B", "test", "no test line"),
         ];
         assert_eq!(
-            failure_ids(&[&a, &b], &logs, None, None),
+            failure_ids(&[&a, &b], &logs, None, None, None),
             ["a::one", "job:B/test"]
         );
     }
@@ -338,7 +382,7 @@ mod tests {
         let line = "quarantine-skips: error: scripts/quarantine/app/ui::x names no test \
                     in the app workspace; rename it to the test's new full name or delete it";
         assert_eq!(
-            failure_ids(&[&app], &[log(3, "app", "app", line)], None, None),
+            failure_ids(&[&app], &[log(3, "app", "app", line)], None, None, None),
             ["stale quarantine entry scripts/quarantine/app/ui::x"]
         );
     }

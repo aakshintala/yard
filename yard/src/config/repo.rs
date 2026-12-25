@@ -84,6 +84,14 @@ pub struct Repo {
     /// `failed_test_pattern` is.
     #[serde(default)]
     pub passed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    /// Optional: the CI log lines only a change to the branch can clear, as
+    /// `failed_test_pattern` is written: a regex with one group, the
+    /// failure's name, or a list of them. A failed check whose log has a
+    /// match goes to the fix with no merge of main and no CI rerun
+    /// (repos.md section 2). Unset: none. Checked as `failed_test_pattern`
+    /// is; the local check does not read it.
+    #[serde(default)]
+    pub fix_first_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check

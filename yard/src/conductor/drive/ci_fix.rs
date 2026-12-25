@@ -83,6 +83,13 @@ impl Conductor<'_> {
                 }
             }
         }
+        // What `fix_first_pattern` names, for the round to be told (t-1770).
+        // It is this branch's to clear, so it is never a shared failure.
+        let fix_first = ci_repeat::fix_first_names(
+            self.fix_first().as_ref(),
+            logs.iter()
+                .filter(|log| failed.iter().any(|check| check.name == log.job)),
+        );
         // A head that parks is evidence for the next ticket's comparison
         // as much as one that is sent a round (t-847).
         let record = || -> Result<(), Halt> {
@@ -166,10 +173,16 @@ impl Conductor<'_> {
                 message: format!("the spend brake stopped {} {about}", ticket.id),
             })));
         }
+        let mut told = tests;
+        for name in fix_first {
+            if !told.contains(&name) {
+                told.push(name);
+            }
+        }
         let event = Event::CiFixSent {
             commit,
             checks,
-            tests,
+            tests: told,
             no_log,
             refused,
         };
