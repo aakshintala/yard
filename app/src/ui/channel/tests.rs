@@ -1536,6 +1536,28 @@ fn left_while_sending(fake: &Arc<Fake>) -> Runtime<State> {
 }
 
 #[test]
+fn reopening_during_send_keeps_newer_draft() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = left_while_sending(&fake);
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, ready);
+    crate::ui_tests::tap(&mut rt, "compose-text");
+    press(&mut rt, Key::End);
+    typed(&mut rt, " newer");
+    let before = channel(&mut rt, |c| c.draft.text().to_owned());
+    assert_eq!(before, "hi newer");
+    let saved = read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "draft:work:eval"));
+    assert!(saved.is_some());
+    fake.release_uploads();
+    until(&mut rt, |st| {
+        crate::prefs::get::<Value>(&st.prefs, &attach::key("draft:work:eval")).is_none()
+    });
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), before);
+    assert_eq!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "draft:work:eval")), saved);
+}
+
+#[test]
 fn a_thread_that_went_while_its_channel_was_closed_leaves_no_draft_to_send_again() {
     let fake = Arc::new(Fake::console());
     let mut rt = left_while_sending(&fake);
