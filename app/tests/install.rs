@@ -1540,6 +1540,11 @@ fn the_icon_file_holds_each_layer_in_each_look() {
     while let Some(dir) = stack.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
+            // Linux needs committed raster exports; the package tests check their exact
+            // sizes and contents. Apple icon sources must still contain no PNG copies.
+            if path == app_dir().join("icon/linux") {
+                continue;
+            }
             assert_ne!(
                 path.extension().and_then(|e| e.to_str()),
                 Some("png"),
