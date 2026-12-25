@@ -4,6 +4,22 @@
 use super::*;
 
 #[test]
+fn failed_closed_ticket_commitment_restarts() {
+    let h = harness("");
+    let t = ticket(&h.store, "one", &[]).id;
+    h.store
+        .add_commitment(ROLE, &format!("ticket:{t}:closed"), "follow up", 30)
+        .unwrap();
+    h.fail(2);
+    h.store.close_ticket(t).unwrap();
+    let [first] = h.tick().try_into().unwrap();
+    let next = h.tick();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+    assert_eq!(next.len(), 1, "failed commitment should restart: {next:?}");
+    assert_eq!(h.row(next[0]).retry_of, Some(first));
+}
+
+#[test]
 fn three_zero_token_start_failures_hold_later_activations() {
     let h = harness("");
     h.jobs.use_tokens(Some(0));
