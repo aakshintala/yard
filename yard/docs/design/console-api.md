@@ -1974,7 +1974,7 @@ One row per thread, with its best matching line and a count of matches: a thread
 
 | Item | Rule |
 |---|---|
-| Threads | A thread's title, the text of each post in it that is not an `event`, and the names of its posts' files (not their contents). Every thread, those in hidden channels included, the owner subscribed or not |
+| Threads | A thread's title, the text of each post in it that is not an `event`, and the names of its posts' files (not their contents). Every thread, those in hidden channels included, the owner subscribed or not. The hidden first post of a role's Direct conversation is not searched, as a post or as a title, like a stand-up's: only a title a rename stored finds the conversation itself (t-1947). Its messages and the threads in it are searched like any other |
 | Tickets | A ticket's id, title and body, open or closed |
 | Sessions | The events of every run the reader may read ("Sessions" below) |
 | Words | Every word of the query must be in the thread or the ticket; the last word matches the start of a word, so results follow typing. Case and accents are ignored. Punctuation separates words; nothing in the query is an operator |
@@ -2002,7 +2002,7 @@ One row per thread, with its best matching line and a count of matches: a thread
 | Read | Rule |
 |---|---|
 | `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in`, `from` or `before` for a value it does not know, and `q` past 200 bytes; the error names the parameter. With `from`, only that sender's posts are searched, not the title; with `in` or `from`, no tickets. A thread's `matches` counts its posts that hold a word of the query, and `line` is its post holding the most words, newest first on a tie, or the root when only the title matched |
-| A `topic` result | `{"kind": "topic", "id", "title", "place": {"kind": "work", "general" or "role", "name", "slug", "hidden"}, "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}` |
+| A `topic` result | `{"kind": "topic", "id", "title", "place": {"kind": "work", "general", "role" or "direct", "name", "slug", "hidden"}, "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}`. `direct` is a role's Direct conversation itself: its place is `{"kind": "direct", "name": "Direct", "slug": null, "hidden": false}` and its `title` the role's id, which the app shows as the display name when there is one, with "Direct" under it; `line` holds the renamed title that matched. A message or a thread inside the conversation keeps the kind `role` |
 | A `ticket` result | `{"kind": "ticket", "id", "title", "state", "line": <text or null>, "last_at", "in_title"}` |
 | `GET /api/topics/{id}?q=<words>` | Adds `"matches": [<post id>, ...]`, oldest first |
 | `GET /api/sessions/search` | "Sessions" below |
