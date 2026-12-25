@@ -88,6 +88,7 @@ use model_pin::{chosen_by, pin_gone_why, pinned_why};
 pub(crate) use overlap::overlap_open;
 mod amend;
 mod check_repeat;
+pub use check_repeat::log_failures;
 mod checks;
 mod ci_ended;
 mod ci_excepted;
