@@ -77,6 +77,33 @@ impl Conductor<'_> {
         Ok((failures, named))
     }
 
+    /// The names of the failed checks on the pushed head whose log
+    /// `fix_first_pattern` matches.
+    pub(super) fn fix_first_checks(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<Vec<String>, Halt> {
+        let (Some(fix_first), Some(PrRead::Ready(snapshot))) = (self.fix_first(), pr) else {
+            return Ok(Vec::new());
+        };
+        let logs = self
+            .github
+            .for_ticket(ticket.id)
+            .failed_logs(&ticket.repo, need(&facts.pushed, "a pushed commit")?)?;
+        Ok(snapshot
+            .checks
+            .iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .filter(|check| {
+                let own = logs.iter().filter(|log| is_log_of(log, check));
+                !fix_first_names(Some(&fix_first), own).is_empty()
+            })
+            .map(|check| check.name.clone())
+            .collect())
+    }
+
     /// The repo's `fix_first_pattern`, compiled; load has checked it.
     pub(super) fn fix_first(&self) -> Option<FailedTestPattern> {
         self.settings()

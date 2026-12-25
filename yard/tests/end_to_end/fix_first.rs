@@ -106,6 +106,74 @@ fn the_fix_ci_job_is_told_a_match_its_log_tail_does_not_hold() {
     assert_eq!(failed.payload["tests"], serde_json::json!([MUTANT]));
 }
 
+/// Another ticket whose CI asked a rerun of an unrelated head for `test`.
+fn failed_elsewhere(world: &World, test: &str) {
+    let other = world.ticket(TicketKind::Task, &[]);
+    let event = Event::RerunRequested {
+        checks: Vec::new(),
+        commit: sha("z1"),
+        tests: vec![test.to_string()],
+        runs: Vec::new(),
+    };
+    world.append(other, &event);
+}
+
+/// `failed_test_pattern` names the mutant too, and another ticket's head
+/// failed on it: the match still goes to the fix, with no park.
+#[test]
+fn a_match_that_failed_elsewhere_too_parks_no_shared_failure() {
+    let world = World::new().parking_ci();
+    failed_elsewhere(&world, MUTANT);
+    let ticket = ci_failed(&world, &format!("MISSED   {MUTANT}\n"));
+    let missed = TestPatterns::One("^MISSED +(.+)$".to_string());
+
+    world.run_with(ticket, |repo| {
+        repo.failed_test_pattern = Some(missed.clone());
+        repo.fix_first_pattern = Some(missed.clone());
+    });
+
+    assert_fixed_first(&world, ticket);
+}
+
+#[test]
+fn a_shared_failure_beside_a_match_does_not_park() {
+    let world = World::new().parking_ci();
+    failed_elsewhere(&world, "widget::holds_three");
+    let log = format!("test widget::holds_three ... FAILED\nMISSED   {MUTANT}\n");
+    let ticket = ci_failed(&world, &log);
+
+    run_keyed(&world, ticket);
+
+    assert_fixed_first(&world, ticket);
+}
+
+/// Main fails the matched check by name and not the other one: the fix is
+/// still sent the matched check and its log.
+#[test]
+fn a_match_in_a_check_main_fails_too_is_still_sent_to_the_fix() {
+    let world = World::new();
+    let ticket = ci_failed(&world, &format!("MISSED   {MUTANT}\n"));
+    let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let other = Check {
+        name: "lint".to_string(),
+        ..failed.checks[0].clone()
+    };
+    failed.checks.push(other);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world
+        .github
+        .add_failed_log(&sha("c1"), "lint", "a lint failed\n");
+    world.github.set_main_red("m-red", &["ci"]);
+
+    run_keyed(&world, ticket);
+
+    assert_fixed_first(&world, ticket);
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().find(|event| event.name == "wait_ci.failed");
+    let failed = failed.expect("wait_ci.failed");
+    assert_eq!(failed.payload["checks"], serde_json::json!(["ci", "lint"]));
+}
+
 #[test]
 fn a_timeout_alone_still_merges_main_that_moved() {
     let world = World::new().parking_ci();

@@ -652,11 +652,17 @@ impl Conductor<'_> {
             true => None,
             false => self.main_read(ticket)?.0,
         };
+        // What `fix_first_pattern` matches needs a change to the branch,
+        // though main fails a check of that name (t-1770).
+        let ours = match red {
+            Some(_) => self.fix_first_checks(ticket, facts, pr)?,
+            None => Vec::new(),
+        };
         let mut checks: Vec<String> = Vec::new();
         for name in failed {
-            let mains = red
-                .as_ref()
-                .is_some_and(|red| red.failed.iter().any(|known| known == name));
+            let mains = red.as_ref().is_some_and(|red| {
+                red.failed.iter().any(|known| known == name) && !ours.iter().any(|own| own == name)
+            });
             if !mains && !checks.iter().any(|known| known == name) {
                 checks.push(name.to_string());
             }
