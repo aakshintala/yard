@@ -453,7 +453,7 @@ A daemon has no login Keychain, so a role's tool must keep its login in a file i
 | Fiber | A file under `~/.fiber/credentials/`, from `fiber login codex --device` | Supported, with a hub daemon for that account |
 | Pi | `~/.pi/agent/auth.json` (0600), written by `/login`; or a provider's key in the environment | Supported by its pages; UNVERIFIED in a service account |
 | Antigravity | An account login goes to the Keychain, with no file form given. An API key (`GEMINI_API_KEY`) works without one | Unsupported with a subscription. With an API key, UNVERIFIED |
-| Cursor | `CURSOR_API_KEY`, UNVERIFIED: its pages on this could not be read | Unsupported until shown |
+| Grok Build | `grok login --device-auth`, seen to work for a lane's account on Linux. Where it keeps the login on a Mac is UNVERIFIED | Unsupported until shown |
 | Muse | None known | Unsupported |
 
 - An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`. Yard does not unlock a Keychain, log an account in, or run the tool as the person.

@@ -495,8 +495,11 @@ fn harness_check(name: &str, harness: &Harness, path: &OsString) -> Check {
             .find(|file| executable(file, path).is_ok()),
     };
     let version = match &found {
-        Some(file) => harness::version(&file.to_string_lossy())
-            .map(|version| format!("{}: version {version}", file.display())),
+        Some(file) => harness::version(
+            harness::Driver::named(name).unwrap_or(harness::Driver::Claude),
+            &file.to_string_lossy(),
+        )
+        .map(|version| format!("{}: version {version}", file.display())),
         None => Err(format!("not found on PATH {}", path.to_string_lossy())),
     };
     match version {

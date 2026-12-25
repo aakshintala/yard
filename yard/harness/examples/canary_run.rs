@@ -151,7 +151,7 @@ fn canary(request: &Value) -> Result<Value, String> {
     // The version the stream gave, else the program's own.
     let version = last.version.clone().or_else(|| match driver {
         Driver::Fiber => None,
-        _ => harness::version(&spec.program).ok(),
+        _ => harness::version(driver, &spec.program).ok(),
     });
     Ok(json!({
         "status": finished.status,
