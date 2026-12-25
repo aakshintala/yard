@@ -263,7 +263,8 @@ mod tests {
     }
 
     fn triaged(store: &Store, body: &str) -> i64 {
-        let id = store.new_post(&note(body)).unwrap().id;
+        let write = || store.new_post(&note(body));
+        let id = store.outside_standing(write).unwrap().id;
         store.mark_triage(id).unwrap();
         id
     }

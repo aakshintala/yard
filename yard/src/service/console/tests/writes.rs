@@ -79,7 +79,7 @@ fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
         ),
         (
             "owner",
-            "all",
+            "surveyor",
             PostKind::Post,
             "thanks",
             Some(note),
