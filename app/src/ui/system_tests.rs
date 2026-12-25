@@ -629,7 +629,9 @@ fn system_retries_at_one_and_two_seconds_then_on_the_page_schedule() {
     land(&mut rt);
     assert_eq!(system_requests(&fake), initial + 1);
     for (delay, expected) in [(1.0, initial + 2), (2.0, initial + 3)] {
-        let remaining = read(&mut rt, |st| find_ref(st).unwrap().retry_due().unwrap() - st.clock);
+        let remaining = read(&mut rt, |st| {
+            find_ref(st).unwrap().retry_due().unwrap() - st.clock
+        });
         assert!(
             (delay - 0.04..=delay).contains(&remaining),
             "{delay}s retry has {remaining}s remaining"
