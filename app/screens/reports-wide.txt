@@ -55,9 +55,9 @@ system-tab-work "" 389 178 60 32 bg=#e0e0e0 ink=#202020 label="Work 9"
 system-tab-machines "" 453 178 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
 - "Machines" 463 188 50 12 bg=#e0e0e0 ink=#202020
 - "2" 520 188 7 12 bg=#e0e0e0 ink=#606060
-system-tab-fuel "" 540 178 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 4"
+system-tab-fuel "" 540 178 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
 - "Fuel" 550 188 22 12 bg=#e0e0e0 ink=#202020
-- "4" 578 188 7 12 bg=#e0e0e0 ink=#606060
+- "6" 578 188 7 12 bg=#e0e0e0 ink=#606060
 system-tab-reports "" 599 178 61 32 bg=#e0e0e0 ink=#808080 label="Reports"
 - "Reports" 609 188 41 12 bg=#e0e0e0 ink=#808080
 system-list "" 300 218 324 574 bg=#e0e0e0 ink=#202020
