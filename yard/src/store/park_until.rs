@@ -295,6 +295,18 @@ impl Store {
             .optional()?)
     }
 
+    /// The newest event when the pending trigger of `ticket` was set.
+    pub(super) fn pending_until_seq(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT set_seq FROM park_untils WHERE ticket_id = ?1 AND outcome IS NULL",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     /// When the trigger of `ticket` ended as one that can no longer fire:
     /// the stale clock starts there (parks.md section 4).
     pub(super) fn until_never_at(&self, ticket: TicketId) -> Result<Option<i64>, StoreError> {

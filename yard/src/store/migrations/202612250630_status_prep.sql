@@ -85,3 +85,23 @@ CREATE INDEX activations_session ON activations(session_id, id);
 CREATE INDEX activations_wait_ticket ON activations(wait_ticket) WHERE wait_ticket IS NOT NULL;
 CREATE INDEX activations_role_ended ON activations(role, ended_at) WHERE state = 'ended';
 CREATE INDEX activations_role_queued ON activations(role, queued_at) WHERE state = 'queued';
+
+-- The newest event when a question or a commitment was written, so that
+-- whether it was made after a park's release is told by write order, not by
+-- the millisecond. A row written before this table has none and is ordered
+-- by its time.
+CREATE TABLE wait_sequences (
+    kind      TEXT    NOT NULL CHECK (kind IN ('question', 'commitment')),
+    ref       INTEGER NOT NULL,
+    after_seq INTEGER NOT NULL,
+    PRIMARY KEY (kind, ref)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER wait_sequences_question AFTER INSERT ON posts
+WHEN NEW.kind = 'question' BEGIN
+    INSERT INTO wait_sequences (kind, ref, after_seq)
+    SELECT 'question', NEW.id, COALESCE(MAX(seq), 0) FROM events;
+END;
+CREATE TRIGGER wait_sequences_commitment AFTER INSERT ON commitments BEGIN
+    INSERT INTO wait_sequences (kind, ref, after_seq)
+    SELECT 'commitment', NEW.id, COALESCE(MAX(seq), 0) FROM events;
+END;

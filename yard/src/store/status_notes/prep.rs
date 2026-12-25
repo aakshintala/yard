@@ -38,6 +38,14 @@ enum Left {
     Waiting,
 }
 
+/// Where the waits of a park begin: the newest event a wait must have been
+/// written after or at, and its time for a wait stored with no `after_seq`.
+#[derive(Debug, Clone, Copy)]
+struct WaitsFrom {
+    seq: i64,
+    at: Timestamp,
+}
+
 impl Store {
     /// The preparation run with `id`.
     pub fn status_prep(&self, id: i64) -> Result<StatusPrep, StoreError> {
@@ -206,9 +214,36 @@ impl Store {
             || !self
                 .park_marks(park.ticket, &park.reason, false, role)?
                 .is_empty()
-            || self.pending_until(park.ticket)?.is_some()
+            || self.until_waits(park)?
             || self.asked_or_promised(park, role)?;
         Ok(waits.then_some(Left::Waiting))
+    }
+
+    /// Whether a stop's pending `--until` is `park`'s. Its row stays until a
+    /// dispatcher tick settles it, so it may be of a park that was released,
+    /// or replaced by a stop with another reason: the stop it was set with
+    /// (the first after `set_seq`, or else the newest one then) must be one
+    /// of this park, with no release since.
+    fn until_waits(&self, park: &Park) -> Result<bool, StoreError> {
+        let Some(set) = self.pending_until_seq(park.ticket)? else {
+            return Ok(false);
+        };
+        if !self.park_still_parked(park.ticket, set)? {
+            return Ok(false);
+        }
+        let events = self.events(park.ticket)?;
+        let is_stop =
+            |event: &&crate::store::EventRow| stop_reason(&event.name, &event.payload).is_some();
+        let Some(last) = events.iter().rev().find(is_stop) else {
+            return Ok(true);
+        };
+        let with = events
+            .iter()
+            .filter(|event| event.seq > set)
+            .find(is_stop)
+            .or_else(|| events.iter().rev().find(is_stop));
+        let start = run_start(&events, last, &park.reason);
+        Ok(with.is_some_and(|stop| stop.seq >= start.seq))
     }
 
     /// Whether `park` waits on an open question to the owner on its ticket,
@@ -221,7 +256,20 @@ impl Store {
         }
         let open = [CommitmentState::Open, CommitmentState::Fired];
         for commitment in self.commitments(Some(role), &open)? {
-            if commitment.created_at >= from
+            let written: Option<i64> = self
+                .conn
+                .query_row(
+                    "SELECT after_seq FROM wait_sequences
+                     WHERE kind = 'commitment' AND ref = ?1",
+                    [commitment.id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let since = match written {
+                Some(after) => after >= from.seq,
+                None => commitment.created_at >= from.at,
+            };
+            if since
                 && (commitment.about_ticket == Some(park.ticket)
                     || self.commitment_ticket(&commitment)? == Some(park.ticket))
             {
@@ -235,22 +283,25 @@ impl Store {
     /// or the thread it was filed from, asked since `from`, is unanswered.
     /// Each question is read, not the one item a thread shows in Needs you:
     /// a stored question can be a reply, behind an alert or an older item.
-    fn asked_owner(&self, park: &Park, from: Timestamp) -> Result<bool, StoreError> {
+    fn asked_owner(&self, park: &Park, from: WaitsFrom) -> Result<bool, StoreError> {
         let asked: Vec<i64> = self
             .conn
             .prepare(
                 "SELECT p.id FROM posts p LEFT JOIN posts r ON r.id = p.topic
-                 WHERE p.kind = 'question' AND p.addressee = ?1 AND p.at >= ?2
+                 LEFT JOIN wait_sequences w ON w.kind = 'question' AND w.ref = p.id
+                 WHERE p.kind = 'question' AND p.addressee = ?1
+                   AND COALESCE(w.after_seq >= ?6, p.at >= ?2)
                    AND (COALESCE(p.ticket, r.ticket) = ?3
                         OR p.topic IN (?4, ?5) OR p.id = ?5)",
             )?
             .query_map(
                 params![
                     OWNER,
-                    from.0,
+                    from.at.0,
                     park.ticket.0,
                     park.topic,
-                    self.filing_topic(park.ticket)?
+                    self.filing_topic(park.ticket)?,
+                    from.seq
                 ],
                 |row| row.get(0),
             )?
@@ -270,23 +321,35 @@ impl Store {
     /// From when a wait on `park`'s ticket is one of this park: the release
     /// of the park before it, or its own start when it replaced a park that
     /// nothing released.
-    fn waits_from(&self, park: &Park) -> Result<Timestamp, StoreError> {
+    fn waits_from(&self, park: &Park) -> Result<WaitsFrom, StoreError> {
         let events = self.events(park.ticket)?;
         let is_stop =
             |event: &crate::store::EventRow| stop_reason(&event.name, &event.payload).is_some();
         let Some(last) = events.iter().rev().find(|event| is_stop(event)) else {
-            return Ok(park.since);
+            return Ok(WaitsFrom {
+                seq: 0,
+                at: park.since,
+            });
         };
         let start = run_start(&events, last, &park.reason);
         let before = events.iter().rev().find(|event| {
             event.seq < start.seq
                 && (is_stop(event) || crate::dispatcher::RELEASES.contains(&event.name.as_str()))
         });
-        Ok(match before {
-            Some(event) if is_stop(event) => start.at,
-            Some(event) => event.at,
-            None => Timestamp(0),
-        })
+        let from = match before {
+            Some(event) if is_stop(event) => Some(start),
+            other => other,
+        };
+        Ok(from.map_or(
+            WaitsFrom {
+                seq: 0,
+                at: Timestamp(0),
+            },
+            |event| WaitsFrom {
+                seq: event.seq,
+                at: event.at,
+            },
+        ))
     }
 
     /// Whether `activation` is a preparation run, not a note.

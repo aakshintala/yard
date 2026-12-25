@@ -388,3 +388,62 @@ fn a_preparation_runs_journal_line_is_on_the_ticket_it_opens_with() {
     let pack = store.status_facts(&store.status_note(1).unwrap()).unwrap();
     assert!(pack.contains("the runner was full; unparked"), "{pack}");
 }
+
+/// The clock stands still, so each wait and each release share a
+/// millisecond and only their order tells them apart.
+#[test]
+fn a_wait_written_before_a_release_or_a_new_reason_in_one_millisecond_holds_no_later_park() {
+    let release = |store: &Store, id| {
+        store.append_event(id, "unparked", &json!({})).unwrap();
+        parked(store, id, "job_failed");
+    };
+    let replace = |store: &Store, id| parked(store, id, "job_failed");
+    let promise = |store: &Store, id: TicketId| {
+        let trigger = format!("ticket:{id}:merged");
+        store
+            .add_commitment(ROLE, &trigger, "check it", 30)
+            .unwrap();
+    };
+    for anew in [&release as &dyn Fn(&Store, TicketId), &replace] {
+        for wait in [&ask_owner as &dyn Fn(&Store, TicketId), &promise] {
+            let (store, _, id) = one_park();
+            wait(&store, id);
+            assert_eq!(items(&store), "");
+            anew(&store, id);
+            assert!(items(&store).contains("- Park: "), "{}", items(&store));
+            // One written after it, in the same millisecond, is its wait.
+            wait(&store, id);
+            assert_eq!(items(&store), "");
+        }
+    }
+}
+
+#[test]
+fn a_pending_until_holds_only_the_park_it_was_set_with() {
+    let until = |store: &Store, id: TicketId| {
+        execute(
+            store,
+            "INSERT INTO park_untils (ticket_id, trigger, stopped_by, set_seq, set_post, set_at)
+             SELECT ?1, 'x', 'flywheel', MAX(seq), 0, 0 FROM events",
+            [id.0],
+        );
+    };
+    for released in [true, false] {
+        let (store, _, id) = one_park();
+        // Set as a stop sets it: before that stop is recorded.
+        until(&store, id);
+        parked(&store, id, "stopped_by_role");
+        parked(&store, id, "stopped_by_role");
+        assert_eq!(items(&store), "");
+        // No dispatcher tick has settled the row yet.
+        if released {
+            store.append_event(id, "unparked", &json!({})).unwrap();
+        }
+        parked(&store, id, "job_failed");
+        assert!(items(&store).contains("- Park: "), "{}", items(&store));
+    }
+    // Set on a ticket already parked, with no new stop.
+    let (store, _, id) = one_park();
+    until(&store, id);
+    assert_eq!(items(&store), "");
+}
