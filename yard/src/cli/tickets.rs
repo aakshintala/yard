@@ -22,6 +22,7 @@ pub(super) fn commitment_command(
             on_time,
             ticket,
             no_event,
+            normal_model,
         } => {
             let role_config = config.role(role);
             let cap = role_config.commitments_cap;
@@ -49,11 +50,16 @@ pub(super) fn commitment_command(
                 Some(ticket) => store.add_commitment_about(*ticket, when, add),
                 None => add(),
             };
-            match no_event {
-                Some(no_event) => store.add_commitment_standing_in(no_event, about)?,
-                None => about()?,
+            let standing = || match no_event {
+                Some(no_event) => store.add_commitment_standing_in(no_event, about),
+                None => about(),
+            };
+            match normal_model {
+                true => store.add_commitment_on_normal_model(standing)?,
+                false => standing()?,
             }
         }
+        CommitmentCommand::Mark { id, clear, .. } => store.mark_commitment(*id, !*clear)?,
         CommitmentCommand::List { role, state } => {
             let states: &[CommitmentState] = match state.as_deref() {
                 Some("open") => &[CommitmentState::Open],
@@ -98,12 +104,15 @@ pub(super) fn commitment_line(commitment: &Commitment) -> String {
     if commitment.repeat {
         state = format!("{state}, repeats, fired {}", commitment.fires);
     }
+    if commitment.normal_model {
+        state = format!("{state}, normal model");
+    }
     format!(
         "{}\t{}\t{}\t{}\t{}",
         commitment.name(),
         commitment.role,
         state,
-        commitment.trigger,
+        crate::store::shown_trigger(&commitment.trigger),
         escape(&commitment.text)
     )
 }
@@ -790,7 +799,7 @@ pub(super) fn hold(
         Some("") if clear => holds.push(Hold::Date {
             until: Timestamp(0),
         }),
-        Some(day) => match crate::store::parse_day(day) {
+        Some(day) => match store.day_named(day).map(|day| day.start) {
             Some(until) if !clear => holds.push(Hold::Date { until }),
             Some(_) => return usage("--clear --until takes no day"),
             None => return usage(&format!("\"{day}\" is not a day: write YYYY-MM-DD")),
@@ -865,9 +874,9 @@ fn merge_held_output(store: &Store, ticket: TicketId, by: &str) -> Result<Output
 }
 
 /// A hold as `yard ticket show` prints it.
-pub(super) fn hold_line(hold: &Hold) -> String {
+pub(super) fn hold_line(store: &Store, hold: &Hold) -> String {
     match hold {
-        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Date { until } => format!("until {}", store.hold_end(*until)),
         Hold::Sighting => "until the next sighting on its issue".to_string(),
         Hold::Issue { issue } => format!("until issue #{issue} closes"),
     }
@@ -942,20 +951,26 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
     }
     let holds = store.holds(id)?;
     for hold in &holds {
-        text += &format!("\nheld {}", hold_line(hold));
+        text += &format!("\nheld {}", hold_line(store, hold));
     }
     let merge_hold = store.merge_hold(id)?;
     if let Some(hold) = &merge_hold {
         text += &format!(
             "\nmerge held by {} since {}: {}",
             hold.by,
-            format_at(hold.since),
+            crate::store::shown_at(hold.since),
             hold.why
         );
         if let Some((until, never)) = store.merge_hold_until(id)? {
             text += &match never {
-                false => format!("\nmerge hold clears when {until}"),
-                true => format!("\nmerge hold stays: {until} can no longer fire"),
+                false => format!(
+                    "\nmerge hold clears when {}",
+                    crate::store::shown_trigger(&until)
+                ),
+                true => format!(
+                    "\nmerge hold stays: {} can no longer fire",
+                    crate::store::shown_trigger(&until)
+                ),
             };
         }
     }
@@ -995,7 +1010,7 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
         text += &format!("\n\n{}", post_text(&park));
     }
     if let Some(trigger) = &unparks {
-        text += &format!("\nunparks when {trigger}");
+        text += &format!("\nunparks when {}", crate::store::shown_trigger(trigger));
     }
     let note = store.ticket_note(id)?;
     if let Some(note) = &note {
@@ -1121,10 +1136,7 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     let hours = |secs: i64| format!("{:.1}h", secs as f64 / 3600.0);
     let mut text = format!("where waiting went, last {days} days");
     if report.held_from > since {
-        text += &format!(
-            " (since {})",
-            &crate::store::format_at(report.held_from)[..10]
-        );
+        text += &format!(" (since {})", store.date_of(report.held_from));
     }
     if report.held.is_empty() {
         text += "\nno waits recorded";
@@ -1149,10 +1161,7 @@ pub(super) fn waits(store: &Store, days: u32) -> Result<Output, CliError> {
     let blocked = store.blocked_report(since)?;
     text += &format!("\n\nblocked on a ticket, last {days} days");
     if blocked.blocked_from > since {
-        text += &format!(
-            " (since {})",
-            &crate::store::format_at(blocked.blocked_from)[..10]
-        );
+        text += &format!(" (since {})", store.date_of(blocked.blocked_from));
     }
     match blocked.blocked.is_empty() {
         true => text += "\nno ticket was blocked by another",

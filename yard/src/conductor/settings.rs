@@ -273,6 +273,12 @@ impl<'a> Settings<'a> {
         self.repo()?.failed_test_pattern.clone()
     }
 
+    /// The repo's `fix_first_pattern`: the CI log lines only a change to the
+    /// branch can clear. `None`: no line is one.
+    pub fn fix_first_pattern(&self) -> Option<TestPatterns> {
+        self.repo()?.fix_first_pattern.clone()
+    }
+
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub fn second_review(&self) -> Option<SecondReviewGate> {

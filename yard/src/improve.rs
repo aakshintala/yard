@@ -265,7 +265,8 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 CommitmentCommand::List { .. }
                 | CommitmentCommand::Add { .. }
                 | CommitmentCommand::Done { .. }
-                | CommitmentCommand::Drop { .. },
+                | CommitmentCommand::Drop { .. }
+                | CommitmentCommand::Mark { .. },
         }
         | Command::Activation {
             command:
@@ -423,7 +424,7 @@ mod tests {
     #[test]
     fn a_charter_edit_to_another_role_is_allowed_and_any_other_post_to_one_is_not() {
         let (store, _) = crate::store::testing::store();
-        let mut routing = crate::store::ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         let dir = crate::testing::TempDir::new("improve", "charter");
         std::fs::create_dir(dir.path().join("roles.d")).unwrap();
         let charter = dir.path().join("roles.d/switchyard.md");

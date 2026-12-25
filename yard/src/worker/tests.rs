@@ -130,6 +130,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         review: false,
         socket: None,
         remote: None,
+        role: None,
     }
 }
 
@@ -182,7 +183,7 @@ pub(crate) fn yard_config(dir: &Path, listen: &str) -> Config {
 fn yard_text(dir: &Path, listen: &str) -> String {
     let token = dir.join("yardd.token");
     fs::write(&token, format!("{RIGHT}\n")).unwrap();
-    testing::text("yard.db")
+    testing::team_alerts(&testing::full("yard.db"))
         .replacen(
             "builds = 1\n",
             &format!("builds = 1\nworker_token = {:?}\n", token),
@@ -1257,6 +1258,7 @@ mod refused_host;
 mod restarts;
 mod results;
 mod review;
+mod role;
 mod rotation;
 mod seed;
 mod serving;

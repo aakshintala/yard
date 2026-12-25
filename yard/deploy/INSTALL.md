@@ -24,7 +24,7 @@ Another user cannot enter your home directory, and `git` among others fails with
 
 ## 1. Binaries and briefs
 
-Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64) and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries are built for `x86_64-unknown-linux-gnu`, the target the test suite uses, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
+Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64), `yard-release-linux-arm64` (Linux 64-bit ARM), and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries target `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, respectively, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
 
 Build a commit a full run has passed, never main's head as it stands (`docs/design/worker.md`, section 9a).
 
@@ -131,7 +131,7 @@ Two Apps (spec 4.6): one the agents act through, and the reviewer, which only po
 | Actions | Read and write | No access |
 | Checks | Read-only | No access |
 | Commit statuses | Read-only | Read and write |
-| Workflows | Read and write, only if a role holds the `workflows` grant (`switchyard` does by default; `docs/design/identities.md`, section 5) | No access |
+| Workflows | Read and write, only if a role holds the `workflows` grant (the example config grants it to `switchyard`; `docs/design/identities.md`, section 5) | No access |
 | Metadata | Read-only (GitHub adds it) | Read-only (GitHub adds it) |
 
 On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves.
@@ -198,7 +198,7 @@ The example's values are placeholders. Change these:
 
 - The repo table's name: `[repos."example/widgets"]` becomes `[repos."owner/name"]`.
 - `base_branch`: the repo's default branch, which may be `master` or another name rather than `main`.
-- `role`: leave `"flywheel"` for now. It is built in, as `surveyor` (`[tickets] unknown_filer`) and `switchyard` are, so it needs no table; section 8 adds your own role and switches to it.
+- `role`: leave `"flywheel"` for now. The example gives it a table, as it does `surveyor` (`[tickets] unknown_filer`) and `switchyard`; section 8 adds your own role and switches to it.
 - `check`: the command that exits 0 when the repo is good, in the repo's own language (`"make test"`, `"npm test"`; `"true"` if it has no tests).
 - `check_tests`: a command that runs the tests named as its last arguments. The example's needs `cargo`; delete the line if you have none.
 - `deep_paths` and `merge_uncounted`: the example's are a Rust repo's. Delete them or name your own.
@@ -231,7 +231,7 @@ Write nothing to `/etc/yard/yardd-worker.token`. The worker registers with a tok
 - The model is one that `[models]` or a `[[models.pool]]` row lists.
 - `[roles] authority` names the authority file, which every brief carries (at most 6000 bytes unless `authority_max_bytes` says otherwise).
 - `[roles] auto_mode_rules` names a JSON file with an `autoMode` object, the owner's rules for Claude Code's auto mode.
-- The name is not already a role: `surveyor`, `flywheel` and `switchyard` always are.
+- The name is not already a role: the example config already has `surveyor`, `flywheel` and `switchyard`.
 
 Starter files are in `deploy/starter/`: a repo role's charter, an authority file, and auto-mode rules that allow nothing extra. Read and edit them to suit, install the two owner's files:
 
@@ -845,6 +845,54 @@ sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host
 
 It adds both services to the helper's `services` and puts the gate on them, so a deploy moves the review worker to the new build. Until then no deploy restarts them, so one that waits for `worker:review` is undone on every host.
 
+## A role's own runner
+
+**Every step here needs the owner's yes:** it makes an account and a group, adds `yard` to the group and installs a unit that keeps running. Nothing sends a role's sessions to this runner yet (`docs/design/identities.md`, section 3, A Unix user per role).
+
+Once per role, on yardd's host, with `<name>` the role's name. The account and its group:
+
+```sh
+sudo useradd --system --user-group --create-home --home-dir /var/lib/yard-role-<name> \
+  --shell /usr/sbin/nologin yard-role-<name>
+sudo chmod 700 /var/lib/yard-role-<name>
+sudo usermod -aG yard-clients yard-role-<name>
+sudo usermod -aG yard-role-<name> yard    # yardd's user, the group's only other member
+```
+
+The account never joins `yard` or `yard-worker` and has no sudo. `yardd` picks the new group up at its next restart.
+
+Config. `/etc/yard/role-<name>.toml`, owner root, group `yard-role-<name>`, mode 0640. No worker reads it, so `yardd` and `host` are required and unused. `token_file` names the lane worker's token file, which the runner must not be able to read:
+
+```toml
+yardd = "127.0.0.1:1"
+host = "role:<name>"
+token_file = "/var/lib/yard-worker/worker.token"
+yard = "/usr/local/bin/yard"
+state = "/var/lib/yard-role-<name>/jobs"
+check_tmp = "/var/lib/yard-role-<name>/tmp"
+clones = "/var/lib/yard-role-<name>/clones"
+worktrees = "/var/lib/yard-role-<name>/worktrees"
+path = "/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+runner = "/run/yard-role-<name>/runner.sock"
+
+[role]
+user = "yard"    # yardd's user: the only one it takes a connection or a send from
+store = "/var/lib/yard/yard.db"
+app_keys = ["/etc/yard/credentials/agents.pem", "/etc/yard/credentials/reviewer.pem"]
+worker_tokens = ["/var/lib/yard-worker/worker.token", "/etc/yard/yardd-worker.token", "/etc/yard/review.token"]
+```
+
+The unit, from the `yard/` directory of a checkout:
+
+```sh
+sudo install -m 644 'deploy/systemd/yard-role-runner@.service' /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now yard-role-runner@<name>
+sudo -u yard ls -l /run/yard-role-<name>/runner.sock    # srw-rw---- yard-role-<name> yard-role-<name>
+```
+
+It refuses to start, naming what it found, while it can read the store, a key or a token file. Where the host has the update helper ("The update helper", below), add `yard-role-runner@<name>.service` to `services` in `/etc/yard-update.json` and run its installer again, so a deploy moves this runner to the new build and gates it.
+
 ## 13. Moving a repo's tickets onto yard
 
 A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
@@ -1100,9 +1148,9 @@ On a Mac set up before the helper existed, first install this checkout's runner 
 
 It ends with `The helper would accept this host.`, or names what to mend and exits 1. Mend it and run the same command again. A later run also updates the helper and its units from a newer checkout. It never replaces an existing config: it adds to its `services` only the review services installed here and missing there, says it kept the rest and prints what differs. From their next start, yardd, the worker and the runner stay down while an install is neither finished nor undone; their log then names the command that retries it.
 
-The script writes the config, `/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). Edit it only where a host differs from these. `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
+The script writes the config, `/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). Edit it only where a host differs from these. `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start. The Linux examples below are for x86-64: on 64-bit ARM Linux the script writes `"platform": "linux-arm64"` instead, for both yardd's host and a lane host.
 
-yardd's host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed, and adds `yard-review-runner.service` and `yard-review-worker.service` after them where theirs are (section 12):
+yardd's x86-64 Linux host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed, and adds `yard-review-runner.service` and `yard-review-worker.service` after them where theirs are (section 12):
 
 ```json
 {
@@ -1117,7 +1165,7 @@ yardd's host, here one that also runs jobs. The script leaves out the worker and
 }
 ```
 
-A Linux lane host:
+An x86-64 Linux lane host:
 
 ```json
 {

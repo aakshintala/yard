@@ -197,8 +197,8 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
 /// A running activation of `flywheel` in `config`'s store and a helper job
 /// of it: the helper's row has no run, so the store knows no host for it.
 fn a_helper(config: &Config) -> String {
-    use crate::store::{Activating, ParkRouting, Started, Subject};
-    let mut routing = ParkRouting::default();
+    use crate::store::{Activating, Started, Subject};
+    let mut routing = crate::store::testing::team();
     routing.activating.insert(
         "flywheel".to_string(),
         Activating {

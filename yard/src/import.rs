@@ -217,7 +217,7 @@ fn settings<'a>(config: &'a Config, repo: &str) -> Result<Settings<'a>, ImportEr
         .unwrap_or_else(|| triage.to_string());
     let mut takers = vec![
         ("triage", triage),
-        ("scheduler", import.scheduler.as_str()),
+        ("scheduler", config.repo_scheduler(repo)),
         ("unmapped_blocker", unmapped.as_str()),
     ];
     for state in import.state.values() {
@@ -830,14 +830,15 @@ pub fn plan(
                         match &rule.then {
                             BlockerThen::Hold(HoldWord::Date) => {
                                 let day = found.get(1).map_or("", |m| m.as_str());
-                                let until = crate::store::parse_day(day).ok_or_else(|| {
-                                    refused(format!(
-                                        "#{}: the date rule {:?} read {day:?}, which is not \
+                                let until =
+                                    store.day_named(day).map(|day| day.start).ok_or_else(|| {
+                                        refused(format!(
+                                            "#{}: the date rule {:?} read {day:?}, which is not \
                                          YYYY-MM-DD",
-                                        issue.number,
-                                        rule.pattern.as_str()
-                                    ))
-                                })?;
+                                            issue.number,
+                                            rule.pattern.as_str()
+                                        ))
+                                    })?;
                                 dates.push(until);
                             }
                             BlockerThen::Hold(HoldWord::Sighting) => {
@@ -880,7 +881,7 @@ pub fn plan(
             parks.file = Some((
                 file.taker
                     .clone()
-                    .unwrap_or_else(|| import.scheduler.clone()),
+                    .unwrap_or_else(|| config.repo_scheduler(repo).to_string()),
                 file.seen.clone(),
             ));
         }
@@ -1061,9 +1062,9 @@ pub fn apply(
     Ok(written)
 }
 
-fn hold_text(hold: &Hold) -> String {
+fn hold_text(store: &Store, hold: &Hold) -> String {
     match hold {
-        Hold::Date { until } => format!("date {}", &crate::store::format_at(*until)[..10]),
+        Hold::Date { until } => format!("until {}", store.hold_end(*until)),
         Hold::Sighting => "sighting".to_string(),
         Hold::Issue { issue } => format!("issue #{issue}"),
     }
@@ -1071,7 +1072,7 @@ fn hold_text(hold: &Hold) -> String {
 
 /// The dry run's text: every ticket the run would make, and every issue it
 /// leaves alone.
-pub fn render(plan: &Plan) -> String {
+pub fn render(store: &Store, plan: &Plan) -> String {
     let mut text = String::new();
     for warning in &plan.warnings {
         text += &format!("warning: {warning}\n");
@@ -1136,7 +1137,11 @@ pub fn render(plan: &Plan) -> String {
             text += &format!("  blocked by: {}\n", edges.join(", "));
         }
         if !ticket.holds.is_empty() {
-            let holds: Vec<String> = ticket.holds.iter().map(hold_text).collect();
+            let holds: Vec<String> = ticket
+                .holds
+                .iter()
+                .map(|hold| hold_text(store, hold))
+                .collect();
             text += &format!("  holds: {}\n", holds.join(", "));
         }
         if let Some((taker, seen)) = &ticket.park {
@@ -1224,7 +1229,7 @@ pub fn github(
     let had_tickets = store.any_issue_ticketed(repo)?;
     let plan = plan(store, config, github, repo, &parks, by)?;
     if dry_run {
-        let text = render(&plan);
+        let text = render(store, &plan);
         return Ok(Report {
             dry_run,
             plan,
@@ -1323,7 +1328,7 @@ then = { park = "owner" }
 "#;
 
     fn config() -> Config {
-        let text = crate::config::testing::text("yard.db").replacen(
+        let text = crate::config::testing::full("yard.db").replacen(
             "[repos.\"example/widgets\"]\n",
             "[repos.\"example/widgets\"]\nlabels = [\"bug\", \"area:*\"]\nonly_label = \"yard\"\n\
              team_logins = [\"owner-login\", \"flywheel-bot\", \"planner\", \"member\"]\n",
@@ -1652,7 +1657,7 @@ then = { park = "owner" }
     #[test]
     fn an_import_without_a_triage_key_parks_for_the_repos_role() {
         let (store, _) = store();
-        let text = crate::config::testing::text("yard.db")
+        let text = crate::config::testing::full("yard.db")
             + &IMPORT.replace("triage = \"surveyor\"\n", "")
             + "\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n";
         let console = Config::parse(&text, Path::new("etc")).unwrap();

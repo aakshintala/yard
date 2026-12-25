@@ -582,6 +582,172 @@ fn work_switches_between_running_parked_and_waiting() {
 }
 
 #[test]
+fn one_failed_system_read_keeps_the_last_read_without_a_warning() {
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+    rt.frame(1.0 / 60.0);
+    let all = texts(&rt);
+    assert!(
+        !all.iter()
+            .any(|t| t.starts_with("yardd is not answering since ")),
+        "one failed read must not show a warning: {all:?}"
+    );
+}
+
+#[test]
+fn system_retries_at_one_and_two_seconds_then_on_the_page_schedule() {
+    fn system_requests(fake: &Fake) -> usize {
+        fake.asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/system"))
+            .count()
+    }
+    fn land(rt: &mut Runtime<State>) {
+        let start = std::time::Instant::now();
+        loop {
+            rt.frame(1.0 / 60.0);
+            if read(rt, |st| find_ref(st).is_some_and(|s| !s.busy())) {
+                return;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "System read did not land"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    // Only System fails: Home's polling must keep its ordinary ten-second schedule.
+    fake.serve("/api/system", "not JSON");
+    let initial = system_requests(&fake);
+    rt.update(|st, _| {
+        st.due = Some(st.clock + 10.0);
+        super::system::refresh(st);
+    });
+    land(&mut rt);
+    assert_eq!(system_requests(&fake), initial + 1);
+    for (delay, expected) in [(1.0, initial + 2), (2.0, initial + 3)] {
+        let remaining = read(&mut rt, |st| {
+            find_ref(st).unwrap().retry_due().unwrap() - st.clock
+        });
+        assert!(
+            (delay - 0.04..=delay).contains(&remaining),
+            "{delay}s retry has {remaining}s remaining"
+        );
+        rt.frame(remaining - 0.001);
+        assert_eq!(
+            system_requests(&fake),
+            expected - 1,
+            "before {delay}s retry"
+        );
+        assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy())));
+        rt.frame(0.002);
+        assert!(
+            read(&mut rt, |st| find_ref(st).is_some_and(|s| s.busy())),
+            "retry at {delay}s"
+        );
+        land(&mut rt);
+        assert_eq!(system_requests(&fake), expected);
+    }
+    assert!(read(&mut rt, |st| find_ref(st)
+        .is_some_and(|s| s.failed_at.is_some())));
+    let remaining = read(&mut rt, |st| st.due.unwrap() - st.clock);
+    assert!(remaining > 0.001);
+    rt.frame(remaining - 0.001);
+    assert_eq!(
+        system_requests(&fake),
+        initial + 3,
+        "before the ten-second tick"
+    );
+    assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy())));
+    rt.frame(0.002);
+    assert!(
+        read(&mut rt, |st| find_ref(st).is_some_and(|s| s.busy())),
+        "the ten-second tick"
+    );
+    land(&mut rt);
+    assert_eq!(system_requests(&fake), initial + 4);
+}
+
+#[test]
+fn system_waits_for_three_failures_and_uses_the_first_failure_time() {
+    static FAILURE_CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(NOW);
+    fn failure_clock() -> i64 {
+        FAILURE_CLOCK.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", SYSTEM);
+    let mut rt = runtime_on(&fake, kept(KEPT), WIDE, failure_clock);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    let mut rt = opened(rt);
+    fake.fall_silent();
+    for count in 1..=3 {
+        FAILURE_CLOCK.store(
+            NOW + (count - 1) * 60_000,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        rt.update(|st, _| super::system::refresh(st));
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+        let all = texts(&rt);
+        let warning = all
+            .iter()
+            .find(|t| t.starts_with("yardd is not answering since "));
+        if count < 3 {
+            assert!(warning.is_none(), "failure {count}: {all:?}");
+        } else {
+            assert_eq!(
+                warning.map(String::as_str),
+                Some("yardd is not answering since 2 Dec 12:00. Nothing is running.")
+            );
+        }
+    }
+}
+
+#[test]
+fn system_success_resets_consecutive_failures() {
+    let (fake, mut rt) = system(SYSTEM, WIDE);
+    fake.fall_silent();
+    for _ in 0..2 {
+        rt.update(|st, _| super::system::refresh(st));
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+    }
+    fake.come_back();
+    rt.update(|st, _| super::system::refresh(st));
+    until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+    fake.fall_silent();
+    for _ in 0..2 {
+        rt.update(|st, _| super::system::refresh(st));
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+        assert!(
+            !texts(&rt)
+                .iter()
+                .any(|t| t.starts_with("yardd is not answering since "))
+        );
+    }
+}
+
+#[test]
+fn system_without_a_read_loads_until_the_third_failure() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home_on(&fake, WIDE);
+    fake.fall_silent();
+    rt.update(|st, _| super::system::open(st));
+    for count in 1..=3 {
+        if count > 1 {
+            rt.update(|st, _| super::system::refresh(st));
+        }
+        until(&mut rt, |st| find_ref(st).is_some_and(|s| !s.busy()));
+        assert_eq!(has(&rt, "system-error"), count == 3);
+        if count < 3 {
+            assert!(shows(&rt, "Loading"));
+        }
+    }
+}
+
+#[test]
 fn a_read_that_fails_keeps_the_last_and_draws_yardd_not_answering() {
     let (fake, mut rt) = system(SYSTEM, WIDE);
     fake.fall_silent();

@@ -4,6 +4,7 @@ profile-warning "" 16 8 163 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 14 
 home-list "" 0 32 390 746 bg=#e0e0e0 ink=#202020
 home-title "Yard" 16 39 61 34 bg=#e0e0e0 ink=#202020
 home-health "" 85 49 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+home-glance "" 278 34 44 44 bg=#e0e0e0 ink=#202020 label="System at a glance"
 home-settings "" 330 34 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 86 390 32 bg=#e0e0e0 ink=#202020
 - "General" 48 126 311 20 bg=#e0e0e0 ink=#202020

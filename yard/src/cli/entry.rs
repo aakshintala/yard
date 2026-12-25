@@ -15,7 +15,7 @@ use serde_json::json;
 use super::board::read_text;
 use super::{CliError, Output, named};
 use crate::config::Config;
-use crate::store::{Entry, EntryRow, EntryRowKind, EntryScope, Store, format_at};
+use crate::store::{Entry, EntryRow, EntryRowKind, EntryScope, Store, shown_at};
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -202,7 +202,7 @@ pub(super) fn read(command: &EntryCommand, store: &Store) -> Result<Output, CliE
         } => {
             let scope = EntryScope::parse(scope).map_err(CliError::Usage)?;
             let entry = store.entry(&scope, name, *version)?;
-            let text = show_text(&entry);
+            let text = show_text(store, &entry);
             Output::new(entry, text)
         }
         EntryCommand::List { scope, all } => {
@@ -214,7 +214,11 @@ pub(super) fn read(command: &EntryCommand, store: &Store) -> Result<Output, CliE
             let entries = store.entries(scope.as_ref(), *all)?;
             let text = match entries.is_empty() {
                 true => "no entries".to_string(),
-                false => entries.iter().map(list_line).collect::<Vec<_>>().join("\n"),
+                false => entries
+                    .iter()
+                    .map(|entry| list_line(store, entry))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
             };
             Output::new(json!({ "entries": entries }), text)
         }
@@ -230,44 +234,39 @@ pub(super) fn read(command: &EntryCommand, store: &Store) -> Result<Output, CliE
     }
 }
 
-/// The date of an instant, `YYYY-MM-DD`.
-fn date(at: crate::types::Timestamp) -> String {
-    format_at(at)[..10].to_string()
-}
-
-/// `ended <date> by <role>`.
-fn ended_mark(end: &EntryRow) -> String {
-    format!("ended {} by {}", date(end.at), end.by)
+/// `ended <date> by <role>`, the date in the owner's time zone.
+fn ended_mark(store: &Store, end: &EntryRow) -> String {
+    format!("ended {} by {}", store.date_of(end.at), end.by)
 }
 
 /// A header line, then the text as written.
-fn show_text(entry: &Entry) -> String {
+fn show_text(store: &Store, entry: &Entry) -> String {
     let mut head = format!(
         "{} {} v{} by {} at {}",
         entry.scope,
         entry.name,
         entry.version,
         entry.by,
-        format_at(entry.at)
+        shown_at(entry.at)
     );
     if let Some(end) = &entry.ended {
-        head.push_str(&format!(" ({})", ended_mark(end)));
+        head.push_str(&format!(" ({})", ended_mark(store, end)));
     }
     format!("{head}\n\n{}", entry.text)
 }
 
 /// `<scope> <name> v<n> by <role> <date>`, and the end when it is ended.
-fn list_line(entry: &Entry) -> String {
+fn list_line(store: &Store, entry: &Entry) -> String {
     let mut line = format!(
         "{} {} v{} by {} {}",
         entry.scope,
         entry.name,
         entry.version,
         entry.by,
-        date(entry.at)
+        store.date_of(entry.at)
     );
     if let Some(end) = &entry.ended {
-        line.push_str(&format!(", {}", ended_mark(end)));
+        line.push_str(&format!(", {}", ended_mark(store, end)));
     }
     line
 }
@@ -278,7 +277,7 @@ fn history_line(row: &EntryRow) -> String {
         EntryRowKind::Set => format!("v{}", row.version.unwrap_or_default()),
         EntryRowKind::End => "ended".to_string(),
     };
-    let mut line = format!("{head} {} {}", row.by, format_at(row.at));
+    let mut line = format!("{head} {} {}", row.by, shown_at(row.at));
     if let Some(why) = &row.why {
         line.push_str(&format!(" -- {why}"));
     }

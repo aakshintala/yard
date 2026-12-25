@@ -239,7 +239,7 @@ fn repo(long_list: bool) -> Stub {
 #[test]
 fn an_import_reads_the_same_from_the_list_in_far_fewer_requests() {
     let config = crate::config::Config::parse(
-        &(crate::config::testing::text("yard.db") + IMPORT),
+        &(crate::config::testing::full("yard.db") + IMPORT),
         Path::new("etc"),
     )
     .unwrap();

@@ -14,6 +14,44 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 #[test]
+fn ipad_new_channel_is_visible_without_hover() {
+    for size in [(834.0, 1194.0), (900.0, 1194.0)] {
+        let mut ipad = device(size, Profile::None);
+        ipad.phone = true;
+        let mut rt = runtime_with(&Arc::new(Fake::console()), kept(KEPT), ipad, size);
+        rt.update(|st, _| ui::home::refresh(st));
+        until(&mut rt, home_and_beside_settled(size.0));
+        let button = element(&rt, "channels-new").expect("new channel button exists");
+        assert!(
+            (button.opacity * button.layer_opacity - 1.0).abs() < 0.001,
+            "iPad at width {}: new channel opacity {} (layer {})",
+            size.0,
+            button.opacity,
+            button.layer_opacity
+        );
+    }
+}
+
+#[test]
+fn mac_new_channel_is_hidden_until_hover_at_every_wide_width() {
+    // The Mac is not a phone: its "+" shows on hover or focus only, so at rest it is transparent
+    // at 900 and at 1100 points (the pointer is nowhere over Home in the headless runtime).
+    for size in [(900.0, 720.0), (1100.0, 720.0)] {
+        let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
+        rt.update(|st, _| ui::home::refresh(st));
+        until(&mut rt, home_and_beside_settled(size.0));
+        let button = element(&rt, "channels-new").expect("new channel button exists");
+        assert!(
+            (button.opacity * button.layer_opacity).abs() < 0.001,
+            "Mac at width {}: new channel opacity {} (layer {}) at rest",
+            size.0,
+            button.opacity,
+            button.layer_opacity
+        );
+    }
+}
+
+#[test]
 fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     let mut rt = home_ready(PHONE);
     for key in [
@@ -50,6 +88,7 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     }
     compare(&mut rt, "home-1200");
     crate::ui::icons::assert_glyph(&rt, "side-settings", "Settings");
+    crate::ui::icons::assert_glyph(&rt, "side-glance", "System at a glance");
     assert!(
         !texts(&rt).iter().any(|text| text.contains("Settings")),
         "the left column draws no Settings text: {:?}",

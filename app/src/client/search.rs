@@ -109,7 +109,8 @@ pub struct Topic {
     pub in_title: bool,
 }
 
-/// Where a thread is: a piece of work or stream, General, or a role's page.
+/// Where a thread is: a piece of work or stream, General, a role's page, or
+/// `direct` for the conversation with a role itself, whose title is the role's id.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Place {
     pub kind: String,

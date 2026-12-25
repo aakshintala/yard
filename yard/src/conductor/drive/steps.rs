@@ -500,21 +500,32 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let failures = self.ci_failures(ticket, facts, pr, None)?;
+        let (failures, fix_first) = self.ci_failures(ticket, facts, pr, None)?;
         // A stale quarantine entry is the branch's own to rename or delete:
         // no merge of main or rerun changes it, so it goes to the fix
-        // (t-1252).
+        // (t-1252). The same for what `fix_first_pattern` names (t-1770).
         let stale: Vec<&str> = failures
             .iter()
             .map(String::as_str)
             .filter(|failure| crate::conductor::verdict::is_stale_quarantine(failure))
             .collect();
+        let mut why: Vec<String> = Vec::new();
         if !stale.is_empty() {
-            let seen = format!(
+            why.push(format!(
                 "CI failed on {}: each names no test, so rename it to the test's new full \
                  name or delete it; main is not merged or CI rerun for it",
                 stale.join(", ")
-            );
+            ));
+        }
+        if !fix_first.is_empty() {
+            why.push(format!(
+                "CI failed on {}: only a change to the branch clears it; main is not merged \
+                 or CI rerun for it",
+                fix_first.join(", ")
+            ));
+        }
+        if !why.is_empty() {
+            let seen = why.join("; ");
             if self.ci_failed(ticket, facts, pr)? {
                 return Ok(());
             }
@@ -642,11 +653,17 @@ impl Conductor<'_> {
             true => None,
             false => self.main_read(ticket)?.0,
         };
+        // What `fix_first_pattern` matches needs a change to the branch,
+        // though main fails a check of that name (t-1770).
+        let ours = match red {
+            Some(_) => self.fix_first_checks(ticket, facts, pr)?,
+            None => Vec::new(),
+        };
         let mut checks: Vec<String> = Vec::new();
         for name in failed {
-            let mains = red
-                .as_ref()
-                .is_some_and(|red| red.failed.iter().any(|known| known == name));
+            let mains = red.as_ref().is_some_and(|red| {
+                red.failed.iter().any(|known| known == name) && !ours.iter().any(|own| own == name)
+            });
             if !mains && !checks.iter().any(|known| known == name) {
                 checks.push(name.to_string());
             }
@@ -668,7 +685,7 @@ impl Conductor<'_> {
         // `ci_verdict` has them in `new`.
         let tests = match verdict {
             true => Vec::new(),
-            false => self.ci_failures(ticket, facts, pr, Some(&checks))?,
+            false => self.ci_failures(ticket, facts, pr, Some(&checks))?.0,
         };
         // A test whose flake ticket is closed has failed again, its rerun
         // included: that ticket opens again, not a new one.

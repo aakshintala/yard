@@ -218,7 +218,7 @@ fn ticket_template_prints_the_ticket_md() {
     // A repo that names its own gets it; the directory's is unchanged.
     std::fs::write(world.dir.join("own.md"), "## Why\n\nSay why.\n").unwrap();
     let path = world.dir.join("yard.toml");
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nticket_template = \"own.md\"\n",
         1,
@@ -244,10 +244,11 @@ fn ticket_show_gives_why_the_ticket_waits_now() {
     world.store.wait_set(id, &waiting).unwrap();
 
     let shown = world.yard(&["ticket", "show", &id.to_string()]).unwrap();
+    let since = crate::store::shown_at(crate::types::Timestamp(0));
     assert!(
         shown
             .text
-            .contains("\nwaiting: lane_cap on lane-host since 1970-01-01T00:00Z"),
+            .contains(&format!("\nwaiting: lane_cap on lane-host since {since}")),
         "{}",
         shown.text
     );
@@ -688,13 +689,13 @@ fn role_name_sets_and_clears_and_refuses_with_the_reason() {
 /// last (t-350, D27).
 #[test]
 fn yard_url_wins_over_the_config_and_the_client_url_over_the_socket() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "[client]\n",
         "[client]\nurl = \"https://config.example.ts.net\"\n",
         1,
     );
     let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
-    let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+    let without = Config::parse(&testing::full("yard.db"), Path::new("/nonexistent")).unwrap();
     let env = || Some("https://env.example.ts.net".to_string());
     assert_eq!(api_url(None, env()).as_deref(), env().as_deref());
     assert_eq!(api_url(Some(&with), env()).as_deref(), env().as_deref());
@@ -716,7 +717,7 @@ fn yard_url_wins_over_the_config_and_the_client_url_over_the_socket() {
 /// the token it lacks.
 #[test]
 fn yard_url_with_no_token_fails_naming_the_token_though_a_config_names_a_socket() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("/nonexistent")).unwrap();
     let request = Request {
         command: Command::Status(StatusArgs {
             role: None,
@@ -813,4 +814,32 @@ fn token_issue_help_names_role_colon_name() {
         "{help}"
     );
     assert!(!help.contains("surveyor, flywheel"), "{help}");
+}
+
+/// In the owner's time zone a bare `--since` is that day's midnight there,
+/// and the dates printed are days there.
+#[test]
+fn yard_stats_pipeline_takes_a_date_as_midnight_in_the_owners_zone() {
+    let world = World::new("stats-pipeline-zone");
+    world.clock.set_los_angeles();
+    let at = |text| crate::store::parse_at(text).unwrap();
+    for (title, when) in [
+        ("before", "2026-12-21T07:59Z"),
+        ("after", "2026-12-21T08:00Z"),
+    ] {
+        world.clock.step(at(when));
+        let id = crate::store::testing::ticket(&world.store, title, &[]).id;
+        let merged = serde_json::json!({"pr": 1, "commit": "c"});
+        world.store.append_event(id, "merge.done", &merged).unwrap();
+    }
+    // 4 pm Pacific, when the UTC day has turned.
+    world.clock.step(at("2026-12-25T00:01Z"));
+    let value = world.value(&["stats", "pipeline", "--since", "2026-12-21", "--json"]);
+    assert_eq!(
+        value["windows"]["trial"],
+        serde_json::json!(["2026-12-21", "2026-12-24"])
+    );
+    assert_eq!(value["windows"]["baseline"][0], "2026-11-23");
+    assert_eq!(value["trial"]["all"]["tickets"], 1);
+    assert_eq!(value["baseline"]["all"]["tickets"], 1);
 }

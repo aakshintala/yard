@@ -9,7 +9,7 @@ use std::process::Stdio;
 fn role_add_accepts_the_shipped_starter_files() {
     let starter = Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/starter");
     let roles = format!(
-        "\n[roles]\nauthority = {:?}\nauto_mode_rules = {:?}\n",
+        "\n[roles]\nstandup_chair = \"surveyor\"\nauthority = {:?}\nauto_mode_rules = {:?}\n",
         starter.join("authority.md"),
         starter.join("auto-mode.json")
     );

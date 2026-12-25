@@ -586,9 +586,41 @@ mod tests {
         let store = store.with_routing(ParkRouting {
             charters,
             starting: vec!["surveyor".into(), "flywheel".into(), "switchyard".into()],
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         });
         (store, clock)
+    }
+
+    #[test]
+    fn replacement_lookup_does_not_scan_unrelated_posts() {
+        let (mut store, _) = store();
+        store
+            .atomically(|| {
+                for _ in 0..2_000 {
+                    store.new_post(&NewPost {
+                        sender: "surveyor".into(),
+                        addressee: Some("flywheel".into()),
+                        kind: PostKind::Post,
+                        ticket: None,
+                        reply_to: None,
+                        body: "unrelated".into(),
+                    })?;
+                }
+                Ok::<_, StoreError>(())
+            })
+            .unwrap();
+        let work = crate::store::testing::count_work(&mut store);
+        let before = work.taken().1;
+        let sql = format!("SELECT {} FROM posts p WHERE p.id = ?1", replaced("p"));
+        let replaced: bool = store.conn.query_row(&sql, [1], |row| row.get(0)).unwrap();
+        assert!(!replaced);
+        let steps = work.taken().1 - before;
+        assert!(steps < 2, "replacement lookup took {steps}k steps");
+        let plan = crate::store::testing::query_plan(&store, &sql);
+        assert!(
+            plan.iter().any(|line| line.contains("posts_replaces")),
+            "{plan:?}"
+        );
     }
 
     /// t-1010: a verdict line names a decision by `DECISION-<word>-<n>` as
@@ -824,7 +856,7 @@ mod tests {
                 .iter()
                 .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
                 .collect(),
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         });
         for (author, ratifier) in [("ops", "design"), ("design", "pace")] {
             let post = decide(&store, author, None, Some(major())).unwrap();
@@ -849,7 +881,7 @@ mod tests {
         let store = store.with_routing(ParkRouting {
             charters,
             roles: vec!["coordinator".into(), "surveyor".into(), "flywheel".into()],
-            ..ParkRouting::default()
+            ..crate::store::testing::team()
         });
         let new = decision("coordinator", None, None, &charter_diff("coordinator.md"));
         let post = post(&store, &new).unwrap();

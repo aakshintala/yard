@@ -39,6 +39,15 @@ pub const MESSAGE_DELIVERED: &str = "message.delivered";
 /// The addressee of a note to the job doing a ticket's work now.
 pub const LANE: &str = "lane";
 
+/// The jobs [`Store::running_ticket_jobs`] lists. Its condition is that of the
+/// index `jobs_running`, which holds the running jobs alone.
+const RUNNING_TICKET_JOBS: &str =
+    "SELECT runs.ticket_id, jobs.id, jobs.kind, jobs.key, jobs.handle,
+            COALESCE(jobs.briefed_at, jobs.started_at)
+     FROM jobs JOIN runs ON runs.id = jobs.run_id
+     WHERE jobs.state IS NULL AND jobs.handle IS NOT NULL
+     ORDER BY jobs.id";
+
 /// One row of `sends`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueuedSend {
@@ -217,7 +226,15 @@ impl Store {
             params![id, state, self.now().0],
         )?;
         match (answer, send.ticket, send.activation) {
-            (harness::Sent::Ended, _, Some(activation)) if rearm => self.rearm(activation)?,
+            (harness::Sent::Ended, _, Some(activation)) if rearm => {
+                match send.item.strip_prefix("P-").and_then(|id| id.parse().ok()) {
+                    Some(post) => {
+                        let post = self.post(post)?;
+                        self.caused_by(&post, || self.rearm(activation))?;
+                    }
+                    None => self.rearm(activation)?,
+                }
+            }
             (harness::Sent::Ended, _, _) => {}
             (_, ticket, activation) => {
                 // An activation's delivery is in its ticket's record, when
@@ -327,13 +344,7 @@ impl Store {
     /// The model jobs of tickets that run now and have a handle, oldest
     /// first: the jobs a decision is sent to.
     pub fn running_ticket_jobs(&self) -> Result<Vec<RunningJob>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT runs.ticket_id, jobs.id, jobs.kind, jobs.key, jobs.handle,
-                    COALESCE(jobs.briefed_at, jobs.started_at)
-             FROM jobs JOIN runs ON runs.id = jobs.run_id
-             WHERE jobs.state IS NULL AND jobs.handle IS NOT NULL
-             ORDER BY jobs.id",
-        )?;
+        let mut statement = self.conn.prepare(RUNNING_TICKET_JOBS)?;
         let rows = statement.query_map([], |row| {
             Ok((
                 TicketId(row.get(0)?),
@@ -604,7 +615,7 @@ impl Store {
                 continue;
             }
             self.conn.execute(
-                "UPDATE activations SET again = 0 WHERE id = ?1",
+                "UPDATE activations SET again = 0, owner_again = 0 WHERE id = ?1",
                 [activation],
             )?;
             self.conn
@@ -621,6 +632,9 @@ impl Store {
             ActivationState::Running => {
                 self.conn
                     .execute("UPDATE activations SET again = 1 WHERE id = ?1", [id])?;
+                if self.owner_wake.get() {
+                    self.mark_owner_caused(id)?;
+                }
             }
             _ => {
                 let subject = activation.subject()?;
@@ -771,7 +785,7 @@ mod tests {
 
     /// A routing under which `ROLE` has activations on.
     fn activating() -> crate::store::ParkRouting {
-        let mut routing = crate::store::ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             ROLE.to_string(),
             crate::store::Activating {
@@ -1174,5 +1188,37 @@ mod tests {
         assert_eq!(ids, [first, second]);
         assert_eq!(sources, [t, parent]);
         assert!(steps <= 2, "{steps}k steps for two notes and one split");
+    }
+
+    /// The deliverer lists the running jobs every 2 s: the cost is theirs,
+    /// not that of the jobs that ended (t-1989).
+    #[test]
+    fn listing_the_running_jobs_reads_no_job_that_ended() {
+        let (mut store, _clock) = store();
+        let t = ticket(&store, "a", &[]).id;
+        let start = |handle: bool| {
+            let run = store.start_run(t, "lane-host").unwrap();
+            let job = store.new_job(run, t, JobKind::Build).unwrap();
+            if handle {
+                store.set_job_handle(job.id, &job.key).unwrap();
+            }
+            job.id
+        };
+        let first = start(true);
+        crate::store::testing::seed_settled_rows(&store, 2_000);
+        // Queued, with no handle: no session to send to yet.
+        start(false);
+        let second = start(true);
+        let work = crate::store::testing::count_work(&mut store);
+        let jobs = store.running_ticket_jobs().unwrap();
+        let steps = work.taken().1;
+        let ids: Vec<JobId> = jobs.iter().map(|job| job.id).collect();
+        assert_eq!(ids, [first, second]);
+        assert!(steps < 2, "{steps}k steps for two running jobs");
+        let plan = crate::store::testing::query_plan(&store, RUNNING_TICKET_JOBS);
+        assert!(
+            plan.iter().any(|line| line.contains("jobs_running")),
+            "{plan:?}"
+        );
     }
 }

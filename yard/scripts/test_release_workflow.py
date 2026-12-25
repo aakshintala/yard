@@ -18,12 +18,12 @@ class ReleaseWorkflowTest(unittest.TestCase):
         self.assertEqual(guard.errors(self.text), [])
 
     def test_missing_or_renamed_jobs_fail(self):
-        for name in ("release-linux", "release-macos"):
+        for name in ("release-linux", "release-linux-arm64", "release-macos"):
             with self.subTest(name=name):
                 self.assertTrue(guard.errors(self.text.replace(f"  {name}:", "  renamed:")))
 
     def test_each_job_requires_the_exact_main_push_condition(self):
-        for name in ("release-linux", "release-macos"):
+        for name in ("release-linux", "release-linux-arm64", "release-macos"):
             with self.subTest(name=name):
                 old = f"  {name}:\n    {guard.CONDITION}"
                 for replacement in ("", "if: github.event_name == 'push'", "if: true"):

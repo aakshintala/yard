@@ -117,7 +117,7 @@ impl World {
     pub(crate) fn new() -> World {
         World::routed(ParkRouting {
             repo_roles: [(REPO.to_string(), "switchyard".to_string())].into(),
-            ..ParkRouting::default()
+            ..crate::team::team()
         })
     }
 

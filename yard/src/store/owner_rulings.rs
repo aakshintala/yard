@@ -86,7 +86,7 @@ impl OwnerRuling {
         format!(
             "- {}, said {}, {}, {source} ({state}): {}",
             self.id,
-            super::format_at(self.said_at),
+            super::shown_at(self.said_at),
             self.subject(),
             escape(&self.text)
         )
@@ -305,7 +305,7 @@ mod tests {
             format!(
                 "- {second}, said {}, ticket t-1, in session, recorded by surveyor (holds): \
                  Do not ship.\\nWait.",
-                crate::store::format_at(Timestamp(2))
+                crate::store::shown_at(Timestamp(2))
             )
         );
         let all = holding(true);

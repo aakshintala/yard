@@ -906,7 +906,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
     })
 }
 
-fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
+pub(crate) fn park_event(store: &Store, seq: i64) -> Result<crate::store::EventRow, BriefError> {
     let ticket: Option<i64> = store.event_ticket(seq)?;
     let Some(ticket) = ticket else {
         return Err(StoreError::NoParkEvent(seq).into());
@@ -985,7 +985,7 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
 }
 
 pub(crate) fn when(at: Timestamp) -> String {
-    crate::store::format_at(at)
+    crate::store::shown_at(at)
 }
 
 pub(crate) fn post_head(post: &Post, revision: i64, mark: &str) -> String {
@@ -1262,7 +1262,7 @@ fn subject_part(
                     "{} ({}) when {}: {}",
                     commitment.name(),
                     crate::cli::word(&commitment.state).unwrap_or_default(),
-                    commitment.trigger,
+                    crate::store::shown_trigger(&commitment.trigger),
                     plain(commitment.text.trim_end())
                 ),
                 budget / 4,

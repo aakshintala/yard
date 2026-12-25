@@ -21,7 +21,7 @@ struct Harness {
 impl Harness {
     fn new() -> Harness {
         let briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
-        let text = crate::config::testing::text("yard.db").replacen(
+        let text = crate::config::testing::full("yard.db").replacen(
             "briefs = \"briefs\"",
             &format!("briefs = {:?}", briefs.display().to_string()),
             1,
