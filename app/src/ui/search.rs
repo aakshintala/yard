@@ -293,10 +293,10 @@ fn shown(st: &State) -> Option<&Search> {
 }
 
 /// The place the owner is on, as the In chip holds it: the channel or the role's page in the
-/// main column, whether or not a thread is open over it in the rail. `None` on Home and the
+/// main column, whether or not a thread or a role's sheet is open over it in the rail. `None` on Home and the
 /// screens that are not a place.
 fn here(st: &State) -> Option<(String, String)> {
-    let Screen::Channel(c) = st.open().filter(|s| !matches!(s, Screen::Thread(_))).last()?
+    let Screen::Channel(c) = st.open().filter(|s| !matches!(s, Screen::Thread(_) | Screen::Sheet(_))).last()?
     else {
         return None;
     };
@@ -317,12 +317,13 @@ fn here(st: &State) -> Option<(String, String)> {
     Some((value, label))
 }
 
-/// The search that is drawn: on top, or in the main column beside a thread in the rail. Under
+/// The search that is drawn: on top, or in the main column beside a thread, or the sheet opened
+/// from it, in the rail. Under
 /// 1100 points a thread on top covers it, and it is not drawn.
 fn drawn(st: &State) -> Option<&Search> {
     match st.top() {
         Screen::Search(s) => Some(s),
-        Screen::Thread(_) if !super::rail_covers(st) => shown(st),
+        Screen::Thread(_) | Screen::Sheet(_) if !super::rail_covers(st) => shown(st),
         _ => None,
     }
 }
@@ -357,9 +358,7 @@ pub fn open(st: &mut State) {
             super::open_place(st, screen);
         }
     }
-    if super::rail_covers(st) {
-        super::back(st);
-    }
+    super::uncover_main(st);
 }
 
 /// Runs each frame: starts the quiet time when the words or a chip change, and asks when it
@@ -621,7 +620,7 @@ pub(super) fn key(st: &mut State, key: &Key, tx: &mut Tx) -> bool {
     };
     // Beside a thread in the rail the keys are the panel's only while its field has the focus,
     // so that the thread's own box keeps its arrow keys.
-    if matches!(st.top(), Screen::Thread(_)) && !s.edit.focused {
+    if matches!(st.top(), Screen::Thread(_) | Screen::Sheet(_)) && !s.edit.focused {
         return false;
     }
     if s.picker.is_some() {

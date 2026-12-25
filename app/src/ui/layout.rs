@@ -280,7 +280,7 @@ fn wide(
     let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
             st.widths.ticket(width)
-        } else if matches!(s, Screen::Sheet(_)) {
+        } else if matches!(s, Screen::Sheet(_)) && sheet_over_thread(st).is_none() {
             st.widths.sheet(width)
         } else if st.widths.beside(width) && !solo(st) {
             st.widths.thread(width)

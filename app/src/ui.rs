@@ -138,7 +138,7 @@ pub mod theme;
 use layout::{CARD_GAP, narrow_target};
 pub use layout::{open_about, view};
 pub use nav::{back, focus_opened, open_place, open_thread, push, reset};
-use nav::{rail, rail_covers, solo, thread, ticket_card};
+use nav::{rail, rail_covers, sheet_over_thread, solo, thread, ticket_card, uncover_main};
 
 #[cfg(test)]
 mod display_names_tests;
@@ -587,10 +587,10 @@ impl State {
 /// Expand and Collapse thread: the top screen, if it is the thread `id`, covers its channel or
 /// goes back beside it.
 pub(in crate::ui) fn expand(st: &mut State, id: u64, on: bool) {
-    if let Some((at, Screen::Thread(t))) = st.screens.last()
+    if let Screen::Thread(t) = st.top()
         && t.id == id
     {
-        st.solo = on.then_some(*at);
+        st.solo = on.then_some(*st.nav.top());
     }
 }
 
