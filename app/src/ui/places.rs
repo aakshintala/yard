@@ -88,6 +88,8 @@ pub(super) struct Places {
     scroll: Option<(u64, f32)>,
     /// The thread or shelf an image was opened over on a wide window, by its id on the stack.
     under: Option<Under>,
+    /// The channel's list an image or a text file was opened over on a wide window, when scrolled up.
+    list: Option<channel::Covered>,
 }
 
 /// Where the pane under a full-size image was scrolled. The image takes the whole window, so on
@@ -385,6 +387,7 @@ pub(super) fn cover(st: &mut State) {
         Screen::Shelf(s) => s.scroll.get(),
         _ => None,
     };
+    st.places.list = wide(st).then(|| channel::covered(st)).flatten();
     let id = *st.nav.top();
     st.places.under = y.map(|y| Under {
         id,
@@ -403,11 +406,16 @@ fn uncover(st: &mut State, tx: &mut Tx) -> bool {
     {
         return false;
     }
+    // Held until the list is laid out again and reports where it is.
+    let mut changed = false;
+    if let Some(list) = st.places.list.take() {
+        (st.places.list, changed) = channel::uncovered(st, list, tx);
+    }
     let Some(under) = st.places.under.take() else {
-        return false;
+        return changed;
     };
     if *st.nav.top() != under.id {
-        return false;
+        return changed;
     }
     match st.top() {
         Screen::Thread(t) => {
@@ -427,9 +435,9 @@ fn uncover(st: &mut State, tx: &mut Tx) -> bool {
         }
         Screen::Shelf(_) => {
             st.places.under = Some(under);
-            return false;
+            return changed;
         }
-        _ => return false,
+        _ => return changed,
     }
     true
 }

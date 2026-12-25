@@ -107,7 +107,8 @@ fn png() -> Vec<u8> {
 }
 
 /// The eval channel's `threads` threads, the oldest first, where thread 500's root holds `files`,
-/// as its own thread does. Thread 500 is the one numbered `threads - above`.
+/// as its own thread does. Thread 500 is the one numbered `threads - above`, and the others' ids
+/// count from it, as the list is in id order.
 fn serve_channel(fake: &Fake, threads: u64, above: u64, files: &Value) {
     let template = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS).unwrap()
         ["topics"][0]
@@ -116,7 +117,7 @@ fn serve_channel(fake: &Fake, threads: u64, above: u64, files: &Value) {
         .map(|i| {
             let mut row = template.clone();
             let holds = i == threads - above;
-            row["id"] = if holds { 500 } else { i }.into();
+            row["id"] = (500 + i - (threads - above)).into();
             row["title"] = format!("Thread {i}").into();
             row["root_text"] = format!("Thread {i}").into();
             row["root_more"] = false.into();
@@ -133,6 +134,30 @@ fn serve_channel(fake: &Fake, threads: u64, above: u64, files: &Value) {
     thread["id"] = 500.into();
     thread["posts"][0]["files"] = files.clone();
     fake.serve("/api/topics/500", thread.to_string());
+}
+
+/// Scrolls the channel's list up a step and lets it settle.
+fn scroll_up(rt: &mut Runtime<State>, size: (f32, f32)) {
+    rt.wheel(size.0 - 100.0, 400.0, 100.0);
+    frames(rt);
+}
+
+/// Frames enough for a move to end. Not `settle_all`, which pins the channel's list to its foot
+/// again, and so would lose where it was scrolled to.
+fn frames(rt: &mut Runtime<State>) {
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// A press on the middle of what shows of `key`, with no `settle_all` before it.
+fn press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = element(rt, key).expect("on the screen").visible;
+    assert!(w > 0.0 && h > 0.0, "{key} is clipped away");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
 }
 
 /// The channel at `size`, holding one thread whose root has `files`.
@@ -232,25 +257,82 @@ fn a_press_on_a_thumbnail_opens_the_picture_and_back_keeps_the_scroll() {
         let shows = |rt: &Runtime<State>| {
             element(rt, "file-5").is_some_and(|e| e.visible[3] == SIDE && e.rect[1] > 150.0)
         };
+        assert!(!shows(&rt), "{size:?}: it starts off the screen");
         let mut steps = 0;
         while !shows(&rt) {
-            rt.wheel(size.0 - 100.0, 400.0, 100.0);
-            rt.settle_all();
-            rt.frame(1.0 / 60.0);
+            scroll_up(&mut rt, size);
             steps += 1;
             assert!(steps < 60, "{size:?}: the thumbnail never showed");
         }
         let before = rect(&rt, "file-5");
-        crate::ui_tests::tap(&mut rt, "file-5");
+        press(&mut rt, "file-5");
         until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
         until(&mut rt, |_| super::super::image::full_loaded(KEPT, 5));
-        rt.settle_all();
-        rt.frame(1.0 / 60.0);
-        crate::ui_tests::tap(&mut rt, "back");
-        rt.settle_all();
-        rt.frame(1.0 / 60.0);
-        rt.frame(1.0 / 60.0);
+        frames(&mut rt);
+        press(&mut rt, "back");
+        frames(&mut rt);
         assert_eq!(rect(&rt, "file-5"), before, "{size:?}");
+    }
+}
+
+#[test]
+fn a_thumbnail_is_read_only_as_it_nears_the_screen() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        fake.file(5, &png());
+        // Far above the foot, where the channel opens.
+        serve_channel(&fake, 30, 25, &json!([picture_file(5, "a.png")]));
+        let mut rt = opened(&fake, size, "channel-eval");
+        frames(&mut rt);
+        let shows =
+            |rt: &Runtime<State>| element(rt, "file-5").is_some_and(|e| e.visible[3] > 0.0);
+        assert!(!shows(&rt), "{size:?}: it starts off the screen");
+        assert!(!super::super::image::tile_asked(KEPT, 5), "{size:?}: read before it is near");
+        let mut steps = 0;
+        while !shows(&rt) {
+            scroll_up(&mut rt, size);
+            steps += 1;
+            assert!(steps < 60, "{size:?}: the thumbnail never showed");
+        }
+        until(&mut rt, |_| super::super::image::loaded(KEPT, 5));
+    }
+}
+
+/// The square is covered by the picture's middle, the rest cropped away: neither letterboxed nor
+/// squashed.
+#[test]
+fn a_thumbnail_is_filled_by_the_picture_and_cropped_to_fit() {
+    // Three times as wide as tall, in red, green and blue thirds.
+    let banded = ::image::RgbImage::from_fn(300, 100, |x, _| {
+        let mut band = [0; 3];
+        band[(x / 100) as usize] = 255;
+        ::image::Rgb(band)
+    });
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    banded.write_to(&mut bytes, ::image::ImageFormat::Png).unwrap();
+    let fake = Arc::new(Fake::console());
+    fake.file(5, &bytes.into_inner());
+    let mut file = picture_file(5, "a.png");
+    file["width"] = 300.into();
+    file["height"] = 100.into();
+    let mut rt = in_channel(&fake, PHONE, json!([file]));
+    until(&mut rt, |_| super::super::image::loaded(KEPT, 5));
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    let [x, y, w, h] = rect(&rt, "file-5");
+    let screen = rect(&rt, "kit-root");
+    let (wide, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    let scale = wide as f32 / screen[2];
+    // The middle and each side, clear of the rounded corners.
+    for [dx, dy] in [[0.5, 0.5], [0.04, 0.5], [0.96, 0.5], [0.5, 0.04], [0.5, 0.96]] {
+        let (px, py) = (((x + w * dx) * scale) as u32, ((y + h * dy) * scale) as u32);
+        let i = ((py * wide + px) * 4) as usize;
+        let [r, g, b] = [rgba[i], rgba[i + 1], rgba[i + 2]];
+        assert!(g > 200 && r < 60 && b < 60, "at {dx},{dy}: {r},{g},{b}");
     }
 }
 
@@ -314,7 +396,8 @@ fn read_top(rt: &mut Runtime<State>) -> Top {
 
 #[test]
 fn a_removed_and_a_missing_picture_keep_their_places_as_sentences() {
-    let long = "a-very-long-screenshot-name-that-cannot-fit-on-one-line-of-a-phone.png";
+    // The longest name the console takes, 120 bytes, with nowhere to break.
+    let long = &format!("{}.png", "a".repeat(116));
     let mut removed = picture_file(6, long);
     removed["removed"] = true.into();
     let mut missing = picture_file(7, "c.png");
@@ -342,6 +425,8 @@ fn a_removed_and_a_missing_picture_keep_their_places_as_sentences() {
             assert!(b[1] >= a[1] + a[3] || b[0] >= a[0] + a[2], "{scale}: {at:?}");
         }
         assert!(at[1][3] > at[2][3], "{scale}: the long sentence wraps: {at:?}");
+        let words = element(&rt, "file-6").and_then(|e| e.text_size).expect("a text");
+        assert!(words[0] <= at[1][2] + 0.5, "{scale}: the name runs past the row: {words:?}");
         assert_eq!([at[0][2], at[3][3]], [SIDE, SIDE]);
     }
 }

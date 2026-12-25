@@ -227,6 +227,12 @@ pub fn full_failed(origin: &str, id: u64) -> bool {
     full(origin, id).1
 }
 
+/// Whether the tile of image `id` of `origin` has been asked for, read or not.
+#[cfg(test)]
+pub fn tile_asked(origin: &str, id: u64) -> bool {
+    TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some())
+}
+
 /// Whether reading the tile of image `id` of `origin` failed.
 #[cfg(test)]
 pub fn tile_failed(origin: &str, id: u64) -> bool {

@@ -33,8 +33,9 @@ pub fn on_entry(origin: &str, at: At, list: &[File], k: &Kit) -> Option<El> {
             continue;
         }
         pictures = pictures.child(if f.removed || f.missing {
-            // The sentence, as wide as its words need and at most the row's width.
-            file_row(origin, at, f, k).min_w(0.0).shrink()
+            // The sentence, as wide as its words need and at most the row's width. A file's name
+            // may have nowhere to break.
+            file_row(origin, at, f, k).wrap_anywhere().min_w(0.0).shrink()
         } else {
             square(origin, at, f, k)
         });
