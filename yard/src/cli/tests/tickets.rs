@@ -3021,6 +3021,41 @@ fn a_too_big_ruling_as_admin_rules_the_ticket_whole() {
     );
 }
 
+#[test]
+fn split_by_hand_carries_parent_merge_hold_to_slices() {
+    let world = parked_too_big("split-merge-hold");
+    let parent = TicketId(1);
+    world
+        .store
+        .set_merge_hold(parent, true, "admin", Some("migration pending"))
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(parent, "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        let hold = world
+            .store
+            .merge_hold(id)
+            .unwrap()
+            .expect("slice inherits merge hold");
+        assert_eq!(
+            (hold.by.as_str(), hold.why.as_str()),
+            ("admin", "migration pending")
+        );
+        let events = world.store.events(id).unwrap();
+        let event = events
+            .iter()
+            .find(|event| event.name == "ticket.merge_hold")
+            .unwrap();
+        assert_eq!(
+            event.payload,
+            json!({"by": "admin", "set": true, "why": "migration pending"})
+        );
+    }
+}
+
 /// t-1049: admin passes the taker's check for a split by hand at a
 /// `too_big` park; another role is still refused.
 #[test]
