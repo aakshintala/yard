@@ -153,7 +153,8 @@ fn drawn(rt: &mut Runtime<State>, key: &str, within: [f32; 4], grayed: bool) {
 #[test]
 fn a_retired_role_is_grayed_in_a_thread_and_a_configured_one_is_not() {
     for theme in [ColorScheme::Light, ColorScheme::Dark] {
-        let mut rt = thread(&fake(false), WIDE);
+        // Tall enough that a message from each role is in sight past the question's card.
+        let mut rt = thread(&fake(false), (WIDE.0, 1200.0));
         rt.update(move |st, _| st.theme = theme);
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Lantern"), "its name");

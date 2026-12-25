@@ -81,7 +81,11 @@
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
 //! lease and the harness's idle windows while it runs. Its `--tmp`, an
 //! activation's, is made new and for its user alone before the harness
-//! starts; a job whose dir cannot be made does not run (t-1691).
+//! starts; a job whose dir cannot be made does not run (t-1691). When the
+//! job ends, times out or is stopped, what it started is ended by this
+//! supervisor's session, its adopted tree and the [`CHECK_ID`] mark, as a
+//! check's is, but for Fiber's shared hub, so no cgroup and no group kill
+//! (t-1757). A model job is not held to its runner: it outlives it.
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};

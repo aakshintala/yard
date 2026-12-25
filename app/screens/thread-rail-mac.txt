@@ -81,59 +81,56 @@ thread-more "" 1002 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "Expand" 1066 52 46 20 bg=#e0e0e0 ink=#202020
 thread-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
-thread-top "" 648 -458 528 44 empty
-thread-continues "Continues The box's first week." 648 -446 528 12 empty
-thread-continued-in "Continued in The third worker." 648 -430 528 12 empty
-- "Wed 2 Dec 2026" 868 -402 88 12 empty
-mark-owner "" 648 -374 28 28 empty
-- "Y" 658 -366 8 12 empty
-- "You" 686 -374 24 20 empty
-- "10:00" 716 -370 28 12 empty
-- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 686 -352 490 22 empty
-- "Surveyor put this in Fiber cutover and added flywheel." 648 -323 528 12 empty
-- "Reply" 671 -273 29 12 empty
-- "Flywheel" 686 -295 56 20 empty
-- "10:09" 748 -291 28 12 empty
-- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 686 -273 490 45 empty
-- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 648 -222 528 36 empty
-- "Reply" 671 -112 29 12 empty
-- "Flywheel" 686 -170 56 20 empty
-- "10:15" 748 -166 26 12 empty
-question-34 "" 686 -148 490 117 empty
-- "Move the queue now, or after the third box worker?" 726 -136 200 40 empty
-- "A. Move now with 2 workers" 942 -122 147 12 empty
-- "Show" 1117 -126 35 20 empty
-- "The box's disk is fast enough that 2 workers keep up with a normal day." 698 -88 466 45 empty
-- "Switchyard copied in design." 648 -26 528 12 empty
-- "Reply" 671 25 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Coordinator" 686 2 74 20 bg=#e0e0e0 ink=#e0e0e0
-- "10:40" 766 6 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Same cause as #50: the run folder's path was too long. The config fix is in." 686 24 490 45 bg=#e0e0e0 ink=#202020
-- "Reply" 671 92 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 648 81 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 658 89 8 12 bg=#e0e0e0 ink=#202020
-- "You" 686 81 24 20 bg=#e0e0e0 ink=#202020
-- "10:52" 716 85 28 12 bg=#e0e0e0 ink=#808080
-- "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 686 103 490 22 bg=#e0e0e0 ink=#202020
-- "Reply" 671 360 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 686 138 56 20 bg=#e0e0e0 ink=#202020
-- "10:15" 748 142 26 12 bg=#e0e0e0 ink=#808080
-- "Asks you" 698 172 466 12 bg=#e0e0e0 ink=#606060
-- "Keep the Mac's queue as a spare?\nIt costs one lane." 698 192 466 40 bg=#e0e0e0 ink=#202020
-- "The box has 2 workers to the Mac's 6." 712 240 452 22 bg=#e0e0e0 ink=#202020
-- "A" 704 274 8 12 bg=#202020 ink=#e0e0e0
-- "Move now with 2 workers" 726 270 438 20 bg=#e0e0e0 ink=#202020
-- "The Mac is free for lanes from today." 726 294 438 22 bg=#e0e0e0 ink=#202020
-- "Merges are slower for about a week." 726 320 438 22 bg=#e0e0e0 ink=#202020
-- "B" 704 355 7 12 bg=#202020 ink=#e0e0e0
-- "Wait for the third worker next week" 726 351 438 20 bg=#e0e0e0 ink=#202020
-- "Flywheel recommends this." 726 375 438 20 bg=#e0e0e0 ink=#202020
-- "B: no slowdown, and a week is short." 726 399 438 22 bg=#e0e0e0 ink=#202020
-- "No slowdown." 726 425 438 22 bg=#e0e0e0 ink=#202020
-- "The Mac stays busy with merges another week." 726 452 438 22 bg=#e0e0e0 ink=#202020
-- "A, Move now with 2 workers" 710 490 442 20 bg=#e0e0e0 ink=#202020
-- "B, Wait for the third worker next week" 710 532 442 20 bg=#e0e0e0 ink=#202020
-- "Add a note" 710 570 67 20 bg=#e0e0e0 ink=#202020
+thread-top "" 648 -435 528 44 empty
+thread-continues "Continues The box's first week." 648 -423 528 12 empty
+thread-continued-in "Continued in The third worker." 648 -407 528 12 empty
+- "Wed 2 Dec 2026" 868 -379 88 12 empty
+mark-owner "" 648 -351 28 28 empty
+- "Y" 658 -343 8 12 empty
+- "You" 686 -351 24 20 empty
+- "10:00" 716 -347 28 12 empty
+- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 686 -329 490 22 empty
+- "Surveyor put this in Fiber cutover and added flywheel." 648 -300 528 12 empty
+- "Reply" 671 -250 29 12 empty
+- "Flywheel" 686 -272 56 20 empty
+- "10:09" 748 -268 28 12 empty
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 686 -250 490 45 empty
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 648 -199 528 36 empty
+- "Reply" 671 -89 29 12 empty
+- "Flywheel" 686 -147 56 20 empty
+- "10:15" 748 -143 26 12 empty
+question-34 "" 686 -125 490 117 empty
+- "Move the queue now, or after the third box worker?" 726 -113 200 40 empty
+- "A. Move now with 2 workers" 942 -99 147 12 empty
+- "Show" 1117 -103 35 20 empty
+- "The box's disk is fast enough that 2 workers keep up with a normal day." 698 -65 466 45 empty
+- "Switchyard copied in design." 648 -3 528 12 cut by the top
+- "Reply" 671 48 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 686 25 74 20 bg=#e0e0e0 ink=#e0e0e0
+- "10:40" 766 29 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Same cause as #50: the run folder's path was too long. The config fix is in." 686 47 490 45 bg=#e0e0e0 ink=#202020
+- "Reply" 671 115 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 648 104 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 658 112 8 12 bg=#e0e0e0 ink=#202020
+- "You" 686 104 24 20 bg=#e0e0e0 ink=#202020
+- "10:52" 716 108 28 12 bg=#e0e0e0 ink=#808080
+- "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 686 126 490 22 bg=#e0e0e0 ink=#202020
+- "Reply" 671 371 29 12 bg=#e0e0e0 ink=#806000
+- "Flywheel" 686 161 56 20 bg=#e0e0e0 ink=#202020
+- "10:15" 748 165 26 12 bg=#e0e0e0 ink=#808080
+- "Flywheel asks you" 706 203 450 12 bg=#e0e0e0 ink=#202020
+- "Keep the Mac's queue as a spare?\nIt costs one lane." 706 219 450 52 bg=#e0e0e0 ink=#202020
+- "The box has 2 workers to the Mac's 6." 706 283 450 22 bg=#e0e0e0 ink=#202020
+- "A" 734 330 12 22 bg=#e0e0e0 ink=#606060
+- "Move now with 2 workers" 754 330 198 22 bg=#e0e0e0 ink=#202020
+- "The Mac is free for lanes from today." 734 356 422 22 bg=#e0e0e0 ink=#202020
+- "Merges are slower for about a week." 734 386 422 22 bg=#e0e0e0 ink=#202020
+- "B" 734 434 11 22 bg=#e0e0e0 ink=#606060
+- "Wait for the third worker next week" 753 434 270 22 bg=#e0e0e0 ink=#202020
+- "B: no slowdown, and a week is short." 734 460 422 22 bg=#e0e0e0 ink=#202020
+- "No slowdown." 734 490 422 22 bg=#e0e0e0 ink=#202020
+- "The Mac stays busy with merges another week." 734 521 422 22 bg=#e0e0e0 ink=#202020
+- "Add a note" 706 570 67 20 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail-panel "" 799 100 336 516 bg=#e0e0e0 ink=#202020
@@ -161,5 +158,5 @@ rail-body "" 799 100 336 516 bg=#e0e0e0 ink=#202020
 - "Continues, Continued in" 799 538 336 14 bg=#e0e0e0 ink=#606060
 - "The box's first week" 817 558 318 20 bg=#e0e0e0 ink=#202020
 - "The third worker" 817 590 318 20 bg=#e0e0e0 ink=#202020
-- "#50" 790 24 26 23 bg=#e0e0e0 ink=#e0e0e0 label="#50"
-- "@flywheel" 975 103 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"
+- "#50" 790 47 26 23 bg=#e0e0e0 ink=#606060 label="#50"
+- "@flywheel" 975 126 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"

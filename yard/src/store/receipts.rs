@@ -123,7 +123,8 @@ impl Store {
     /// [`Store::check_hosts`] reads them.
     pub fn all_check_hosts(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT json_extract(payload, '$.host') FROM events
+            "SELECT json_extract(payload, '$.host')
+               FROM events INDEXED BY events_check_worktrees
                WHERE name = 'host_check.worktree_made'
              UNION SELECT host FROM check_receipts ORDER BY 1",
         )?;
@@ -382,5 +383,26 @@ mod tests {
                 .is_empty()
         );
         assert!(store.closed_checked_on("mac").unwrap().is_empty());
+    }
+
+    /// The dispatcher asks on every tick, so the cost is the checkouts made,
+    /// not every event of every ticket (t-1748).
+    #[test]
+    fn asking_for_every_check_host_reads_no_other_event() {
+        let (mut store, _clock) = store();
+        let work = crate::store::testing::count_work(&mut store);
+        let t = ticket(&store, "a", &[]).id;
+        store
+            .atomically(|| {
+                for n in 0..5_000 {
+                    store.append_event(t, "other", &json!({ "n": n }))?;
+                }
+                store.append_event(t, "host_check.worktree_made", &json!({"host": "mac"}))
+            })
+            .unwrap();
+        let before = work.taken().1;
+        assert_eq!(store.all_check_hosts().unwrap(), ["mac"]);
+        let steps = work.taken().1 - before;
+        assert!(steps <= 2, "{steps}k steps for one checkout");
     }
 }

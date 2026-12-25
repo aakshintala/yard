@@ -258,6 +258,11 @@ pub struct JobSpec {
     /// gets them as `YARD_FAILED_FIRST`, one per line. Empty for every
     /// other job.
     pub failed_first: Vec<String>,
+    /// For the check of a group (pipeline.md, "Groups"): a failure is
+    /// compared with the base branch's head as last fetched even when the
+    /// branch lacks it, and nothing is merged for it (D-1736-1). False for
+    /// every other job.
+    pub compare_base: bool,
 }
 
 /// What an author's job carries for the lane's session.
