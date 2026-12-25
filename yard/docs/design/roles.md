@@ -747,28 +747,34 @@ Runs of alert batches and of timed reminders are outside this paragraph: what th
 
 ### The status note
 
-A repo's role writes the repo's status note: one post that tells the owner where their attention is needed, and nothing else (t-1181, D-1181-1). Ticket merges are the expected state and are noise. The note replaces the 8-hour snapshot a role posted by habit; that was no code, so nothing was removed. The chief of staff's note is not this: the chief has activations off.
+A repo's role writes the repo's status note: one post that tells the owner what needs them, what was done since the last note, what is running now, and why anything went wrong, with what is being changed about it (t-1181, D-1181-1; t-1771, D-1771-1). The note replaces the 8-hour snapshot a role posted by habit; that was no code, so nothing was removed. The chief of staff's note is not this: the chief has activations off.
 
 When it starts:
 
 - On schedule: every `[status] every_hours` (contracts.md; default `4`, `0` turns it off), at the activations tick, for each repo in `[repos]` whose role has activations on, when the repo's last note started at least that long ago and the repo has had pipeline activity since. A repo with no settled note yet is due once it has any activity at all.
 - On demand: `yard status --note <repo>` (contracts.md), from a role, the owner or admin. It starts the activation and prints its id (`A-<id>`). It does not wait for the post or print it: the post shows in the channel, or, after a settled end with nothing to say, nothing does.
-- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a `visible` ticket. Any other merge does not count. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210402_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
+- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a ticket, `visible` or not. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210402_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
 - With no role for the repo, or the role's activations off, the schedule skips the repo silently, and `yard status --note` refuses, naming which. It also refuses while the repo's last note is queued or running, naming that activation.
 
-The facts pack. `yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts. Each section is a `###` heading, then one line per item, every item and none counted away (the pack's byte cap is the only bound), or "None.":
+The facts pack. `yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts. Each section is a `###` heading, then one line per item, or "None.". A failed round or a repeat has its reasons on lines under its item. Every item is listed unless the byte limit below leaves it out:
 
 | Section | What it lists |
 |---|---|
 | Header | The repo, the time, and when the last note started (or that this is the first) |
 | Owed to the owner (cards and parks) | Parks the owner takes, with their park line, and each question or alert waiting on the owner (console-api.md, Needs you), with its body in one line: a question's title, context, options and recommendation, up to 800 bytes about one of the repo's tickets or from its role about none |
 | Merge holds | Each held ticket, who held it, since when and why |
-| Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause |
+| Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause; marked "stopped by the owner" when it is a `stopped` park whose stop the owner or admin made, not a role or `yardd`; and, when an owner's decision on its ticket was recorded after the park began, with that decision's first line |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
-| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count |
+| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count and the reason of each of its newest 3 stops or failures, or "no reason recorded" |
 | Cost | "As expected: leave cost out of the note.", with no figures, unless cost is news (below). Then, for the last 24 hours and as a daily average of the 7 days before: spend, tickets merged, spend per merged ticket and fix rounds per merged ticket, then spend by kind of job and by model for both periods, the largest increase first; a period with no merges says nothing merged |
-| Merged and visible since the last note | Each `visible` ticket merged since the last settled note (or the last 7 days, for the first), with its summary line. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
+| Merged since the last note | Each ticket of the repo merged since the last settled note (or the last 7 days, for the first), with its summary, or its title when it has none; the `visible` ones are marked and come first. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
+| Running now | Each running ticket with its title, step, time in that step and count of failed rounds, and each round's step and reason: the failed tests or checks, or the first line of each of that round's findings, or "no reason recorded" |
+| What the role did since the last note | The role's unparks, answers, settled findings, merge holds set and lifted, closes and tickets filed, with their ruling or summary, then its journal lines about the repo's tickets |
 | Milestones | One line per milestone with an open ticket, in rank order: open and done; then the open tickets with no milestone |
+
+A failed round is one `check.failed`, `ci.tests_failed`, `wait_ci.failed` or `merge_check.failed` event, or one `review.done` or `verify.done` with outcome `findings`; `wip.failed`, a job yard retried and a stop are not rounds. The count runs from the ticket's start, or from its own last `merge.done` when it was reopened after one. Merging main into its branch resets nothing.
+
+The limit is 24,000 bytes. When the pack would pass it, merged tickets without `visible` are left out first, then, each only as far as needed: the role's journal lines, then its other actions, oldest first; the reasons of failed rounds, oldest first, the ticket's line and count staying; the reasons of repeats, oldest first; `visible` merges, oldest first; then lines of the other sections, longest section first. Each section says how many it left out. What the owner is owed is never cut: when that section and the headings alone pass the limit, the pack goes over it.
 
 When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the note writes about cost only then, giving the reason from the pack or saying the cause is not known:
 
@@ -777,15 +783,20 @@ When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the not
 - A note runs every few hours over the same 24, so when the last settled note was started under 24 hours ago and the same rule, worked out as of its start, was already true, it is not news again.
 - Every note is judged as of its start, even when its pack is built later. A job's cost is recorded when it ends, so a job still running at a note's start counts as $0 for that note, also when a later note works the rule out again. A rise that shows only once such a job ends is therefore news to the next note.
 
-The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack is held whole to 24,000 bytes). It carries no lessons, commitments, headlines, journal or factory lines, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
+The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack keeps its own limit, above). It carries no lessons, commitments, headlines or factory lines, and of the journal only the lines above, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
 
 The template. One post, sections in this order, an empty section left out:
 
-1. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
-2. `## Worth knowing`: at most 3 risks, surprises or trends.
-3. `## Everything else`: one line of counts per milestone.
+1. The opening sentence: the one thing the owner most needs to know.
+2. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
+3. `## Done since the last update`: related tickets grouped, in plain words.
+4. `## Running now`: each running ticket and its step in one short line.
+5. `## Worth knowing`: at most 3 risks, surprises or trends, each with what happened, why, and what the role is changing to fix it. Where the pack does not show the cause, it says the cause is not known; it never guesses.
+6. `## Everything else`: one line of counts per milestone.
 
-When nothing belongs in sections 1 and 2, the role posts nothing and exits: a counts-only note is never posted. The post is a topic root in the repo's status channel (work slug `<repo-name>-status`, `yard-status` for this repo; `yardd` opens the channel in the role's name when the note is queued and the channel is missing), addressed to `owner`, kind `post`, with no card and no ticket. "Needs you" items are text in the post; cards stay for keep-list asks.
+A park the role holds is not listed as news: the note says what the role did about it. A park the owner chose is left out: always when the pack marks it "stopped by the owner", and when it carries an owner's decision that says to leave the ticket parked. Neither rule hides anything under Owed to the owner.
+
+A note is posted when anything merged, needs the owner or is worth knowing. Otherwise the role posts nothing and exits: a note with only running tickets and counts is never posted. The post is a topic root in the repo's status channel (work slug `<repo-name>-status`, `yard-status` for this repo; `yardd` opens the channel in the role's name when the note is queued and the channel is missing), addressed to `owner`, kind `post`, with no card and no ticket. "Needs you" items are text in the post; cards stay for keep-list asks.
 
 For the channel slug, the repo basename is lowercased, runs of non-alphanumeric characters become hyphens, and leading and trailing hyphens are dropped. A name beginning with a digit gains `repo-`; an empty name becomes `repo-status`. The channel name and scope are limited to 140 bytes.
 

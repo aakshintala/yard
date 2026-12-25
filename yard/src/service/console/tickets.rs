@@ -1071,19 +1071,29 @@ fn derived(read: &Read) -> Position {
 
 /// The step a ticket in flight is at.
 fn current(read: &Read) -> Step {
-    match derived(read) {
-        Position::Run(step) | Position::Wait { step, .. } => step,
+    step_in(&derived(read))
+}
+
+fn step_in(position: &Position) -> Step {
+    match position {
+        Position::Run(step) | Position::Wait { step, .. } => *step,
         Position::Park(report) => report.step,
         Position::Finished => Step::AfterMerge,
     }
 }
 
-fn doing(read: &Read) -> String {
-    let facts = &read.facts;
-    if let Position::Park(report) = derived(read) {
+/// The step a record puts its ticket at, for the status note's facts pack.
+pub(crate) fn step_of(shape: Shape, facts: &Facts) -> Step {
+    step_in(&place(shape, facts, None).position)
+}
+
+/// The words for where a record puts its ticket in flight.
+pub(crate) fn doing_of(shape: Shape, facts: &Facts) -> String {
+    let position = place(shape, facts, None).position;
+    if let Position::Park(report) = &position {
         return format!("parking: {}", park_reason(report.reason));
     }
-    match current(read) {
+    match step_in(&position) {
         Step::Claim => "claiming".to_string(),
         Step::Questions => "question pass".to_string(),
         Step::Diagnose => "diagnosing".to_string(),
@@ -1107,6 +1117,10 @@ fn doing(read: &Read) -> String {
         Step::Plan => "planning".to_string(),
         Step::PlanVerify => "verifying the plan".to_string(),
     }
+}
+
+fn doing(read: &Read) -> String {
+    doing_of(Shape::from(&read.ticket), &read.facts)
 }
 
 fn plural(n: usize, noun: &str) -> String {

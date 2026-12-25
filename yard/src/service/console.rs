@@ -2050,6 +2050,8 @@ mod timing;
 /// records (t-1036).
 #[cfg(test)]
 pub(crate) use tickets::step_text;
+/// Where a record puts a ticket, for the status note's running list.
+pub(crate) use tickets::{doing_of, step_of};
 /// A body's text before `## Done when` and under a `## <name>` heading, for
 /// the store's split, which copies a parent's problem onto its slices (t-1250),
 /// and for the check of a body's opening parts.
