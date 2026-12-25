@@ -283,12 +283,9 @@ impl Store {
         })
     }
 
-    /// Alert `to` with `body`, which names hosts the post redactor's host
-    /// mask would hide.
+    /// Alert `to` with `body`, from `yardd`.
     pub fn alert_naming_hosts(&self, to: &str, body: String) -> Result<(), StoreError> {
         self.joined(|| {
-            self.keep_hosts.set(true);
-            let _reset = super::conditions::ResetFlag(&self.keep_hosts);
             self.new_post(&NewPost {
                 sender: YARDD.to_string(),
                 addressee: Some(to.to_string()),

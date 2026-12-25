@@ -203,11 +203,12 @@ impl Store {
         if had < BACKUP_MINUTES * 60_000 || self.backup_alert_over(alert.id)? {
             return Ok(None);
         }
-        Ok(Some(format!(
+        let opening = format!(
             "{} has had this for {} and has not acted on the ticket.",
             self.labels()?.start(&alert.role),
             duration_words(had)
-        )))
+        );
+        Ok(Some(self.opening_about(&alert.role, opening)))
     }
 
     /// Whether alert `id` is a stale park's that the owner must not get now:

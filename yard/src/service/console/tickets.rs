@@ -1189,6 +1189,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         },
         Event::TicketPlaced { node, by, .. } => format!("Placed at {node} by {by}"),
         Event::CheckRepaired { .. } => "Check repaired".to_string(),
+        Event::CheckFixed { .. } => "Fixed for the failed check, no round".to_string(),
         Event::CheckUnchanged { .. } => "Check repair changed nothing: checking again".to_string(),
         Event::CheckMainRed { .. } => {
             "Local check fails as main does: waiting for main".to_string()
@@ -1402,6 +1403,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         | Event::HostCheckLost { .. }
         | Event::HostCheckCompleted { .. }
         | Event::BranchDeleted { .. }
+        | Event::CheckCompared { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
         | Event::CheckStarted { .. }

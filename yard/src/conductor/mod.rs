@@ -30,6 +30,7 @@ mod workflow_edit;
 pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
+pub(crate) use drive::wait_since;
 pub use drive::{
     Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, MainSince, OtherHosts,
     Report, check_ci_ended_add, check_main_green_add, checks_queued, end_unwaited_ci, ends_by_form,

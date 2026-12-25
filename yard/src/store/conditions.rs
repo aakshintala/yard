@@ -17,7 +17,7 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
-//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
+//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
@@ -102,15 +102,6 @@ pub fn harness_condition(host: &str) -> String {
 /// The host of a `host:<name>:harness` condition, or `None` for any other.
 pub fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
-}
-
-/// Clears `flag` when dropped, on every return path of the post that set it.
-pub(super) struct ResetFlag<'a>(pub(super) &'a std::cell::Cell<bool>);
-
-impl Drop for ResetFlag<'_> {
-    fn drop(&mut self) {
-        self.0.set(false);
-    }
 }
 
 /// Minutes from `since` to `now`, never below zero.
@@ -1155,10 +1146,6 @@ impl Store {
         let (role, also) = self.condition_roles_now(name);
         let role = role.as_str();
         let mut first = 0;
-        // `fit:<step>` names each host and the harness it refuses: the post
-        // redactor's host mask would read "[host]" for each (models.md M6).
-        self.keep_hosts.set(name.starts_with("fit:"));
-        let _reset = ResetFlag(&self.keep_hosts);
         for to in std::iter::once(role).chain(also.iter().map(String::as_str)) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,

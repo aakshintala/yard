@@ -295,10 +295,6 @@ impl Store {
              the kill grace and was freed. Processes of its command still alive: {pids}.{aside}",
             hold.slot, hold.repo, hold.host
         );
-        // The body names the host, which the post redactor's host mask would
-        // hide.
-        self.keep_hosts.set(true);
-        let _reset = super::conditions::ResetFlag(&self.keep_hosts);
         self.new_post(&super::NewPost {
             sender: super::YARDD.to_string(),
             addressee: Some(self.routing.alerts.host.first().to_string()),

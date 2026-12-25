@@ -287,7 +287,7 @@ One model cannot run in all three drivers on the subscriptions: Fiber's subscrip
 | A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all three on the subscriptions |
 | Three fixed bench tasks: JSON unescape, float printing, UTF-16 transcoding | Changed: three equivalent small tasks of the same names, written for this eval with their own cases; the old tasks and grading live outside this repo |
 | One task a day by date; `--full` all three | Carried over |
-| Harnesses codex, fiber, pi | Changed: claude, fiber, muse; codex and pi dropped (owner, 2026-12-20); cursor once t-1212 lands |
+| Harnesses codex, fiber, pi | Changed: claude, fiber, muse; codex and pi dropped (owner, 2026-12-20); cursor once t-1212 lands. Codex, Pi and Antigravity join with their drivers (harness.md, "The tickets", t-1780) |
 | A turn cap, default 10, 1 to 60 | Carried over, with a turn counted per tool call; a token cap and a deadline added |
 | A run lock | Carried over |
 | A series row: date, host, harness and version, task, model, score, input, output and cache tokens, cost, wall time, failed attempts, exit code | Carried over |
@@ -295,6 +295,10 @@ One model cannot run in all three drivers on the subscriptions: Fiber's subscrip
 | `report --days N`: latest score, trend mean and delta, main tokens, token mean and delta, tokens relative to a baseline | Carried over |
 | Exit non-zero when a pair produces no row or report | Carried over: `run` exits 1 on a failed driver, `report` on a missing pair |
 | An outage scored as a failure | Changed: `unavailable` is its own result (D-1214-1) |
+
+### An activation check (designed, not built)
+
+The canary plays a plain job, so it can't show that a role would still run. harness.md, "When a tool updates", designs a second check per tool for that, run when the tool's version changes.
 
 ### Scheduling (proposed, not installed)
 

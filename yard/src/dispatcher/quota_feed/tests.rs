@@ -109,6 +109,7 @@ fn spec(quota: QuotaView) -> JobSpec {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 
@@ -967,4 +968,43 @@ fn the_feeds_reset_is_the_entrys_quota_else_the_lowest() {
     assert_eq!(unlisted, at("2026-12-13T15:00:00Z"));
     clock.step(Timestamp(now().0 + 31 * 60_000));
     assert_eq!(store.feed_reset("p-a", None, &quota).unwrap(), None);
+}
+
+/// The provider's `name` and a quota's `label` are stored with the quota's
+/// reading. A missing, empty or non-text one leaves the entry readable, and
+/// Fuel makes the name from the id or key.
+#[test]
+fn the_feeds_names_are_stored_and_a_bad_one_keeps_the_entry_readable() {
+    let weekly = limit("weekly", 40, "2026-12-20T00:00:00Z", "healthy");
+    let monthly = limit("time:Monthly", 80, "2026-12-30T00:00:00Z", "healthy");
+    let mut named = provider("opencode-go", "healthy", json!([weekly, monthly]));
+    set(&mut named, &["name"], Some(json!("OpenCode Go")));
+    set(
+        &mut named,
+        &["quotas", "0", "label"],
+        Some(json!("All models")),
+    );
+    let shown = |entry: Value| {
+        let body = feed(json!([entry]));
+        assert!(parse(&body).unwrap().unreadable.is_empty(), "{body}");
+        let (store, _clock, _dir) = store_with("names", &body);
+        let fuel = store.fuel().unwrap();
+        fuel.into_iter()
+            .map(|fuel| (fuel.service, fuel.limit))
+            .collect::<Vec<_>>()
+    };
+    let pairs = |names: [(&str, &str); 2]| names.map(|(a, b)| (a.to_string(), b.to_string()));
+    assert_eq!(
+        shown(named.clone()),
+        pairs([("OpenCode Go", "All models"), ("OpenCode Go", "Monthly")])
+    );
+    for bad in [None, Some(json!("")), Some(json!("  ")), Some(json!(7))] {
+        let mut entry = named.clone();
+        set(&mut entry, &["name"], bad.clone());
+        set(&mut entry, &["quotas", "0", "label"], bad);
+        assert_eq!(
+            shown(entry),
+            pairs([("Opencode Go", "Weekly"), ("Opencode Go", "Monthly")])
+        );
+    }
 }

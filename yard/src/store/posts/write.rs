@@ -160,7 +160,11 @@ impl Store {
         // Redacted before it is cut, so that a cut never leaves part of a
         // name the redactor would mask.
         let new = NewPost {
-            body: headed_by(&new.sender, &self.redacted(headline), &new.body),
+            body: headed_by(
+                &new.sender,
+                &self.keeping_hosts_of(&new.sender, || self.redacted(headline)),
+                &new.body,
+            ),
             ..new.clone()
         };
         self.new_post_with(&new, tags, (None, None), None)

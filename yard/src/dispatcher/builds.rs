@@ -107,8 +107,10 @@ pub(super) fn idle_worktrees(
     busy: &BTreeSet<TicketId>,
 ) -> Result<Vec<IdleWorktree>, StoreError> {
     let mut idle = Vec::new();
-    for ticket in store.list_tickets()? {
-        idle.extend(idle_worktree(store, config, &ticket, busy)?);
+    // Each candidate's whole record is read, so only those that still have a
+    // worktree are: most closed tickets' are gone (t-1748).
+    for id in store.tickets_with_worktrees()? {
+        idle.extend(idle_worktree(store, config, &store.ticket(id)?, busy)?);
     }
     Ok(idle)
 }

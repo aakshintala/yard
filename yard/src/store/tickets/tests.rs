@@ -1078,3 +1078,40 @@ fn stamped_cursor_keeps_all_unstamped_tickets_after_it() {
     assert_eq!(next.len(), 3);
     assert_eq!(next.last().unwrap().id, unstamped);
 }
+
+/// The dispatcher asks both many times a tick, so they cost what the asked
+/// events are, not the open tickets' whole records (t-1748).
+#[test]
+fn asking_which_tickets_close_or_are_started_reads_no_ticket_record() {
+    let (mut store, _) = store();
+    let work = crate::store::testing::count_work(&mut store);
+    let [plain, closing, stopped, built] =
+        ["plain", "closing", "stopped", "built"].map(|title| ticket(&store, title, &[]).id);
+    let event = |id, name: &str, payload| store.append_event(id, name, &payload).unwrap();
+    event(closing, "close.requested", serde_json::json!({}));
+    event(stopped, "close.requested", serde_json::json!({}));
+    event(built, "build.done", serde_json::json!({}));
+    store
+        .atomically(|| {
+            for n in 0..2_000 {
+                for id in [plain, closing, stopped, built] {
+                    store.append_event(id, "other", &serde_json::json!({ "n": n }))?;
+                }
+            }
+            Ok::<_, StoreError>(())
+        })
+        .unwrap();
+    event(closing, "parked", serde_json::json!({ "step": "build" }));
+    event(
+        stopped,
+        "parked",
+        serde_json::json!({ "reason": "stopped" }),
+    );
+    let before = work.taken().1;
+    let closes = store.close_requested().unwrap();
+    let started = store.started().unwrap();
+    let steps = work.taken().1 - before;
+    assert_eq!(closes, [closing]);
+    assert_eq!(started.into_iter().collect::<Vec<_>>(), [built]);
+    assert!(steps <= 2, "{steps}k steps for 8,000 events of no interest");
+}
