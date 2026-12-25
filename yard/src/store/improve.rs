@@ -1161,6 +1161,33 @@ mod tests {
         );
     }
 
+    /// A reply in a Direct conversation is stored as addressed to its role
+    /// (t-1147), so it names that role, whoever started the thread there.
+    #[test]
+    fn an_owner_reply_in_a_direct_thread_is_addressed_to_the_direct_role() {
+        let (store, _) = store(24);
+        let standing = store.open_standing_topic(ROLE).unwrap();
+        let say = |sender: &str, to: i64, body: &str| {
+            let new = crate::store::NewPost {
+                sender: sender.to_string(),
+                addressee: None,
+                kind: crate::store::PostKind::Post,
+                ticket: None,
+                reply_to: Some(to),
+                body: body.to_string(),
+            };
+            store.new_post_tagged(&new, &[]).unwrap()
+        };
+        let top = say("surveyor", standing, "Theirs.");
+        let reply = say("owner", top.id, "Say why.");
+        assert_eq!(
+            (reply.topic, reply.addressee.as_str()),
+            (Some(standing), ROLE)
+        );
+        assert_eq!(owner_bodies(&store, ROLE), ["Say why."]);
+        assert_eq!(owner_bodies(&store, "surveyor"), [""; 0]);
+    }
+
     #[test]
     fn two_owner_notes_with_the_same_text_both_appear() {
         let (store, _) = store(24);
