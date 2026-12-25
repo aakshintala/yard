@@ -1,0 +1,179 @@
+//! Which of a role's models a run starts on (`docs/design/roles.md`,
+//! section 10, "The model of a session"): the wake's key, the session's
+//! stored one, and the owner's words the prompt gives for the first time.
+//!
+//! Holds: The rules for models by wake reason.
+//!
+//! Edit it for: Which `wake_models` entry a wake takes, or when a session
+//! moves to the role's `model`. What the store keeps for it is in
+//! `store/wake_models.rs`.
+
+use crate::brief::Owners;
+use crate::config::{Model, Role};
+use crate::store::{Activation, Store, StoreError, Subject, SubjectKind, Wake};
+use crate::types::Tier;
+
+/// The key a session holds once it is on the role's `model`.
+pub(super) const NORMAL: &str = "normal";
+
+/// The model a run starts on and the key its session holds from then on.
+pub(super) struct Choice<'a> {
+    pub model: &'a Model,
+    pub key: String,
+}
+
+/// The choice for `row`. Its session's key is that of the first of
+/// `sessions` that holds one, none before its first run. `normal` is the
+/// role's `model`.
+pub(super) fn choose<'a>(
+    store: &Store,
+    role: &'a Role,
+    row: &Activation,
+    subject: Subject,
+    sessions: [Option<i64>; 2],
+    normal: &'a Model,
+) -> Result<Choice<'a>, String> {
+    let on_normal = || Choice {
+        model: normal,
+        key: NORMAL.to_string(),
+    };
+    let session_key = session_key(store, sessions)?;
+    let session_key = session_key.as_deref();
+    if role.wake_models.entries().is_empty() || session_key == Some(NORMAL) {
+        return Ok(on_normal());
+    }
+    // A wake with no entry, or one naming the normal model, needs it.
+    let Some(wake) = wake_key(store, row, subject)? else {
+        return Ok(on_normal());
+    };
+    if cheaper(role, &wake, normal).is_none() {
+        return Ok(on_normal());
+    }
+    // A session keeps the model its first wake gave it.
+    let key = session_key.map_or(wake, str::to_string);
+    Ok(match cheaper(role, &key, normal) {
+        Some(model) => Choice { model, key },
+        None => on_normal(),
+    })
+}
+
+/// The model of the entry `key`, when it is set and is not `normal`.
+fn cheaper<'a>(role: &'a Role, key: &str, normal: &Model) -> Option<&'a Model> {
+    role.wake_models
+        .entries()
+        .into_iter()
+        .find(|(entry, _)| entry == key)
+        .and_then(|(_, step)| step.get(Tier::Normal).first())
+        .filter(|model| model.recorded() != normal.recorded())
+}
+
+/// The `wake_models` key of the wake that queued `row`, or `None` for one
+/// that always runs on the role's `model`.
+fn wake_key(store: &Store, row: &Activation, subject: Subject) -> Result<Option<String>, String> {
+    let failed = |error: StoreError| error.to_string();
+    if row.standup.is_some()
+        || subject.kind == SubjectKind::Improve
+        || store.activation_owner_caused(row.id).map_err(failed)?
+    {
+        return Ok(None);
+    }
+    let asks_more = |post| {
+        store
+            .post_needs_normal_model(post, &row.role)
+            .map_err(failed)
+    };
+    let marked = |commitment| {
+        store
+            .commitment(commitment)
+            .map(|commitment| commitment.normal_model)
+            .map_err(failed)
+    };
+    let key = |key: &str| Some(key.to_string());
+    Ok(match (subject.kind, subject.id) {
+        (SubjectKind::Improve, _) | (_, None) => None,
+        (SubjectKind::Alerts, _) => key("alert"),
+        (SubjectKind::Status, _) => key("status"),
+        (SubjectKind::Post | SubjectKind::Topic, Some(id)) => match asks_more(id)? {
+            true => None,
+            false => key("post"),
+        },
+        (SubjectKind::Park, Some(seq)) => {
+            let event = crate::brief::park_event(store, seq).map_err(|error| error.to_string())?;
+            crate::store::stop_reason(&event.name, &event.payload)
+                .map(|reason| format!("park.{reason}"))
+        }
+        (SubjectKind::Due, Some(id)) => match subject.wake {
+            None => match marked(id)? {
+                true => None,
+                false => key("reminder"),
+            },
+            // The due post a repeating commitment's fire wrote opens
+            // `C-<n>: `.
+            Some(Wake::Fire) => {
+                let body = store.post(id).map_err(failed)?.body;
+                let commitment = body
+                    .strip_prefix("C-")
+                    .and_then(|rest| rest.split_once(':'))
+                    .and_then(|(id, _)| id.parse().ok());
+                match commitment.map(marked).transpose()? {
+                    Some(true) => None,
+                    _ => key("reminder"),
+                }
+            }
+            Some(Wake::Reminders) => {
+                let batch = store.current_reminders(id).map_err(failed)?;
+                match batch.iter().any(|commitment| commitment.normal_model) {
+                    true => None,
+                    false => key("reminder"),
+                }
+            }
+            Some(Wake::Post) => match asks_more(id)? {
+                true => None,
+                false => key("wake_on"),
+            },
+            Some(Wake::Event | Wake::Ticket) => key("wake_on"),
+        },
+    })
+}
+
+/// Whether the prompt `text` gives an owner's post that no session of `role`
+/// was given before: among `shown`, the posts of its text, those it
+/// delivers, and the owner's own messages.
+pub(super) fn gives_new_owner_words(
+    store: &Store,
+    role: &str,
+    shown: Vec<i64>,
+    text: &str,
+    owners: &Owners,
+) -> Result<bool, String> {
+    let failed = |error: StoreError| error.to_string();
+    let revisions =
+        crate::brief::delivered_post_revisions(store, text).map_err(|error| error.to_string())?;
+    let mut posts = shown;
+    posts.extend(revisions.iter().map(|(post, _)| *post));
+    posts.extend(owners.revisions().iter().map(|(post, _)| *post));
+    posts.sort_unstable();
+    posts.dedup();
+    for id in posts {
+        let post = store.post(id).map_err(failed)?;
+        if store.owners_own(&post).map_err(failed)?
+            && store.post_new_to_role(role, id).map_err(failed)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The key the first of `sessions` that holds one holds.
+fn session_key(store: &Store, sessions: [Option<i64>; 2]) -> Result<Option<String>, String> {
+    for id in sessions.into_iter().flatten() {
+        let key = store
+            .session_wake_key(id)
+            .map_err(|error| error.to_string())?;
+        if key.is_some() {
+            return Ok(key);
+        }
+    }
+    Ok(None)
+}
