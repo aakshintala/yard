@@ -294,7 +294,7 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 
 ### yardd's host (a Mac)
 
-Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), not built. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the tickets at its end land, the config, the update helper and the install script refuse one, and nothing here changes a Linux install.
+Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), not built. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
 
 Yard's production ran on a Mac until 2026-12-22. The store, the console, the apps, the backups, and the worker and runner under launchd are kept from it. Four things are new: `yardd` has its own account, it starts by itself, no role can read its keys, and updates go through the helper.
 
@@ -367,14 +367,26 @@ Start order. launchd starts everything at once, so no service may need another t
 
 - Both App keys, and the app's push key, sit in `/etc/yard/credentials`: owner `yard`, folder 0700, files 0400. `dev.yard.yardd` sets `CREDENTIALS_DIRECTORY` to it. `yard.toml` keeps `key_credential`, and `yardd` needs no change to read them: it already takes a key file in that folder that its own account owns, with no access for group or others (section 5).
 - So the wall is the account. Whatever runs as `yard` can read the keys for as long as it runs, and root can, as on Linux. No role, lane, worker or review account can, and neither can the person's account without `sudo`.
-- That holds only while nothing but `yardd` runs as `yard`. So on macOS a config with a `key_credential` is refused unless every role with activations on has its account set and this host has a `worker_token`, which keeps lane jobs out of `yardd`'s process. A Mac home therefore has no "unset" stage: every role has its own account from the first start, and the undo in point 9 below does not apply. `key_path` stays for tests and a scratch setup.
+- The app's push key has no `key_credential` form, so `yard.toml` gives its full path: `[console] apns_key_file = "/etc/yard/credentials/apns.p8"`. On a Mac that already ran `yardd`, the person moves the key there, makes it `yard`'s and 0400, and changes the setting, all before `yardd` first starts as `yard`. A setting left on the old place turns push to the app off where `yard` cannot read it, and `yard doctor` then fails (section 5).
+- That holds only while nothing but `yardd` runs as `yard`. So a macOS `yardd` that runs as the account `yard` is a Mac home, whatever form its keys take. It refuses a config, at start and at a reload, unless every role with activations on has an account of its own, never `yard`, and this host has a `worker_token`, which keeps lane jobs out of `yardd`'s process. It refuses a `key_path` too: both App keys are `key_credential`. A Mac home therefore has no "unset" stage: every role has its own account from the first start, and the undo in point 9 below does not apply. `key_path` stays for tests and a scratch setup, which run as another account and are not a Mac home.
 - With no session running as `yardd`'s user, `enforce = "on"` can be set from the first day. When it is turned on is the setup's.
 - A Time Machine backup copies the keys. The setup tells the person so and gives the command that leaves the folder out (`sudo tmutil addexclusion -p /etc/yard/credentials`, UNVERIFIED for a folder of another owner).
 
 What was tried on the Mac (macOS 26.6, 2026-12-24), with accounts it already had and no admin rights: the worker's token is a 0400 file owned by `yard-worker`. The worker, a launchd daemon running as that account, reads and uses it with no login session. The lane account, which is in the group `yard-worker` and can list the folder, was refused with "Permission denied". That is the shape the keys take. UNVERIFIED: the same with `yard`'s own folder and with role accounts, since making accounts needs an admin. To run it, save this as `keytest.sh` on a Mac that holds nothing of value, with two ids that `dscl . -list /Users UniqueID` does not show, and run `sudo sh keytest.sh`:
 
 ```sh
+set -eu
 D=/etc/yard-keytest P=/Library/LaunchDaemons/dev.yard.keytest
+cleanup() {
+  set +e
+  for u in yt-a yt-b; do
+    launchctl bootout system/dev.yard.keytest.$u 2>/dev/null
+    rm -f $P.$u.plist
+    dscl . -delete /Users/$u; dscl . -delete /Groups/$u
+  done
+  rm -rf $D
+}
+trap cleanup EXIT
 for a in yt-a:488 yt-b:489; do u=${a%:*} i=${a#*:}
   dscl . -create /Groups/$u PrimaryGroupID $i
   dscl . -create /Users/$u UniqueID $i
@@ -384,7 +396,7 @@ for a in yt-a:488 yt-b:489; do u=${a%:*} i=${a#*:}
 done
 install -d -o yt-a -g yt-a -m 0700 $D
 install -o yt-a -g yt-a -m 0400 /etc/hosts $D/agents.pem
-for u in yt-a yt-b; do
+for t in yt-a:0 yt-b:1; do u=${t%:*} want=${t#*:}
   cat > $P.$u.plist <<X
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -396,15 +408,24 @@ for u in yt-a yt-b; do
 <key>RunAtLoad</key><true/>
 </dict></plist>
 X
-  launchctl bootstrap system $P.$u.plist; sleep 3
-  echo "$u: $(launchctl print system/dev.yard.keytest.$u | grep 'last exit code')"
-  launchctl bootout system/dev.yard.keytest.$u; rm $P.$u.plist
+  launchctl bootstrap system $P.$u.plist || { echo "FAIL $u: bootstrap"; exit 1; }
+  got= n=0
+  while [ -z "$got" ]; do
+    got=$(launchctl print system/dev.yard.keytest.$u |
+      sed -n 's/.*last exit code = \([0-9][0-9]*\).*/\1/p')
+    if [ -z "$got" ]; then
+      n=$((n+1))
+      [ $n -le 60 ] || { echo "FAIL $u: no exit code after 60 tries"; exit 1; }
+      sleep 1
+    fi
+  done
+  [ "$got" = "$want" ] || { echo "FAIL $u: exit code $got, not $want"; exit 1; }
+  echo "$u: exit code $got"
 done
-rm -r $D
-for u in yt-a yt-b; do dscl . -delete /Users/$u; dscl . -delete /Groups/$u; done
+echo PASS
 ```
 
-It should print exit code 0 for `yt-a` and 1 for `yt-b`.
+It should end with `PASS`: `yt-a` read the key (exit code 0) and `yt-b` was refused (1). A job that does not load or finish, or ends another way, prints `FAIL`, and the script removes what it made either way.
 
 Rejected:
 - A program running as root that hands `yardd` the keys at start, or copies them to memory: `yardd` reads a key again for each signature, so the copy must stay readable to `yard` anyway, and the Mac gains a root process of ours that never ends.
@@ -502,11 +523,11 @@ Paths are under `yard/`. "Needs" names what must be merged first; numbers are ro
 |---|---|---|---|
 | 1 | Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
 | 2 | launchd services for `yardd`, the role runners, a role's Fiber hub and the review pair, with the keys' folder and log rules | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
-| 3 | On macOS, refuse a config with a role that has no account, a missing `worker_token`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `docs/contracts.md` | t-1729, t-1731 |
+| 3 | A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
 | 4 | The update helper with a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
 | 5 | `check-perms`, `yard doctor` and `check-home.sh` on a Mac home | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
 | 6 | Tell the person about sleep, FileVault and restarts | `src/cli/doctor.rs`, the status page in `console/` | None |
-| 7 | Install steps for a Mac home | `deploy/INSTALL.md` | 1 to 5 |
+| 7 | Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
 | 8 | Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A script in `deploy/macos/`; the results go here | 1 to 7 |
 
 t-1733 (whether a role can loosen its own Claude Code rules) is not needed first. Its answer would hold on a Mac too, where Claude Code's system-wide settings are at another path.
