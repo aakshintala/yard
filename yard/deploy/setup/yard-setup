@@ -4,14 +4,17 @@
 #
 #   sudo sh yard-setup base <folder of an unpacked release>
 #
-# The folder holds `yard`, `yardd`, `briefs/*.md` and maybe `tools/claude`.
-# `base` makes the packages, accounts, folders and programs (steps 5a to 5c).
-# `status` and `login <account> <tool>` are not built yet.
+# The folder holds `yard`, `yardd`, `briefs/*.md`, `deploy/...` and maybe
+# `tools/claude`. `base` makes the packages, accounts, folders, programs,
+# config files, services, the worker's token, the update helper and the spare
+# file (steps 5a to 5g; 5g's sudoers rule is the chief's, t-1786). `status`
+# and `login <account> <tool>` are not built yet.
 #
 # It can be run again: each step looks before it acts. A right thing is left,
-# one with another owner or mode stops the program, which names it. A run that
-# was stopped names the one thing it was making in /var/lib/yard-setup/making,
-# and only that one is finished rather than refused.
+# one with another owner or mode stops the program, which names it. A file in
+# /etc/yard that is there is never written over. A run that was stopped names
+# the one folder or account it was making in /var/lib/yard-setup/making, and
+# only that one is finished rather than refused.
 set -eu
 umask 022
 
@@ -26,6 +29,12 @@ fi
 state=/var/lib/yard-setup
 making=$R$state/making
 briefs=/usr/local/share/yard/briefs
+units=/etc/systemd/system
+# yard's own public repo, where its builds come from. It is not a repo this
+# yard serves, and neither installing the update helper nor `--check` needs a
+# token.
+release_repo=aakshintala/yard
+worker_token=/var/lib/yard-worker/worker.token
 
 die() {
   echo "yard-setup: $*" >&2
@@ -202,6 +211,94 @@ commit_of() {
   esac
 }
 
+# config_file <source> <path> <group>: a file of /etc/yard. One that is there
+# is never written over; a missing one is written whole, by a rename.
+config_file() {
+  [ ! -L "$R$2" ] || die "$2 is a link and should be a file"
+  if [ -e "$R$2" ]; then
+    [ -f "$R$2" ] || die "$2 is not a plain file"
+    is_right "$2" root "$3" 640 || wrong "$2" root "$3" 640
+    had "$2"
+    return
+  fi
+  rm -f "$R$2.new"
+  cp "$1" "$R$2.new"
+  chown "root:$3" "$R$2.new"
+  chmod 640 "$R$2.new"
+  mv -f "$R$2.new" "$R$2"
+  did "$2"
+}
+
+# as_yard <arguments of yard>
+as_yard() {
+  runuser -u yard -- env YARD_CONFIG="$R/etc/yard/yard.toml" "$R/usr/local/bin/yard" "$@"
+}
+
+yardd_answers() { as_yard status >/dev/null 2>&1; }
+
+worker_connected() { as_yard status 2>/dev/null | grep '^host home: connected;' >/dev/null; }
+
+# await <what went wrong> <command>: try the command for a minute.
+await() {
+  what=$1
+  shift
+  tries=60
+  until "$@"; do
+    tries=$((tries - 1))
+    [ "$tries" != 0 ] || die "$what"
+    sleep 1
+  done
+}
+
+# service <name>: enabled and running.
+service() {
+  if systemctl is-enabled --quiet "$1" && systemctl is-active --quiet "$1"; then
+    had "service $1"
+  else
+    systemctl daemon-reload
+    systemctl enable --now "$1"
+    did "service $1"
+  fi
+}
+
+# The worker's token is left when its file is right and yardd lists a live one.
+# It is never printed and never an argument of a program: it goes from yardd's
+# answer into a shell variable, and from there down a pipe to yard-worker, which
+# writes the file, so root follows no link in a folder of the worker's.
+issue_worker_token() {
+  [ ! -L "$R$worker_token" ] || die "$worker_token is a link and should be a file"
+  if [ -e "$R$worker_token" ]; then
+    is_right "$worker_token" yard-worker yard-worker 400 ||
+      wrong "$worker_token" yard-worker yard-worker 400
+    live=$(as_yard token list) || die "yard token list failed"
+    if printf '%s\n' "$live" | awk -F '\t' '$2 == "worker:home" { found = 1 } END { exit !found }'; then
+      had "the worker's token"
+      return
+    fi
+  fi
+  token=$(as_yard token issue --identity worker:home) || die "yardd issued no token for the worker"
+  [ -n "$token" ] || die "yardd issued no token for the worker"
+  # shellcheck disable=SC2016 # The inner shell's own parameter.
+  printf '%s\n' "$token" | runuser -u yard-worker -- sh -c \
+    'umask 277 && rm -f "$1.new" && cat >"$1.new" && mv -f "$1.new" "$1"' sh "$R$worker_token"
+  token=
+  # One that runs read the old one.
+  systemctl try-restart yard-worker.service
+  did "the worker's token"
+}
+
+# The update helper is there as this release has it, and accepts this host.
+helper_is_installed() {
+  cmp -s "$release/deploy/yard-update.py" "$R/usr/local/sbin/yard-update" || return 1
+  [ -f "$R/etc/yard-update.json" ] || return 1
+  for unit in yard-update-boot.service yard-update.service yard-update.path \
+    yardd.service.d/yard-update.conf yard-runner.service.d/yard-update.conf \
+    yard-worker.service.d/yard-update.conf; do
+    [ -f "$R$units/$unit" ] || return 1
+  done
+  "$R/usr/local/sbin/yard-update" --check >/dev/null 2>&1
+}
+
 # Refusals, all before the first change.
 
 case ${1:-} in
@@ -219,6 +316,12 @@ for name in yard yardd; do
 done
 set -- "$release"/briefs/*.md
 [ -f "$1" ] || die "the folder has no briefs/*.md"
+for name in setup/yard.toml setup/worker.toml starter/authority.md starter/auto-mode.json \
+  systemd/yardd.service systemd/yardd.service.d/socket-group.conf systemd/yard-lanes.slice \
+  systemd/yard-runner.service systemd/yard-worker.service yard-update.py \
+  install-update-helper.sh; do
+  [ -f "$release/deploy/$name" ] || die "the folder has no deploy/$name"
+done
 if [ -e "$R/etc/yard/yard.toml" ] && [ ! -d "$R$state" ]; then
   die "yard was installed here by hand (/etc/yard/yard.toml and no $state): nothing was changed"
 fi
@@ -316,5 +419,58 @@ else
   echo "The agent tool is not installed: the folder has no tools/claude."
 fi
 
-echo "Not built yet: steps 5d to 5g (/etc/yard's files, the services, the tokens, the update"
-echo "helper and the spare file), and the status and login subcommands."
+# 5d: /etc/yard (deploy/INSTALL.md, section 10).
+config_file "$release/deploy/setup/yard.toml" /etc/yard/yard.toml yard-clients
+config_file "$release/deploy/setup/worker.toml" /etc/yard/worker.toml yard-worker
+config_file "$release/deploy/starter/authority.md" /etc/yard/authority.md yard-clients
+config_file "$release/deploy/starter/auto-mode.json" /etc/yard/auto-mode.json yard-clients
+folder /etc/yard/roles.d yard yard-clients 2750
+folder /etc/yard/repos.d yard yard-clients 2750
+# t-1786: the chief's table and charter, in roles.d, go here.
+
+# 5e: the services, yardd first, and the worker's token.
+put "$release/deploy/systemd/yardd.service" "$units/yardd.service" 644
+folder "$units/yardd.service.d" root root 755
+put "$release/deploy/systemd/yardd.service.d/socket-group.conf" \
+  "$units/yardd.service.d/socket-group.conf" 644
+for unit in yard-lanes.slice yard-runner.service yard-worker.service; do
+  put "$release/deploy/systemd/$unit" "$units/$unit" 644
+done
+service yardd.service
+await "yardd does not answer: see journalctl -u yardd" yardd_answers
+# The copy of a config this yardd started with (setup.md, section 5).
+config_file "$R/etc/yard/yard.toml" /etc/yard/yard.toml.good yard-clients
+issue_worker_token
+# t-1786: the chief's token goes here.
+service yard-runner.service
+service yard-worker.service
+await "the worker is not connected: see journalctl -u yard-worker -u yard-runner" worker_connected
+as_yard doctor || die "yard doctor failed: mend what it names, then run this again"
+"$R/usr/local/bin/yard" check-perms --config "$R/etc/yard/yard.toml" \
+  --worker-config "$R/etc/yard/worker.toml" ||
+  die "yard check-perms failed: mend what it names, then run this again"
+
+# 5f: the update helper, by its own installer, which keeps a config that is
+# there.
+if helper_is_installed; then
+  had "the update helper"
+else
+  sh "$release/deploy/install-update-helper.sh" yardd "$release_repo"
+  did "the update helper"
+fi
+
+# 5g: the spare file (setup.md, section 6).
+# t-1786: the sudoers rule that opens the chief goes here.
+spare=$state/spare
+installed "$spare" 600
+if [ -e "$R$spare" ]; then
+  had "$spare"
+else
+  rm -f "$R$spare.new"
+  fallocate -l 1G "$R$spare.new"
+  chmod 600 "$R$spare.new"
+  mv -f "$R$spare.new" "$R$spare"
+  did "$spare"
+fi
+
+echo "yard runs, with its worker connected. Launching is paused."

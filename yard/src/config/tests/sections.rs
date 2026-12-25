@@ -970,6 +970,34 @@ fn the_example_gives_the_box_host_a_worker_token() {
     assert!(config.service.worker_listen.is_some());
 }
 
+/// What `yard-setup base` writes loads as it is: no GitHub, no repo, jobs in
+/// a worker, and no role that starts anything (setup.md, section 1).
+#[test]
+fn the_setup_programs_config_files_load() {
+    let etc = std::env::temp_dir().join(format!("yard-setup-etc-{}", std::process::id()));
+    std::fs::create_dir_all(&etc).unwrap();
+    for file in [
+        "setup/yard.toml",
+        "starter/authority.md",
+        "starter/auto-mode.json",
+    ] {
+        let name = Path::new(file).file_name().unwrap();
+        std::fs::copy(Path::new("deploy").join(file), etc.join(name)).unwrap();
+    }
+    let loaded = Config::load(&etc.join("yard.toml"));
+    std::fs::remove_dir_all(&etc).unwrap();
+    let config = loaded.unwrap();
+    assert!(config.github.is_none());
+    assert!(config.repos.is_empty());
+    assert!(config.remote(&config.service.host));
+    assert!(config.activating_roles().is_empty());
+    let path = Path::new("deploy/setup/worker.toml");
+    let worker = crate::worker::WorkerConfig::load(path).unwrap();
+    assert_eq!(worker.host, config.service.host);
+    let listen = config.service.worker_listen.unwrap().to_string();
+    assert_eq!(worker.yardd, listen);
+}
+
 #[test]
 fn load_makes_every_path_absolute_against_the_files_dir() {
     // Tests run in the crate dir, so this path is relative.

@@ -1,0 +1,89 @@
+# The yard.toml of a new install: `yard-setup base` writes it to
+# /etc/yard/yard.toml when there is none, and never over one that is there
+# (docs/design/setup.md, section 1). yard.example.toml explains every key.
+database = "/var/lib/yard/yard.db"
+clones = "/var/lib/yard/clones"
+worktrees = "/var/lib/yard/worktrees"
+
+# No repo yet, and no [github] until one is added.
+[repos]
+
+[hosts.home]
+lanes = 2
+builds = 1
+# The file need not exist: the worker registers with its issued token.
+worker_token = "/etc/yard/yardd-worker.token"
+
+[jobs]
+state = "/var/lib/yard/jobs"
+briefs = "/usr/local/share/yard/briefs"
+check_tmp = "/var/lib/yard/tmp"
+check_timeout_secs = 1800
+check_env = []
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
+
+[harness.claude]
+program = "claude"
+models = ["claude-"]
+
+# Values to start with, not the owner's answer. With one family,
+# review_family must be "prefer_different" or yardd does not start.
+[models]
+review_family = "prefer_different"
+diagnose = { model = "claude-opus-5-5", effort = "high", family = "anthropic" }
+questions = { model = "claude-sonnet-5-5", family = "anthropic" }
+
+[models.build]
+small = [{ model = "claude-sonnet-5-5", family = "anthropic" }]
+normal = [{ model = "claude-opus-5-5", family = "anthropic" }]
+deep = [{ model = "claude-opus-5-5", effort = "high", family = "anthropic" }]
+
+[models.fix]
+small = [{ model = "claude-sonnet-5-5", family = "anthropic" }]
+normal = [{ model = "claude-opus-5-5", family = "anthropic" }]
+deep = [{ model = "claude-opus-5-5", effort = "high", family = "anthropic" }]
+
+[models.review]
+small = { model = "claude-opus-5-5", family = "anthropic" }
+normal = { model = "claude-opus-5-5", family = "anthropic" }
+deep = { model = "claude-opus-5-5", effort = "high", family = "anthropic" }
+
+[models.behaviour]
+small = { model = "claude-opus-5-5", family = "anthropic" }
+normal = { model = "claude-opus-5-5", family = "anthropic" }
+deep = { model = "claude-opus-5-5", effort = "high", family = "anthropic" }
+
+[models.verify]
+small = { model = "claude-opus-5-5", family = "anthropic" }
+normal = { model = "claude-opus-5-5", family = "anthropic" }
+deep = { model = "claude-opus-5-5", effort = "high", family = "anthropic" }
+
+[service]
+socket = "/run/yard/yardd.sock"
+socket_group = "yard-clients"
+host = "home"
+backup_dir = "/srv/backup/yard"
+worker_listen = "127.0.0.1:7879"
+
+[console]
+listen = "127.0.0.1:7878"
+
+[identity]
+enforce = "on"
+
+[client]
+
+[tickets]
+unknown_filer = "caretaker"
+
+# t-1786: the chief goes here: its role (roles.d/chief.toml) takes the place
+# of the stand-in below, [tickets] unknown_filer names it, and [alerts] sends
+# to it.
+# Config load needs one role. This one starts nothing, so what reaches it
+# waits and then goes to the owner.
+[roles]
+authority = "authority.md"
+auto_mode_rules = "auto-mode.json"
+
+[roles.caretaker]
+activations = false

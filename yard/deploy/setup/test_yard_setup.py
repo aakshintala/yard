@@ -1,9 +1,10 @@
 """Hermetic tests of yard-setup.
 
 The script works under a temp folder that stands for `/`. Its commands that
-need root are fakes on its PATH: they keep accounts in a file, and `chown` and
-`stat` keep each path's owner beside the file's real mode. No account, package
-or service is touched.
+need root are fakes on its PATH: they keep accounts, units and tokens in a file,
+and `chown` and `stat` keep each path's owner beside the file's real mode. The
+release's `yard`, update helper and its installer are fakes too. No account,
+package or service is touched.
 """
 
 import hashlib
@@ -44,17 +45,18 @@ def own(path, owner):
     data["owners"][str(os.lstat(path).st_ino)] = owner
     save()
 
-# FAKE_KILL is `<command>:<end of one of its arguments>`: the script that ran
+# FAKE_KILL is `<command>:<end of its arguments>`: the script that ran
 # it is killed where the command would have acted, or just after, for useradd.
 kill = os.environ.get("FAKE_KILL", "").partition(":")
-killed = kill[0] == name and any(arg.endswith(kill[2]) for arg in args)
+killed = kill[0] == name and " ".join(args).endswith(kill[2])
 def die_now():
     if name == "apt-get":
         data["interrupted"] = True
         save()
     if name == "runuser":
-        home = next(arg[5:] for arg in args if arg.startswith("HOME="))
-        open(home + "/.gitconfig.lock", "x").close()
+        for arg in args:
+            if arg.startswith("HOME="):
+                open(arg[5:] + "/.gitconfig.lock", "x").close()
     os.kill(os.getppid(), signal.SIGKILL)
     sys.exit(1)
 if killed and name != "useradd":
@@ -109,10 +111,13 @@ elif name == "stat":
     print(owner, format(found.st_mode & 0o7777, "o"))
 elif name == "runuser":
     user, command = args[1], args[3:]
-    code = subprocess.run(command).returncode
-    if code == 0 and command[0] == "mkdir":
+    group = data["users"][user]["group"]
+    code = subprocess.run(command, env={**os.environ, "FAKE_USER": user}).returncode
+    if code == 0 and command[0] in ("mkdir", "sh"):
         record()
-        own(command[-1], f"{user}:{data['users'][user]['group']}")
+        with open(store) as opened:
+            data = json.load(opened)
+        own(command[-1], f"{user}:{group}")
     sys.exit(code)
 elif name == "dpkg-query":
     if args[-1] not in data["packages"]:
@@ -136,9 +141,58 @@ elif name == "loginctl":
     open(f"{linger}/{args[1]}", "w").close()
 elif name == "mv":
     os.execv("/bin/mv", ["mv"] + args)
+elif name == "systemctl":
+    command, units = args[0], [arg for arg in args[1:] if not arg.startswith("-")]
+    if command in ("is-enabled", "is-active"):
+        sys.exit(units[0] not in data["enabled" if command == "is-enabled" else "active"])
+    record()
+    if command == "enable":
+        data["enabled"] += units
+        if "--now" in args:
+            data["active"] += units
+        save()
+elif name == "fallocate":
+    record()
+    with open(args[-1], "w") as spare:
+        spare.truncate(1024)
+    own(args[-1], "root:root")
+elif name == "sleep":
+    pass
+elif name == "yard-cli":
+    assert os.environ.get("YARD_CONFIG") == root + "/etc/yard/yard.toml" or args[0] == "check-perms"
+    user = os.environ.get("FAKE_USER", "root")
+    assert user == ("root" if args[0] == "check-perms" else "yard"), (user, args)
+    if "yardd.service" not in data["active"] or data.get("no_answer"):
+        sys.exit("yardd is not answering")
+    token_file = root + "/var/lib/yard-worker/worker.token"
+    connected = ("yard-worker.service" in data["active"] and not data.get("no_worker")
+                 and os.path.exists(token_file)
+                 and open(token_file).read().strip() in data["tokens"])
+    if args == ["status"]:
+        print("launching: paused")
+        print(f"host home: {'connected' if connected else 'not connected'}; lanes 0 of 2")
+    elif args == ["token", "list"]:
+        for number, _ in enumerate(data["tokens"]):
+            print(f"{number}\tworker:home\t-\t-\t-\t-\t-")
+    elif args == ["token", "issue", "--identity", "worker:home"]:
+        record()
+        data["issued"] += 1
+        token = f"secret-{data['issued']}"
+        data["tokens"].append(token)
+        save()
+        print(token)
+    elif args == ["doctor"]:
+        assert connected
+        if data.get("doctor_fails"):
+            sys.exit("FAIL harness claude")
+    elif args[0] == "check-perms":
+        assert connected
+    else:
+        sys.exit(f"the fake yard has no {args}")
 '''
 FAKES = ("id", "uname", "getent", "groupadd", "useradd", "usermod", "chown", "stat",
-         "runuser", "dpkg-query", "dpkg", "apt-get", "loginctl", "mv")
+         "runuser", "dpkg-query", "dpkg", "apt-get", "loginctl", "mv", "systemctl",
+         "fallocate", "sleep", "yard-cli")
 FOLDERS = {
     "/var/lib/yard-setup": ("root:root", 0o755),
     "/var/lib/yard": ("yard:yard", 0o700),
@@ -153,11 +207,49 @@ FOLDERS = {
     "/etc/yard/credentials": ("root:root", 0o700),
     "/usr/local/share/yard": ("root:root", 0o755),
     "/usr/local/share/yard/briefs": ("root:root", 0o755),
+    "/etc/yard/roles.d": ("yard:yard-clients", 0o2750),
+    "/etc/yard/repos.d": ("yard:yard-clients", 0o2750),
+    "/etc/systemd/system/yardd.service.d": ("root:root", 0o755),
 }
+# Each file of /etc/yard: where the release has it, and its group.
+CONFIGS = {
+    "yard.toml": ("setup/yard.toml", "yard-clients"),
+    "yard.toml.good": ("setup/yard.toml", "yard-clients"),
+    "worker.toml": ("setup/worker.toml", "yard-worker"),
+    "authority.md": ("starter/authority.md", "yard-clients"),
+    "auto-mode.json": ("starter/auto-mode.json", "yard-clients"),
+}
+UNITS = ("yardd.service", "yardd.service.d/socket-group.conf", "yard-lanes.slice",
+         "yard-runner.service", "yard-worker.service")
+SERVICES = ("yardd.service", "yard-runner.service", "yard-worker.service")
+TOKEN = "/var/lib/yard-worker/worker.token"
+
+# Stands for deploy/install-update-helper.sh, which has tests of its own.
+INSTALLER = r'''#!/bin/sh
+set -eu
+[ "$*" = "yardd aakshintala/yard" ]
+R=$YARD_SETUP_TEST_ROOT
+echo "install-update-helper.sh $*" >>"$FAKE_LOG"
+mkdir -p "$R/usr/local/sbin"
+cp "$(dirname "$0")/yard-update.py" "$R/usr/local/sbin/yard-update"
+chmod 755 "$R/usr/local/sbin/yard-update"
+[ -f "$R/etc/yard-update.json" ] || echo '{}' >"$R/etc/yard-update.json"
+for service in yardd yard-runner yard-worker; do
+  mkdir -p "$R/etc/systemd/system/$service.service.d"
+  : >"$R/etc/systemd/system/$service.service.d/yard-update.conf"
+done
+for unit in yard-update-boot.service yard-update.service yard-update.path; do
+  : >"$R/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+systemctl enable yard-update-boot.service yard-update.path
+systemctl restart yard-update.path
+'''
 
 
 def program(commit, note=""):
-    return f"#!/bin/sh\n# {note}\necho 'yard 0.1.0+{commit}'\n"
+    return (f"#!/bin/sh\n# {note}\n[ \"$1\" = --version ] || exec \"$FAKE_YARD\" \"$@\"\n"
+            f"echo 'yard 0.1.0+{commit}'\n")
 
 
 @unittest.skipUnless(sys.platform == "linux", "yard-setup is for Linux")
@@ -174,11 +266,13 @@ class SetupTests(unittest.TestCase):
             (self.fakes / name).write_text(f"#!{sys.executable} -I\n{FAKE}")
             (self.fakes / name).chmod(0o755)
         self.root = self.temp / "root"
-        for path in ("etc", "var/lib", "usr/local/bin", "usr/local/share", "srv"):
+        for path in ("etc/systemd/system", "var/lib", "usr/local/bin", "usr/local/share",
+                     "srv"):
             (self.root / path).mkdir(parents=True)
         self.store = self.temp / "store.json"
         self.store.write_text(json.dumps(
-            {"users": {}, "groups": [], "owners": {}, "packages": ["python3"]}))
+            {"users": {}, "groups": [], "owners": {}, "packages": ["python3"],
+             "enabled": [], "active": [], "tokens": [], "issued": 0}))
         self.log = self.temp / "log"
         self.log.write_text("")
         self.release = self.temp / "release"
@@ -188,13 +282,19 @@ class SetupTests(unittest.TestCase):
             (self.release / name).chmod(0o755)
         for name in ("build.md", "review.md"):
             (self.release / "briefs" / name).write_text(f"{name}\n")
+        for folder in ("setup", "starter", "systemd"):
+            shutil.copytree(HERE.parent / folder, self.release / "deploy" / folder,
+                            ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+        (self.release / "deploy/install-update-helper.sh").write_text(INSTALLER)
+        (self.release / "deploy/yard-update.py").write_text("#!/bin/sh\nexit 0\n")
 
     def run_setup(self, *args, **env):
         args = args or ("base", str(self.release))
         return subprocess.run(
             ["sh", str(SCRIPT), *args], capture_output=True, text=True, cwd=self.temp,
             env={"PATH": f"{self.fakes}:/usr/bin:/bin", "YARD_SETUP_TEST_ROOT": str(self.root),
-                 "FAKE_STORE": str(self.store), "FAKE_LOG": str(self.log), **env})
+                 "FAKE_STORE": str(self.store), "FAKE_LOG": str(self.log),
+                 "FAKE_YARD": str(self.fakes / "yard-cli"), **env})
 
     def base(self, **env):
         result = self.run_setup(**env)
@@ -203,6 +303,9 @@ class SetupTests(unittest.TestCase):
 
     def data(self):
         return json.loads(self.store.read_text())
+
+    def set_data(self, **values):
+        self.store.write_text(json.dumps({**self.data(), **values}))
 
     def path(self, name):
         return self.root / name.lstrip("/")
@@ -249,13 +352,37 @@ class SetupTests(unittest.TestCase):
             self.assertIn("name = yard\n", config)
             self.assertIn("email = yard@localhost\n", config)
         self.assertEqual(list(self.path("/etc/yard/credentials").iterdir()), [])
+        for name, (source, group) in CONFIGS.items():
+            installed = f"/etc/yard/{name}"
+            self.assertEqual(self.path(installed).read_bytes(),
+                             (self.release / "deploy" / source).read_bytes(), name)
+            self.assertEqual(self.owner(installed), (f"root:{group}", 0o640), name)
+        for name in UNITS:
+            installed = f"/etc/systemd/system/{name}"
+            self.assertEqual(self.path(installed).read_bytes(),
+                             (self.release / "deploy/systemd" / name).read_bytes())
+            self.assertEqual(self.owner(installed), ("root:root", 0o644))
+        for name in SERVICES:
+            self.assertIn(name, self.data()["enabled"])
+            self.assertIn(name, self.data()["active"])
+        self.assertEqual(self.owner(TOKEN), ("yard-worker:yard-worker", 0o400))
+        self.assertIn(self.path(TOKEN).read_text().strip(), self.data()["tokens"])
+        self.assertTrue(self.path("/usr/local/sbin/yard-update").exists())
+        self.assertEqual(self.owner("/var/lib/yard-setup/spare"), ("root:root", 0o600))
+        self.assertIn("fallocate -l 1G ", self.log.read_text())
         self.assertFalse(self.path("/var/lib/yard-setup/making").exists())
 
     def test_first_run_installs_and_second_changes_nothing(self):
         out = self.base()
         self.assert_installed()
         self.assertIn("The agent tool is not installed", out)
-        self.assertIn("Not built yet", out)
+        self.assertIn("Launching is paused", out)
+        log = self.log.read_text()
+        self.assertNotIn("secret-", out + log)
+        order = [log.index(line) for line in (
+            "enable --now yardd.service", "token issue", "enable --now yard-runner.service",
+            "enable --now yard-worker.service", "install-update-helper.sh", "fallocate")]
+        self.assertEqual(order, sorted(order))
         self.assertIn("apt-get install -y -f git curl zstd\n", self.log.read_text())
         before = self.snapshot()
         again = self.base()
@@ -277,9 +404,13 @@ class SetupTests(unittest.TestCase):
         self.base()
         self.assertIn("name = mine", config.read_text())
 
-    def killed_then_finishes(self, kill):
+    def killed_then_finishes(self, kill, code=-signal.SIGKILL):
+        """`code` is None where the fake kills a shell below the script."""
         result = self.run_setup(FAKE_KILL=kill)
-        self.assertEqual(result.returncode, -signal.SIGKILL, result.stdout + result.stderr)
+        if code is None:
+            self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        else:
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.base()
         self.assert_installed()
         before = self.snapshot()
@@ -311,6 +442,92 @@ class SetupTests(unittest.TestCase):
 
     def test_killed_at_the_rename_in_5c(self):
         self.killed_then_finishes("mv:/usr/local/bin/yardd")
+
+    def test_killed_in_5d(self):
+        self.killed_then_finishes("mv:/etc/yard/worker.toml")
+
+    def test_killed_at_the_owner_of_roles_d(self):
+        self.killed_then_finishes("chown:/etc/yard/roles.d")
+
+    def test_killed_before_yardd_starts(self):
+        self.killed_then_finishes("systemctl:--now yardd.service")
+
+    def test_killed_before_the_good_copy(self):
+        self.killed_then_finishes("mv:/etc/yard/yard.toml.good")
+
+    def test_killed_before_the_token_is_issued(self):
+        self.killed_then_finishes("runuser:--identity worker:home", code=None)
+
+    def test_killed_before_the_token_is_written(self):
+        self.killed_then_finishes("mv:/yard-worker/worker.token", code=None)
+
+    def test_killed_before_the_worker_starts(self):
+        self.killed_then_finishes("systemctl:--now yard-worker.service")
+
+    def test_killed_in_5f(self):
+        self.killed_then_finishes("systemctl:restart yard-update.path", code=None)
+
+    def test_killed_at_the_spare_file(self):
+        self.killed_then_finishes("fallocate:spare.new")
+
+    def test_config_already_there_is_kept_and_a_missing_file_written(self):
+        self.base()
+        for name in ("yard.toml", "authority.md"):
+            self.path(f"/etc/yard/{name}").write_text("mine\n")
+        self.path("/etc/yard/worker.toml").unlink()
+        out = self.base()
+        self.assertEqual(self.path("/etc/yard/yard.toml").read_text(), "mine\n")
+        self.assertEqual(self.path("/etc/yard/authority.md").read_text(), "mine\n")
+        self.assertNotEqual(self.path("/etc/yard/yard.toml.good").read_text(), "mine\n")
+        self.assertIn("[done] /etc/yard/worker.toml\n", out)
+        self.assertEqual(self.path("/etc/yard/worker.toml").read_bytes(),
+                         (self.release / "deploy/setup/worker.toml").read_bytes())
+
+    def test_config_with_another_owner_or_mode_stops_by_name(self):
+        self.base()
+        self.path("/etc/yard/worker.toml").chmod(0o644)
+        self.refused("/etc/yard/worker.toml", "644")
+
+    def test_a_token_that_is_no_longer_live_is_replaced(self):
+        self.base()
+        self.set_data(tokens=[])
+        out = self.base()
+        self.assertEqual(self.path(TOKEN).read_text(), "secret-2\n")
+        self.assertIn("systemctl try-restart yard-worker.service", self.log.read_text())
+        self.assertNotIn("secret-", out + self.log.read_text())
+
+    def test_a_damaged_update_helper_is_installed_again_and_keeps_its_config(self):
+        self.base()
+        self.path("/etc/yard-update.json").write_text("mine\n")
+        self.path("/usr/local/sbin/yard-update").write_text("damaged\n")
+        out = self.base()
+        self.assertIn("[done] the update helper\n", out)
+        self.assertEqual(self.path("/etc/yard-update.json").read_text(), "mine\n")
+
+    def test_yardd_that_does_not_answer_stops_before_the_good_copy(self):
+        self.set_data(no_answer=True)
+        result = self.run_setup()
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("yardd does not answer", result.stderr)
+        self.assertFalse(self.path("/etc/yard/yard.toml.good").exists())
+        self.assertEqual(self.data()["issued"], 0)
+
+    def test_a_worker_that_does_not_connect_or_a_failed_doctor_stops(self):
+        for fault, words in (("no_worker", "worker is not connected"),
+                             ("doctor_fails", "yard doctor failed")):
+            with self.subTest(fault):
+                self.set_data(**{fault: True})
+                result = self.run_setup()
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(words, result.stderr)
+                self.assertFalse(self.path("/usr/local/sbin/yard-update").exists())
+                self.set_data(**{fault: False})
+        self.base()
+        self.assert_installed()
+
+    def test_a_release_without_a_deploy_file_is_refused(self):
+        (self.release / "deploy/starter/authority.md").unlink()
+        self.refused("no deploy/starter/authority.md")
 
     def refused(self, *words, args=(), **env):
         """It fails, says each of `words`, and changes nothing."""
