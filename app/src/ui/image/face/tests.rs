@@ -330,10 +330,32 @@ fn share_hands_over_the_stored_picture_under_the_display_name() {
     until(&mut rt, loaded);
     frames(&mut rt);
     tap(&mut rt, "image-share");
-    let shared = crate::ui::image::share::shared();
-    let file = shared.last().expect("a file shared");
-    assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("The Coordinator.png"));
-    assert_eq!(std::fs::read(file).unwrap(), stored());
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(rt.file_dialog().unwrap().1.file_name.as_deref(), Some("The Coordinator.png"));
+        let file = std::env::temp_dir().join(format!("yard-face-save-{}.png", std::process::id()));
+        rt.resolve_file_dialog(Some(file.clone())).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(std::fs::read(&file).unwrap(), stored());
+        std::fs::remove_file(&file).ok();
+        tap(&mut rt, "image-share");
+        rt.resolve_file_dialog(None).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert!(!file.exists());
+        tap(&mut rt, "image-share");
+        let invalid = file.join("missing");
+        rt.resolve_file_dialog(Some(invalid.clone())).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert!(!invalid.exists());
+        assert_eq!(read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(), Some("Couldn't share The Coordinator.png"));
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let shared = crate::ui::image::share::shared();
+        let file = shared.last().expect("a file shared");
+        assert_eq!(file.file_name().and_then(|n| n.to_str()), Some("The Coordinator.png"));
+        assert_eq!(std::fs::read(file).unwrap(), stored());
+    }
 }
 
 #[test]

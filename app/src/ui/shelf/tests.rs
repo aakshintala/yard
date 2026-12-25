@@ -467,7 +467,9 @@ fn image_and_removed_shelf_items_open_or_stay_in_place() {
         rt.click("shelf-row-4");
         until(&mut rt, |st| matches!(st.top(), Screen::Image(i) if super::super::image::full_loaded(&i.origin, i.id)));
         frames(&mut rt, 30);
-        compare(&mut rt, drawing);
+        #[cfg(target_os = "linux")]
+        let drawing = format!("{drawing}-linux");
+        compare(&mut rt, &drawing);
         assert!(rt.take_url_requests().is_empty());
         rt.update(|st, _| crate::ui::back(st));
         until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
