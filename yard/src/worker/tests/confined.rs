@@ -455,24 +455,43 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
 /// set, or CI goes green without it.
 #[test]
 fn linux_ci_runs_the_two_user_worker_test_with_a_lane_user() {
+    assert_linux_ci_runs_with_a_lane_user(
+        "worker::tests::confined::\
+         a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment",
+    );
+}
+
+/// Linux CI's workflow runs the lib test `name` by itself, with the lane user
+/// handed to it through `env`: `sudo` there keeps none of the caller's
+/// variables, with `-E` or without.
+pub(super) fn assert_linux_ci_runs_with_a_lane_user(name: &str) {
     let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/yard.yml");
     let workflow = fs::read_to_string(&workflow).unwrap();
-    let name = "worker::tests::confined::\
-        a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment";
-    // Only a shell command counts, not a comment: join continued lines, drop
-    // comment lines, and look for the one command that names the test.
+    // Only a shell command counts, not a comment: join continued lines and
+    // drop comment lines.
     let joined = workflow.replace("\\\n", " ");
-    let ran = joined
+    let commands: Vec<&str> = joined
         .lines()
         .map(str::trim)
         .filter(|line| !line.starts_with('#'))
-        .any(|line| {
-            line.contains(name)
-                && line.contains("--exact")
-                && line.contains("YARD_TEST_LANE_USER=yard-test-lane")
-        });
+        .collect();
+    for command in &commands {
+        assert!(
+            !command.contains("sudo -E")
+                && !command
+                    .split_once("sudo ")
+                    .is_some_and(|(before, _)| before.contains("YARD_TEST_")),
+            "a variable for a test is lost at `sudo`: {command}"
+        );
+    }
+    let ran = commands.iter().any(|command| {
+        command.starts_with("sudo -u \"$me\" env ")
+            && command.contains(name)
+            && command.contains("--exact")
+            && command.contains(" YARD_TEST_LANE_USER=yard-test-lane ")
+    });
     assert!(
         ran,
-        "no uncommented command runs the two-user worker test with --exact and the lane user"
+        "no uncommented command runs {name} with --exact and the lane user"
     );
 }

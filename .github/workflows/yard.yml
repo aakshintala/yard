@@ -302,16 +302,30 @@ jobs:
           echo "$me ALL=(yard-test-lane:$group) NOPASSWD: ALL" \
             | sudo tee /etc/sudoers.d/yard-test-lane > /dev/null
           sudo chmod 0440 /etc/sudoers.d/yard-test-lane
-          YARD_TEST_LANE_USER=yard-test-lane \
-          YARD_TEST_SOCKET_USER=yard-test-client \
-          YARD_TEST_SOCKET_GROUP=yard-test-clients \
-            sudo -E -u "$me" env "PATH=$PATH" "$lane_uid" --nocapture
-          YARD_TEST_LANE_USER=yard-test-lane \
-            sudo -E -u "$me" env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
+          # The variables go to `env`: sudo here keeps none of the caller's,
+          # `-E` or not, and a test that does not get them only says it
+          # skipped. So a skip fails the step, as a failed binary does.
+          set -o pipefail
+          log="$(mktemp)"
+          status=0
+          sudo -u "$me" env "PATH=$PATH" \
+            YARD_TEST_LANE_USER=yard-test-lane \
+            YARD_TEST_SOCKET_USER=yard-test-client \
+            YARD_TEST_SOCKET_GROUP=yard-test-clients \
+            "$lane_uid" --nocapture 2>&1 | tee -a "$log" || status=$?
+          sudo -u "$me" env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            YARD_TEST_LANE_USER=yard-test-lane \
             "$lib" --exact --nocapture \
             worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment \
-            worker::tests::role::a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one
+            worker::tests::role::a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one \
+            2>&1 | tee -a "$log" || status=$?
+          # libtest may print a test's name on the line its own output starts.
+          if grep -E '(^|\.\.\. )skipped:' "$log"; then
+            echo "a two-user test was skipped"
+            status=1
+          fi
+          exit "$status"
       # Past 80% of the limit, the warning again with the job's whole time.
       - if: ${{ always() }}
         shell: bash

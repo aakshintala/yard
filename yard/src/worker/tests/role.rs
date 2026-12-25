@@ -6,7 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 
-use super::confined::line_of;
+use super::confined::{assert_linux_ci_runs_with_a_lane_user, line_of};
 use super::*;
 use crate::ports::job_runner::builtin;
 use crate::ports::job_runner::live::{HarnessOrder, Order};
@@ -466,6 +466,11 @@ fn a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one() {
     assert!(!handle.is_null());
 
     drop(runner);
+    // `sudo` can exit and leave the runner serving: no restart to test then.
+    wait_until("the old runner to be gone", || {
+        UnixStream::connect(&config.runner)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+    });
     let runner = start();
     let mut client = Client::connect(&config);
     assert_eq!(client.ok(3, find(3)), handle);
@@ -501,20 +506,10 @@ fn a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one() {
 /// it by name with that user set.
 #[test]
 fn linux_ci_runs_the_two_user_role_runner_test_with_a_second_user() {
-    let workflow = include_str!("../../../../.github/workflows/yard.yml");
-    let name = "worker::tests::role::\
-        a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one";
-    let joined = workflow.replace("\\\n", " ");
-    let ran = joined
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.starts_with('#'))
-        .any(|line| {
-            line.contains(name)
-                && line.contains("--exact")
-                && line.contains("YARD_TEST_LANE_USER=yard-test-lane")
-        });
-    assert!(ran, "no command runs the two-user role runner test");
+    assert_linux_ci_runs_with_a_lane_user(
+        "worker::tests::role::\
+         a_role_runner_run_as_its_own_user_is_driven_and_messaged_by_the_named_one",
+    );
 }
 
 /// identities.md section 3: the unit that runs one runner per role.
