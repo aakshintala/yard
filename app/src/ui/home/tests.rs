@@ -26,6 +26,69 @@ fn direct_row_shows_unread_count_when_nothing_needs_the_owner() {
     assert!(texts.iter().any(|text| text == "27"), "unread count missing: {texts:?}");
 }
 
+/// Sets every Direct role's unread and needs-you counts, then the first role's to `unread` and
+/// `needs_you`, and draws the frame.
+/// Returns the role's name, whose row is `role-<name>`.
+fn direct_counts(rt: &mut Runtime<State>, unread: u32, needs_you: u32) -> String {
+    let mut role_name = String::new();
+    rt.update(|st, _| {
+        let Some(Home { read: Read::Ready(l), .. }) = find(st) else {
+            panic!("read")
+        };
+        for role in &mut l.nav.direct {
+            role.unread = 0;
+            role.needs_you = 0;
+        }
+        let role = l.nav.direct.first_mut().expect("a Direct role");
+        role.unread = unread;
+        role.needs_you = needs_you;
+        role_name = role.role.clone();
+    });
+    rt.frame(1.0 / 60.0);
+    role_name
+}
+
+fn direct_label(rt: &Runtime<State>, role: &str) -> String {
+    let key = format!("role-{role}");
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key.as_str()))
+        .and_then(|e| e.label)
+        .unwrap_or_else(|| panic!("no label on {key}"))
+}
+
+#[test]
+fn direct_row_with_unread_and_nothing_needing_the_owner_counts_the_unread() {
+    let mut rt = opened(kept(KEPT), MAC);
+    let role = direct_counts(&mut rt, 2, 0);
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(texts.iter().any(|text| text == "2"), "{texts:?}");
+    let label = direct_label(&rt, &role);
+    assert!(label.ends_with(", 2 unread"), "VoiceOver says the count: {label}");
+}
+
+#[test]
+fn direct_row_that_needs_the_owner_with_nothing_unread_has_no_count() {
+    let mut rt = opened(kept(KEPT), MAC);
+    let role = direct_counts(&mut rt, 0, 41);
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(!texts.iter().any(|text| text == "41"), "needs-you drawn on the row: {texts:?}");
+    let label = direct_label(&rt, &role);
+    assert!(!label.contains("unread"), "no unread words: {label}");
+}
+
+#[test]
+fn direct_row_count_goes_once_its_threads_are_read() {
+    let mut rt = opened(kept(KEPT), MAC);
+    let role = direct_counts(&mut rt, 27, 0);
+    assert!(crate::ui_tests::texts(&rt).iter().any(|text| text == "27"));
+    direct_counts(&mut rt, 0, 0);
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(!texts.iter().any(|text| text == "27"), "count left after read: {texts:?}");
+    let label = direct_label(&rt, &role);
+    assert!(!label.contains("unread"), "{label}");
+}
+
 #[test]
 fn pull_while_down_shows_busy_and_does_not_start_a_second_read() {
     let fake = Arc::new(Fake::console());

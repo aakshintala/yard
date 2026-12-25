@@ -620,9 +620,9 @@ pub(super) fn open_stub(name: String) -> impl Fn(&mut State) + 'static {
 }
 
 /// "Direct" and a row per role: its mark or picture with the dot of its state, its name, bold
-/// while a Direct thread with it holds an unread post, and its count of threads that need the
-/// owner (console-api.md, "A role's row under Direct"). Roles with a Direct thread come first,
-/// in the nav's order; those with none come last.
+/// while a Direct thread with it holds an unread post, and its count of unread threads
+/// (console-api.md, "A role's row under Direct"). Roles with a Direct thread come first, in the
+/// nav's order; those with none come last.
 fn direct(nav: &Nav, k: &Kit) -> El {
     let mut out = col().w_full().child(heading("Direct", k));
     let (with, without): (Vec<_>, Vec<_>) = nav.direct.iter().partition(|d| d.last_at.is_some());
@@ -633,6 +633,7 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             Some(state) => format!("{shown}, {}", state.word()),
             None => shown.clone(),
         };
+        let label = with_unread(label, d.unread);
         let picture = nav.picture(&d.role);
         let mut face = mark::view(d.mark.as_ref(), picture, &d.role, 22.0, false, k);
         // A state's dot has the corner the session's dot would.
@@ -668,12 +669,22 @@ fn direct(nav: &Nav, k: &Kit) -> El {
                     .grow(1.0)
                     .fit(k),
             );
-        if d.needs_you > 0 {
-            line = line.child(count(d.needs_you, k));
+        if d.unread > 0 {
+            line = line.child(count(d.unread, k));
         }
         out = out.child(line);
     }
     out
+}
+
+/// A row's accessible name with its unread count after it ("Ada, idle, 2 unread"); the name
+/// alone when nothing is unread.
+fn with_unread(label: String, unread: u32) -> String {
+    if unread > 0 {
+        format!("{label}, {unread} unread")
+    } else {
+        label
+    }
 }
 
 /// What stands before a channel's name, by its `kind`: `work` or `stream`.
@@ -757,7 +768,8 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     for (slug, channel, sign, shown, unread, _, _) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
-        let mut line = press_row(format!("channel-{slug}"), shown.clone(), open)
+        let label = with_unread(shown.clone(), unread);
+        let mut line = press_row(format!("channel-{slug}"), label, open)
             .child(
                 sign_column(sign, k.text_size(22.0), k),
             )

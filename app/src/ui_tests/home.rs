@@ -385,7 +385,7 @@ fn a_role_s_state_is_a_dot_on_its_mark_and_in_its_label() {
                 "Surveyor, working",
                 "Flywheel, idle",
                 "Switchyard, stuck",
-                "Coordinator, stuck",
+                "Coordinator, stuck, 1 unread",
                 "Design",
             ] {
                 assert!(labels.contains(&label.to_owned()), "{label}: {labels:?}");
