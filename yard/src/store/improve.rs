@@ -182,34 +182,61 @@ impl Store {
     /// The owner's words: every `post` and `answer` from `owner` to `role`
     /// in the last 7 days, newest first, each cut at 1,000 bytes, marked
     /// new when in the period. One that names roles ([`NAMED`]) is to those
-    /// only; one that names none is to the role that started its thread and
-    /// each role the thread was opened to (D-1793-1).
+    /// only; one that names none goes by its thread
+    /// ([`Store::owner_thread_is_to`]) (D-1793-1).
     pub fn improve_owner(
         &self,
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT p.id, p.kind, p.at, p.body
-             FROM posts p JOIN posts r ON r.id = COALESCE(p.topic, p.id)
+            "SELECT p.id, p.kind, p.at, p.body, EXISTS ({NAMED}), ?1 IN ({NAMED})
+             FROM posts p
              WHERE p.sender = ?3 AND p.kind IN ('post', 'answer') AND p.at >= ?2
-               AND CASE WHEN EXISTS ({NAMED}) THEN ?1 IN ({NAMED})
-                   ELSE ?1 IN (r.sender, r.addressee)
-                     OR ?1 IN (SELECT value FROM json_each(r.tags)) END
              ORDER BY p.at DESC, p.id DESC"
         ))?;
-        let rows =
-            statement.query_map(params![role, period.now.0 - WEEK_MS, super::OWNER], |row| {
-                let (id, kind, at, body): (i64, String, i64, String) =
-                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-                let new = if at >= period.since.0 { " (new)" } else { "" };
-                Ok(format!(
-                    "### P-{id} {kind} from owner, {}{new}\n{}\n\n",
-                    when(Timestamp(at)),
-                    cut(&plain(body.trim_end()), OWNER_ENTRY_MAX)
-                ))
-            })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        let mut rows = statement.query(params![role, period.now.0 - WEEK_MS, super::OWNER])?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next()? {
+            let (id, kind, at, body): (i64, String, i64, String) =
+                (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
+            let (names_any, names_role): (bool, bool) = (row.get(4)?, row.get(5)?);
+            let to_role = match names_any {
+                true => names_role,
+                false => self.owner_thread_is_to(id, role)?,
+            };
+            if !to_role {
+                continue;
+            }
+            let new = if at >= period.since.0 { " (new)" } else { "" };
+            entries.push(format!(
+                "### P-{id} {kind} from owner, {}{new}\n{}\n\n",
+                when(Timestamp(at)),
+                cut(&plain(body.trim_end()), OWNER_ENTRY_MAX)
+            ));
+        }
+        Ok(entries)
+    }
+
+    /// Whether `role` started the thread post `id` is in, or the thread was
+    /// opened to it: its root's addressee and tags. In a Direct conversation
+    /// the root is the thread's top-level message, not the standing root,
+    /// and a thread the owner started there is opened to the Direct's role.
+    fn owner_thread_is_to(&self, id: i64, role: &str) -> Result<bool, StoreError> {
+        let topic = self.post(id)?.topic.unwrap_or(id);
+        let top = self.dm_top(id)?.map_or(topic, |(_, top)| top);
+        let root = self.post(top)?;
+        if root.sender == role || root.addressee == role || root.tags.iter().any(|t| t == role) {
+            return Ok(true);
+        }
+        if root.sender != super::OWNER {
+            return Ok(false);
+        }
+        let direct = match self.standing_role(topic)? {
+            Some(direct) => Some(direct),
+            None => self.split_direct_role(topic)?,
+        };
+        Ok(direct.as_deref() == Some(role))
     }
 
     /// Misses on `role`'s posts in the period, with the post's first 300
@@ -1186,6 +1213,46 @@ mod tests {
         );
         assert_eq!(owner_bodies(&store, ROLE), ["Say why."]);
         assert_eq!(owner_bodies(&store, "surveyor"), [""; 0]);
+    }
+
+    /// Direct posts written before t-1147 are stored as addressed to `all`.
+    #[test]
+    fn an_old_direct_post_to_all_goes_by_its_thread_not_the_conversation() {
+        let (store, _) = store(24);
+        let standing = store.open_standing_topic(ROLE).unwrap();
+        let at = 10 * DAY_MS - DAY_MS;
+        let say = |sender: &str, to: i64, body: &str| {
+            let id = post(&store, (sender, "all", "post"), at, body);
+            set(&store, id, "topic", standing.into());
+            set(&store, id, "reply_to", to.into());
+            id
+        };
+        let theirs = say("surveyor", standing, "Theirs.");
+        say("owner", theirs, "in surveyor's");
+        let tagged = say("chief", standing, "To another.");
+        set(
+            &store,
+            tagged,
+            "tags",
+            r#"["coordinator"]"#.to_string().into(),
+        );
+        // Two steps up the `reply_to` chain to the thread's top-level message.
+        let step = say("chief", tagged, "More.");
+        say("owner", step, "in chief's, coordinator tagged");
+        let mine = say("owner", standing, "top-level");
+        say("owner", mine, "under the owner's");
+
+        assert_eq!(
+            owner_bodies(&store, ROLE),
+            ["under the owner's", "top-level"]
+        );
+        assert_eq!(owner_bodies(&store, "surveyor"), ["in surveyor's"]);
+        for role in ["chief", "coordinator"] {
+            assert_eq!(
+                owner_bodies(&store, role),
+                ["in chief's, coordinator tagged"]
+            );
+        }
     }
 
     #[test]
