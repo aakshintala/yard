@@ -21,7 +21,7 @@ use super::{Device, Fit as _, Screen, State, WIDE};
 use crate::client::tickets::{self as client, Ticket};
 
 #[path = "tickets_repo.rs"]
-mod repo;
+pub(super) mod repo;
 
 /// The widest the list is drawn, as the mock's column.
 const COLUMN: f32 = 1000.0;

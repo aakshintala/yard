@@ -261,6 +261,21 @@ fn seeds() -> Vec<Seed> {
             "LoadCredential=other.pem:",
             Some("[Service]"),
         ),
+        // yardd_starts_with_an_empty_credentials_folder
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "SetCredential=agents.pem:not-connected",
+            "SetCredential=agents.pem:",
+            Some("[Service]"),
+        ),
+        seed(
+            "deploy",
+            "deploy/systemd/yardd.service",
+            "SetCredential=reviewer.pem:not-connected",
+            "# no reviewer default",
+            Some("[Service]"),
+        ),
         // the_upgrade_steps_install_the_unit_and_reload_systemd
         seed(
             "deploy",

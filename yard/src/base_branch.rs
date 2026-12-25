@@ -106,7 +106,7 @@ mod tests {
                 1,
             );
         let config = Config::parse(&text, scratch.path()).unwrap();
-        assert_eq!(config.github.api, stub.url);
+        assert_eq!(config.github.as_ref().unwrap().api, stub.url);
         // Checked before the store opens: a shared path such as
         // `/tmp/yard.db` can hold a migration this build does not know.
         let database = scratch.path().join("yard.db");

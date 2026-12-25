@@ -235,6 +235,65 @@ fn yardd_starts_ignoring_a_set_value_the_file_no_longer_allows() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// setup.md section 8: with no repo and no `[github]`, `yardd` starts and
+/// answers, `yard doctor` says so as a note, and a command that needs
+/// GitHub says it is not connected.
+#[test]
+fn yardd_starts_and_answers_with_no_github_and_no_repo() {
+    let dir = PathBuf::from("/tmp").join(format!("yardd-unconnected-{}", std::process::id()));
+    let mut text = String::new();
+    let mut drop_table = false;
+    for line in settings_config(&dir, "").lines() {
+        if line.starts_with('[') {
+            let name = line.trim_start_matches('[');
+            drop_table = name.starts_with("repos.") || name.starts_with("github");
+        }
+        if !drop_table {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text.push_str("[repos]\n");
+    std::fs::write(dir.join("yard.toml"), &text).unwrap();
+    let mut daemon = Daemon(start_yardd(&dir));
+    wait_until_answering(&dir, &mut daemon.0);
+    let yard = |args: &[&str]| {
+        hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .arg("--config")
+            .arg(dir.join("yard.toml"))
+            .args(args)
+            .env_remove("YARD_URL")
+            .env_remove("YARD_TOKEN")
+            .output()
+            .unwrap()
+    };
+    // `doctor` is read before the command line: it takes its own `--config`.
+    let doctor = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .arg("doctor")
+        .arg("--config")
+        .arg(dir.join("yard.toml"))
+        .env_remove("YARD_URL")
+        .env_remove("YARD_TOKEN")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&doctor.stdout).to_string();
+    assert!(
+        said.contains("ok   GitHub: not connected yet"),
+        "{said}\n{}",
+        String::from_utf8_lossy(&doctor.stderr)
+    );
+    let token = yard(&["gh-token", "--repo", "example/widgets"]);
+    let said = String::from_utf8_lossy(&token.stderr).to_string();
+    assert!(!token.status.success(), "{said}");
+    assert!(said.contains("GitHub is not connected"), "{said}");
+    let pick = yard(&["deploy", "pick"]);
+    let said = String::from_utf8_lossy(&pick.stderr).to_string();
+    assert!(!pick.status.success(), "{said}");
+    assert!(said.contains("GitHub is not connected"), "{said}");
+    drop(daemon);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// t-745: a running `yardd` holds the store's owner lock, so `yard --direct`
 /// and a second `yardd` on the same store are refused, naming `yardd`.
 #[test]

@@ -1,0 +1,1 @@
+The normal model takes this from here: do not answer or act on it and start nothing new; finish or leave the step in hand, and end with `yard activation hand-up --why <line>`, saying what is done and what is half done.

@@ -945,6 +945,13 @@ impl GitHub for LiveGitHub {
         self.read_base_ci(repo)
     }
 
+    fn base_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, PortError> {
+        self.read_base_finished_run(repo)
+    }
+
     fn base_failed(&self, repo: &str) -> Result<Vec<Check>, PortError> {
         self.read_base_failed(repo)
     }

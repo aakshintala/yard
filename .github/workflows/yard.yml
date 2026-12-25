@@ -66,6 +66,70 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  release-linux-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add aarch64-unknown-linux-gnu
+      - run: cargo build --locked --release --target aarch64-unknown-linux-gnu --bin yard --bin yardd
+      - run: |
+          for binary in yard yardd; do
+            file="target/aarch64-unknown-linux-gnu/release/$binary"
+            readelf -W --version-info "$file" > "$RUNNER_TEMP/version-info"
+            versions="$(sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' "$RUNNER_TEMP/version-info")"
+            if [ -z "$versions" ]; then
+              echo "$binary: readelf found no GLIBC version" >&2
+              exit 1
+            fi
+            for version in $versions; do
+              if [ "$(printf '%s\n%s\n' "$version" 2.35 | sort -V | tail -n 1)" != 2.35 ]; then
+                echo "$binary needs GLIBC_$version, newer than GLIBC_2.35" >&2
+                exit 1
+              fi
+            done
+            "$file" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/aarch64-unknown-linux-gnu/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-linux-arm64
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  check-linux-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        working-directory: yard
+    env:
+      LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
+      YARD_TOKEN: dummy
+      YARD_URL: http://127.0.0.1:9
+      YARD_TEST_BINARY_BUILT: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest@0.9.152
+      # The file-viewer browser checks name and skip missing Chrome binaries:
+      # Chrome for Testing does not publish a Linux ARM build.
+      - run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)"
+
   release-macos:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: macos-latest

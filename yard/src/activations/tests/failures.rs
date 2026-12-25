@@ -4,6 +4,155 @@
 use super::*;
 
 #[test]
+fn failed_closed_ticket_commitment_restarts() {
+    let h = harness("");
+    let t = ticket(&h.store, "one", &[]).id;
+    h.store
+        .add_commitment(ROLE, &format!("ticket:{t}:closed"), "follow up", 30)
+        .unwrap();
+    h.fail(2);
+    h.store.close_ticket(t).unwrap();
+    let [first] = h.tick().try_into().unwrap();
+    let next = h.tick();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+    assert_eq!(next.len(), 1, "failed commitment should restart: {next:?}");
+    assert_eq!(h.row(next[0]).retry_of, Some(first));
+}
+
+#[test]
+fn closed_ticket_commitments_retry_all_bad_ends() {
+    for trigger in ["closed", "merged", "live"] {
+        for (exit, reason) in [
+            (Exit::Compacted, EndReason::Compacted),
+            (Exit::Job { succeeded: false }, EndReason::Failed),
+            (Exit::Timeout, EndReason::Timeout),
+            (Exit::Job { succeeded: true }, EndReason::Unsettled),
+            (Exit::Interrupted, EndReason::Interrupted),
+        ] {
+            let mut h = harness("");
+            let t = ticket(&h.store, "one", &[]).id;
+            let on = match trigger {
+                "live" => format!("live:{t}"),
+                _ => format!("ticket:{t}:{trigger}"),
+            };
+            h.store.add_commitment(ROLE, &on, "follow up", 30).unwrap();
+            if trigger != "closed" {
+                h.store
+                    .append_event(t, "merge.done", &json!({"pr": 1, "commit": "aaaaaaaaaaaa"}))
+                    .unwrap();
+            }
+            h.store.close_ticket(t).unwrap();
+            if trigger == "live" {
+                h.store.start_yardd_run_of("1.0.0+aaaaaaaaaaaa").unwrap();
+            }
+            h.jobs.hold(true);
+            let [first] = h.tick().try_into().unwrap();
+            let wrote = if reason == EndReason::Compacted {
+                h.writing(Some(first));
+                let wrote = h.post(ROLE, "surveyor", PostKind::Post, None);
+                h.writing(None);
+                Some(wrote)
+            } else {
+                None
+            };
+            h.store
+                .end_activation(first, exit, &Ended::default())
+                .unwrap();
+            assert_eq!(h.row(first).end_reason, Some(reason), "{on}");
+            let queued: Vec<_> = h
+                .rows()
+                .into_iter()
+                .filter(|row| row.retry_of == Some(first))
+                .collect();
+            assert_eq!(queued.len(), 1, "{on} {reason:?}");
+            if reason == EndReason::Compacted {
+                let alerts = h.role_alerts();
+                assert!(
+                    alerts
+                        .iter()
+                        .any(|a| a.contains(&format!("post P-{}", wrote.unwrap()))),
+                    "{alerts:?}"
+                );
+            }
+            let started = h.tick();
+            assert!(
+                started.contains(&queued[0].id),
+                "{on} {reason:?}: {started:?}"
+            );
+            if reason == EndReason::Compacted {
+                assert!(!h.row(queued[0].id).resumed);
+            }
+        }
+    }
+}
+
+#[test]
+fn closed_ticket_commitment_second_failure_alerts_and_stops() {
+    let h = harness("");
+    let t = ticket(&h.store, "one", &[]).id;
+    h.store
+        .add_commitment(ROLE, &format!("ticket:{t}:closed"), "follow up", 30)
+        .unwrap();
+    h.fail(2);
+    h.store.close_ticket(t).unwrap();
+    let [first] = h.tick().try_into().unwrap();
+    let [second] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(second).retry_of, Some(first));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+    assert!(h.rows().iter().all(|row| row.retry_of != Some(second)));
+    assert!(h.alerts().iter().any(|alert| alert.contains("twice")));
+}
+
+#[test]
+fn settled_closed_ticket_commitment_suppresses_bad_end_and_queued_retry() {
+    use crate::store::CommitmentState::{Done, Dropped};
+    for state in [Done, Dropped] {
+        for before_end in [true, false] {
+            let h = harness("");
+            let t = ticket(&h.store, "one", &[]).id;
+            let c = h
+                .store
+                .add_commitment(ROLE, &format!("ticket:{t}:closed"), "follow up", 30)
+                .unwrap();
+            h.store.close_ticket(t).unwrap();
+            h.jobs.hold(true);
+            let [first] = h.tick().try_into().unwrap();
+            if before_end {
+                h.store
+                    .close_commitment(c.id, state, Some("finished"))
+                    .unwrap();
+            }
+            h.store
+                .end_activation(first, Exit::Compacted, &Ended::default())
+                .unwrap();
+            if !before_end {
+                h.store
+                    .close_commitment(c.id, state, Some("finished"))
+                    .unwrap();
+            }
+            let started = h.tick();
+            assert!(
+                started.iter().all(|id| h.row(*id).retry_of != Some(first)),
+                "{state:?}"
+            );
+            if before_end {
+                assert!(h.role_alerts().is_empty());
+                assert!(h.rows().iter().all(|row| row.retry_of != Some(first)));
+            } else {
+                let retry = h
+                    .rows()
+                    .into_iter()
+                    .find(|row| row.retry_of == Some(first))
+                    .unwrap();
+                assert_eq!(retry.end_reason, Some(EndReason::Settled));
+            }
+            assert!(h.alerts().is_empty());
+        }
+    }
+}
+
+#[test]
 fn three_zero_token_start_failures_hold_later_activations() {
     let h = harness("");
     h.jobs.use_tokens(Some(0));
