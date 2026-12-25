@@ -126,6 +126,14 @@ impl Lanes for LiveLanes {
         Ok(live.github.base_ci(repo)?)
     }
 
+    fn main_finished_run(
+        &self,
+        repo: &str,
+    ) -> Result<Vec<crate::ports::github::FinishedMainRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.github.base_finished_run(repo)?)
+    }
+
     fn main_failed(&self, repo: &str) -> Result<Vec<Check>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_failed(repo)?)
