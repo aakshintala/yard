@@ -280,6 +280,16 @@ impl Store {
                 )));
             }
             self.refuse_replaced(id)?;
+            // One role alone does not drop what two agreed, nor put an
+            // objected rule in force (D-2112-1).
+            let new_major = asked.major || self.charter_of(&new.body).is_some();
+            let old_major = self.post(id)?.decision.is_some_and(|reach| reach.major);
+            if old_major && !new_major {
+                return Err(refused(format!(
+                    "--replaces P-{id}: P-{id} is a major decision, so replacing it takes a \
+                     second role: add --major --to <role>"
+                )));
+            }
         }
         Ok(Reach {
             reach: ReachKind::Repo,
@@ -287,7 +297,7 @@ impl Store {
             doc: Some(doc),
             doc_ticket: asked.doc_ticket,
             replaces: asked.replaces,
-            major: true,
+            major: asked.major,
         })
     }
 
@@ -526,20 +536,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// Flywheel's ratification of decision `id`.
-    pub(crate) fn ratify(store: &Store, id: i64) {
-        store
-            .new_post(&NewPost {
-                sender: "flywheel".to_string(),
-                addressee: None,
-                kind: PostKind::Post,
-                ticket: None,
-                reply_to: Some(id),
-                body: format!("RATIFIED {id}"),
-            })
-            .unwrap();
-    }
-
     fn tickets(store: &Store) -> usize {
         store.list_tickets().unwrap().len()
     }
@@ -686,19 +682,17 @@ pub(crate) mod tests {
     fn a_repo_decision_is_pending_then_recorded_lapsed_or_replaced() {
         let (store, _) = store();
         let subject = ticket(&store, "subject", &[]).id;
-        // A repo decision is major: flywheel, to whom it is addressed,
-        // ratifies it, so it stands (roles.md section 2b).
+        // Unmarked, so minor: each stands from its posting (roles.md
+        // section 2b).
         let write = |doc_ticket: Option<TicketId>, replaces: Option<i64>| {
             let asked = NewReach {
                 doc_ticket,
                 replaces,
                 ..repo_reach("docs/a.md")
             };
-            let post = store
+            store
                 .new_post_reaching(&decision(Some(subject), "Rule."), Some(&asked))
-                .unwrap();
-            ratify(&store, post.id);
-            post
+                .unwrap()
         };
         let merged = write(None, None);
         let lapsed = write(None, None);
