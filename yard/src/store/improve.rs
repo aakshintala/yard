@@ -17,6 +17,14 @@ pub const IMPROVE_LABEL: &str = "improve";
 /// A period reaches back at most this far, and so does the owner's input.
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const HOUR_MS: i64 = 60 * 60 * 1000;
+/// The roles post `p` names: its addressee, its tags and the writer of the
+/// post it quotes, a job's post aside. `reply_to` is not read: a reply that
+/// quotes nothing has the thread's root there.
+const NAMED: &str = "SELECT name FROM (
+        SELECT p.addressee AS name
+        UNION ALL SELECT value FROM json_each(p.tags)
+        UNION ALL SELECT q.sender FROM posts q WHERE q.id = p.quote AND q.lane = 0)
+    WHERE name NOT IN ('', 'all', 'owner', 'yardd')";
 /// An owner's post is cut at this many bytes.
 const OWNER_ENTRY_MAX: usize = 1000;
 /// Bytes of a missed post shown, and of a retried activation's final text.
@@ -171,20 +179,25 @@ impl Store {
         })
     }
 
-    /// The owner's words: every `note` and `answer` from `owner` to `role`
+    /// The owner's words: every `post` and `answer` from `owner` to `role`
     /// in the last 7 days, newest first, each cut at 1,000 bytes, marked
-    /// new when in the period.
+    /// new when in the period. One that names roles ([`NAMED`]) is to those
+    /// only; one that names none is to the role that started its thread and
+    /// each role the thread was opened to (D-1793-1).
     pub fn improve_owner(
         &self,
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT id, kind, at, body FROM posts
-             WHERE sender = ?3 AND addressee = ?1 AND kind IN ('post', 'answer')
-               AND at >= ?2
-             ORDER BY at DESC, id DESC",
-        )?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT p.id, p.kind, p.at, p.body
+             FROM posts p JOIN posts r ON r.id = COALESCE(p.topic, p.id)
+             WHERE p.sender = ?3 AND p.kind IN ('post', 'answer') AND p.at >= ?2
+               AND CASE WHEN EXISTS ({NAMED}) THEN ?1 IN ({NAMED})
+                   ELSE ?1 IN (r.sender, r.addressee)
+                     OR ?1 IN (SELECT value FROM json_each(r.tags)) END
+             ORDER BY p.at DESC, p.id DESC"
+        ))?;
         let rows =
             statement.query_map(params![role, period.now.0 - WEEK_MS, super::OWNER], |row| {
                 let (id, kind, at, body): (i64, String, i64, String) =
@@ -1038,6 +1051,114 @@ mod tests {
         let period = store.improve_period(ROLE).unwrap();
         let owner = store.improve_owner(ROLE, &period).unwrap();
         assert_eq!(owner.len(), 1, "{owner:?}");
+    }
+
+    /// The bodies of the owner's words to `role`, newest first.
+    fn owner_bodies(store: &Store, role: &str) -> Vec<String> {
+        let period = store.improve_period(ROLE).unwrap();
+        let entries = store.improve_owner(role, &period).unwrap();
+        entries
+            .iter()
+            .map(|entry| entry.trim_end().lines().last().unwrap().to_string())
+            .collect()
+    }
+
+    /// An owner's reply to `all` in the thread of `root`, one minute ago.
+    fn owner_reply(store: &Store, root: i64, body: &str) -> i64 {
+        let reply = post(store, ("owner", "all", "post"), 10 * DAY_MS - 60_000, body);
+        set(store, reply, "reply_to", root.into());
+        set(store, reply, "topic", root.into());
+        reply
+    }
+
+    #[test]
+    fn an_owner_post_naming_roles_is_the_owners_words_to_those_only() {
+        let (store, _) = store(24);
+        let at = 10 * DAY_MS - DAY_MS;
+        let own = post(&store, (ROLE, "owner", "post"), at, "Mine.");
+        let others = post(&store, ("surveyor", "owner", "post"), at, "Theirs.");
+        let said_there = post(&store, (ROLE, "all", "post"), at, "I say.");
+        set(&store, said_there, "topic", others.into());
+        let said_here = post(&store, ("surveyor", "all", "post"), at, "They say.");
+        set(&store, said_here, "topic", own.into());
+
+        post(&store, ("owner", ROLE, "post"), at, "addressed");
+        let tags = |reply: i64, tags: &str| set(&store, reply, "tags", tags.to_string().into());
+        let quote = |reply: i64, quoted: i64| set(&store, reply, "quote", quoted.into());
+        tags(
+            owner_reply(&store, others, "tagged there"),
+            r#"["flywheel"]"#,
+        );
+        quote(owner_reply(&store, others, "quoted there"), said_there);
+        tags(owner_reply(&store, own, "tags another"), r#"["surveyor"]"#);
+        quote(owner_reply(&store, own, "quotes another"), said_here);
+        tags(
+            owner_reply(&store, own, "tags both"),
+            r#"["surveyor", "flywheel"]"#,
+        );
+
+        assert_eq!(
+            owner_bodies(&store, ROLE),
+            ["tags both", "quoted there", "tagged there", "addressed"]
+        );
+        assert_eq!(
+            owner_bodies(&store, "surveyor"),
+            ["tags both", "quotes another", "tags another"]
+        );
+    }
+
+    #[test]
+    fn an_owner_post_naming_no_role_goes_by_its_thread() {
+        let (store, _) = store(24);
+        let at = 10 * DAY_MS - DAY_MS;
+        let own = post(&store, (ROLE, "owner", "post"), at, "Mine.");
+        let opened = post(&store, ("surveyor", ROLE, "post"), at, "To you.");
+        let tagged = post(&store, ("surveyor", "owner", "post"), at, "To both.");
+        set(
+            &store,
+            tagged,
+            "tags",
+            r#"["owner", "flywheel"]"#.to_string().into(),
+        );
+        let others = post(&store, ("surveyor", "owner", "post"), at, "Theirs.");
+        owner_reply(&store, own, "in its own");
+        owner_reply(&store, opened, "opened to it");
+        owner_reply(&store, tagged, "opened with its tag");
+        owner_reply(&store, others, "in another's, flywheel");
+
+        // `all`, `owner`, `yardd` and a job are not roles, so none is named.
+        let tags_owner = owner_reply(&store, own, "tags the owner");
+        set(
+            &store,
+            tags_owner,
+            "tags",
+            r#"["owner"]"#.to_string().into(),
+        );
+        for (sender, lane, body) in [
+            ("yardd", 0, "quotes yardd"),
+            ("owner", 0, "quotes the owner"),
+            ("lane-t-1", 1, "quotes a job"),
+        ] {
+            // Older than the period reaches, so only the reply is an entry.
+            let quoted = post(&store, (sender, "all", "post"), DAY_MS, "Said.");
+            set(&store, quoted, "topic", own.into());
+            set(&store, quoted, "lane", lane.into());
+            let reply = owner_reply(&store, own, body);
+            set(&store, reply, "quote", quoted.into());
+        }
+
+        assert_eq!(
+            owner_bodies(&store, ROLE),
+            [
+                "quotes a job",
+                "quotes the owner",
+                "quotes yardd",
+                "tags the owner",
+                "opened with its tag",
+                "opened to it",
+                "in its own",
+            ]
+        );
     }
 
     #[test]
