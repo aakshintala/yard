@@ -57,6 +57,55 @@ pub enum MergeStop {
 }
 
 impl Store {
+    /// Copy a parent's hold into a newly filed slice in the caller's transaction.
+    pub(super) fn copy_split_merge_hold(
+        &self,
+        parent: TicketId,
+        slice: TicketId,
+    ) -> Result<(), StoreError> {
+        use super::Trigger;
+        use super::park_until::When;
+
+        let Some(hold) = self.merge_hold(parent)? else {
+            return Ok(());
+        };
+        let until = self.merge_hold_until(parent)?.map(|(trigger, _)| trigger);
+        let about_parent = if let Some(trigger) = &until {
+            let when = When::parse(trigger)?;
+            if when.ticket() == Some(parent) {
+                true
+            } else {
+                match when {
+                    When::Shared(Trigger::JobEnded(job)) => {
+                        self.jobs(parent)?.iter().any(|row| row.id.0 == job)
+                    }
+                    When::Shared(Trigger::TopicClosed(id))
+                    | When::Answered(id)
+                    | When::Resolved(id) => {
+                        self.post(id)?.ticket == Some(parent)
+                            || self.topic(id)?.root.ticket == Some(parent)
+                    }
+                    _ => false,
+                }
+            }
+        } else {
+            false
+        };
+        let until = until.filter(|_| !about_parent);
+        self.write_merge_hold(slice, true, &hold.by, Some(&hold.why), until.as_deref())?;
+        if until.is_some() {
+            // Preserve the original trigger's observation window and any fact
+            // already met or found impossible before the split.
+            self.conn.execute(
+                "UPDATE merge_holds SET (since, until_trigger, until_seq, until_post, until_met_at, until_never_at) =
+                 (SELECT since, until_trigger, until_seq, until_post, until_met_at, until_never_at
+                  FROM merge_holds WHERE ticket_id = ?2) WHERE ticket_id = ?1",
+                params![slice.0, parent.0],
+            )?;
+        }
+        Ok(())
+    }
+
     /// Set a merge hold on an open ticket, running or not, or clear it with
     /// `set` false. A second set replaces the first's `by`, `why` and
     /// `since`. A lane may do neither. Appends [`TICKET_MERGE_HOLD`] in the
