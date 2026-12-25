@@ -17,10 +17,10 @@ const RECHECK: f64 = 1.0;
 pub(super) const OUT_LIMIT: f64 = 3.0 * crate::client::LIMIT.as_secs_f64() + 5.0;
 /// Failed reads in a row before Down shows, whether or not one has landed: the first and two
 /// retries.
-pub(super) const TRIES: u32 = 3;
+pub(in crate::ui) const TRIES: u32 = 3;
 /// The wait before the retry after `fails` failed reads in a row: 1, 2, 4, 8 seconds, then the
 /// page's own schedule, [`EVERY`].
-pub(super) fn backoff(fails: u32) -> f64 {
+pub(in crate::ui) fn backoff(fails: u32) -> f64 {
     f64::from(1u32 << fails.saturating_sub(1).min(4)).min(EVERY)
 }
 

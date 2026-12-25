@@ -330,6 +330,19 @@ A Fiber job's end only closes its session: its commands run below the hub, out o
 
 Every job runs as the runner's user, so the runner takes a connection only from another user: `yard runner --confined` checks the peer's uid (`SO_PEERCRED`) at `accept` and closes a connection from its own, which a lane's job could otherwise use to `cancel` or `remove_worktree` another lane's work. The worker never opens a worktree or a file in a job dir. It keeps the lease (section 5) in a file the runner and each job read and cannot write: the config's `lease`, in `/var/lib/yard-worker` on yardd's host, a directory only `yard-worker` writes. Both processes read one `/etc/yard/worker.toml`; the runner ignores `token_file`, which the worker needs. The token file is owner `yard-worker`, mode 0400: its group, which the runner's unit shares to reach the socket, cannot read it. The runner unit sets `PATH` itself (the lane user's `.cargo/bin` first), which every job and check inherits: the worker config has no `PATH` key. `yard runner --confined`, which the runner unit runs, refuses to start while it can read the token file or write the lease or its directory.
 
+A role's runner (identities.md section 3, A Unix user per role) is the same `yard runner --confined`, started by `deploy/systemd/yard-role-runner@.service` as `yard-role-<name>`, with a `[role]` table in its config:
+
+| Key | Value |
+|---|---|
+| `user` | The one user it takes a connection from, `yardd`'s, by name or uid |
+| `store` | `yardd`'s database |
+| `app_keys` | The App private key files |
+| `worker_tokens` | This host's worker token files |
+
+Who may connect: the runner reads the peer's uid at `accept` and closes every peer but `user` before it reads a message, its own user included. It refuses to start without `--confined`, while it can open the store, a key or a token file (or its `token_file`), or when `user` is its own. It has no worker, so it keeps no lease. Who may send: it starts each supervisor with `--sender-uid <uid>` beside `--send-socket`, and that supervisor takes a `send` from that user alone, on `ctl` and on the send socket (harness.md section 2). `yardd`'s user writes a message straight to the session's socket in `<runner>.send`, which is in the unit's runtime directory and not in the role's home; the runner's process carries none. The check is in the supervisor's arguments, so it holds across a runner restart, and `RuntimeDirectoryPreserve=yes` keeps the sockets of the sessions still running across one. The unit's `Group=` is the role's own group, whose only other member is `yard`, and it has neither the `yard` nor the `yard-worker` group. Lane and review runners are as above.
+
+The limit: the processes of one role share a uid and can still interfere with each other by other means. These checks refuse a forged connection or `send`; they do not isolate a role's sessions from one another.
+
 A slot helper is given no credential that can push or open a PR, and the host's runner and lane users hold none. A `git push` from it fails for want of a credential, as a lane job's does today (the job token gets 403; yardd pushes with its own, after the check). This depends on the host's runner user holding no push credential: an unconfined Mac whose runner user holds one gives a helper whatever that user holds, just as for a lane job. Yard does not check that condition (D-1224-4).
 
 The socket is in `/run/yard-runner`, not `/run/yard`: `yardd.service` already has `RuntimeDirectory=yard`, and systemd removes a unit's runtime directory when that unit stops, so two units sharing it would delete each other's sockets.

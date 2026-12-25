@@ -19,6 +19,11 @@ pub struct System {
     /// `yardd` has not answered since this time: the page keeps its last read and draws it as
     /// not answering.
     pub(super) failed_at: Option<i64>,
+    /// Consecutive failed reads, and the first failure's time before it is shown.
+    fails: u32,
+    first_failure: Option<i64>,
+    /// A retry has its own deadline, independent of Home's polling.
+    retry_due: Option<f64>,
     /// The list Work shows.
     pub(super) list: List,
     /// The head's ⋯ menu is open.
@@ -99,6 +104,12 @@ impl System {
         self.reading
     }
 
+    /// The retry deadline, for checking polling against the frame clock.
+    #[cfg(test)]
+    pub(super) fn retry_due(&self) -> Option<f64> {
+        self.retry_due
+    }
+
     /// The newest read of the rounds report has landed, whole or failed, when there is one to
     /// wait for.
     #[cfg(test)]
@@ -143,6 +154,9 @@ pub fn open(st: &mut State) {
             read,
             at,
             failed_at: None,
+            fails: 0,
+            first_failure: None,
+            retry_due: None,
             list: List::Running,
             menu: false,
             pause: None,
@@ -183,10 +197,16 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
 }
 
 pub fn refresh(st: &mut State) {
+    read_system(st, true);
+}
+
+/// A retry reads only System, leaving Work's rounds report on its usual schedule.
+fn read_system(st: &mut State, with_rounds: bool) {
     let now = (st.device.now)();
     let Some((id, s)) = find_with_id(st) else { return };
     s.seq += 1;
     s.reading = true;
+    s.retry_due = None;
     let (origin, seq) = (s.origin.clone(), s.seq);
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
     let started = super::run(st, work, move |st, answer, _| landed(st, id, seq, now, answer));
@@ -194,7 +214,9 @@ pub fn refresh(st: &mut State) {
         landed(st, id, seq, now, None);
         return;
     }
-    read_rounds(st);
+    if with_rounds {
+        read_rounds(st);
+    }
 }
 
 /// Reads the rounds report while its fold is open on Work (D-1541-1): when it is opened, and
@@ -263,11 +285,27 @@ pub(super) fn land_rounds_for_test(st: &mut State, seq: u64, at: i64, report: Op
 /// read started.
 pub(super) fn tick(st: &mut State) -> bool {
     match find(st) {
-        Some(s) if !s.reading => {
+        Some(s) if !s.reading && s.retry_due.is_none() => {
             refresh(st);
             true
         }
         _ => false,
+    }
+}
+
+/// Runs a System retry without changing the other pages' schedules.
+pub(super) fn retry(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some(s) = find(st) else { return false };
+    match s.retry_due {
+        Some(due) if now >= due && !s.reading => {
+            read_system(st, false);
+            true
+        }
+        Some(due) => {
+            tx.wake_at(due);
+            false
+        }
+        None => false,
     }
 }
 
@@ -276,6 +314,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 /// A read that fails after one that landed keeps what is drawn, as of when it was read, and marks
 /// `yardd` not answering since the first read that failed.
 fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::System>) {
+    let clock = st.clock;
     let Some((now, s)) = find_with_id(st) else { return };
     if now != id || s.seq != seq {
         return;
@@ -297,6 +336,9 @@ fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::Sys
             }
             s.at = at;
             s.failed_at = None;
+            s.fails = 0;
+            s.first_failure = None;
+            s.retry_due = None;
             let origin = s.origin.clone();
             st.last.keep_system(&origin, at, &sys);
             let Some(s) = find(st) else { return };
@@ -306,8 +348,12 @@ fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::Sys
             // The read that was to say whether a pause or resume was taken failed: it is still
             // not known, so it keeps checking with the next read.
             s.unanswered = unanswered;
-            if matches!(s.read, Read::Ready(_)) {
-                s.failed_at.get_or_insert(at);
+            s.fails = s.fails.saturating_add(1);
+            let first = *s.first_failure.get_or_insert(at);
+            if s.fails < super::home::reads::TRIES {
+                s.retry_due = Some(clock + super::home::reads::backoff(s.fails));
+            } else if matches!(s.read, Read::Ready(_)) {
+                s.failed_at = Some(first);
             } else {
                 s.read = Read::Failed;
             }
