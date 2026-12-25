@@ -327,6 +327,11 @@ pub(crate) fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
     (cut < h).then_some([x, y + cut, w, h - cut])
 }
 
+/// Whether what shows of `rect` below `top` is a sliver: something, but under half its height.
+pub(crate) fn sliver_below(rect: [f32; 4], top: f32) -> bool {
+    below(rect, top).is_some_and(|[_, _, _, h]| h < rect[3] * 0.5 - 0.5)
+}
+
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
 pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
@@ -628,6 +633,10 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "command-6",
         "search-sign-in",
         "reports-list",
+        "reports-repos",
+        "reports-repo-all",
+        "reports-repo-example/fiber",
+        "reports-repo-example/yard",
         "reports-example-yard",
         "reports-example-fiber",
         "report",
@@ -800,7 +809,9 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         // A text that begins above the screen, or above System's list after it, has scrolled up
         // under the header: the pixels there are the header's glyph tips, which differ with the
         // host's rasteriser. A text of System's list is checked on the part below the list's
-        // top, and passed over only when nothing of it shows; any other, on or off the screen.
+        // top, and passed over when nothing of it shows; where under half its height shows, those
+        // are glyph tips too, so it is marked, as at a list's foot below. Any other text is
+        // passed over when it begins above the screen.
         let end = e.rect[1] + e.rect[3];
         let seen = match list {
             _ if text.is_none() || end <= screen[1] => Some(e.rect),
@@ -825,6 +836,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
                     .into_iter()
                     .any(|c| y < c && (c - y) < h * 0.5 - 0.5)
             });
+        let top_sliver =
+            text.is_some() && list.is_some_and(|(at, ly)| i > at && sliver_below(e.rect, ly));
         let seen = seen.map(|[x, y, w, h]| {
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
@@ -839,11 +852,13 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
-            } else if sliver || under_shadow || picker_tips {
+            } else if top_sliver || sliver || under_shadow || picker_tips {
                 // The text's own colour stands for the ink that is not sampled.
                 format!(
                     "{} ink={}",
-                    if sliver {
+                    if top_sliver {
+                        "cut by the top"
+                    } else if sliver {
                         "cut by the foot"
                     } else if under_shadow {
                         "under the shadow"
