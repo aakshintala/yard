@@ -9,7 +9,7 @@ use rune::{El, FillRule, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::system::System;
-use super::system_fuel::{Runway, at_reset, fuel, runway};
+use super::system_fuel::{Runway, fuel, runway};
 use super::system_glance::at_a_glance;
 use super::system_machines::machines;
 use super::system_tabs::Tab;
@@ -399,10 +399,9 @@ fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
     out.extend(stopped(sys));
     let mut quota: Vec<&client::Quota> = sys.quota.iter().collect();
-    quota.sort_by(|a, b| {
-        let by_reset = at_reset(a, now).total_cmp(&at_reset(b, now));
-        by_reset.then(a.left.cmp(&b.left))
-    });
+    // Not Fuel's order: what is projected left at reset, then what is left, then the raw name,
+    // which is the limit's identity.
+    quota.sort_by_key(|q| (q.at_reset.is_none(), q.at_reset, q.left, &q.name));
     for q in quota {
         if let Runway::RunsOut { at, early, .. } = runway(q, now) {
             out.push(Row {

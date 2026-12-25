@@ -143,6 +143,9 @@ pub struct Quota {
     pub rate: Option<f64>,
     #[serde(default)]
     pub resets_at: Option<i64>,
+    /// The percent the console projects is left at the reset, which orders Needs attention.
+    #[serde(default)]
+    pub at_reset: Option<i64>,
 }
 
 impl Quota {

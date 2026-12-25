@@ -40,16 +40,6 @@ pub(super) fn runway(q: &Quota, now: i64) -> Runway {
     }
 }
 
-/// What it will have left at reset, which orders Needs attention's rows: least first.
-pub(super) fn at_reset(q: &Quota, now: i64) -> f64 {
-    match (q.rate, q.resets_at) {
-        (Some(rate), Some(reset)) => {
-            f64::from(q.left) - rate * (reset - now).max(0) as f64 / DAY as f64
-        }
-        _ => f64::from(q.left),
-    }
-}
-
 /// The runway, `w` wide: the percent left over the empty track, in the good colour where it lasts,
 /// the watch colour where it runs out and a neutral one where it cannot be told. The fill is
 /// keyed `key`.
@@ -155,7 +145,7 @@ pub(super) fn fuel(
             .key(format!("fuel-{}", q.name))
             .w_full()
             .gap(4.0)
-            .label(format!("{named}, {}% left{rate}", q.left))
+            .label(format!("{}, {}% left{rate}", q.full_name(), q.left))
             .child(head);
         let fill = format!("fuel-{}-fill", q.name);
         line = line.child(

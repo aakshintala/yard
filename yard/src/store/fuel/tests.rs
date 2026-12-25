@@ -247,3 +247,36 @@ fn the_reset_reads_in_words() {
     );
     assert_eq!(reset_words(now, at(10 * DAY_MS), 0), "resets Dec 23");
 }
+
+/// Services whose names differ only in case keep their limits together.
+#[test]
+fn services_whose_names_differ_only_in_case_are_not_interleaved() {
+    let (store, _clock) = store();
+    let named = |key: &str, service: &str| QuotaReading {
+        service: Some(service.to_string()),
+        ..reading(key, 50, 0, None)
+    };
+    store
+        .set_feed_readings(&[
+            named("a#session", "claude"),
+            named("a#weekly", "claude"),
+            named("b#session", "Claude"),
+            named("b#weekly", "Claude"),
+        ])
+        .unwrap();
+    let names: Vec<String> = store
+        .fuel()
+        .unwrap()
+        .into_iter()
+        .map(|fuel| format!("{} / {}", fuel.service, fuel.limit))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "Claude / Session",
+            "Claude / Weekly",
+            "claude / Session",
+            "claude / Weekly",
+        ]
+    );
+}

@@ -1499,6 +1499,36 @@ fn monthly_runs_out(v: &mut Value) {
     v["quota"][5]["left"] = 10.into();
     v["quota"][5]["rate_per_day"] = 8.0.into();
     v["quota"][5]["resets_at"] = (NOW + 3 * DAY).into();
+    v["quota"][5]["at_reset"] = (-14).into();
+}
+
+#[test]
+fn attention_orders_limits_by_the_servers_projection_then_left_then_name() {
+    // Each service sorts against the order its row is expected in.
+    let limit = |name: &str, service: &str, left: u32, rate: f64| {
+        serde_json::json!({
+            "name": name, "service": service, "limit": "Weekly", "left": left,
+            "reset": "resets tomorrow", "resets_at": NOW + DAY, "rate_per_day": rate,
+            "at_reset": -1,
+        })
+    };
+    let body = edited(QUOTA, |v| {
+        v["quota"] = serde_json::json!([
+            // The same rounded projection: -0.8 and -0.4 before rounding.
+            limit("d weekly", "A", 20, 20.8),
+            limit("c weekly", "B", 10, 10.4),
+            // Equal in projection and in what is left.
+            limit("b weekly", "C", 30, 30.5),
+            limit("a weekly", "D", 30, 30.5),
+        ]);
+    });
+    let (_, rt) = system(&body, WIDE);
+    let rows: Vec<String> = texts(&rt)
+        .into_iter()
+        .filter(|t| t.ends_with(" before it resets"))
+        .filter_map(|t| t.split_once(" runs out ").map(|(name, _)| name.to_owned()))
+        .collect();
+    assert_eq!(rows, ["B Weekly", "A Weekly", "D Weekly", "C Weekly"]);
 }
 
 #[test]
@@ -1550,7 +1580,7 @@ fn fuel_groups_limits_under_their_service_and_attention_names_them_in_full() {
         .and_then(|e| e.label);
     assert_eq!(
         said.as_deref(),
-        Some("Monthly, 10% left, 8.0% a day over the last 24 hours")
+        Some("OpenCode Go Monthly, 10% left, 8.0% a day over the last 24 hours")
     );
 }
 

@@ -269,6 +269,8 @@ impl Store {
         all.sort_by_cached_key(|fuel| {
             (
                 fuel.service.to_lowercase(),
+                // Names that differ only in case are two headings, each whole.
+                fuel.service.clone(),
                 length_rank(&fuel.quota_key),
                 fuel.limit.to_lowercase(),
                 fuel.provider.clone(),

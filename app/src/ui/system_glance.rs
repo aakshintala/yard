@@ -440,6 +440,7 @@ mod tests {
                     _ => None,
                 },
                 resets_at: Some(NOW + 3 * DAY),
+                at_reset: None,
             })
             .collect();
         let p = fuel_line(&quota, NOW);
