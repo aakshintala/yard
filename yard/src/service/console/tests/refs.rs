@@ -50,6 +50,32 @@ pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
 }
 
 #[test]
+fn thread_refs_do_not_multiply_ready_list_work() {
+    let (world, _phone) = enrolled_with("threads-refs-ready-work", false);
+    for i in 0..400 {
+        crate::store::testing::ticket(&world.store, &format!("Ready {i}"), &[]);
+    }
+    let topic = thread(&world, "A thread with filed tickets.");
+    for i in 0..40 {
+        let post = reply(&world, "owner", topic, &format!("Reply {i}"));
+        filed_by(&world, &format!("post:{post}"), &format!("Filed {i}"));
+    }
+    let started = std::time::Instant::now();
+    for _ in 0..3 {
+        world.store.ready_list().unwrap();
+    }
+    let one_ready = started.elapsed() / 3;
+    let started = std::time::Instant::now();
+    let read = json_of(&world, &format!("/api/topics/{topic}"));
+    let elapsed = started.elapsed();
+    assert_eq!(read["refs"].as_array().unwrap().len(), 40);
+    assert!(
+        elapsed < one_ready * 15,
+        "thread read {elapsed:?} multiplies one ready-list read {one_ready:?}"
+    );
+}
+
+#[test]
 fn a_thread_read_marks_only_the_ticket_it_filed_made_here() {
     let (world, _phone) = enrolled_with("threads-refs-made", false);
     let named = super::tickets::ticket(&world, "example/yard", "Named one", "", Some(31));
