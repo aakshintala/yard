@@ -665,10 +665,22 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the work of `row` is over (D-1075-1): its ticket is closed,
-    /// or its subject is closed or answered. A failed end of it raises no
-    /// alert and restarts nothing.
-    fn subject_settled(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+    /// Whether the work of `row` is over (D-1075-1). A commitment's
+    /// own state decides this even when its associated ticket is closed.
+    pub(super) fn subject_settled(
+        &self,
+        row: &Activation,
+        subject: Subject,
+    ) -> Result<bool, StoreError> {
+        if subject.kind == SubjectKind::Due
+            && subject.wake.is_none()
+            && let Some(id) = subject.id
+        {
+            return Ok(matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Done | CommitmentState::Dropped
+            ));
+        }
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
         {
@@ -703,10 +715,6 @@ impl Store {
                 )?,
                 None => false,
             },
-            SubjectKind::Due if subject.wake.is_none() => matches!(
-                self.commitment(id)?.state,
-                CommitmentState::Done | CommitmentState::Dropped
-            ),
             SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
             SubjectKind::Due | SubjectKind::Improve | SubjectKind::Status => false,
         })
