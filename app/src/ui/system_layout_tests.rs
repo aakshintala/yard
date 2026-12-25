@@ -308,13 +308,14 @@ fn a_fuel_row_is_its_name_over_the_runway_over_what_is_left() {
     let all: Value = serde_json::from_str(&body).unwrap();
     let name = all["quota"][0]["name"].as_str().unwrap().to_owned();
     let reset = all["quota"][0]["reset"].as_str().unwrap().to_owned();
+    let limit = all["quota"][0]["limit"].as_str().unwrap().to_owned();
     let left = format!("{}% left", all["quota"][0]["left"]);
     let (key, runway) = (format!("fuel-{name}"), format!("fuel-{name}-runway"));
     for size in [PHONE, WIDE] {
         let (_, mut rt) = system(&body, size);
         tab(&mut rt, "fuel");
         scrolled(&mut rt, &key);
-        let (top, when) = (word(&rt, &key, &name), word(&rt, &key, &reset));
+        let (top, when) = (word(&rt, &key, &limit), word(&rt, &key, &reset));
         let (bar, rest) = (rect(&rt, &runway), word(&rt, &key, &left));
         assert!(level(when, top) && when[0] > top[0], "{size:?}: {when:?}");
         assert!(bar[1] >= top[1] + top[3], "{size:?}: {bar:?}");
