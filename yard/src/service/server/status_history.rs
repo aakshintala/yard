@@ -1,0 +1,101 @@
+//! `yard status --history`.
+//!
+//! Holds: The text and JSON of `yardd`'s samples of itself.
+//!
+//! Edit it for: What the history shows.
+
+use std::sync::Arc;
+
+use serde_json::{Value, json};
+
+use crate::config::Config;
+use crate::ports::clock::Clock;
+use crate::store::{Store, StoreError};
+
+/// How far back `yard status --history` reads.
+const HISTORY_HOURS: i64 = 24;
+
+/// `yard status --history`: the samples `yardd` kept of itself in the last
+/// [`HISTORY_HOURS`], oldest first, as `samples[]` of `{at, now_bytes,
+/// peak_bytes, cpu_percent}`, each figure null when it was not read, and one
+/// line each.
+pub(super) fn status_history(
+    config: &Config,
+    clock: &Arc<dyn Clock>,
+) -> Result<(Value, String), StoreError> {
+    let store = Store::open_configured(config, clock.clone())?;
+    let since = crate::types::Timestamp(clock.now().0 - HISTORY_HOURS * 3_600_000);
+    let samples = store.yardd_samples(since)?;
+    let megabytes = |bytes: Option<u64>| match bytes {
+        Some(bytes) => format!("{} MB", bytes >> 20),
+        None => "-".to_string(),
+    };
+    let lines: Vec<String> = samples
+        .iter()
+        .map(|sample| {
+            let cpu = match sample.cpu_percent {
+                Some(percent) => format!("{percent:.1}%"),
+                None => "-".to_string(),
+            };
+            format!(
+                "{}  memory {} (peak {})  cpu {cpu}",
+                crate::store::format_at(sample.at),
+                megabytes(sample.now_bytes),
+                megabytes(sample.peak_bytes),
+            )
+        })
+        .collect();
+    let value = json!({
+        "samples": samples.iter().map(|sample| json!({
+            "at": sample.at.0,
+            "now_bytes": sample.now_bytes,
+            "peak_bytes": sample.peak_bytes,
+            "cpu_percent": sample.cpu_percent,
+        })).collect::<Vec<_>>(),
+    });
+    let text = match lines.is_empty() {
+        true => "no sample yet".to_string(),
+        false => lines.join("\n"),
+    };
+    Ok((value, text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::store::YarddSample;
+    use crate::testing::TempDir;
+    use crate::types::Timestamp;
+
+    #[test]
+    fn the_history_prints_the_last_day_oldest_first() {
+        let dir = TempDir::new("status", "history");
+        let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(2 * 86_400_000)));
+        assert_eq!(status_history(&config, &clock).unwrap().1, "no sample yet");
+        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let sample = |at: i64, now_bytes, cpu_percent| YarddSample {
+            at: Timestamp(at),
+            run_started: Timestamp(0),
+            now_bytes,
+            peak_bytes: now_bytes,
+            cpu_percent,
+        };
+        for kept in [
+            sample(86_399_999, Some(1 << 20), None),
+            sample(2 * 86_400_000 - 300_000, Some(84 << 20), Some(130.5)),
+            sample(2 * 86_400_000, None, None),
+        ] {
+            store.note_yardd_sample(&kept).unwrap();
+        }
+        let (value, text) = status_history(&config, &clock).unwrap();
+        assert_eq!(
+            text,
+            "1970-01-02T23:55Z  memory 84 MB (peak 84 MB)  cpu 130.5%\n\
+             1970-01-03T00:00Z  memory - (peak -)  cpu -"
+        );
+        assert_eq!(value["samples"][0]["cpu_percent"], 130.5);
+        assert_eq!(value["samples"][1]["now_bytes"], Value::Null);
+    }
+}

@@ -22,23 +22,21 @@ system-tab-fuel "" 240 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 3"
 - "Fuel" 250 147 22 12 bg=#e0e0e0 ink=#202020
 - "3" 278 147 7 12 bg=#e0e0e0 ink=#606060
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 291 bg=#e0e0e0 ink=#202020 label="Fuel"
+system-panel "" 0 177 390 245 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Fuel" 16 197 28 21 bg=#e0e0e0 ink=#202020
 - "2 of 3 run out before their reset" 52 202 322 12 bg=#e0e0e0 ink=#606060
 - "Muse" 16 226 34 20 bg=#e0e0e0 ink=#202020
 - "resets Dec 14" 60 230 70 12 bg=#e0e0e0 ink=#606060
-- "now" 16 276 332 12 bg=#e0e0e0 ink=#808080
-- "reset" 348 276 26 12 bg=#e0e0e0 ink=#808080
-- "17% left" 16 293 41 12 bg=#e0e0e0 ink=#806000
-- "runs out Sun evening, 8 days early" 86 293 180 12 bg=#e0e0e0 ink=#202020
-- "Codex" 16 318 40 20 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 66 322 82 12 bg=#e0e0e0 ink=#606060
-- "12% left" 16 371 41 12 bg=#e0e0e0 ink=#806000
-- "runs out Thu afternoon, 1 days early" 86 371 187 12 bg=#e0e0e0 ink=#202020
-- "Claude" 16 396 44 20 bg=#e0e0e0 ink=#202020
-- "resets Mon 09:00" 70 400 92 12 bg=#e0e0e0 ink=#606060
-- "58% left" 16 432 44 12 bg=#e0e0e0 ink=#202020
-- "lasts, 17% to spare" 70 432 97 12 bg=#e0e0e0 ink=#606060
+- "17% left" 16 263 41 12 bg=#e0e0e0 ink=#806000
+- "runs out Sun evening, 8 days early" 86 263 180 12 bg=#e0e0e0 ink=#202020
+- "Codex" 16 288 40 20 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 66 292 82 12 bg=#e0e0e0 ink=#606060
+- "12% left" 16 325 41 12 bg=#e0e0e0 ink=#806000
+- "runs out Thu afternoon, 1 days early" 86 325 187 12 bg=#e0e0e0 ink=#202020
+- "Claude" 16 350 44 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 70 354 92 12 bg=#e0e0e0 ink=#606060
+- "58% left" 16 386 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 17% to spare" 70 386 97 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

@@ -26,6 +26,8 @@ mod ci_fix;
 mod ci_mac;
 #[path = "end_to_end/ci_merge_save.rs"]
 mod ci_merge_save;
+#[path = "end_to_end/ci_stall.rs"]
+mod ci_stall;
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
 #[path = "end_to_end/ci_wait.rs"]
@@ -44,6 +46,8 @@ mod fix_cancel;
 mod fix_ci;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/group.rs"]
+mod group;
 #[path = "end_to_end/hand_verdicts.rs"]
 mod hand_verdicts;
 #[path = "../src/testing/hermetic.rs"]
@@ -72,6 +76,8 @@ mod models_and_titles;
 mod no_verdict_retries;
 #[path = "end_to_end/nodes_and_second_review.rs"]
 mod nodes_and_second_review;
+#[path = "end_to_end/prefer_different.rs"]
+mod prefer_different;
 #[path = "end_to_end/publish_first.rs"]
 mod publish_first;
 #[path = "end_to_end/quarantine.rs"]

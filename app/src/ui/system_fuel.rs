@@ -4,7 +4,7 @@
 use rune::{El, col, el, row, text};
 use rune_kit::Kit;
 
-use super::system_page::{DAY, Mark, day_part, item, mark, section};
+use super::system_page::{DAY, Mark, day_part, item, section};
 use crate::client::system::{self as client, Quota};
 
 /// What a subscription's fuel comes to at its reset: what is left then, or when it runs out.
@@ -18,7 +18,6 @@ pub(super) enum Runway {
     RunsOut {
         at: i64,
         early: i64,
-        share: f32,
     },
 }
 
@@ -38,7 +37,6 @@ pub(super) fn runway(q: &Quota, now: i64) -> Runway {
     Runway::RunsOut {
         at: now + (lasts * DAY as f64) as i64,
         early: (days - lasts).round() as i64,
-        share: (lasts / days) as f32,
     }
 }
 
@@ -52,44 +50,22 @@ fn at_reset(q: &Quota, now: i64) -> f64 {
     }
 }
 
-/// The runway, `w` wide: a bar from now to the reset, good to the end where it lasts; where it
-/// runs out, the watch colour to that moment, hatched to the end, the watch mark at the break.
-fn bar(r: &Runway, first: bool, w: f32, k: &Kit) -> El {
-    let mut track = row().w(w).h(8.0).radius(4.0).fill(k.c.bg_deep);
-    match r {
-        Runway::Lasts { .. } => {
-            track = track.child(el().w(w).h(8.0).radius(4.0).fill(k.c.success.fg))
-        }
-        Runway::RunsOut { share, .. } => {
-            let filled = (w * share.clamp(0.0, 1.0)).round();
-            let mut hatch = row().w(w - filled).h(8.0).gap(3.0);
-            for _ in 0..((w - filled) / 5.0) as usize {
-                hatch = hatch.child(el().w(2.0).h(8.0).fill(k.c.warning.fg.alpha(0.45)));
-            }
-            track = track
-                .child(el().w(filled).h(8.0).radius(4.0).fill(k.c.warning.fg))
-                .child(hatch);
-        }
-        Runway::Unknown => {}
+/// The runway, `w` wide: the percent left over the empty track, in the good colour where it lasts,
+/// the watch colour where it runs out and a neutral one where it cannot be told. The fill is
+/// keyed `key`.
+fn bar(r: &Runway, left: f32, w: f32, key: String, k: &Kit) -> El {
+    let colour = match r {
+        Runway::Lasts { .. } => k.c.success.fg,
+        Runway::RunsOut { .. } => k.c.warning.fg,
+        Runway::Unknown => k.c.text_faint,
+    };
+    let mut track = row().w(w).h(8.0).radius(4.0).fill(k.c.border_muted);
+    let left = left.clamp(0.0, 100.0);
+    if left > 0.0 {
+        let filled = (w * left / 100.0).round().max(2.0);
+        track = track.child(el().key(key).w(filled).h(8.0).radius(4.0).fill(colour));
     }
-    let mut out = col().gap(2.0).child(track);
-    if let Runway::RunsOut { share, .. } = r {
-        out = out.child(
-            row()
-                .w(w)
-                .child(el().w((w * share.clamp(0.0, 1.0) - 7.0).max(0.0)))
-                .child(mark(Mark::Watch, k)),
-        );
-    }
-    if first {
-        out = out.child(
-            row()
-                .w(w)
-                .child(text("now").font(k.ty.small).color(k.c.text_faint).grow(1.0))
-                .child(text("reset").font(k.ty.small).color(k.c.text_faint)),
-        );
-    }
-    out
+    track
 }
 
 /// Fuel: one stacked row per subscription, `width` wide, least left at reset first: its name and
@@ -112,7 +88,6 @@ pub(super) fn fuel(
     if quota.is_empty() {
         body = body.child(text("Not known").font(k.ty.ui).color(k.c.text_muted).wrap());
     }
-    let mut first = true;
     for q in quota {
         let r = runway(q, now);
         let head = row()
@@ -168,11 +143,10 @@ pub(super) fn fuel(
             .gap(4.0)
             .label(format!("{}, {}% left{rate}", q.name, q.left))
             .child(head);
-        if r != Runway::Unknown {
-            line =
-                line.child(bar(&r, first, width.floor(), k).key(format!("fuel-{}-runway", q.name)));
-            first = false;
-        }
+        let fill = format!("fuel-{}-fill", q.name);
+        line = line.child(
+            bar(&r, q.left as f32, width.floor(), fill, k).key(format!("fuel-{}-runway", q.name)),
+        );
         line = line.child(foot);
         // Hover shows the burn rate, as the accessible name says it.
         if let Some(burn) = burn {
@@ -204,7 +178,7 @@ mod tests {
     }
 
     #[test]
-    fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_not_drawn() {
+    fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_unknown() {
         let mut q = read(QUOTA).quota.remove(1);
         q.rate = None;
         q.resets_at = None;

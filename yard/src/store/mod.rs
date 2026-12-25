@@ -25,6 +25,7 @@ pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 mod brief_facts;
 mod builds;
 pub mod cards;
+mod check_sightings;
 mod claims;
 mod close_note;
 mod close_now;
@@ -194,6 +195,7 @@ mod work_edit;
 mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
+mod yardd_samples;
 pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};
 mod works;
 
@@ -226,6 +228,7 @@ pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
+pub use check_sightings::CheckSighting;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -345,6 +348,7 @@ pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work};
+pub use yardd_samples::{YARDD_SAMPLE_DAYS, YarddSample};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which

@@ -5,29 +5,38 @@ thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "#fiber-cutover" 124 14 88 20 bg=#c0c0c0 ink=#404040 label="#fiber-cutover"
 thread-more "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -489 358 44 empty
-thread-continues "Continues The box's first week." 16 -477 358 12 empty
-thread-continued-in "Continued in The third worker." 16 -461 358 12 empty
-- "Wed 2 Dec 2026" 151 -433 88 12 empty
-mark-owner "" 16 -405 28 28 empty
-- "Y" 26 -397 8 12 empty
-- "You" 54 -405 24 20 empty
-- "10:00" 84 -401 28 12 empty
-- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -383 320 45 empty
-- "Surveyor put this in Fiber cutover and added flywheel." 16 -332 358 12 empty
-- "Reply" 39 -282 29 12 empty
-- "Flywheel" 54 -304 56 20 empty
-- "10:09" 116 -300 28 12 empty
-- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 -282 320 45 empty
-- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 -231 358 48 empty
-- "Reply" 39 -29 29 12 empty
-- "Flywheel" 54 -167 56 20 empty
-- "10:15" 116 -163 26 12 empty
-question-34 "" 54 -145 320 277 bg=#e0e0e0 ink=#202020
-- "Move the queue now, or after the third box worker?" 94 -133 30 200 cut by the top
-- "A. Move now with 2 workers" 140 -39 147 12 empty
-- "Show" 315 -43 35 20 empty
-mark-owner "" 16 244 28 28 bg=#e0e0e0 ink=#606080
+thread-top "" 16 -686 358 44 empty
+thread-continues "Continues The box's first week." 16 -674 358 12 empty
+thread-continued-in "Continued in The third worker." 16 -658 358 12 empty
+- "Wed 2 Dec 2026" 151 -630 88 12 empty
+mark-owner "" 16 -602 28 28 empty
+- "Y" 26 -594 8 12 empty
+- "You" 54 -602 24 20 empty
+- "10:00" 84 -598 28 12 empty
+- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -580 320 45 empty
+- "Surveyor put this in Fiber cutover and added flywheel." 16 -529 358 12 empty
+- "Reply" 39 -479 29 12 empty
+- "Flywheel" 54 -501 56 20 empty
+- "10:09" 116 -497 28 12 empty
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 -479 320 45 empty
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 -428 358 48 empty
+- "Reply" 39 -226 29 12 empty
+- "Flywheel" 54 -364 56 20 empty
+- "10:15" 116 -360 26 12 empty
+question-34 "" 54 -342 320 277 empty
+- "Move the queue now, or after the third box worker?" 94 -330 30 200 empty
+- "A. Move now with 2 workers" 140 -236 147 12 empty
+- "Show" 315 -240 35 20 empty
+- "The box's disk is fast enough that 2 workers keep up with a normal day." 66 -122 296 45 empty
+- "Switchyard copied in design." 16 -59 358 12 empty
+- "Reply" 39 -9 29 12 cut by the top
+- "Coordinator" 54 -31 74 20 empty
+- "10:40" 134 -27 29 12 empty
+- "Same cause as #50: the run folder's path was too long. The config fix is in." 54 -9 320 45 cut by the top
+mark-owner "" 16 47 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 26 55 8 12 bg=#a0a0a0 ink=#202020
+- "You" 54 47 24 20 bg=#c0c0c0 ink=#202020
+- "10:52" 84 51 28 12 bg=#c0c0c0 ink=#606060
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#e0e0e0
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#e0e0e0
@@ -61,5 +70,5 @@ rail-body "" 32 126 326 536 bg=#e0e0e0 ink=#202020
 - "Continues, Continued in" 32 584 326 14 bg=#e0e0e0 ink=#606060
 - "The box's first week" 50 604 308 20 bg=#e0e0e0 ink=#202020
 - "The third worker" 50 636 308 20 bg=#e0e0e0 ink=#202020
-- "#50" 158 188 26 23 bg=#e0e0e0 ink=#202020 label="#50"
-- "@flywheel" 56 289 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"
+- "#50" 158 -9 26 23 cut by the top label="#50"
+- "@flywheel" 56 92 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"

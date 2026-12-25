@@ -111,12 +111,17 @@ pub struct Alerts {
     /// A provider's quota holds tickets (`quota:<kind>`).
     #[serde(default = "pacing")]
     pub quota: RoleList,
-    /// A repo's CI does not start (`ci:<repo>`).
-    #[serde(default = "machines")]
-    pub ci: RoleList,
+    /// A ticket of the repo has waited too long on its checks
+    /// (`ci:<repo>`). Unset, the repo's role.
+    #[serde(default)]
+    pub ci: Option<RoleList>,
     /// No host can run a step's harness (`fit:<step>`). Unset, `host`'s.
     #[serde(default)]
     pub fit: Option<RoleList>,
+    /// Who takes `yardd:memory` and `yardd:cpu` (parks.md section 1).
+    /// Unset, `host`'s.
+    #[serde(default)]
+    pub yardd: Option<RoleList>,
     /// GitHub does not answer at all (`github`).
     #[serde(default = "github")]
     pub github: RoleList,
@@ -160,8 +165,9 @@ impl Default for Alerts {
             release: None,
             workflow_failed: None,
             quota: pacing(),
-            ci: machines(),
+            ci: None,
             fit: None,
+            yardd: None,
             github: github(),
             check_outside_main: None,
             stall: None,
@@ -192,7 +198,6 @@ impl Alerts {
             ("token_cap", &self.token_cap),
             ("activation_failed", &self.activation_failed),
             ("quota", &self.quota),
-            ("ci", &self.ci),
             ("github", &self.github),
             ("idle", &self.idle),
         ];
@@ -200,8 +205,10 @@ impl Alerts {
             ("main", &self.main),
             ("release", &self.release),
             ("workflow_failed", &self.workflow_failed),
+            ("ci", &self.ci),
             ("check_outside_main", &self.check_outside_main),
             ("fit", &self.fit),
+            ("yardd", &self.yardd),
             ("stall", &self.stall),
             ("churn", &self.churn),
         ];
@@ -216,8 +223,8 @@ impl Alerts {
     /// The roles condition `name` goes to, or `None` for a condition no
     /// key routes: the owner takes it. `repo_role` names the role of the
     /// repo a condition is about, which takes `main:<repo>`,
-    /// `release:<repo>`, `workflow:<repo>:...`, `stall:<ticket>` and
-    /// `churn:<ticket>` when their key is unset.
+    /// `release:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
+    /// and `churn:<ticket>` when their key is unset.
     pub fn condition(
         &self,
         name: &str,
@@ -230,7 +237,8 @@ impl Alerts {
             "ci-queued" => &self.ci_queued,
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
-            "ci" => &self.ci,
+            "yardd" => self.yardd.as_ref().unwrap_or(&self.host),
+            "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
             "workflow" => {
@@ -407,13 +415,8 @@ mod tests {
         for name in ["quota:build", "idle:box"] {
             assert_eq!(of(name), Some(RoleList::of(&["flywheel"])));
         }
-        for name in [
-            "ci:r",
-            "host:box:disk",
-            "fit:build",
-            "github:r",
-            "ci-queued:r",
-        ] {
+        assert_eq!(of("ci:r"), Some(RoleList::of(&["role-of-r"])));
+        for name in ["host:box:disk", "fit:build", "github:r", "ci-queued:r"] {
             assert_eq!(of(name), Some(RoleList::of(&["switchyard"])));
         }
         let github = RoleList::of(&["switchyard", "flywheel"]);

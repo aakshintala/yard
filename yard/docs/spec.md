@@ -22,7 +22,7 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 ## 2. Constraints (owner)
 
 1. Runs on macOS (the Mac) and Linux (the box).
-2. Can run work on Claude Code, pi, Fiber and Muse. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
+2. Can run work, and roles, on Claude Code, Fiber, Muse, Cursor, Codex, Pi and Antigravity. The person picks; yard assumes no Claude login. Codex, Pi and Antigravity have no driver yet, and roles run only on Claude Code today. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
 3. One role per repo manages all of that repo, and a chief of staff outside yard holds the machines and the tools across the repos (owner 2026-12-19, one role per repo; design/roles.md section 1, Areas). Until 2026-12-19 three roles split the areas: design, the lanes and the tooling.
 4. The owner interacts through something better than chat, ideally without opening Claude Code.
 5. GitHub stays for code, PRs and free CI.
@@ -126,7 +126,7 @@ Alerts and brakes:
 - A behaviour review runs on every PR. Every blocking finding blocks (a reviewer's `note` is posted on the PR and never a fix; review-rounds.md, section 1j): the lane fixes it or refutes it with evidence, and a scoped verify judges. No ruling is needed to close a refutation.
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
-- Reviews come from a different model family than the author.
+- Reviews come from a different model family than the author. A setting, on by default, can make that a preference; every review is still a fresh session that did not write the code (models.md section 1).
 - Question pass: on every ticket at claim, a job lists every question no doc answers; the ticket's repo's role settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
 - A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through the repo's role and blocks nothing. There is no line-count gate.
 
@@ -164,6 +164,7 @@ Alerts and brakes:
 
 - `yardd` runs on the box; the Mac is a lane host. Where the roles run is design/roles.md, "Where roles run today". The chief of staff also reaches the hosts by SSH, outside yard (design/identities.md section 1).
 - Each lane host runs a yard worker that connects out to `yardd` and takes launch orders. `yardd` never connects in to a lane host, so no host holds an SSH key for another. (Today the box cannot start a job on the Mac.)
+- A lane host may be rented from a service that yard starts and stops as needed (not built): design/machines.md.
 - Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and whatever role activations run beside it keep a reserved share.
 - Requirements:
   1. A role outage does not stop tickets that need no decision, and the conductor brakes by itself. This is a buffer of hours.

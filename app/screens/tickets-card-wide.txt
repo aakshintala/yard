@@ -44,79 +44,96 @@ tickets-title "Tickets" 316 52 59 21 bg=#e0e0e0 ink=#202020
 tickets-tab "" 443 48 86 28 bg=#e0e0e0 ink=#202020 label="Open 11"
 - "Open 11" 453 56 40 12 bg=#e0e0e0 ink=#202020
 tickets-find "" 764 40 44 44 bg=#e0e0e0 ink=#202020 label="Filter tickets"
-tickets-state "" 316 89 73 28 bg=#e0e0e0 ink=#202020 label="State"
-- "State" 326 97 27 12 bg=#e0e0e0 ink=#202020
-tickets-filters "" 397 89 78 28 bg=#e0e0e0 ink=#202020 label="Filters"
-- "Filters" 407 97 32 12 bg=#e0e0e0 ink=#202020
-tickets-sort "" 699 89 110 28 bg=#e0e0e0 ink=#202020 label="Newest first"
-- "Newest first" 709 97 64 12 bg=#e0e0e0 ink=#202020
-tickets-list "" 300 127 524 665 bg=#e0e0e0 ink=#202020
-- "Status bar shows the git branch of the focused pane" 344 139 464 20 bg=#e0e0e0 ink=#202020
-- "t-58" 344 165 22 12 bg=#e0e0e0 ink=#606060
-- "5 days ago" 372 165 57 12 bg=#e0e0e0 ink=#606060
-- "no milestone" 435 165 66 12 bg=#e0e0e0 ink=#606060
-- "area:status" 507 162 72 18 bg=#e0e0e0 ink=#008020
-- "Tab titles follow the shell's working directory" 344 205 464 20 bg=#e0e0e0 ink=#202020
-- "t-57" 344 228 21 12 bg=#e0e0e0 ink=#606060
-- "4 days ago" 371 228 58 12 bg=#e0e0e0 ink=#606060
-- "v0.5" 435 228 22 12 bg=#e0e0e0 ink=#606060
-- "held until 17 Dec" 344 243 464 12 bg=#e0e0e0 ink=#606060
-- "Show a version skew between the box and a Mac lane host" 344 280 464 20 bg=#e0e0e0 ink=#202020
-- "t-56" 344 303 22 12 bg=#e0e0e0 ink=#606060
-- "3 days ago" 372 303 57 12 bg=#e0e0e0 ink=#606060
-- "no milestone" 435 303 66 12 bg=#e0e0e0 ink=#606060
-tickets-row-t-55 "" 300 328 524 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
-- "Copy mode: select a whole word on double press" 344 340 464 20 bg=#e0e0e0 ink=#202020
-- "t-55" 344 363 22 12 bg=#e0e0e0 ink=#606060
-- "9 days ago" 372 363 57 12 bg=#e0e0e0 ink=#606060
-- "v0.5" 435 363 22 12 bg=#e0e0e0 ink=#606060
-- "Back up the store with VACUUM INTO every hour" 344 400 464 20 bg=#e0e0e0 ink=#202020
-- "t-52" 344 426 22 12 bg=#e0e0e0 ink=#606060
-- "5 days ago" 372 426 57 12 bg=#e0e0e0 ink=#606060
-- "#51" 435 426 18 12 bg=#e0e0e0 ink=#606060
-- "no milestone" 459 426 66 12 bg=#e0e0e0 ink=#606060
-- "urgent" 531 423 48 18 bg=#e0e0e0 ink=#806000 label="urgent, set by surveyor: the backup test fails every ticket's check"
-- "fixing 2 review findings on box" 344 444 464 12 bg=#e0e0e0 ink=#606060
-- "Blocked" 344 481 464 20 bg=#e0e0e0 ink=#202020
-- "t-51" 344 504 19 12 bg=#e0e0e0 ink=#606060
-- "5 days ago" 369 504 57 12 bg=#e0e0e0 ink=#606060
-- "no milestone" 432 504 66 12 bg=#e0e0e0 ink=#606060
-- "waits on t-50" 344 519 464 12 bg=#e0e0e0 ink=#606060
-- "Renamed panes show their new name in the tab" 344 556 464 20 bg=#e0e0e0 ink=#202020
-- "t-49" 344 579 22 12 bg=#e0e0e0 ink=#606060
-- "3 days ago" 372 579 57 12 bg=#e0e0e0 ink=#606060
-- "no milestone" 436 579 66 12 bg=#e0e0e0 ink=#606060
-- "for surveyor: questions, 2 hours ago" 344 594 464 12 bg=#e0e0e0 ink=#806000
-- "Scrollback search keeps the current match in view" 344 631 464 20 bg=#e0e0e0 ink=#202020
-- "t-47" 344 657 22 12 bg=#e0e0e0 ink=#606060
-- "7 days ago" 372 657 57 12 bg=#e0e0e0 ink=#606060
-- "v0.4" 434 657 23 12 bg=#e0e0e0 ink=#606060
-- "urgent" 464 654 48 18 bg=#e0e0e0 ink=#806000 label="urgent, as t-52 is"
-- "area:search" 517 654 75 18 bg=#e0e0e0 ink=#008020
-- "building on box" 344 675 464 12 bg=#e0e0e0 ink=#606060
-- "Replay a Mac lane's events after a network break" 344 712 464 20 bg=#e0e0e0 ink=#202020
-- "A Mac lane picks up where it left off after the network drops, losing no work" 344 735 464 12 bg=#e0e0e0 ink=#606060
-- "t-44" 344 753 23 12 bg=#e0e0e0 ink=#606060
-- "4 days ago" 373 753 58 12 bg=#e0e0e0 ink=#606060
-- "#49" 436 753 21 12 bg=#e0e0e0 ink=#606060
-- "Lanes" 463 753 31 12 bg=#e0e0e0 ink=#606060
-- "improve" 500 750 56 18 bg=#e0e0e0 ink=#008020
-- "review round 2 on mac" 344 771 464 12 bg=#e0e0e0 ink=#606060
-tickets-row-t-41 "" 300 796 524 89 bg=#e0e0e0 ink=#e0e0e0 label="t-41 Fade the abandoned-extension notice after 10 s"
-- "Fade the abandoned-extension notice after 10 s" 344 808 464 20 empty
-- "The notice that an extension stopped working fades on its own after ten seconds" 344 831 464 12 empty
-- "t-41" 344 846 20 12 empty
-- "8 days ago" 370 846 57 12 empty
-- "#5302" 433 846 34 12 empty
-- "no milestone" 473 846 66 12 empty
-- "waiting on CI on box" 344 861 464 12 empty
-- "Ready list skips tickets whose claim lease expired" 344 898 464 20 empty
-- "t-38" 344 924 22 12 empty
-- "5 days ago" 372 924 57 12 empty
-- "#45" 435 924 21 12 empty
-- "Lanes" 462 924 31 12 empty
-- "bug" 499 921 34 18 empty
-- "for flywheel: merge conflict, just now" 344 942 464 12 empty
+tickets-repo-all "" 316 97 37 28 bg=#e0e0e0 ink=#202020 label="All"
+- "All" 328 105 13 12 bg=#e0e0e0 ink=#202020
+tickets-repo-example/fiber "" 357 97 50 28 bg=#e0e0e0 ink=#202020 label="example/fiber"
+- "Fiber" 369 105 26 12 bg=#e0e0e0 ink=#202020
+tickets-repo-example/yard "" 412 97 48 28 bg=#e0e0e0 ink=#202020 label="example/yard"
+- "Yard" 424 105 24 12 bg=#e0e0e0 ink=#202020
+tickets-state "" 316 133 73 28 bg=#e0e0e0 ink=#202020 label="State"
+- "State" 326 141 27 12 bg=#e0e0e0 ink=#202020
+tickets-filters "" 397 133 78 28 bg=#e0e0e0 ink=#202020 label="Filters"
+- "Filters" 407 141 32 12 bg=#e0e0e0 ink=#202020
+tickets-sort "" 699 133 110 28 bg=#e0e0e0 ink=#202020 label="Newest first"
+- "Newest first" 709 141 64 12 bg=#e0e0e0 ink=#202020
+tickets-list "" 300 171 524 621 bg=#e0e0e0 ink=#202020
+- "Status bar shows the git branch of the focused pane" 344 183 464 20 bg=#e0e0e0 ink=#202020
+- "t-58" 344 209 22 12 bg=#e0e0e0 ink=#606060
+- "Fiber" 372 209 26 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 404 209 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 467 209 66 12 bg=#e0e0e0 ink=#606060
+- "area:status" 540 206 72 18 bg=#e0e0e0 ink=#008020
+- "Tab titles follow the shell's working directory" 344 249 464 20 bg=#e0e0e0 ink=#202020
+- "t-57" 344 272 21 12 bg=#e0e0e0 ink=#606060
+- "Fiber" 371 272 26 12 bg=#e0e0e0 ink=#606060
+- "4 days ago" 404 272 58 12 bg=#e0e0e0 ink=#606060
+- "v0.5" 467 272 22 12 bg=#e0e0e0 ink=#606060
+- "held until 17 Dec" 344 287 464 12 bg=#e0e0e0 ink=#606060
+- "Show a version skew between the box and a Mac lane host" 344 324 464 20 bg=#e0e0e0 ink=#202020
+- "t-56" 344 347 22 12 bg=#e0e0e0 ink=#606060
+- "Yard" 372 347 24 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 401 347 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 465 347 66 12 bg=#e0e0e0 ink=#606060
+tickets-row-t-55 "" 300 372 524 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
+- "Copy mode: select a whole word on double press" 344 384 464 20 bg=#e0e0e0 ink=#202020
+- "t-55" 344 407 22 12 bg=#e0e0e0 ink=#606060
+- "Fiber" 372 407 26 12 bg=#e0e0e0 ink=#606060
+- "9 days ago" 404 407 57 12 bg=#e0e0e0 ink=#606060
+- "v0.5" 467 407 22 12 bg=#e0e0e0 ink=#606060
+- "Back up the store with VACUUM INTO every hour" 344 444 464 20 bg=#e0e0e0 ink=#202020
+- "t-52" 344 470 22 12 bg=#e0e0e0 ink=#606060
+- "Yard" 372 470 24 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 401 470 57 12 bg=#e0e0e0 ink=#606060
+- "#51" 464 470 18 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 488 470 66 12 bg=#e0e0e0 ink=#606060
+- "urgent" 561 467 48 18 bg=#e0e0e0 ink=#806000 label="urgent, set by surveyor: the backup test fails every ticket's check"
+- "fixing 2 review findings on box" 344 488 464 12 bg=#e0e0e0 ink=#606060
+- "Blocked" 344 525 464 20 bg=#e0e0e0 ink=#202020
+- "t-51" 344 548 19 12 bg=#e0e0e0 ink=#606060
+- "Fiber" 369 548 26 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 402 548 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 465 548 66 12 bg=#e0e0e0 ink=#606060
+- "waits on t-50" 344 563 464 12 bg=#e0e0e0 ink=#606060
+- "Renamed panes show their new name in the tab" 344 600 464 20 bg=#e0e0e0 ink=#202020
+- "t-49" 344 623 22 12 bg=#e0e0e0 ink=#606060
+- "Fiber" 372 623 26 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 405 623 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 468 623 66 12 bg=#e0e0e0 ink=#606060
+- "for surveyor: questions, 2 hours ago" 344 638 464 12 bg=#e0e0e0 ink=#806000
+- "Scrollback search keeps the current match in view" 344 675 464 20 bg=#e0e0e0 ink=#202020
+- "t-47" 344 701 22 12 bg=#e0e0e0 ink=#606060
+- "Fiber" 372 701 26 12 bg=#e0e0e0 ink=#606060
+- "7 days ago" 404 701 57 12 bg=#e0e0e0 ink=#606060
+- "v0.4" 467 701 23 12 bg=#e0e0e0 ink=#606060
+- "urgent" 496 698 48 18 bg=#e0e0e0 ink=#806000 label="urgent, as t-52 is"
+- "area:search" 550 698 75 18 bg=#e0e0e0 ink=#008020
+- "building on box" 344 719 464 12 bg=#e0e0e0 ink=#606060
+- "Replay a Mac lane's events after a network break" 344 756 464 20 bg=#e0e0e0 ink=#202020
+- "A Mac lane picks up where it left off after the network drops, losing no work" 344 779 464 12 bg=#e0e0e0 ink=#606060
+- "t-44" 344 797 23 12 cut by the foot ink=#606369ff
+- "Yard" 373 797 24 12 cut by the foot ink=#606369ff
+- "4 days ago" 402 797 58 12 cut by the foot ink=#606369ff
+- "#49" 466 797 21 12 cut by the foot ink=#606369ff
+- "Lanes" 493 797 31 12 cut by the foot ink=#606369ff
+- "improve" 530 794 56 18 cut by the foot ink=#00792fff
+- "review round 2 on mac" 344 815 464 12 empty
+tickets-row-t-41 "" 300 840 524 89 empty label="t-41 Fade the abandoned-extension notice after 10 s"
+- "Fade the abandoned-extension notice after 10 s" 344 852 464 20 empty
+- "The notice that an extension stopped working fades on its own after ten seconds" 344 875 464 12 empty
+- "t-41" 344 890 20 12 empty
+- "Fiber" 370 890 26 12 empty
+- "8 days ago" 402 890 57 12 empty
+- "#5302" 466 890 34 12 empty
+- "no milestone" 505 890 66 12 empty
+- "waiting on CI on box" 344 905 464 12 empty
+- "Ready list skips tickets whose claim lease expired" 344 942 464 20 empty
+- "t-38" 344 968 22 12 empty
+- "Yard" 372 968 24 12 empty
+- "5 days ago" 401 968 57 12 empty
+- "#45" 464 968 21 12 empty
+- "Lanes" 491 968 31 12 empty
+- "bug" 528 965 34 18 empty
+- "for flywheel: merge conflict, just now" 344 986 464 12 empty
 - "t-55" 848 52 34 21 bg=#e0e0e0 ink=#202020
 - "Copy mode: select a whole word on double press" 890 56 253 12 bg=#e0e0e0 ink=#808080
 ticket-put-shelf "" 1151 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"

@@ -2,6 +2,7 @@
 //! (console-api.md, "System").
 
 use rune::Runtime;
+use rune::color::srgb_encode;
 use serde_json::{Value, json};
 
 use super::State;
@@ -329,5 +330,91 @@ fn a_fuel_row_is_its_name_over_the_runway_over_what_is_left() {
         assert!((row[2] - rect(&rt, "system-fuel")[2]).abs() <= 1.0);
         assert!(row[2] <= 860.0);
         nothing_past(&rt, size.0);
+    }
+}
+
+#[test]
+fn a_fuel_bar_fills_the_percent_left() {
+    let body = edited(SYSTEM, |v| {
+        v["quota"][0]["left"] = 48.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
+        v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+    });
+    let all: Value = serde_json::from_str(&body).unwrap();
+    let name = all["quota"][0]["name"].as_str().unwrap().to_owned();
+    let (_, mut rt) = system(&body, PHONE);
+    tab(&mut rt, "fuel");
+    scrolled(&mut rt, &format!("fuel-{name}"));
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels(&format!("fuel-{name}-runway"))
+        .expect("the bar renders")
+        .to_rgba()
+        .expect("the render has pixels");
+    // The track is 8 points high at the bar's top: its middle row, at the headless scale of 2.
+    let line: Vec<&[u8]> = rgba
+        .chunks(4)
+        .skip(8 * w as usize)
+        .take(w as usize)
+        .collect();
+    let fill = line[10];
+    let share = line.iter().filter(|p| **p == fill).count() as f32 / w as f32;
+    assert!(
+        (share - 0.48).abs() < 0.03,
+        "48% left fills {share} of the bar"
+    );
+}
+
+#[test]
+fn a_fuel_bar_fills_from_empty_to_full_in_the_colour_of_its_outcome() {
+    // Each subscription's rate with two days to its reset: lasting, running out and not known.
+    let rates = [Some(0.0), Some(1000.0), None];
+    for (size, dark) in [(PHONE, false), (PHONE, true), (WIDE, false), (WIDE, true)] {
+        let k = crate::ui::theme::kit(dark);
+        // In the order of `rates`.
+        let outcomes = [k.c.success.fg, k.c.warning.fg, k.c.text_faint];
+        for (rate, colour) in rates.into_iter().zip(outcomes) {
+            for left in [0, 1, 48, 100] {
+                let body = edited(SYSTEM, |v| {
+                    v["quota"][0]["left"] = left.into();
+                    v["quota"][0]["rate_per_day"] = rate.into();
+                    v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
+                });
+                let all: Value = serde_json::from_str(&body).unwrap();
+                let name = all["quota"][0]["name"].as_str().unwrap().to_owned();
+                let (track, fill) = (format!("fuel-{name}-runway"), format!("fuel-{name}-fill"));
+                let (_, mut rt) = system(&body, size);
+                rt.set_system_dark(dark);
+                rt.frame(1.0 / 60.0);
+                tab(&mut rt, "fuel");
+                scrolled(&mut rt, &format!("fuel-{name}"));
+                let whole = rect(&rt, &track)[2];
+                if left == 0 {
+                    // With nothing left a rate above zero still runs out: no fill either way.
+                    assert!(!has(&rt, &fill), "{size:?} {rate:?}: a fill at 0%");
+                    continue;
+                }
+                let filled = rect(&rt, &fill)[2];
+                let share = filled / whole;
+                assert!(
+                    (share - left as f32 / 100.0).abs() < 0.005 && filled >= 2.0,
+                    "{size:?} {rate:?}: {left}% fills {filled} of {whole}"
+                );
+                if left == 48 {
+                    let (w, _, rgba) = rt
+                        .capture_subtree_pixels(&fill)
+                        .expect("the fill renders")
+                        .to_rgba()
+                        .expect("the render has pixels");
+                    let middle = (8 * w + w / 2) as usize * 4;
+                    let drawn = &rgba[middle..middle + 3];
+                    let themed = [colour.r, colour.g, colour.b]
+                        .map(|c| (srgb_encode(c) * 255.0).round() as u8);
+                    assert!(
+                        drawn.iter().zip(themed).all(|(d, t)| d.abs_diff(t) <= 1),
+                        "{size:?} dark {dark} {rate:?}: drawn {drawn:?}, not {themed:?}"
+                    );
+                }
+            }
+        }
     }
 }

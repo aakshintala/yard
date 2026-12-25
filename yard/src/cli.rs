@@ -873,8 +873,8 @@ pub(crate) fn reads_only(command: &Command) -> bool {
 
 /// `yard config check`: where each park reason goes under the config file,
 /// set beside where it went before the repo's role, and who takes each repo's
-/// stall and churn alerts while their key is unset. Exit code 1 when any park
-/// route moved.
+/// CI wait, stall and churn alerts while their key is unset. Exit code 1 when
+/// any park route moved.
 ///
 /// Reads the file `--config` names and nothing else, kept out of [`run_in`],
 /// whose frame it would grow past clippy's stack limit.
@@ -885,7 +885,7 @@ fn config_check(cli: &Cli) -> Result<Output, CliError> {
     })?;
     let config = Config::load(path)?;
     let (mut text, found) = crate::config::route_check::report(&config);
-    let alerts = crate::config::route_check::ticket_alerts(&config);
+    let alerts = crate::config::route_check::repo_alerts(&config);
     for alert in &alerts {
         text.push_str(&format!("\n{alert}"));
     }
@@ -1302,6 +1302,7 @@ fn pipeline_command(
             match node.kind {
                 NodeType::Job(brief) => value["brief"] = json!(brief.name()),
                 NodeType::Review(kind) => value["kind"] = json!(kind),
+                NodeType::Group => value["members"] = json!(node.members),
                 _ => {}
             }
             if let Some(command) = &node.command {
