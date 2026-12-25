@@ -765,6 +765,31 @@ fn record_session_prompt(
         .map_err(|error| error.to_string())
 }
 
+/// The earlier run `row` restarts that is found by `retry_of`, not by a
+/// shared session. The restart of an `unsettled` activation follows that one,
+/// and resumes its conversation once with a one-line prompt (section 3); an
+/// `improve` run has no session. Apart from `start` to keep its stack frame
+/// under the lint's limit.
+fn restarted_run(store: &Store, row: &Activation) -> Result<Option<Activation>, String> {
+    let earlier = row
+        .retry_of
+        .map(|id| store.activation(id))
+        .transpose()
+        .map_err(|error| error.to_string())?;
+    Ok(earlier.filter(|earlier| match earlier.end_reason {
+        Some(EndReason::Unsettled) => true,
+        // A timeout or first failed end whose session this restart does
+        // not share (an `improve` run, a ticketless due or wake firing:
+        // each is its own session) is found by `retry_of` too, and
+        // resumed the same way; the rest go by their shared session.
+        Some(EndReason::Timeout) => earlier.session_id != row.session_id,
+        Some(EndReason::Failed) => {
+            earlier.retry_of.is_none() && !earlier.resumed && earlier.session_id != row.session_id
+        }
+        _ => false,
+    }))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -808,28 +833,7 @@ fn start(
         .map(|id| store.role_session(id))
         .transpose()
         .map_err(|error| error.to_string())?;
-    // The restart of an `unsettled` activation follows that one, and
-    // resumes its conversation once with a one-line prompt (section 3);
-    // an `improve` run has no session, so it is found by `retry_of`.
-    let unsettled = row
-        .retry_of
-        .map(|id| store.activation(id))
-        .transpose()
-        .map_err(|error| error.to_string())?
-        .filter(|earlier| match earlier.end_reason {
-            Some(EndReason::Unsettled) => true,
-            // A timeout or first failed end whose session this restart does
-            // not share (an `improve` run, a ticketless due or wake firing:
-            // each is its own session) is found by `retry_of` too, and
-            // resumed the same way; the rest go by their shared session.
-            Some(EndReason::Timeout) => earlier.session_id != row.session_id,
-            Some(EndReason::Failed) => {
-                earlier.retry_of.is_none()
-                    && !earlier.resumed
-                    && earlier.session_id != row.session_id
-            }
-            _ => false,
-        });
+    let unsettled = restarted_run(store, row)?;
     let before = match unsettled.clone() {
         Some(earlier) => Some(earlier),
         None => store
