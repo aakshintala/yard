@@ -901,9 +901,9 @@ pub(super) fn show(store: &Store, id: TicketId) -> Result<Output, CliError> {
             _ => {}
         }
     }
-    text += &format!("\ntier: {effective}");
+    text += &format!("\ntier: {}", ticket.tier);
     if effective != ticket.tier {
-        text += &format!(" (set {}, raised by the conductor)", ticket.tier);
+        text += &format!(", review {effective} (raised by the conductor)");
     }
     text += &format!("\nfiled by: {}", ticket.filed_by);
     text += &format!("\nrevision: {}", ticket.revision);
