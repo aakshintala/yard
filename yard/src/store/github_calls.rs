@@ -125,6 +125,18 @@ mod tests {
     }
 
     #[test]
+    fn call_log_keeps_the_rate_limit_headers() {
+        let (store, _) = store();
+        store.record_github_call(&call("/a", Some(200))).unwrap();
+        let headers: (Option<i64>, Option<i64>, Option<String>) = store.conn.query_row(
+            "SELECT rate_limit, rate_reset, rate_resource FROM github_calls LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        ).unwrap();
+        assert_eq!(headers, (None, None, None));
+    }
+
+    #[test]
     fn calls_are_stamped_and_read_back_from_a_time_on() {
         let (store, clock) = store();
         store.record_github_call(&call("/old", Some(200))).unwrap();
