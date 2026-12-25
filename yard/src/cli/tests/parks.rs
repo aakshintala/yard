@@ -13,6 +13,7 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
             waiting: Vec::new(),
             note: None,
             by: None,
+            history: false,
         }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),
@@ -2248,7 +2249,7 @@ fn answer_needs_the_questions_park_last() {
     let park = Event::Parked(ParkReport {
         step: Step::Questions,
         reason: ParkReason::Questions,
-        seen: "questions no doc answers, for surveyor: Fade or cut?".to_string(),
+        seen: "questions no doc answers: Fade or cut?".to_string(),
         logs: Vec::new(),
     });
     let (name, payload) = park.to_row().unwrap();

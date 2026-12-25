@@ -358,14 +358,14 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                 .map(|tickets| tickets.len())
                 .unwrap_or(0),
         };
-        let forgetter = config.alerts.host.first().to_string();
+        let forgetter = store.set_up_role(config.alerts.host.first(), None);
         let card = host_card(
             host,
             is_review,
             Timestamp(since),
             Timestamp(now),
             waiting,
-            &forgetter,
+            forgetter.as_deref(),
             &crate::store::Labels::marks(),
         );
         // A worker yardd refused (another version) is down for that reason.

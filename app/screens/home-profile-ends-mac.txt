@@ -36,8 +36,6 @@ home-tickets "" 0 679 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 - "11" 275 691 9 12 bg=#e0e0e0 ink=#e0e0e0
 home-system "" 0 715 300 36 bg=#e0e0e0 ink=#e0e0e0 label="System"
 - "System" 16 723 268 20 empty
-home-reports "" 0 751 300 36 empty label="Reports"
-- "Reports" 16 759 268 20 empty
 side-settings "" 5 676 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020

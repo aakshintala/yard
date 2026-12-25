@@ -22,7 +22,7 @@ Admin is the owner reached through SSH. It is not a new trust: the `yard` uid ca
 
 Each lane has a token of its own, so that no lane can post as another lane on its host and a close revokes one lane only. Peer uid alone cannot name an identity, since roles and lanes may share a uid.
 
-The chief of staff (roles.md section 1, Areas) is a role in this table: it holds a role token, identity `role:<name>`, bound to its own Unix user on the host it runs on. Like any role token it is refused over the network, so its yard commands reach `yardd`'s socket from that user on `yardd`'s host. It also has SSH to the hosts as itself, which is how it repairs a yard that does not answer. Yard does not grant that access and does not check it: it is set up on each host by the owner, outside yard, and nothing in the store records it.
+The chief of staff (roles.md section 1, Areas) is a role in this table: it holds a role token, identity `role:<name>`, bound to its own Unix user on the host it runs on. Like any role token it is refused over the network, so its yard commands reach `yardd`'s socket from that user on `yardd`'s host. It also has SSH to the hosts as itself, which is how it looks at a yard that does not answer. It has no admin rights on any of them: for a repair that needs them it writes the command and the person runs it (setup.md section 6). Yard does not grant that access and does not check it: it is set up on each host by the owner, outside yard, and nothing in the store records it.
 
 Amended: owner 2026-12-19, one role per repo (the chief of staff's identity).
 
@@ -106,6 +106,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `gh-token` (agents App installation token) | | yes | configured repos naming the role as `role`, import `triage` or `second_review.role`; the chief gets every configured repo. Conductor permission set; `workflows` only with the grant and when requested (section 5) | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
 | Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |
 | `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |
+| Issue an enrolment code from a signed-in device (section 4; not built) | yes, always with passkey | | | | | |
 | Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||
 
 Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
@@ -226,7 +227,7 @@ An override is never: the command reworded, split or wrapped to get past the gua
 - A job `yardd` starts on its own host with a lane token, or an activation's job, reaches `yardd` the same way: `YARD_URL` set to `[client] url`, or else `http://` and `[console] listen`, and no `YARD_CONFIG`, so its `yard` is the lane, never admin by the socket. With neither address set such a job does not start, and `yard doctor` fails. `yardd`'s own git gives its helper the config `yardd` was started with and no `YARD_URL`.
 - The global file is rewritten before each git process yard starts whenever it differs from what yard writes, and no git process starts when it cannot be written: a job's edit lasts until the next process at most, and keeping a job from writing it is migration step 5's. Its `url."https://github.com/".insteadOf` lines turn GitHub's two ssh addresses into https, so they go through the helper, and `GIT_ALLOW_PROTOCOL=file:https` refuses every other ssh remote, so the host's own key or agent signs nothing; the install guide clones over https. Git's `GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS` and `GIT_ASKPASS` are dropped from the environment of each process, since they would add a helper or an answer after the file.
 - A lane token that cannot be issued for a launch or a git call, because the store cannot be opened or written, fails that launch or call with the store's error: nothing starts with no `YARD_TOKEN`. A ticket with no live claim has no token and is sent none.
-- At most `MAX_WAITS` (8) `wait` commands are served at once on `/v1/command`, which leaves half the console's connection cap for the console and every other command. A wait past it is answered 503 with a `retry` message at once.
+- At most `MAX_WAITS` (8) `wait` commands are served at once on `/v1/command`, which leaves 56 of the 64 commands it answers at once for every other command; the console's own requests have a cap apart (`console-api.md`, Connections). A wait past it is answered 503 with a `retry` message at once.
 
 ### A worker's token on its link
 
@@ -272,7 +273,7 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 | User | Runs | Owns |
 |---|---|---|
 | `yard` | `yardd` and trusted owner-side role sessions | The store and its directory (0700), backups, the socket (0660, group `yard-clients`), its copy of each worker token (`hosts.<name>.worker_token`, 0600) |
-| `yard-role-<name>`, one per role (not built; below) | That role's runner and sessions | Its home (0700): job folders, temp, saved conversations, its Claude login, its clones |
+| `yard-role-<name>`, one per role (not built; below) | That role's runner and sessions | Its home (0700): job folders, temp, saved conversations, its tool's login, its clones |
 | `yard-worker` | yardd's host's worker and its conductors | The worker token file (0400) |
 | `yard-lane` | The runner: every job, check and git command in a worktree | Worktrees, per-lane temp, the lanes disk paths (0700) |
 | `yard-review` | The review worker | Its worker token file (0600) |
@@ -286,25 +287,266 @@ Where this shows elsewhere: worker.md section 2 resolves `register`'s token in t
 - The units are `deploy/systemd/yard-worker.service` (the worker as `yard-worker`, with the socket and its worker token file) and `deploy/systemd/yard-runner.service` (the runner as `yard-lane`, with no token). Only `yard-lane` touches a worktree, so worktrees need no shared group write and git needs no `safe.directory`.
 - With a `worker_token` on yardd's host, its in-process path is for role activations only, never lane jobs. Role sessions share yardd's uid, the owner's, and have admin access to the store. They use the owner's harness login and role folders, whether or not a worker token is configured. They are trusted owner-side work and deliberately exempt from the in-process lane guard and review-trust guard; neither guard is loosened for lane jobs. The in-process lane path stays for a single-host install and rollback (worker.md section 8), and `enforce = "on"` refuses it.
 - `[service] socket_group` is optional. Unset, the socket keeps the group and the runtime directory the mode they had. Set, the socket is created mode 0660 with that group, and `yardd.service`'s socket-group drop-in (installed only when `socket_group` is set, since a unit cannot name a group that may not exist) sets `SupplementaryGroups` and `RuntimeDirectoryMode=0711`, not 0755: a member of the group needs to pass through `/run/yard` to a path it knows, and nobody needs to list it. Nothing but the socket is created in `/run/yard`.
-- `yard check-perms` prints every path `yardd` relies on (store and its directory, backups, socket, credentials source directory, token files named in config, and the worktrees root as two labelled lines: `yardd`'s `worktrees` key and the runner's root) with owner and mode against the value in INSTALL.md's table. It uses the user names INSTALL.md uses (`yard`, `yard-lane`, `yard-worker`, root) and does not read unit files. Each path has one of three outcomes: a mismatch; "cannot check: <reason>" (no socket, no access, no `yard` user); or "skipped" for an optional path that is not configured. A mismatch exits 1, with or without a cannot-check beside it; a cannot-check alone exits 2; a skip does not change the exit code. A role token file is checked only when the caller can read its owner and mode, and printed as skipped otherwise. It is meant to run as root on yardd's host; on a Mac or a single-host install yardd's host-only lines print as skipped.
+- `yard check-perms` prints every path `yardd` relies on (store and its directory, backups, socket, credentials source directory, token files named in config, and the worktrees root as two labelled lines: `yardd`'s `worktrees` key and the runner's root) with owner and mode against the value in INSTALL.md's table. It uses the user names INSTALL.md uses (`yard`, `yard-lane`, `yard-worker`, root) and does not read unit files. Each path has one of three outcomes: a mismatch; "cannot check: <reason>" (no socket, no access, no `yard` user); or "skipped" for an optional path that is not configured. A mismatch exits 1, with or without a cannot-check beside it; a cannot-check alone exits 2; a skip does not change the exit code. A role token file is checked only when the caller can read its owner and mode, and printed as skipped otherwise. It is meant to run as root on yardd's host; on a Mac or a single-host install yardd's host-only lines print as skipped, except on a Mac home once it is built (below).
 - The review worker has the same split, so that repository code a verify job runs cannot read the worker token, and lanes cannot edit review checkouts. The worker runs as `yard-review` (`deploy/systemd/yard-review-worker.service`, with its token file at 0600), holds the `worker:review` token, and is the only process that appends `review.done` and `verify.done`. The runner runs as `yard-review-run` (`deploy/systemd/yard-review-runner.service`), holds no yard token of its own (each job it runs gets only the reviewer job's token `yardd` minted for it, good for that job's `yard job end`), fetches the pushed commit into a checkout it owns, and runs the review and verify jobs. For the fetch the worker hands it a 1-hour `contents` read token for that one repo, in the git command's environment only. The worker binds each record to the ticket and head `yardd` sent; the runner's reply supplies only the verdict and findings for that job. It uses worker.md's `launch` and `finished` messages, registered with `scope.review`: `yardd` gives each review job it orders a nonce and the head, and writes the job's receipt only from the review worker's own answer that carries them (section 5, Review trust comes from the worker's receipt); a `gh-token` request by `worker:review` names its job and is granted only for the repo of a job with a receipt that has not ended: a job reserved but not sent, one sent with no answer, or one run on a lane host before `trust-on`, has none. The worker asks for that token on `yardd`'s socket (`socket` in its config), or by `url` where it is on another host. A review or verify job already running on a lane host when `trust-on` runs is stopped where it runs and sent again; the conductor routes each launch by the switch as it stands then, so a pass in progress needs no restart. The records are `review.done` and `verify.done` only. A review worker that is down or never connected is a down host: the conductor waits and the down alert fires; a failed job takes the normal retry, then a `job_failed` park.
 - Today every role session yard starts shares yardd's uid and admin access, so one can read another role's token and ratify its own decision under another name. A Unix user per role ends that (below); it is not built.
-- No role user has passwordless sudo, or it can become `yard` and every line above falls. The one exception is the chief of staff's user on yardd's host: the chief deploys `yardd` and looks after the hosts, so it needs sudo there. Its role token is bound to that uid (`--bind-uid`) in a 0600 file, and no lane, check or review job runs as that user.
+- No role user has passwordless sudo, or it can become `yard` and every line above falls. That holds for the chief of staff's user too, `yard-chief` (setup.md section 2), on Linux and on a Mac home. It deploys and rolls back with `yard deploy`, which needs no sudo, since the update helper changes the files; for a service change or a machine's repair it writes the command and the person runs it. A person may grant their own chief admin rights; yard never does, and setup.md section 2 says what that costs. Its role token is bound to that uid (`--bind-uid`) in a 0600 file, and no lane, check or review job runs as that user.
+
+### yardd's host (a Mac)
+
+Decided (owner, P-12828: a Mac with an Apple chip can be yard's home in 1.0, with no other machine; P-12836: start from the Mac install that worked), not built. This part says "a Mac home" for one Mac that is yardd's host and its own lane host. Until the tickets at its end land, the update helper, its config and its install script refuse one, and nothing here changes a Linux install.
+
+Yard's production ran on a Mac until 2026-12-22. The store, the console, the apps, the backups, and the worker and runner under launchd are kept from it. Four things are new: `yardd` has its own account, it starts by itself, no role can read its keys, and updates go through the helper.
+
+Everything below follows this part unless it names a difference: the Linux table and bullets above, "A Unix user per role" and "Lanes share one user".
+
+#### Accounts and folders
+
+| Account | Runs | Owns |
+|---|---|---|
+| `yard` | `yardd` and the programs it starts itself (git, `yard` commands), nothing else: no role session, no agent tool, no check | `/var/lib/yard` (0700: store, backups, its copies of the worker tokens), the App keys (below), the socket's folder |
+| `yard-role-<name>`, one per role yard starts | That role's runner and sessions | `/var/lib/yard-role-<name>` (0700), its runner's socket folder |
+| `yard-worker` | The worker and its conductors | `/var/lib/yard-worker`: the worker token (0400), the lease, the bare repositories |
+| `yard-lane` | The runner: every job, check and git command in a worktree | `/var/lib/yard-lane`: worktrees, clones, temp, the tools' logins |
+| `yard-review`, `yard-review-run` | The review worker; the review runner | As on Linux |
+| root | launchd and the update helper | The programs, briefs, plists, `/etc/yard/yard.toml` and `/etc/yard-update.json` |
+| The person's own account | None of yard. It opens the console and the app, and runs `yard` with a token, or `sudo` by hand | Its home and Keychain |
+
+- The accounts are made as the lane host's are (`deploy/macos/install-users.sh`): with `dscl`, hidden, with no password, each with a group of its own, never in `staff` or `admin`. `yard-clients` has the members it has on Linux, and `yard` is also in `yard-worker` and in each role's group.
+- None of them can open the person's home, which macOS makes 0750 with group `staff`, or the person's Keychain, whose file is in that home. macOS puts every account in some groups by itself, among them one for each folder shared with File Sharing (seen on the Mac's lane account), so a shared folder may be open to yard's accounts. The checks below therefore try real reads and do not trust a list of groups.
+- The chief of staff's session is outside yard, in none of the accounts above. It has no `sudo`, as on Linux. It deploys with `yard deploy start`, which needs none, and what needs `sudo` the person runs. Its session runs in an account of its own, `yard-chief` (setup.md section 2); it is never `yard`, and its token is bound to that account.
+- The socket is `/var/lib/yard-run/yardd.sock`, in a folder of its own (0711, owner `yard`, group `yard-clients`). macOS empties `/var/run` at every start and launchd makes no runtime folder, so the folder is made once, at install. A socket left there by a power cut is harmless: `yardd` replaces one that nobody answers on. A role runner's socket is `/var/lib/yard-role-run/<name>/runner.sock`, folder 0750 with the role's group.
+- Everything sits on the Mac's own disk. An external disk may not be mounted when the services start with nobody logged in (UNVERIFIED), and one mounted with ownership ignored protects nothing.
+- The `PATH` in every plist names only folders that root owns, or for a role's or lane's service its own home. A Homebrew folder belongs to the person's account, so a program there could be swapped by anything running as that person, and `yardd` must not run it.
+
+#### Services
+
+Each is a launchd daemon in `/Library/LaunchDaemons`, owner root, mode 0644, so it runs in the system's own domain with nobody logged in. The worker and runner already do.
+
+| Label | Account | State |
+|---|---|---|
+| `dev.yard.yardd` | `yard` | New |
+| `dev.yard.role.<name>` | `yard-role-<name>` | New, one plist per role: launchd has no template units |
+| `dev.yard.review-worker`, `dev.yard.review-runner` | `yard-review`, `yard-review-run` | New |
+| `dev.yard.worker`, `dev.yard.runner` | `yard-worker`, `yard-lane` | As today |
+| `dev.yard.fiber-hub`, and `dev.yard.fiber-hub.<name>` for a role on Fiber | `yard-lane`; the role's account | The first as today |
+| `dev.yard.update` | root | As today |
+
+Every setting of `deploy/systemd/yardd.service` and its drop-ins, and what stands for it:
+
+| systemd | On a Mac home | What is lost |
+|---|---|---|
+| `Description=` | `Label` | Nothing |
+| `Wants=`, `After=network-online.target` | None: launchd no longer implements `NetworkState`. The worker connects over loopback (`worker_listen = "127.0.0.1:7879"`), and calls to GitHub are tried again. If `worker_listen` names an address that is not up yet, `yardd` ends with an error and is started again | The order. A start may take a few tries |
+| `Type=simple` | launchd's normal way: `yardd` stays in the foreground | Nothing |
+| `User=`, `Group=` | `UserName`, `GroupName` | Nothing |
+| `SupplementaryGroups=yard-clients` | `InitGroups`, on by default: the daemon gets the groups its account is in | Nothing at first. A process holds 16 groups on macOS, about 6 are the system's, and `yard` needs one per role, so past about 7 roles some do not fit. Whether macOS still honours those is UNVERIFIED (ticket 8 tries 20). If not, the role's socket folder takes group `yard`, which a new socket inherits from its folder |
+| `Environment=YARD_CONFIG=…` | `EnvironmentVariables` | Nothing |
+| `RuntimeDirectory=`, `RuntimeDirectoryMode=` (0750, or 0711 with the drop-in) | `/var/lib/yard-run`, made at install, 0711 | The folder is not cleaned at a stop, which `yardd` handles |
+| `LoadCredential=` (both keys) | A folder only `yard` can open, named by `CREDENTIALS_DIRECTORY` (Keys, below) | On Linux a shell as `yard` cannot read the files; here it can |
+| `ExecStart=` | `ProgramArguments`: a shell line that runs the gate, then `exec /usr/local/bin/yardd`, as the other plists do | Nothing |
+| `ExecStartPre=+… yard-update --gate` | The same shell line: `yard-update --gate \|\| exit 1`. It runs as `yard`, not root; `state.json` is readable to all for this | Nothing |
+| `After=yard-update-boot.service` | The gate (Updates, below) | The order; the gate gives the same safety |
+| `Restart=on-failure` | `KeepAlive` with `SuccessfulExit` false, which also starts it at load | Nothing |
+| `RestartSec=5` | `ThrottleInterval` 5 | It counts from the last start, not the last end |
+| `KillMode=process` | `AbandonProcessGroup` true | Nothing: a child outlives a restart, as on Linux |
+| `OOMPolicy=continue` | None | macOS has no such policy. Under pressure it compresses memory and swaps, and may then kill any process |
+| `WantedBy=multi-user.target` | The plist's place in `/Library/LaunchDaemons`, and `RunAtLoad` | Nothing |
+
+Set as well, because launchd's defaults differ: `ExitTimeOut` 90, the time systemd gives a stop; `ProcessType` `Interactive` for `yardd`, the worker and the runners, since launchd slows the CPU and disk of a daemon that names none; `Umask` 077 for `yardd`; and `StandardOutPath` in the account's own folder, since there is no journal. macOS cuts these logs only when told, so the install adds a `newsyslog` rule.
+
+The memory and CPU limits that systemd's `yard-lanes.slice` puts on all lanes together have no launchd form. What is left is yard's own: the job cap, the build slots, and no new job while free memory is under `min_avail_mem_pct`. So one runaway build can slow the whole Mac, which it cannot do to a Linux host.
+
+Start order. launchd starts everything at once, so no service may need another to be up:
+1. Each is turned away at the gate, and tried again, until no install is unfinished.
+2. `yardd` starts without its worker or its role runners, and connects to each when it appears.
+3. The worker tries `yardd` and the runner again until both answer, as it does on a lane host.
+4. A role whose runner does not answer is a failed start of that activation, with the usual hold and alert (`roles.md` section 7). It never falls back to running as `yard`.
+
+#### Keys
+
+- Both App keys, and the app's push key, sit in `/etc/yard/credentials`: owner `yard`, folder 0700, files 0400. `dev.yard.yardd` sets `CREDENTIALS_DIRECTORY` to it. `yard.toml` keeps `key_credential`, and `yardd` needs no change to read them: it already takes a key file in that folder that its own account owns, with no access for group or others (section 5).
+- So the wall is the account. Whatever runs as `yard` can read the keys for as long as it runs, and root can, as on Linux. No role, lane, worker or review account can, and neither can the person's account without `sudo`.
+- The app's push key has no `key_credential` form, so `yard.toml` gives its full path: `[console] apns_key_file = "/etc/yard/credentials/apns.p8"`. On a Mac that already ran `yardd`, the person moves the key there, makes it `yard`'s and 0400, and changes the setting, all before `yardd` first starts as `yard`. A setting left on the old place turns push to the app off where `yard` cannot read it, and `yard doctor` then fails (section 5).
+- That holds only while nothing but `yardd` runs as `yard`. So a macOS `yardd` that runs as the account `yard` is a Mac home, whatever form its keys take. It refuses a config, at start and at a reload, unless every role with activations on has an account of its own, never `yard`, and this host has a `worker_token`, which keeps lane jobs out of `yardd`'s process. It refuses a `key_path` too: both App keys are `key_credential`. A Mac home therefore has no "unset" stage: every role has its own account from the first start, and the undo in point 9 below does not apply. `key_path` stays for tests and a scratch setup, which run as another account and are not a Mac home.
+- With no session running as `yardd`'s user, `enforce = "on"` can be set from the first day. The setup writes it into the first config, so it is on from the first start (setup.md section 1).
+- A Time Machine backup copies the keys. The setup tells the person so and gives the command that leaves the folder out (`sudo tmutil addexclusion -p /etc/yard/credentials`, UNVERIFIED for a folder of another owner).
+
+What was tried on the Mac (macOS 26.6, 2026-12-24), with accounts it already had and no admin rights: the worker's token is a 0400 file owned by `yard-worker`. The worker, a launchd daemon running as that account, reads and uses it with no login session. The lane account, which is in the group `yard-worker` and can list the folder, was refused with "Permission denied". That is the shape the keys take. UNVERIFIED: the same with `yard`'s own folder and with role accounts, since making accounts needs an admin. To run it, save this as `keytest.sh` on a Mac that holds nothing of value, with two ids that `dscl . -list /Users UniqueID` does not show, and run `sudo sh keytest.sh`:
+
+```sh
+set -eu
+D=/etc/yard-keytest P=/Library/LaunchDaemons/dev.yard.keytest
+cleanup() {
+  set +e
+  for u in yt-a yt-b; do
+    launchctl bootout system/dev.yard.keytest.$u 2>/dev/null
+    rm -f $P.$u.plist
+    dscl . -delete /Users/$u; dscl . -delete /Groups/$u
+  done
+  rm -rf $D
+}
+trap cleanup EXIT
+for a in yt-a:488 yt-b:489; do u=${a%:*} i=${a#*:}
+  dscl . -create /Groups/$u PrimaryGroupID $i
+  dscl . -create /Users/$u UniqueID $i
+  dscl . -create /Users/$u PrimaryGroupID $i
+  dscl . -create /Users/$u NFSHomeDirectory /var/empty
+  dscl . -create /Users/$u UserShell /usr/bin/false
+done
+install -d -o yt-a -g yt-a -m 0700 $D
+install -o yt-a -g yt-a -m 0400 /etc/hosts $D/agents.pem
+for t in yt-a:0 yt-b:1; do u=${t%:*} want=${t#*:}
+  cat > $P.$u.plist <<X
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>dev.yard.keytest.$u</string>
+<key>UserName</key><string>$u</string>
+<key>EnvironmentVariables</key><dict><key>CREDENTIALS_DIRECTORY</key><string>$D</string></dict>
+<key>ProgramArguments</key><array><string>/bin/sh</string><string>-c</string>
+<string>exec /bin/cat "\$CREDENTIALS_DIRECTORY/agents.pem"</string></array>
+<key>RunAtLoad</key><true/>
+</dict></plist>
+X
+  launchctl bootstrap system $P.$u.plist || { echo "FAIL $u: bootstrap"; exit 1; }
+  got= n=0
+  while [ -z "$got" ]; do
+    got=$(launchctl print system/dev.yard.keytest.$u |
+      sed -n 's/.*last exit code = \([0-9][0-9]*\).*/\1/p')
+    if [ -z "$got" ]; then
+      n=$((n+1))
+      [ $n -le 60 ] || { echo "FAIL $u: no exit code after 60 tries"; exit 1; }
+      sleep 1
+    fi
+  done
+  [ "$got" = "$want" ] || { echo "FAIL $u: exit code $got, not $want"; exit 1; }
+  echo "$u: exit code $got"
+done
+echo PASS
+```
+
+It should end with `PASS`: `yt-a` read the key (exit code 0) and `yt-b` was refused (1). A job that does not load or finish, or ends another way, prints `FAIL`, and the script removes what it made either way.
+
+Rejected:
+- A program running as root that hands `yardd` the keys at start, or copies them to memory: `yardd` reads a key again for each signature, so the copy must stay readable to `yard` anyway, and the Mac gains a root process of ours that never ends.
+- The system Keychain: it decides by program and signature, and yard's builds are not signed for it, so each update would ask again with nobody there to answer.
+- The key in the plist: any account can read a plist.
+- Files owned by root with group `yard`: works, but rests on that group never gaining a member.
+
+#### Logins
+
+A daemon has no login Keychain, so a role's tool must keep its login in a file in the role's home, as a lane's does (worker.md section 7, D-1254-1), or take a key from the role's own `harness.env` (0600). From each tool's own pages, read 2026-12-24 (among them code.claude.com/docs/en/authentication, learn.chatgpt.com/docs/config-file/config-reference.md and antigravity.google/docs/cli/install; Pi's `providers.md` was read for releases up to 0.83, not the newest), and from INSTALL.md section 11 for Fiber:
+
+| Tool | Login without a Keychain | For a role on a Mac home |
+|---|---|---|
+| Claude Code | `CLAUDE_CODE_OAUTH_TOKEN`, made with `claude setup-token`, good for a year | Supported. Mac lanes run on it |
+| Codex | `~/.codex/auth.json`, with `cli_auth_credentials_store = "file"` | Supported once yard has a driver for it (harness.md) |
+| Fiber | A file under `~/.fiber/credentials/`, from `fiber login codex --device` | Supported, with a hub daemon for that account |
+| Pi | `~/.pi/agent/auth.json` (0600), written by `/login`; or a provider's key in the environment | Supported by its pages; UNVERIFIED in a service account |
+| Antigravity | An account login goes to the Keychain, with no file form given. An API key (`GEMINI_API_KEY`) works without one | Unsupported with a subscription. With an API key, UNVERIFIED |
+| Cursor | `CURSOR_API_KEY`, UNVERIFIED: its pages on this could not be read | Unsupported until shown |
+| Muse | None known | Unsupported |
+
+- An unsupported tool is refused for a role on a Mac home, by name, in the config check and by `yard doctor`. Yard does not unlock a Keychain, log an account in, or run the tool as the person.
+- The person makes each login once per account, so a home with four roles on Claude Code has five tokens, the lanes' included. `yard doctor` says when a login is missing.
+- Seen on the Mac: a Claude Code lane session belongs to launchd's `System` domain and has only the system Keychain. A person was logged in on the screen then, so the case with nobody logged in is likely and UNVERIFIED, and so is a role's long session resumed over days. To test it on the clean Mac below, load a daemon as a role's account, with `StartInterval` 3600, `HOME`, a `PATH` that finds `claude`, and its log in the role's home, that runs these two lines. Restart, log nobody in, and read the log a day later:
+
+```sh
+stat -f 'screen: %Su' /dev/console        # root means nobody is logged in
+. ~/.config/yard/harness.env; export CLAUDE_CODE_OAUTH_TOKEN; claude -p --resume "$(cat ~/session-id)" 'Say how many times I have asked you this.'
+```
+
+`~/session-id` holds the `session_id` that `claude -p --output-format json 'Remember this conversation.'` printed, run in the same folder. Each run should print `screen: root` and a count one higher.
+
+#### Updates and undo
+
+`yard deploy start`, the fifteen minutes to keep or undo, and `yard deploy rollback` work as on Linux (worker.md section 9a). The helper is the same program, run by `dev.yard.update`. It changes as follows:
+
+- Its config may name `store` and `socket` on macOS, and having both makes the Mac yardd's host. The request file is then `yard`'s, as on Linux. Paths are written `/private/var/...`, because `/var` is a link on macOS and the helper follows none.
+- `services` lists, in the order they are started: `dev.yard.yardd`, each role runner, `dev.yard.runner`, `dev.yard.worker`, then the review pair. They are stopped in the reverse order.
+- Copying and undoing the store need no macOS form: the helper stops `yardd`, takes the store's lock, copies the database with its `-wal` file, and lets the new `yardd` migrate. An undo puts both back before the old `yardd` starts.
+- Asking `yardd` which build it runs does need one. On Linux the helper opens the socket's folder and connects through `/proc`. On macOS it checks that no folder in the path is a link or writable by any account but root and `yard`, enters the socket's folder, connects by the bare name, and checks that the other end runs as `yard`.
+- Power cut. launchd starts the helper and every service together. The gate reads `state.json`, finds the unfinished install, and ends each service before it opens anything; launchd tries again every 5 seconds. Meanwhile the helper undoes the install, store included, and starts the services itself. So no build ever opens a store that another build left half migrated, and one whole build is left. Linux gets this from its order at boot, a Mac from the gate alone, so ticket 8 cuts the power at each step.
+- While the disk is locked after a restart (below), none of this runs. It starts when the disk is unlocked.
+- A changed plist, helper or helper config is a step by hand for the person, as on a lane host.
+
+#### Sleep and restarts
+
+A sleeping Mac runs nothing of yard: no job, no alert, no phone app, no console. Everything stops where it is and goes on at wake.
+
+- Asleep for less than the lease (2 hours unless set): jobs go on. A connection to a model or to GitHub has likely dropped, and is tried again by the tool or yard.
+- Asleep for longer: the lease is a time on the clock and passes during sleep. The supervisor sees it within 10 seconds of the wake and stops the job as `lost`; the conductor starts it again and does not count it as a try. The branch and worktree are kept. If the worker renews the lease first, the job goes on instead: both are safe, since nothing else could have taken the ticket meanwhile.
+- Reminders and timed activations that fell due during sleep run once at wake. The helper's fifteen minutes count time awake (UNVERIFIED), so a sleep in the middle of an update does not undo it.
+- A laptop with its lid closed sleeps, on battery always. Yard does not hold the Mac awake.
+
+After a restart, a Mac with FileVault on keeps its disk locked until someone types a password. Until then no service has started, so yard is down and cannot say so. "Nobody has to be logged in" holds from the unlock on: the person may unlock and log out again. On macOS 26 with Remote Login on, the unlock can be done over SSH, with a password.
+
+The person is told all this, by the setup before it installs and by `yard doctor` afterwards. Each line gives a fact about this Mac and a command to run, and yard runs none of them:
+
+| `yard doctor` finds | It says |
+|---|---|
+| The Mac sleeps on power (`pmset -g custom`) | Work stops when this Mac sleeps. To keep it awake while plugged in: `sudo pmset -c sleep 0` |
+| It is a laptop | On battery, or with the lid closed, it sleeps and yard waits |
+| FileVault is on (`fdesetup status`) | After a restart yard starts only once someone has unlocked the disk. For a planned restart, `sudo fdesetup authrestart` unlocks it once |
+| macOS installs updates by itself | It may restart in the night, and yard then waits for the unlock |
+| It does not start after a power cut (`pmset`, `autorestart`) | To start it by itself: `sudo pmset -a autorestart 1` |
+
+These are notes, not failures: `yard doctor` still passes. Turning FileVault off is never suggested. After a wake or a start that follows more than an hour without yard, the status page says from when to when nothing ran.
+
+#### Checks
+
+- `yard check-perms`, run with `sudo`, checks a Mac home in full: the lines for yardd's host are no longer skipped there. It expects the keys' folder to be `yard`'s and not root's, fails on an access list (`ls -le`) on the keys, the store or a token, and lists each role's home, socket folder and group.
+- `yard doctor` adds: every plist is loaded and runs as its account, the build each service runs, a login for each role's tool, a tool a Mac home does not support, and the notes on sleep and restarts.
+- `deploy/macos/check-home.sh`, new, is to a Mac home what `check-lane.sh` is to a lane host. As root it becomes each account in turn, with that account's real groups. It first shows that the right account can reach a thing, so a refusal means something, then that these fail:
+
+| From | Must fail |
+|---|---|
+| Each role, `yard-lane`, `yard-worker` and both review accounts | Reading the store, a backup or an App key; `sudo -n true`; listing the person's home; opening the person's Keychain file; listing each folder shared with File Sharing |
+| Each role | Reading another role's home or token, the worker's token or a lane worktree; connecting to another role's runner; writing its own charter |
+| `yard-lane` | Reading the worker's token or a role's home; writing the lease; connecting to a role's runner |
+| `yard` | Listing the person's home; opening its Keychain file; `sudo -n true` |
+| The person, without `sudo` | Reading the store, a key or any token but its own |
+
+- A clean Mac is a macOS virtual machine on a Mac with an Apple chip, made with a tool on Apple's Virtualization framework such as `tart` or UTM. One image is kept with macOS set up and nothing of yard, and each run starts from a copy. Apple's licence allows two at once on one Mac (UNVERIFIED). A virtual machine shows accounts, keys, services, updates and a power cut. Sleep, the lid and FileVault need a real Mac, once by hand before 1.0.
+
+#### Moving between a Mac and a Linux home
+
+1.0 does not support it. A backup restores onto the same home, or onto a new one of the same kind set up with the same accounts, paths and host names (INSTALL.md, "Restore").
+
+The store itself is one SQLite file that either system reads, and yard's own was moved from a Mac to Linux by hand (P-10565, P-10858). What does not come with it: tokens are bound to account numbers, the config and the store hold host names and full paths, saved conversations and logins sit in the roles' homes, the keys are not in the backup, and passkeys belong to the console's address. Each was dealt with by hand. A command for it waits until somebody needs one.
+
+#### The tickets
+
+Paths are under `yard/`. "Needs" names what must be merged first; numbers are rows of this table.
+
+| # | Ticket | Files | Needs |
+|---|---|---|---|
+| 1 | Make a Mac home's accounts, groups and folders | `deploy/macos/install-users.sh` | t-1728 for the runner's socket and group |
+| 2 | launchd services for `yardd`, the role runners, a role's Fiber hub and the review pair, with the keys' folder and log rules | `deploy/launchd/`, `deploy/macos/` | 1; t-1728, t-1729 |
+| 3 | A macOS `yardd` that runs as `yard` refuses a config with a role that has no account of its own, a missing `worker_token`, a `key_path`, or a tool with no file login | `src/config/load.rs`, `src/config/role.rs`, `src/service/daemon.rs`, `docs/contracts.md` | t-1729, t-1731 |
+| 4 | The update helper with a store on macOS | `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md` | 2; t-1730 |
+| 5 | `check-perms`, `yard doctor` and `check-home.sh` on a Mac home | `src/cli/check_perms.rs`, `src/cli/doctor.rs`, `deploy/macos/check-home.sh` | 2, 3; t-1730, t-1731, t-1732, whose script it follows |
+| 6 | Tell the person about sleep, FileVault and restarts | `src/cli/doctor.rs`, the status page in `console/` | None |
+| 7 | Install steps for a Mac home, with the app's push key moved to the keys' folder and `[console] apns_key_file` set to it | `deploy/INSTALL.md` | 1 to 5 |
+| 8 | Prove it on a clean Mac: the two UNVERIFIED tests above, 20 groups, an update, an undo and a power cut at each step; then sleep and FileVault on a real one | A script in `deploy/macos/`; the results go here | 1 to 7 |
+
+t-1733 (whether a role can loosen its own Claude Code rules) is not needed first. Its answer would hold on a Mac too, where Claude Code's system-wide settings are at another path.
 
 ### A Unix user per role
 
-Decided (P-12472, ratified with conditions in P-12474; D-1727-1), not built: role sessions still run as `yard` until a role's account is set. Once built, each role that yard starts and whose account is set runs in its own Linux account, through its own runner.
+Decided (P-12472, ratified with conditions in P-12474; D-1727-1), not built: role sessions still run as `yard` until a role's account is set. Once built, each role that yard starts and whose account is set runs in its own account, through its own runner. This part is written for Linux. A Mac home follows it with launchd in place of systemd, and with every role's account set from the first start (yardd's host (a Mac), above).
 
 1. Account. `yard-role-<name>`, home mode 0700, in `yard-clients` and a group of its own, whose only other member is `yard`. It has no sudo and is never in the group `yard` or `yard-worker`. The chief of staff's own session is unchanged.
 2. Runner. One system unit per role runs the existing `yard runner --confined` as that account, on its own socket, mode 0660 with the role's own group; `yard-clients` never opens it. It accepts connections only from `yardd`'s user. Refusing only its own uid, as `--confined` does for lanes (worker.md), is not enough: one role could drive another's runner.
 3. What goes through it. Start, stop, messages to a running session, results, and finding running sessions after a `yardd` restart. The role's plain helper jobs run there too. `yardd` opens no file in a role's home.
 4. Token. Each session's token is bound to the role's account and used over the local socket, not the network address. It is refused from any other account.
 5. Files the role may read but not change. Its charter, the authority file, and the hooks and permission rules `yardd` writes for each session. They sit in a folder `yardd` owns, outside the role's home.
-6. Files the role owns. Job folders, temp, saved conversations and saved memory, its Claude login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run. `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
+6. Files the role owns. Job folders, temp, saved conversations and saved memory, its tool's login and its own clone of each repo it uses. Conversations move with the role. At the move an admin copies the role's saved conversations and saved memory, and only that role's, to its new account, as root and while none of its sessions run. `yardd` does not do the copy, since it opens no file in a role's home. The next activation on a subject follows the usual resume rules (`roles.md` section 3, Resume): it resumes the copied conversation, and starts fresh with a full brief if that fails. Resuming from another account is untested until the VM proof below.
 7. Building. Role accounts get no Rust tools and no access to lane worktrees. A role that must build uses `yard job run --slot`.
 8. Keys and settings. Every role account, not only Fiber's, has its own SSH key for its test machine: `fiber-qa` for Fiber's role and `yard-test` for yard's. It also has the matching SSH config block, with its `IdentityFile` path changed to that key, the `known_hosts` entries, and the `.gitconfig` settings: name and email, the `yard credential` helper, and the rewrite from SSH to HTTPS. Each key leaves `yard`'s home only after login works from the new account, and for `fiber-qa` a test push too.
-9. Switch. Fiber's role moves first. Yard's role follows after a day without trouble, so it can still fix yard if the first move breaks something. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
+9. Switch, on a Linux host; a Mac home has no unset stage. Fiber's role moves first. Yard's role follows after a day without trouble, so it can still fix yard if the first move breaks something. A per-role setting names the account. Unset means the role runs as today, so roles move one at a time. A change to a role's account is refused while one of its sessions runs. Undo: with `enforce` `off` or `warn`, unset the role's account setting. With `enforce = "on"`, turn `enforce` down first. Before going back to a build that does not know the setting, take the setting out.
 10. Enforcement. `enforce = "on"` is refused while any role session would still run as `yardd`'s user.
+11. Tools with no permission reviewer. A role may run on one only with its account set and `enforce = "on"`; config load refuses it otherwise (D-1780-1; harness.md, "What limits a role with no reviewer").
 
 Deploys: before the first role moves, every role runner is in the update helper's `services`, behind its gate, and checked by `yard doctor`.
 
@@ -314,9 +556,61 @@ Two more tests, both passed before any role moves. Each needs a real harness log
 - A conversation started under the old account resumes in the new one with its memory.
 - A conversation is deleted on purpose, and the role starts again from yard alone. What it no longer knows is listed, and whatever matters becomes a ticket on what yard keeps.
 
-Not closed by this: a role can still change its own Claude settings in its home, as it can today.
+Not closed by this: a role can still change its own tool's settings in its home, as it can today. How far a root-owned file would close it for Claude Code is below (Managed settings and the role rules).
 
-Cost: one Claude login per role, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+Cost: one login per role to the tool it runs on, done by the owner. Creating the accounts, logins and tokens is on the keep list, so nothing is created on rh2 until the owner says yes to that exact question.
+
+### Managed settings and the role rules (2026-12-24)
+
+The question (t-1733): can Claude Code's managed settings, in a file only root can write, hold the permission rules of role sessions once roles have their own accounts? On Linux the file is `/etc/claude-code/managed-settings.json`, with fragments in `managed-settings.d/` ([managed settings](https://code.claude.com/docs/en/managed-settings)).
+
+**Answer: deny, ask and hooks, yes. Allow and auto-mode rules can be written there, but a role can still add its own.** The file is one policy for every account on the host.
+
+**Evidence.** "Docs" is the published documentation read on 2026-12-24, which describes releases newer than the one tried. "Trial" is Claude Code 2.1.337, the version the harness contract tests were recorded on (yard pins none: harness.md), run with `-p` in a throwaway `bwrap` sandbox with its own `/etc` and home, against a local fake model API. No real host's settings were read or changed.
+
+| yard's rule | Can the file hold it? |
+|---|---|
+| Deny, ask | Yes. A deny at any level cannot be overridden ([permissions](https://code.claude.com/docs/en/permissions)). Trial: a managed deny beat allow rules from the user, trusted project, local, `--settings` and `--allowedTools`; a managed ask beat a user allow. |
+| Allow | Yes, but lists from every level add up, so a role can add more. `allowManagedPermissionRulesOnly` drops every other level's allow, ask and deny ([settings reference](https://code.claude.com/docs/en/settings-reference)), those `yardd` passes included (docs; the trial showed the dropped allows). |
+| Hooks | Yes. Trial: a managed `PreToolUse` hook that blocks still blocked with `disableAllHooks` set by the user, project or `--settings`. `allowManagedHooksOnly` stops other hooks (trial: a user hook), so it would stop the compaction hooks `yardd` writes (roles.md; docs, [hooks](https://code.claude.com/docs/en/hooks)). |
+| Auto mode (`autoMode`) | Entries yes, a fixed set no. Levels are combined and a later `allow` can override a managed `soft_deny`; the docs call this not a hard boundary ([auto mode](https://code.claude.com/docs/en/auto-mode-config)). Trial: user and managed entries were both in the merged rules, also under `allowManagedPermissionRulesOnly`; project and local entries were not. A list without `"$defaults"` replaced the built-in one. |
+
+Today `yardd` writes no allow or deny rules of its own for a session. It passes the owner's auto-mode rules and authority file to activations with `--settings`, and writes the compaction hooks (roles.md).
+
+**Does it win, and can it be turned off?**
+- Managed settings rank above the command line, local, project and user settings ([settings](https://code.claude.com/docs/en/settings)). The documented exceptions for lower levels are for stricter values, and none removes a deny, ask or hook.
+- Trial: the managed deny held with `bypassPermissions`, `--dangerously-skip-permissions`, `--permission-mode auto` (yard's mode), `--bare`, `--safe-mode`, empty `--setting-sources`, and another `HOME`, `CLAUDE_CONFIG_DIR` or `CLAUDE_CODE_MANAGED_SETTINGS_PATH`.
+- A pattern rule is not a boundary. Trial: with `Bash(touch:*)` denied, `/usr/bin/touch` was blocked, but `sh -c 'touch …'` and a `python3 -c` that made the file ran.
+- A hook's script gets the role's environment. Trial: a hook that called `id` by name was fooled by a `PATH` in the role's user settings; `/usr/bin/id` was not.
+- It binds Claude Code only. A program the role runs that is not Claude Code, or an altered copy of Claude Code, does not have to read the file. The other harnesses are not covered.
+- Server-managed settings from a claude.ai Team or Enterprise organization rank above the file, which is then ignored apart from a few keys ([server-managed settings](https://code.claude.com/docs/en/server-managed-settings)). UNVERIFIED: whether any account a role uses, or could log in to, delivers them.
+
+**Who it binds, and can roles differ?** Every account: lanes, review runner, roles, the chief, the owner's own sessions on that host, and activations. Allow rules or the owner's auto-mode rules there would widen all of them, lanes included. The two "only" locks would drop the owner's own rules and hooks. The chief has sudo, so root ownership does not stop the chief's session changing the file. A static file has no per-account part, but two things can tell accounts apart:
+- A hook that tests `/usr/bin/id -u`. Trial: it blocked one uid and not another.
+- [`policyHelper`](https://code.claude.com/docs/en/settings-reference#policyhelper), a root-owned program the file names, which prints the managed settings at startup. Trial: it gave one uid a deny, or the rules lock, and another nothing. A `PATH` in user settings did not fool a helper that called `id` by name; one in the process's environment did, so it needs full paths too.
+
+**A version update, or a broken file.** The file is outside the install, so an update leaves it. What a release does with a key or a bad value has changed between releases ([managed settings](https://code.claude.com/docs/en/managed-settings), "Invalid entries"), so a deny needs trying again after an update. Trial on 2.1.337:
+
+| State of the file | What happened |
+|---|---|
+| Not valid JSON, in the file or a fragment | Claude Code refused to start, on every account |
+| Broken while a session ran | The session ended with an error |
+| Empty, missing, or deleted while a session ran | No rules, no error |
+| Not readable by the account | An error was printed; the session ran without the rules |
+| `deny` not a list | A warning; that key was ignored and the command ran |
+| One bad entry in `deny`, a bad value elsewhere, or an unknown key | The good rules held |
+| A hook whose script is missing or exits 1 | The command ran |
+| `policyHelper` exits 1 | Claude Code refused to start |
+| Deny added or removed while a session ran | Applied to that session |
+
+**Recommendation: use part of it, when role accounts are built, if the owner says yes.**
+- A root-owned `policyHelper` that emits, for `yard-role-*` accounts only, the deny and ask rules of that role, and nothing for any other account. Those rules then also bind a session the role starts itself, without `yardd`'s flags.
+- No allow rules, no `autoMode` and no `disableAutoMode` in it (the last would leave yard's auto-mode sessions waiting for approval; trial: the command then needed approval).
+- No "only" lock yet. Locking role accounts would stop a role adding allow rules and hooks, but the helper would then have to emit every rule and hook `yardd` gives the session.
+- The gap that stays: a role can still widen its own allow and auto-mode rules. What protects the host is the role's Unix account, not these rules.
+- The cost: a helper that fails stops Claude Code for every account on the host.
+
+UNVERIFIED: the Mac (its file is under `/Library/Application Support/ClaudeCode/`); interactive sessions; releases other than 2.1.337; how a real auto-mode classifier weighs the combined rules (only the combined list was read); a real root-owned file (the trial used a read-only mount); whether a role's own hook or mod can rewrite a tool call to get past these rules.
 
 ### Lanes share one user
 
@@ -325,6 +619,8 @@ Lanes on a host share one user, `yard-lane`:
 - This is accepted: a borrowed lane token carries only the lane permission set, every request is recorded with the token's identity and address, and a push to another lane's branch shows in that lane's diff and goes through the review worker's review of the pushed commit.
 
 ### The Mac, a lane host like the others
+
+This part is about a Mac whose yardd runs on another machine. A Mac that is yardd's host too is above, "yardd's host (a Mac)"; its worker and lanes run as here.
 
 The Mac is installed as a box is (t-1254, INSTALL.md section 11): its own `yard-worker` and `yard-lane` users, made with `dscl`, neither in `staff` or `admin`; the worker and the runner as launchd daemons; every job, check and git command as `yard-lane`. A Mac lane reaches what a lane on any host reaches: other lanes' worktrees and lane tokens on the Mac. It cannot read the worker token, write the lease, list the owner's home or open the owner's Keychain (`deploy/macos/check-lane.sh` shows each). The store, the App keys and the role tokens are on yardd's host only, and the Mac's git uses 1-hour tokens from `yardd` (worker.md section 3). So the Mac sets `only_marked = false` and claims any ticket, `outside` ones included.
 
@@ -365,7 +661,7 @@ Writes come in two tiers. The signed tier is off unless `[console] signed_writes
 - A session write is recorded on the board with the session's credential label and `signed: false`; a signed one with `signed: true`.
 - An owner answer counts as approval of a keep-list item when it is `signed: true`, when it is an answer in session that the owner has confirmed (section 4a), or when it is a console answer to a question with `keep_list` set, made while `signed_writes` is off. A role that asks for such an approval without setting `keep_list` gets an answer that does not count, so the flag cannot be left off to skip the prompt. `yard read --decisions` shows the field.
 - `yard owner revoke <id>` ends that credential's sessions. `POST /auth/logout` ends the current one.
-- The console's routes are `/auth/enrol`, `/auth/login` and `/auth/logout`. Config: `[console] rp_id`, `origin`, `session_days = 7`. `yard owner enroll` and `yard owner revoke` are admin only.
+- The console's routes are `/auth/enrol`, `/auth/login` and `/auth/logout`. Config: `[console] rp_id`, `origin`, `session_days = 7`. `yard owner enroll` and `yard owner revoke` are admin only. The routes that approve an app and issue a code from a signed-in device are designed below and not built.
 - A typed yes or no. With `signed_writes` off, the owner's reply, made in a live session, is recorded as the answer to an open question with `keep_list` set when the whole text is yes or no: trimmed, without case, and without one closing full stop or exclamation mark (D-1415-1, D-1415-2).
   - The question is the one the reply names. A reply that names no post counts only when exactly one such question is open in the thread, and only when that question is the newest post a role wrote there: a yes or no after a later post by a role is a plain reply. The question stays open, and the role is told so with the reply, on the line before the quote: a yes must quote the question or follow it directly. What the role is told goes by the thread as it stood when the owner replied, so later posts neither add nor remove it; when the question has been settled since, it says that. A yes or no that quotes the question answers it wherever it is. Posts by the owner and events by yard do not count as a role's. Two open questions answer neither.
   - A question that offers choices takes the word only when exactly one option is for it: its key is the word, or its label is the word or starts with it followed by a comma, a full stop, a colon or a dash ("Yes, delete it"). An en or em dash may have spaces before it; a hyphen must have one, so "No-op for now" is not a no (D-1487-1). With no such option or several, the question stays open, and the role is told with the reply that no single option matched the word.
@@ -396,6 +692,116 @@ Recovery: a lost passkey is revoked with `yard owner revoke <id>` and replaced w
 Library: `webauthn-rs`, since the CBOR, COSE and origin checks are where hand-written WebAuthn verification hides bugs.
 
 Passkeys: one is enough, enrolled from the phone. A passkey kept in a synced store (a phone's cloud keychain, a password manager) is already on the owner's other devices and outlives the phone. A second can be enrolled at any time with another code. A lost passkey is recovered over SSH, as above.
+
+### Signing in through the browser, and by QR code
+
+Designed in t-1784, not built. A device whose app cannot use a passkey (Linux) signs in by the owner approving it in their own browser; a new phone is added by scanning a QR code. Both are one page with one set of rules. The passkey stays the only way in: no password, no account with us. The routes, with their inputs, answers and refusals, are in `console-api.md`, Passkey.
+
+One page file is served at two addresses, and the address decides what it shows: `/enrol` adds this browser's passkey for a one-time code, `/approve` lets an app in. Rules for both:
+- The page works only at `[console] origin`, and only a browser on the tailnet can load it.
+- What the page is given comes after the `#` in its address, which a browser never sends to a server. The page's first act, before any request, is to read it and take it out of the address with `history.replaceState`.
+- It asks for the passkey only after a press, never on load. It shows text it was given as text, and it cannot be framed.
+- A code is stored as its SHA-256 only, works once, and is never logged.
+
+#### Approving an app from the browser
+
+The known weakness of approving in a browser is a person approving a request someone else started: in the device flow (RFC 8628, section 5.4) whoever started the request collects the session, and the standard offers only warnings against it. So the session here needs two things that meet only on the computer that asked: a secret the app keeps, and a code sent to that computer's own loopback address by the browser that approved. A request started on another computer gets nothing, even when the owner approves it.
+
+1. The owner presses "Sign in" in the app. The app makes a random 32-byte verifier, which it keeps in memory and shows to nobody, its `challenge` (base64url of the verifier's SHA-256) and a random `state`. It listens on `127.0.0.1`, on a free port, for this request only. It posts the `challenge` and its name, such as "Yard on <computer>", to `yardd`, which keeps the request for 5 minutes from then, by its own clock. After that it can be neither approved nor collected, however often the link is opened. A request already waiting is not started again, so its time cannot be put back.
+2. The app opens the browser at `<origin>/approve#challenge=<challenge>&port=<port>&state=<state>&app=<name>`. It shows a check code of six characters, made from the SHA-256 of the challenge.
+3. The page makes the same check code and shows: "<name> asks to sign in to Yard", the check code, and "Approve only if you just pressed Sign in in the Yard app on this computer and it shows this code." The name is the app's own claim, and the page says so. The buttons are "Approve" and "Refuse".
+4. "Approve" asks for the passkey. The assertion is over a challenge issued for this approval alone (its action is `approve`, the app's challenge and the name), so an assertion made for a sign-in or a write cannot approve, and an approval's cannot sign in or write. Only `[console] origin` is accepted in it. `yardd` gives that challenge, and takes the approval, only while the request it was told of in step 1 is waiting, with that name; an approval ends the request, so a link approves once.
+5. `yardd` answers the page with a one-time code bound to the app's challenge. The page goes to `http://127.0.0.1:<port>/answer?code=<code>&state=<state>`. It builds that address from the port alone (a whole number, 1024 to 65535), so a link cannot name another host.
+6. The app ignores an answer whose `state` is not its own and goes on waiting. For its own, it posts the code and the verifier to `yardd` and gets a session token, once. It then answers the browser with a small page of its own and closes the port.
+
+- Proof that the request is the app's own: the verifier. The code alone is worth nothing, so an answer caught on the way (another program on the port, the browser's history) gives no session. `state` is no secret; it only sorts out stray answers.
+- Spotting someone else's request: the page is refused when the browser says a web page sent it there. A load of `/approve` whose `Sec-Fetch-Site` header is anything but `none` gets 403 and "Open this from the Yard app." A browser sends `none` when no page asked, as when an app opens an address; a request without the header passes. This does not catch a link pressed in a mail or chat program that is not a web page: there the check code, which no app on the screen shows, is what the owner has to go by. UNVERIFIED in Chrome and Firefox on Linux: the Linux app's ticket tries it first.
+- Approving signs in the app and not the browser: the page gets no cookie.
+- The session is an ordinary one: `session_days`, ended by `POST /auth/logout` or by revoking the passkey that approved it. `yardd` logs each approval with the app's name and the passkey's label; there is no alert, as with any sign-in.
+- It works only when the browser and the app are on one computer. In a browser elsewhere the last step finds nothing listening, and no session is made.
+- It is for an app that cannot use a passkey itself. The Mac and iPhone app keep their own sign-in (app.md, Sign-in), and the web version uses the passkey in its own page.
+
+| What runs out | After |
+|---|---|
+| The request, from step 1, in `yardd`: the app's wait, the approval and the collection | 5 minutes, the one-time code included |
+| The passkey prompt's challenge | 2 minutes, as every challenge |
+| The one-time code | 60 seconds or the request's end, whichever is first, or one use, right or wrong |
+
+| What happened | The page shows | The app shows |
+|---|---|---|
+| Approved | The app's own page: "Yard is signed in. You can close this tab." | It is signed in, and the refused write is sent once, as after any sign-in |
+| "Refuse" pressed | The app's own page: "Refused. Nothing was signed in." (the page goes to `/answer?error=refused&state=<state>`) | "Sign-in was refused in the browser." with "Sign in" |
+| The passkey prompt cancelled | "Not approved. Try again, or refuse." | Still waiting |
+| Five minutes passed, or the request was already approved | On the press of "Approve", with no passkey prompt: "This request has run out. Press Sign in in the Yard app again." and no buttons | "Sign-in ran out. Press Sign in to try again." |
+| `yardd` did not take the request at step 1 | No page is opened | "Sign-in could not start. Press Sign in to try again." |
+| The code was too old or already used | The app's own page: "Not signed in. Go back to the Yard app." | "Sign-in did not finish. Press Sign in to try again." |
+| The address is missing a part, or a part is malformed | "This link is not complete. Press Sign in in the Yard app again." | Still waiting |
+| No passkey is registered | "No passkey is registered for Yard yet. Run yard owner enroll on the yard host." | Still waiting |
+| Nothing listens on the port (the app was closed, or the browser is on another computer) | The browser's own "cannot connect" page | Nothing, or still waiting |
+
+While it waits, the app's sheet says "Approve this in your browser", with the check code, "Open the browser again" and "Cancel". "Cancel" closes the port.
+
+UNVERIFIED: that Chrome and Firefox follow a move from the console's `https` page to `http://127.0.0.1` without a warning, and that `xdg-open` keeps what follows the `#`. If either fails, this part of the design comes back before the app is built.
+
+Rejected:
+- The device flow: the app asks `yardd` until the request is approved, and is given the session. The request `yardd` keeps here only times it out; it yields nothing without the loopback code. Whoever starts the request collects the session, so one careless approval gives a stranger the owner's session.
+- The owner copying a code from the page into the app. It needs no loopback, but a person can be talked into reading a code out.
+- Typing the check code into the page. Whoever sends a false link sends its code with it.
+- A link with a scheme of the app's own (`yard://`). Any program can register the same scheme, and loopback needs nothing installed.
+
+#### Scanning to enrol
+
+- `yard owner enroll --label <name>` prints the code, the address `<origin>/enrol#<code>` and a QR code of that address, drawn in text blocks. With no `[console] rp_id` it prints the code alone. The code is as today: 80 random bits, one use, 10 minutes.
+- Out of logs and history. The code follows the `#`, so it is in no request line, and `yardd`, `tailscale serve` and a `Referer` never see it there. It travels only in the body of the two enrol requests. The page takes it out of the address before anything else, which clears it from that tab's history. A browser may still have written the full address to its own history or synced it (UNVERIFIED); what is left there is dead once used, or after 10 minutes.
+- The page shows "Add this device to Yard" and one button, "Add this device", since a browser may refuse a passkey prompt nobody pressed for. Opened with no code, it shows the field to type one, as today.
+- The browser it was scanned in is signed in, and only that (D-1784-1). `POST /auth/enrol` carries `"sign_in": true` from the page. `yardd` then makes the session in the transaction that uses the code and stores the passkey, and the answer sets the session cookie. The page goes to the web version, `/app/`, with no second passkey prompt. The code and a user-verified passkey creation are enough to start it: whoever holds both could sign in straight after.
+- `"sign_in": true` is taken only when the credential's client data names `[console] origin`. The app's origin, `https://<rp_id>`, which an enrolment without it may use, is refused. With the console on port 443 the two are the same text, so there it is the flag that tells them apart: the app does not send it, and its "Enrol with a code" adds the passkey and does not sign in, as app.md has it.
+- A phone that already holds a synced passkey for Yard cannot make a second one in the same store. The page then says "This device can already sign in to Yard." with "Sign in", which opens `/app/`. The code stays good.
+- A code that is wrong, used or expired: "That code is wrong, used or expired. Make a new one." A cancelled prompt leaves the page as it was, with the code still good until its 10 minutes are up.
+- The phone must be on the tailnet before it scans, or the page does not load. `yard owner enroll` and the sheet that shows a QR code both say so.
+
+The installed Mac or iPhone app keeps its own session. To use it after scanning, the person opens it and presses "Sign in". Apple's documentation says an app may use passkeys only for a domain it is associated with, and that those passkeys are iCloud Keychain credentials; the app is associated with `rp_id`, which is what a passkey made on the page belongs to. So the passkey should be offered there, but Apple does not say in so many words that one made in a browser is offered in an app, and nobody has tried it: UNVERIFIED. If it is not offered, "Enrol with a code" in the app still works.
+
+Yard added to an iPhone's home screen may not share Safari's session. If it does not, the person signs in there once with the same passkey. UNVERIFIED until t-1791 tries it.
+
+Rejected: passing the session from the page to an installed app. It puts a secret in a link that another app or a log could catch, and needs code in each app, to save one passkey prompt (D-1784-1).
+
+#### Showing the QR code from a signed-in computer
+
+- "Add a device" in Settings asks for a name for the new device, then for the passkey, then shows the QR code, the same address and code as text, and the minutes left.
+- `yardd` issues a code only for a live session and a fresh passkey assertion over that very request, even with `signed_writes` off. A session alone never gets one, so a stolen session cannot become a passkey. This is the one write whose assertion no setting turns off.
+- The code is in that one answer and is not shown again; "New code" asks for the passkey again. A new code ends the unused one the same passkey issued before, and revoking a passkey ends the unused codes it issued.
+- Recorded: the code's row names the passkey that issued it (`issued_by`, NULL for one made on the host), and the new passkey's row carries that on (`added_by`).
+- The alert: every passkey added, by either route and from the page or the app, writes one `alert` from `yardd` to the owner, in the transaction that stores it: "New device added: <label>", then "With a code made on the yard host." or "With a code from <label of the issuing passkey>.", then "Not you? Remove it in Settings, or run yard owner revoke <id> on the yard host." It is a thread root like any alert to the owner.
+- The sheet watches the passkey list and changes to "Added: <label>" when the device is in.
+- An app that cannot use a passkey cannot make the assertion. On Linux "Add a device" opens the web version in the browser, where the owner does it. For the same reason, with `signed_writes` on the Linux app cannot send signed writes; they are made in the web version.
+
+#### The web version's session
+
+It uses the console's session cookie. It signs in with `POST /auth/login` without `"token"`, so the browser holds the session, a reload keeps it, and an enrolment made on the page is already signed in when `/app/` opens. The cookie is `HttpOnly`, so the app cannot read it; it learns whether it is signed in from its first read, which answers or gives 401 `sign_in`. `POST /auth/logout` ends it.
+
+Rejected: a token kept in the browser's storage, as the installed app keeps one in the Keychain. Any script that ran in the page could read it and take it away.
+
+#### Stored
+
+One new migration:
+- `app_requests`: `challenge` (the app's), `name`, `expires_at`. A row is deleted by the approval, in the transaction that stores its code; one that has run out is dead, and the next start removes it.
+- `app_approvals`: `code_hash`, `challenge` (the app's), `credential_id`, `name`, `expires_at`. A row is deleted by the attempt that collects it, in the transaction that makes the session.
+- `owner_enrolments.issued_by` and `owner_credentials.added_by`: a passkey's id, or NULL.
+
+These too are hashes and names, not secrets.
+
+#### The tickets
+
+The first lands before the other two, which run side by side.
+
+| Ticket | What it does | Files |
+|---|---|---|
+| 1. The shared page | `/enrol` and `/approve` as one page; the approve and collect routes; signing in at enrolment; the alert for each new passkey. Until `/app/` is served (t-1783), a finished enrolment stays on the page and says "This device is added and signed in." | `yard/console/connect.html` and `connect.js` (in place of `enrol.html` and `enrol.js`), `yard/console/home.html`, `yard/console/check.sh`; `yard/src/service/console.rs`, `yard/src/service/console/passkey.rs`, `yard/src/service/console/tests/`; `yard/src/store/owner.rs`, a migration in `yard/src/store/migrations/`; `yard/docs/contracts.md` (Console: the pages and the `/auth/` routes) |
+| 2. The Linux app | First tries the UNVERIFIED points of the approval above. Then the listener, opening the browser, collecting the token, and the sheet's words. Keeping the session across a restart is a ticket of its own | `app/src/platform.rs`, a new file under `app/src/platform/`, `app/src/client/auth.rs`, `app/src/ui/signin.rs`; `yard/docs/design/app.md` |
+| 3. The QR code | The QR code and address in `yard owner enroll`; the route that issues a code, with its always-signed tier; the "Add a device" sheet | `yard/Cargo.toml` (a QR crate), `yard/src/service/owner.rs`, `yard/src/service/console/passkey.rs`, `writes.rs` and `settings.rs`, `yard/src/store/owner.rs`; `app/Cargo.toml`, `app/src/client/auth.rs`, `app/src/ui/settings.rs`, a new sheet beside `app/src/ui/enrol.rs`; `yard/docs/contracts.md` (Console: the write tiers) |
+
+Tickets 2 and 3 both touch `app/src/client/auth.rs`, each adding calls of its own. The web version's use of the cookie goes with the ticket that builds its sign-in.
 
 ## 4a. An answer given in a role's session
 
@@ -485,9 +891,10 @@ What this gives up. A session's record can replace a console answer, a keep-list
 
 ## 5. The two GitHub App keys
 
-Role activations are trusted owner-side sessions sharing yardd's uid and admin access to the store, including with a service-host worker token. They need the owner's harness login; a Unix user and a login per role are decided and not built (section 3, A Unix user per role). The review-trust and enforcement guards continue to cover in-process lane jobs, not these role sessions.
+On a Linux host today, role activations are trusted owner-side sessions sharing yardd's uid and admin access to the store, including with a service-host worker token. They need the owner's harness login; a Unix user and a login per role are decided and not built (section 3, A Unix user per role). On a Mac home each role has its own from the first start. The review-trust and enforcement guards continue to cover in-process lane jobs, not these role sessions.
 
-- On yardd's host both PEM files sit in a root-owned directory, mode 0400. The `yardd` unit loads them with systemd's `LoadCredential=agents.pem:<path>` and `LoadCredential=reviewer.pem:<path>`. systemd copies them to a directory only the running service can read. A shell as `yard` cannot read the source files.
+- On yardd's host (Linux) both PEM files sit in a root-owned directory, mode 0400. The `yardd` unit loads them with systemd's `LoadCredential=agents.pem:<path>` and `LoadCredential=reviewer.pem:<path>`. systemd copies them to a directory only the running service can read. A shell as `yard` cannot read the source files.
+- On a Mac home, decided and not built, launchd has no `LoadCredential=`. Both files sit in `/etc/yard/credentials`, which only `yard` can open (folder 0700, files 0400, owner `yard`), and the `dev.yard.yardd` plist sets `CREDENTIALS_DIRECTORY` to it. A shell as `yard` can read them there, so nothing but `yardd` runs as `yard` (section 3, yardd's host (a Mac), Keys). The rest of this section holds for both.
 - Config: `[github.agents] key_credential = "agents.pem"` (and the same for `reviewer`), read from `$CREDENTIALS_DIRECTORY`. yardd's host uses it in place of `key_path`; `key_path` stays for tests and the scratch setup. Each App has exactly one of `key_path` and `key_credential`, or the config fails to load. `deploy/systemd/yardd.service` has `User=yard` and both `LoadCredential=` lines.
 - `yardd` keeps the key in memory only while signing a JWT.
 - Agents App tokens reach the conductor and lanes through `yard gh-token --repo owner/name`, which returns a 1-hour installation token limited to that repo and to the caller's permission set:
@@ -499,7 +906,7 @@ Role activations are trusted owner-side sessions sharing yardd's uid and admin a
   - admin: any configured repo, the conductor's permission set, never `workflows`.
 - `yard gh-token` prints the bare token; with `--json` it prints `{token, expires_at}`. The socket and HTTP command answers that JSON. `expires_at` is the ISO 8601 UTC string GitHub gives. Each call goes to `github_calls` with the actor.
 - `worker:review` gets `gh-token` only once review trust is on, only for the repo of a review, behaviour review or verify job `yardd` launched on it, and only after the review worker's receipt for that job is recorded (Review trust comes from the worker's receipt, below). A job that is reserved but not sent, or that ran in a lane before `trust-on`, gets no token.
-- The config load does not read a `key_credential`. `yardd` reads it at startup and refuses to start when `$CREDENTIALS_DIRECTORY` is unset or the file is missing. `yard doctor` asks `yardd` which keys it loaded; with `yardd` down it says it cannot check and that systemd loads the key.
+- The config load does not read a `key_credential`. `yardd` reads it at startup and refuses to start when `$CREDENTIALS_DIRECTORY` is unset or the file is missing. `yard doctor` asks `yardd` which keys it loaded; with `yardd` down it says it cannot check and that systemd loads the key (on a Mac home, that `yardd` reads it from its keys' folder).
 - A `key_credential` file systemd gives a `User=` service is root-owned with its access in an ACL, which `stat` shows as 0440. So a key file directly inside `$CREDENTIALS_DIRECTORY` that root owns, with no access for others and no write for group, is read in any mode; every other key file needs no group or other bits (t-1422, `push::apns::mode_allows`). The Yard app's push key (`[console] apns_key_file`, app.md Notifications) follows the same rule. `yardd` gives why it refuses that key in its status (`push`, with `off` and `key_refused`). It tries the key at each ask, from the config in force, as each send does, so a chmod or a config reload shows without a restart; and it tries the key even while another `apns_*` setting is unset. `yard doctor` asks it: a refused key fails with that reason; a loaded one passes; with `yardd` down, or an older `yardd` that does not answer, it passes and says it cannot check. Unset, push is off and the check passes. The answer never carries the key or its contents (D-1422-1).
 - A role activation's git uses its activation token and the network API, with its own git config and a helper without `--socket`; it never falls back to the socket's admin identity. yardd's git and lane, review and worker jobs retain their existing helpers.
 - `yard credential` is a git credential helper that calls `gh-token` for the remote's repo, so a long lane never holds a stale token. It reaches `yardd` by what its environment and config give it: the network API when `YARD_URL` or `[client] url` is set (section 2, The network API), the socket otherwise. It speaks git's credential helper protocol for `get` only; `store` and `erase` do nothing. The token it presents decides what it gets back: the lane's token gets `contents` read, the worker's own token gets the conductor's set. Git sends a helper no URL path by default, so the worker sets `credential.https://github.com.helper = !yard credential` and `credential.https://github.com.useHttpPath = true` in each worktree, a reused one included. Until the network API is in place, a local job reaches `yardd` only by the socket and a check's environment is clean, so the launch puts the config on the command line, and names the `yard` binary it is running by absolute path, since a check's `PATH` need not hold yard's directory: `!'<yard>' --config '<yard.toml>' credential`. An empty `helper =` comes first, on purpose: it drops any helper configured earlier, so a stale one cannot hand a lane a long-lived token. The helper answers only `protocol=https`, `host=github.com` and a `path` of `<owner>/<name>` or `<owner>/<name>.git` naming a configured repo; for anything else it prints nothing, so git falls through and gets no token. `gh` gets `GH_TOKEN="$(yard gh-token --repo owner/name)"`.
@@ -507,7 +914,7 @@ Role activations are trusted owner-side sessions sharing yardd's uid and admin a
 - The reviewer key never leaves `yardd` and has no command. `yardd` posts `yard/review` on a commit when the store shows the reviews on that ticket recorded on that exact head with no open finding, counting only `review.done` and `verify.done` records whose actor is `worker:review` and whose job has a receipt for that head (below). The actor is resolved from the review worker's token, which only `yard-review` holds; no job, lane or lane-host worker can read it (section 3). This rule and the review worker land together, and the rule turns on only through `yard review trust-on` (migration step 7); until then `yard/review` is posted from every review record, as section 7 says.
 - The reviewer key also posts `yard/ci` on a PR's head, for a repo that sets `ci_verdict`: `yardd`'s verdict on that head's CI (ci-throughput.md section 1). It is a commit status like `yard/review`, so the App's `statuses` permission covers it and nothing widens. It is never posted on main.
 - Every `gh-token` call goes to `github_calls` with the actor. Each request also writes one row of its own, with method `gh-token`, the repo as its route, the actor and an `outcome` of `granted`, `refused`, `unconfigured` or `github_error`, so a refused request leaves a record too.
-- The Mac holds neither key once the Mac worker uses `gh-token`.
+- A Mac that is a lane host only holds neither key once its worker uses `gh-token`.
 
 The `workflows` permission: roles, not lanes.
 - A `gh-token` carries `workflows` only for a role whose config grants it (`may = ["workflows"]`, section 1), and only when asked for: `yard gh-token --repo <r> --workflows`. A grant holder gets the conductor's set plus `workflows`; anyone else sending the flag is refused; without the flag nobody gets `workflows`. Conductor and lane tokens never carry it.
@@ -613,6 +1020,11 @@ Answers recorded in session before lives (section 4a, A record has a life) read 
 - A role ratifies its own decision: ratify refuses when the actor wrote the decision.
 - A role writes an owner answer: owner answers need the owner's session, which only a passkey sign-in makes, and with `signed_writes` on a keep-list approval needs a fresh assertion; no token can make either.
 - Replay of an owner button press, including two submissions racing: the challenge expires in 2 minutes, is bound to the action's hash, and is consumed by a conditional delete in the action's own transaction, so only one submission runs. This holds with `signed_writes` off too: the challenge is issued and consumed the same way, and only the assertion is left out. Enrolment codes and token rotation use the same conditional update.
+- A link sent to the owner by someone else, asking them to approve an app (section 4, not built): approving gives the sender nothing. The code goes only to a loopback port on the computer whose browser approved, and collecting needs the verifier as well. `/approve` refuses to open from a link on a web page, and shows a check code the owner's own app does not. What stays: a program already running on the owner's own computer, under any user, can start a request, listen for the answer and get the link opened. If the owner approves it, it has a session for up to `session_days`, which only revoking the approving passkey ends.
+- A photographed QR code (section 4, not built): the code works once, for 10 minutes, and only from the tailnet, and once the owner's phone has used it the photograph is worth nothing. What stays: someone on the tailnet who scans it first adds their own device. The owner's own scan is then refused and the alert names the new device; removing it ends its sessions.
+- A second app on the owner's computer (section 4, not built): one that catches the answer on loopback has a code without the verifier, and trying it uses the code up. What stays: a program running as the owner's own user can read the app's memory or its kept token, or show a false sign-in of its own; nothing here stops it.
+- A replayed answer (section 4, not built): the approval's code works once, for at most 60 seconds, for one verifier, and is deleted in the transaction that makes the session, so of two submissions one runs. The passkey's assertion is over a challenge that is used once and names this approval.
+- A stolen session used to add a device (section 4, not built): refused. A code is issued only with a fresh passkey assertion over that request, whatever `signed_writes` says.
 - Cross-site request to the console: `SameSite=Strict` cookie, the `Origin` and `Host` checks, JSON-only writes, and, with `signed_writes` on, a fresh assertion on every signed write.
 - A script injected into the console page, or a phone taken while signed in: it can make session writes (a reply, a note, an ordinary answer) under the owner's name for up to `session_days`; with `signed_writes` on it cannot make a signed write, so no keep-list approval and no button; with it off it can make any owner write, which is accepted while the store itself is not walled off from the roles (section 4). `yard owner revoke` ends the sessions.
 - Token in a log or the nightly dump: the store holds hashes only; `yardd` never logs a request's `token` field; leak-scan matches `yard_`.

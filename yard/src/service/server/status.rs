@@ -663,6 +663,8 @@ pub fn status(
             "now_bytes": own.now_bytes,
             "peak_bytes": own.peak_bytes,
         })),
+        // The newest sample's, percent of one core; null for a run's first.
+        "cpu_percent": store.latest_yardd_cpu_percent()?,
         "push": {
             "off": push_off.as_ref().map(|(line, _)| line),
             "key_refused": push_off.as_ref().is_some_and(|(_, refused)| *refused),

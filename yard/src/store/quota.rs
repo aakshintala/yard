@@ -21,6 +21,10 @@ pub struct QuotaReading {
     pub at: Timestamp,
     /// `feed` or `job`.
     pub source: String,
+    /// The feed's name for the provider, on a quota's reading.
+    pub service: Option<String>,
+    /// The feed's label for the quota, on a quota's reading.
+    pub label: Option<String>,
 }
 
 impl QuotaReading {
@@ -62,8 +66,8 @@ impl Store {
     pub fn set_quota_reading(&self, reading: &QuotaReading) -> Result<(), StoreError> {
         self.conn.execute(
             "INSERT OR REPLACE INTO quota_readings
-                (provider, status, left_pct, resets_at, at, source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                (provider, status, left_pct, resets_at, at, source, service, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 reading.provider,
                 reading.status,
@@ -71,6 +75,8 @@ impl Store {
                 reading.resets_at.map(|at| at.0),
                 reading.at.0,
                 reading.source,
+                reading.service,
+                reading.label,
             ],
         )?;
         Ok(())
@@ -79,8 +85,8 @@ impl Store {
     /// Every stored reading, by provider.
     pub fn quota_readings(&self) -> Result<Vec<QuotaReading>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT provider, status, left_pct, resets_at, at, source FROM quota_readings
-             ORDER BY provider",
+            "SELECT provider, status, left_pct, resets_at, at, source, service, label
+             FROM quota_readings ORDER BY provider",
         )?;
         let rows = statement
             .query_map([], |row| {
@@ -91,6 +97,8 @@ impl Store {
                     resets_at: row.get::<_, Option<i64>>(3)?.map(Timestamp),
                     at: Timestamp(row.get(4)?),
                     source: row.get(5)?,
+                    service: row.get(6)?,
+                    label: row.get(7)?,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -143,14 +151,17 @@ impl Store {
         }
         for reading in readings {
             tx.execute(
-                "INSERT INTO quota_readings (provider, status, left_pct, resets_at, at, source)
-                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed')",
+                "INSERT INTO quota_readings
+                    (provider, status, left_pct, resets_at, at, source, service, label)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 'feed', ?6, ?7)",
                 params![
                     reading.provider,
                     reading.status,
                     reading.left,
                     reading.resets_at.map(|at| at.0),
                     reading.at.0,
+                    reading.service,
+                    reading.label,
                 ],
             )?;
         }

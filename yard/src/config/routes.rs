@@ -104,6 +104,10 @@ pub struct Alerts {
     /// role.
     #[serde(default)]
     pub release: Option<RoleList>,
+    /// A run of one of a repo's `alert_workflows` failed
+    /// (`workflow:<repo>:<workflow>:<run>.<attempt>`). Unset, the repo's role.
+    #[serde(default)]
+    pub workflow_failed: Option<RoleList>,
     /// A provider's quota holds tickets (`quota:<kind>`).
     #[serde(default = "pacing")]
     pub quota: RoleList,
@@ -114,6 +118,10 @@ pub struct Alerts {
     /// No host can run a step's harness (`fit:<step>`). Unset, `host`'s.
     #[serde(default)]
     pub fit: Option<RoleList>,
+    /// Who takes `yardd:memory` and `yardd:cpu` (parks.md section 1).
+    /// Unset, `host`'s.
+    #[serde(default)]
+    pub yardd: Option<RoleList>,
     /// GitHub does not answer at all (`github`).
     #[serde(default = "github")]
     pub github: RoleList,
@@ -155,9 +163,11 @@ impl Default for Alerts {
             activation_failed: machines(),
             main: None,
             release: None,
+            workflow_failed: None,
             quota: pacing(),
             ci: None,
             fit: None,
+            yardd: None,
             github: github(),
             check_outside_main: None,
             stall: None,
@@ -194,9 +204,11 @@ impl Alerts {
         let optional = [
             ("main", &self.main),
             ("release", &self.release),
+            ("workflow_failed", &self.workflow_failed),
             ("ci", &self.ci),
             ("check_outside_main", &self.check_outside_main),
             ("fit", &self.fit),
+            ("yardd", &self.yardd),
             ("stall", &self.stall),
             ("churn", &self.churn),
         ];
@@ -211,8 +223,8 @@ impl Alerts {
     /// The roles condition `name` goes to, or `None` for a condition no
     /// key routes: the owner takes it. `repo_role` names the role of the
     /// repo a condition is about, which takes `main:<repo>`,
-    /// `release:<repo>`, `ci:<repo>`, `stall:<ticket>` and `churn:<ticket>`
-    /// when their key is unset.
+    /// `release:<repo>`, `workflow:<repo>:...`, `ci:<repo>`, `stall:<ticket>`
+    /// and `churn:<ticket>` when their key is unset.
     pub fn condition(
         &self,
         name: &str,
@@ -225,9 +237,16 @@ impl Alerts {
             "ci-queued" => &self.ci_queued,
             "host" => &self.host,
             "fit" => self.fit.as_ref().unwrap_or(&self.host),
+            "yardd" => self.yardd.as_ref().unwrap_or(&self.host),
             "ci" => return Some(of_repo(&self.ci, || repo_role(RepoOf::Repo(rest)))),
             "main" => return Some(of_repo(&self.main, || repo_role(RepoOf::Repo(rest)))),
             "release" => return Some(of_repo(&self.release, || repo_role(RepoOf::Repo(rest)))),
+            "workflow" => {
+                let repo = rest.split(':').next().unwrap_or_default();
+                return Some(of_repo(&self.workflow_failed, || {
+                    repo_role(RepoOf::Repo(repo))
+                }));
+            }
             "quota" => &self.quota,
             "stall" => return Some(of_repo(&self.stall, || repo_role(RepoOf::Ticket(rest)))),
             "churn" => return Some(of_repo(&self.churn, || repo_role(RepoOf::Ticket(rest)))),

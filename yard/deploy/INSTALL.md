@@ -44,6 +44,8 @@ On a first install there is no `yard` user, config or `yardd` yet, so pick the n
 )
 ```
 
+From here on, follow the `deploy/INSTALL.md` of the commit the block checked out: the guide you started with may be newer than the build and name files or settings it doesn't have.
+
 On a host that already runs `yardd` (the Upgrade section), build the commit `yard deploy pick` prints. Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
 ```sh
@@ -204,7 +206,9 @@ The example's values are placeholders. Change these:
 - Models: replace `model-a-small`, `model-a`, `model-a-large` and `model-b` everywhere in `[models]` and in each harness's `models` list with real model names. Every review, behaviour and verify list needs a model whose `family` differs from every build and fix model's.
 - Harnesses: keep a `[harness.<name>]` table for each harness you installed (section 4) and delete the rest. Each model must be served by exactly one.
 
-A single-host install (no worker) also deletes the host's `worker_token` line and `[service] worker_listen`, leaves `socket_group` unset, and adds the table below, without which `yard doctor` fails with "no address for yardd's network API". It then skips section 9.
+A single-host install (no worker) also deletes the host's `worker_token` line and `[service] worker_listen`, and leaves `socket_group` unset. It then skips section 9.
+
+Every install, with a worker or without, sets `[console] listen` or `[client] url`, the address a job `yardd` starts as its own child reaches its network API at. Role activations run in `yardd` on every install (section 4), so without one no role can start a session, and `yard doctor` fails with "no address for yardd's network API" once a role is configured. Unless the config already has a `[client] url`, add:
 
 ```toml
 [console]
@@ -593,16 +597,18 @@ Run it as root, while `yardd` runs: the socket exists only then. It prints one l
 
 The Mac is a lane host like a box (section 9, A lane host with `yardd` elsewhere). It has its own `yard-worker` and `yard-lane` users. The worker and the runner run as launchd daemons, and every lane job, check and git command runs as `yard-lane`. Neither user is in `staff` or `admin`, so a lane job cannot enter the owner's home or open the owner's Keychain. So the Mac sets `only_marked = false` and claims any ticket, with first claim on tickets marked `host:mac` (`docs/design/order.md`, t-1102).
 
-The Mac may also be yardd's host. In that case yardd stays running as the owner-side user with the owner's harness login and role folders. Role activations always use yardd's local runner, never the confined worker: adding the Mac's `worker_token` confines lanes without moving or stopping roles. Do not run yardd as `yard-lane`. After three consecutive failed zero-token activation starts, all roles are held and the owner receives one alert naming the host and last stderr line. Repair the owner-side harness or permissions, then run `yard activation resume` as admin. Restarting yardd or successfully reloading config also clears the hold; queued activations wait, with no timed retry (roles.md, section 7).
+This section is for a Mac whose `yardd` runs on another machine. A Mac can also be yardd's host, with no other machine: that is decided and designed, and not built, so there are no steps for it yet (`docs/design/identities.md` section 3, "yardd's host (a Mac)"). There `yardd` runs as its own account, `yard`, and each role as another. Do not run `yardd` as the owner's own account, as `yard-lane`, or as any account that runs something else.
 
-No GitHub credential is kept on the Mac or in its clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push.
+On any host, after three consecutive failed zero-token activation starts, all roles are held and the owner receives one alert naming the host and last stderr line. Repair the harness login or permissions of the account the roles run as, then run `yard activation resume` as admin. Restarting yardd or successfully reloading config also clears the hold; queued activations wait, with no timed retry (roles.md, section 7).
+
+No GitHub credential is kept on a Mac that is a lane host only, or in its clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push.
 
 The owner does these steps by hand. They are not the team's (the keep list): sudo on the Mac, the users, each harness credential for `yard-lane`, and the tailnet's access rules. No lane signs (`docs/design/app.md`), so `yard-lane` needs no signing identity: an app build or test runs unsigned.
 
 ### On yardd's host, as root
 
 1. `[service] worker_listen` is yardd's host's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules.
-2. Turn on the network API, which the Mac's worker, git and jobs use. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules.
+2. Turn on the network API, which the Mac's worker, git and jobs use. In `/etc/yard/yard.toml` set `[console]` as below, adding to the table section 7 may already have made (a second `[console]` table fails the load), restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules.
 
    ```toml
    [console]

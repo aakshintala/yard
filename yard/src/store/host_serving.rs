@@ -6,7 +6,6 @@
 
 use rusqlite::params;
 
-use super::conditions::ResetFlag;
 use super::posts::{NewPost, PostKind};
 use super::{Store, StoreError};
 use crate::types::Timestamp;
@@ -80,10 +79,6 @@ impl Store {
                  `clones` directory and a worker restart; an `only_marked` host takes only \
                  tickets marked `host:{host}`."
             );
-            // The alert's subject is the host: the post redactor's host
-            // mask would hide it.
-            self.keep_hosts.set(true);
-            let _reset = ResetFlag(&self.keep_hosts);
             self.new_post(&NewPost {
                 sender: "yardd".to_string(),
                 addressee: Some(TO.to_string()),

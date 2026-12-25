@@ -1528,3 +1528,32 @@ fn a_direct_folds_and_messages_menus_mark_unread_and_read() {
         assert_eq!(sent("92/seen"), [json!({"post": 400})]);
     }
 }
+
+/// A Direct page's threads keep the large picture, both a split thread and a message with a
+/// thread: only a channel's list draws thumbnails.
+#[test]
+fn both_kinds_of_thread_on_a_direct_page_keep_the_large_picture() {
+    let fake = Arc::new(Fake::console());
+    let replies: &[(u64, i64, &str, &str)] = &[(94, 7, "owner", "Which prompt?")];
+    serve(&fake, THREE);
+    threaded(&fake, replies);
+    let file = |id: u64| {
+        json!([{"id": id, "name": "a.png", "kind": "png", "size": 3059, "width": 600,
+            "height": 800, "removed": false, "missing": false}])
+    };
+    use crate::client::Fetch as _;
+    let body = |path: &str| fake.get(&format!("{KEPT}{path}")).unwrap().body;
+    // Message 91, which has the thread, and split thread 95.
+    let mut standing: Value = serde_json::from_str(&body("/api/topics/90")).unwrap();
+    standing["posts"][1]["files"] = file(5);
+    fake.serve("/api/topics/90", standing.to_string());
+    let mut page: Value = serde_json::from_str(&body("/api/direct/coordinator")).unwrap();
+    let split = page["topics"].as_array_mut().unwrap().iter_mut().find(|t| t["id"] == 95);
+    split.expect("thread 95")["root_files"] = file(6);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let rt = opened(&fake, PHONE);
+    for key in ["file-5", "file-6"] {
+        let [_, _, w, h] = rect(&rt, key);
+        assert!(w > 200.0 && (w / h - 0.75).abs() < 0.01, "{key}: {w}x{h}");
+    }
+}

@@ -96,9 +96,12 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     )
 }
 
-/// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
+/// One thread: who wrote the text it shows (who started it, but on a stand-up), with the
+/// "needs you" tag, the time, the root's text with "Show
 /// more" when it was cut, the root's files as a post draws them, and the line of replies. A
-/// press opens the thread. `whole` is the root's entry in the channel's opened roots.
+/// press opens the thread. `whole` is the root's entry in the channel's opened roots. With
+/// `thumbs`, as in a channel's list, the root's pictures are small squares.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn entry(
     r: &Row,
     whole: Option<&Option<Post>>,
@@ -106,8 +109,9 @@ pub(super) fn entry(
     nav: Option<&Nav>,
     k: &Kit,
     phone: bool,
+    thumbs: bool,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, phone, None)
+    entry_with(r, whole, origin, nav, k, phone, thumbs, None)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -165,6 +169,7 @@ fn cut_for_drawing(src: &str) -> String {
 
 /// [`entry`] with the root drawn as `root` when given. Otherwise both the supplied excerpt and
 /// the loaded root use the thread's Markdown renderer; only the drawn excerpt is shortened.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn entry_with(
     r: &Row,
     whole: Option<&Option<Post>>,
@@ -172,9 +177,10 @@ pub(super) fn entry_with(
     nav: Option<&Nav>,
     k: &Kit,
     phone: bool,
+    thumbs: bool,
     root: Option<El>,
 ) -> El {
-    let from = r.from.clone().unwrap_or_else(|| "owner".into());
+    let from = r.text_sender().to_owned();
     let mut head = row()
         .gap(8.0)
         .center_y()
@@ -194,7 +200,7 @@ pub(super) fn entry_with(
                 .child(text("needs you").font(k.ty.small_medium).color(k.c.warning.fg)),
         );
     }
-    head = head.child(text(hm(r.at)).font(k.ty.small).color(k.c.text_faint));
+    head = head.child(text(hm(r.text_at())).font(k.ty.small).color(k.c.text_faint));
     let id = r.id;
     // The foot of an entry with no reply: "Show more" when the root is cut, else its last part.
     let foot = move |part: El| {
@@ -206,7 +212,11 @@ pub(super) fn entry_with(
     };
     let alone = r.replies == 0;
     let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
-    let files = crate::ui::image::on_post(origin, at, &r.root_files, k);
+    let draw = match thumbs {
+        true => crate::ui::image::thumb::on_entry,
+        false => crate::ui::image::on_post,
+    };
+    let files = draw(origin, at, &r.root_files, k);
     let opened = whole.and_then(Option::as_ref);
     let root = root.unwrap_or_else(|| match opened {
         // The whole root is the post as the thread draws it: Markdown, with its links.
@@ -519,6 +529,68 @@ mod tests {
         assert!(words.contains(&"The summary of the day".to_owned()), "{words:?}");
         assert!(!words.contains(&"The reports".to_owned()));
         assert!(!words.contains(&"The summary left me out".to_owned()));
+    }
+
+    /// A channel holding one stand-up's entry, opened by yardd at `OPENED`, with `standup` as
+    /// the read gives it.
+    fn stand_up(standup: Value) -> Runtime<State> {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        for (role, hash) in [("yardd", "yard-hash"), ("chief", "chief-hash")] {
+            nav["roles"][role] =
+                json!({"mark": {"glyph": "key", "colour": "green"}, "picture": hash});
+        }
+        fake.serve("/api/nav", nav.to_string());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["from"] = "yardd".into();
+        row["at"] = OPENED.into();
+        row["replies"] = 0.into();
+        row["root_text"] = "The summary".into();
+        row["standup"] = standup;
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        opened(&fake, PHONE, "channel-eval")
+    }
+
+    const OPENED: i64 = 1_796_219_000_000;
+    const WRITTEN: i64 = OPENED + 33 * 60_000;
+
+    #[test]
+    fn a_stand_ups_entry_shows_who_wrote_its_text_and_when() {
+        let mut rt = stand_up(json!({"post": 501, "post_sender": "chief", "post_at": WRITTEN}));
+        // Both roles' pictures have loaded.
+        crate::ui::mark::land("yard-hash", 1, 1, vec![0; 4]);
+        crate::ui::mark::land("chief-hash", 1, 1, vec![255; 4]);
+        rt.update(|_, _| {});
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.contains(&crate::ui::home::name("chief")), "{words:?}");
+        assert!(words.contains(&super::hm(WRITTEN)), "{words:?}");
+        assert!(
+            !words.contains(&crate::ui::home::name("yardd")),
+            "{words:?}"
+        );
+        assert!(!words.contains(&super::hm(OPENED)), "{words:?}");
+        // The picture is the writer's, and a press opens it.
+        crate::ui_tests::tap(&mut rt, "face-chief");
+        let mut opened = None;
+        rt.update(|st, _| {
+            if let Screen::Image(i) = st.top() {
+                opened = i.face.as_ref().map(|f| (f.role.clone(), f.hash.clone()));
+            }
+        });
+        assert_eq!(opened, Some(("chief".to_owned(), "chief-hash".to_owned())));
+    }
+
+    #[test]
+    fn a_stand_ups_entry_from_an_older_server_shows_its_root() {
+        let rt = stand_up(json!({"post": 501}));
+        let words = texts(&rt);
+        assert!(words.contains(&crate::ui::home::name("yardd")), "{words:?}");
+        assert!(words.contains(&super::hm(OPENED)), "{words:?}");
     }
 
     #[test]

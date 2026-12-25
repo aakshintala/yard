@@ -26,6 +26,12 @@ base_branch = "main"
 # triages its imported issues unless [repos.<name>.import] triage names
 # another (docs/design/parks.md, section 2). Required.
 role = "flywheel"
+# Optional: workflows whose failed runs on the default branch start the repo's
+# role at once, one table each, holding no merge (docs/design/order.md, "A
+# failed listed workflow starts the repo's role"). `events` and `jobs` are
+# optional. A table goes after this repo's own keys:
+#   [[repos."example/widgets".alert_workflows]]
+#   workflow = "nightly.yml"
 # The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
 # its scans, clippy, the build of every test target and the tests of the
 # modules the change touches (docs/design/ci-throughput.md section 4):
@@ -745,9 +751,9 @@ every_hours = 4
 # activation that can start), hands it on with `yard alert hand`, or has not
 # answered it for owner_after_minutes (at least 1). The keys after it route the
 # wait conditions' alerts (docs/design/parks.md, section 1); `fit` unset goes
-# to the role `host` names. `main`, `release`, `ci` and `check_outside_main`
-# unset go to the repo's role; set one only to send every repo's to the same
-# roles.
+# to the role `host` names. `main`, `release`, `workflow_failed`, `ci` and
+# `check_outside_main` unset go to the repo's role; set one only to send every
+# repo's to the same roles.
 # [alerts]
 # host = "switchyard"
 # github_repo = "switchyard"
@@ -757,6 +763,8 @@ every_hours = 4
 # owner_after_minutes = 60
 # quota = "flywheel"
 # fit = "switchyard"
+# Who is told when yardd's own memory or CPU stays over its limit; unset, `host`'s.
+# yardd = "switchyard"
 # github = ["switchyard", "flywheel"]
 # The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
 # open PR with no event for 45 minutes, a ticket churning, a host's lanes idle

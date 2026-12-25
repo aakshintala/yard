@@ -14,13 +14,19 @@
 //! | `host:<name>:harness` | a ticket marked for the host whose step has no harness entry the host can run (D-164-1) | `[alerts] host` |
 //! | `main:<repo>` | the repo's main red | `[alerts] main` |
 //! | `release:<repo>` | the repo's newest counting release run red (order.md, Amendment 2026-12-09) | `[alerts] release` |
+//! | `workflow:<repo>:<workflow>:<run>.<attempt>` | that red run of a listed workflow (order.md, "A failed listed workflow starts the repo's role") | `[alerts] workflow_failed` |
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
-//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
+//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes (nor a head check seen running in them): the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall`, unset: the role of the ticket's repo |
 //! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn`, unset: the same |
 //! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
+//! | `yardd:memory`, `yardd:cpu` | `yardd`'s own process over its limit for 6 samples in a row; no ticket (`store::yardd_samples`) | `[alerts] yardd`, else `[alerts] host` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
+//!
+//! A `release:` and a `workflow:` alert are not batched: each starts its
+//! role's activation as it is written. A `workflow:` condition holds no
+//! ticket and `store::workflow_alerts` opens and closes it.
 //!
 //! The watch's three hold no ticket: `dispatcher::watch` opens and closes
 //! them on what it reads each pass, so a parked holder cannot close one.
@@ -103,15 +109,6 @@ pub fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
 }
 
-/// Clears `flag` when dropped, on every return path of the post that set it.
-pub(super) struct ResetFlag<'a>(pub(super) &'a std::cell::Cell<bool>);
-
-impl Drop for ResetFlag<'_> {
-    fn drop(&mut self) {
-        self.0.set(false);
-    }
-}
-
 /// Minutes from `since` to `now`, never below zero.
 fn minutes(since: i64, now: i64) -> i64 {
     (now - since).max(0) / 60_000
@@ -126,6 +123,14 @@ fn names_out(why: &str, provider: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(" until "))
 }
 
+/// The figure a `yardd:<what>` condition watches, as a sentence writes it.
+fn yardd_figure(what: &str) -> &str {
+    match what {
+        "cpu" => "CPU",
+        _ => what,
+    }
+}
+
 /// The alert for condition `name`, open `minutes` with `tickets` waiting,
 /// in the one template (console-api.md, "One template for every post
 /// `yardd` writes"): `Wait <name>: <what is wrong>`, then the sentence that
@@ -133,6 +138,12 @@ fn names_out(why: &str, provider: &str) -> bool {
 /// kept in the post's detail.
 fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    // The run and its failed jobs are what is read, so no `Wait` line comes
+    // before them.
+    if let Some((repo, workflow, _)) = super::workflow_alerts::parts(name) {
+        let headline = super::fit_template(&format!("{workflow} failed on {repo}"));
+        return super::headed(&headline, detail.unwrap_or_default());
+    }
     let short = match kind {
         "github" => "GitHub does not answer".to_string(),
         "host" => match what.rsplit_once(':') {
@@ -148,6 +159,7 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
         "stall" => "no event for 45 minutes".to_string(),
         "churn" => "goes round without moving on".to_string(),
         "idle" => "lanes free while tickets wait".to_string(),
+        "yardd" => format!("yardd is over its {} limit", yardd_figure(what)),
         _ => format!("open {minutes} minutes"),
     };
     let head = match kind {
@@ -193,6 +205,11 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              its job may have died on a host."
         ),
         "churn" => format!("{what} goes round without moving on:"),
+        "yardd" => format!(
+            "yardd's own {} use has been over its limit for 6 samples in a row, 5 minutes \
+             apart. `yard status --history` prints them.",
+            yardd_figure(what)
+        ),
         "idle" => format!(
             "{what} has lanes free while tickets placeable on it have waited 10 minutes or more:"
         ),
@@ -233,6 +250,9 @@ fn clearing_note(name: &str, minutes: i64) -> String {
     if kind == "release" {
         return release_cleared(what);
     }
+    if let Some((repo, workflow, _)) = super::workflow_alerts::parts(name) {
+        return format!("A later run of {workflow} passed on {repo}.");
+    }
     let what = match kind {
         "github" if what.is_empty() => "The GitHub outage".to_string(),
         "github" => format!("The GitHub outage on {what}"),
@@ -250,6 +270,10 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "fit" => format!("A host fits the {what} step again: the wait"),
         "stall" => format!("{what} has an event again, or is stopped or closed: the stall"),
         "churn" => format!("{what} moved on: the churn"),
+        "yardd" => format!(
+            "yardd's {} use is within its limit again: the breach",
+            yardd_figure(what)
+        ),
         "idle" => format!("{what} has no free lane a waiting ticket could take: the idle capacity"),
         _ => name.to_string(),
     };
@@ -1136,10 +1160,6 @@ impl Store {
         let (role, also) = self.condition_roles_now(name);
         let role = role.as_str();
         let mut first = 0;
-        // `fit:<step>` names each host and the harness it refuses: the post
-        // redactor's host mask would read "[host]" for each (models.md M6).
-        self.keep_hosts.set(name.starts_with("fit:"));
-        let _reset = ResetFlag(&self.keep_hosts);
         for to in std::iter::once(role).chain(also.iter().map(String::as_str)) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
@@ -1163,6 +1183,13 @@ impl Store {
                 (None, None),
                 None,
             )?;
+            // A red run's alert waits for no sweep (roles.md, "Alert
+            // sweeps").
+            if kind == PostKind::Alert
+                && (name.starts_with("release:") || name.starts_with("workflow:"))
+            {
+                self.immediate_alert(&post)?;
+            }
             match to == role {
                 true => first = post.id,
                 // Kept, so the clearing finds it whatever `[alerts]` says

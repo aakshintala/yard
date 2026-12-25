@@ -785,7 +785,8 @@ fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
 /// keeps their ids, and a later name does not reword what is written.
 #[test]
 fn the_owners_copy_of_an_alert_uses_display_names_and_the_roles_keeps_ids() {
-    let h = harness("");
+    let mut h = harness("");
+    set_up(&mut h, &["flywheel", "surveyor", "switchyard"]);
     h.store.waiter_opened("switchyard", None).unwrap();
     let roles = [ROLE, "surveyor", "switchyard"];
     h.store.set_role_name(ROLE, "Lantern", &roles).unwrap();

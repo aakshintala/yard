@@ -34,38 +34,135 @@ home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 - "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
 home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
-home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
-- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
-reports "" 300 36 324 756 bg=#e0e0e0 ink=#202020
-- "Reports" 316 52 63 21 bg=#e0e0e0 ink=#202020
-- "2 standing, 1 weekly" 387 56 105 12 bg=#e0e0e0 ink=#808080
-reports-list "" 300 89 324 703 bg=#e0e0e0 ink=#202020
-- "Standing" 300 89 324 32 bg=#e0e0e0 ink=#808080
-reports-example-yard "" 300 121 324 50 bg=#e0e0e0 ink=#202020 label="Where yard stands, 20 minutes ago"
-- "Where yard stands" 340 129 178 20 bg=#e0e0e0 ink=#202020
-- "Merges keep pace with filing, but parks per merge rose for a second week." 340 151 178 12 bg=#e0e0e0 ink=#606060
-- "20 minutes ago" 528 140 80 12 bg=#e0e0e0 ink=#606060
-reports-example-fiber "" 300 171 324 50 bg=#e0e0e0 ink=#202020 label="Fiber's health, 3 days ago"
-- "Fiber's health" 340 179 201 20 bg=#e0e0e0 ink=#202020
-- "The parser milestone is on its dates." 340 201 201 12 bg=#e0e0e0 ink=#606060
-- "3 days ago" 551 190 57 12 bg=#e0e0e0 ink=#606060
-- "Weekly" 300 221 324 32 bg=#e0e0e0 ink=#808080
-reports-week "" 300 253 324 36 bg=#e0e0e0 ink=#202020 label="The week"
-- "The week" 316 261 292 20 bg=#e0e0e0 ink=#202020
+system "" 300 36 324 756 bg=#e0e0e0 ink=#202020
+- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
+- "running" 385 52 47 20 bg=#e0e0e0 ink=#606060
+system-head "" 300 89 324 81 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 6 things to watch." 338 97 270 21 bg=#e0e0e0 ink=#202020
+- "yardd up 6 h 20 min" 335 127 104 12 bg=#e0e0e0 ink=#202020
+- "main green" 470 127 58 12 bg=#e0e0e0 ink=#202020
+- "backup 0 min ago" 335 153 93 12 bg=#e0e0e0 ink=#202020
+- "2 machines connected" 459 153 118 12 bg=#e0e0e0 ink=#202020
+system-tab-bar "" 300 170 324 48 bg=#e0e0e0 ink=#202020
+system-tabs "" 316 170 292 48 bg=#e0e0e0 ink=#202020 label="System"
+system-tab-overview "" 316 178 69 32 bg=#e0e0e0 ink=#202020 label="Overview"
+- "Overview" 326 188 49 12 bg=#e0e0e0 ink=#202020
+system-tab-work "" 389 178 60 32 bg=#e0e0e0 ink=#202020 label="Work 9"
+- "Work" 399 188 27 12 bg=#e0e0e0 ink=#202020
+- "9" 432 188 7 12 bg=#e0e0e0 ink=#606060
+system-tab-machines "" 453 178 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
+- "Machines" 463 188 50 12 bg=#e0e0e0 ink=#202020
+- "2" 520 188 7 12 bg=#e0e0e0 ink=#606060
+system-tab-fuel "" 540 178 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
+- "Fuel" 550 188 22 12 bg=#e0e0e0 ink=#202020
+- "6" 578 188 7 12 bg=#e0e0e0 ink=#606060
+system-tab-reports "" 599 178 61 32 bg=#e0e0e0 ink=#808080 label="Reports"
+- "Reports" 609 188 41 12 bg=#e0e0e0 ink=#808080
+system-list "" 300 218 324 574 bg=#e0e0e0 ink=#202020
+system-panel "" 300 218 324 1318 bg=#e0e0e0 ink=#202020 label="Reports"
+reports-list "" 300 238 324 1274 bg=#e0e0e0 ink=#202020
+- "Standing" 300 238 324 32 bg=#e0e0e0 ink=#808080
+reports-example-yard "" 300 270 324 50 bg=#e0e0e0 ink=#202020 label="Where yard stands, 20 minutes ago"
+- "Where yard stands" 340 278 178 20 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 340 300 178 12 bg=#e0e0e0 ink=#606060
+- "20 minutes ago" 528 289 80 12 bg=#e0e0e0 ink=#606060
+reports-example-fiber "" 300 320 324 50 bg=#e0e0e0 ink=#202020 label="Fiber's health, 3 days ago"
+- "Fiber's health" 340 328 201 20 bg=#e0e0e0 ink=#202020
+- "The parser milestone is on its dates." 340 350 201 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 551 339 57 12 bg=#e0e0e0 ink=#606060
+- "The week" 300 370 324 32 bg=#e0e0e0 ink=#808080
+range-week "" 316 410 87 24 bg=#e0e0e0 ink=#202020 label="This week"
+- "This week" 328 412 63 20 bg=#e0e0e0 ink=#202020
+range-30d "" 409 410 74 24 bg=#e0e0e0 ink=#202020 label="30 days"
+- "30 days" 421 412 50 20 bg=#e0e0e0 ink=#202020
+range-90d "" 489 410 74 24 bg=#e0e0e0 ink=#202020 label="90 days"
+- "90 days" 501 412 50 20 bg=#e0e0e0 ink=#202020
+week-sentences "" 300 434 324 182 bg=#e0e0e0 ink=#202020
+- "211 merged and 403 filed this week; the open list grew by 192." 316 446 292 40 bg=#e0e0e0 ink=#202020
+- "From filed to merged took 6 h 30 min at the median, and 2 days for one in ten." 316 492 292 40 bg=#e0e0e0 ink=#202020
+- "496 parks, 2.4 a merge; most from builder questions and failed jobs." 316 538 292 40 bg=#e0e0e0 ink=#202020
+- "$1254.61 spent; 3 jobs have no cost recorded." 316 584 292 20 bg=#e0e0e0 ink=#202020
+chart-flow "" 300 616 324 398 bg=#e0e0e0 ink=#202020
+- "Merged and filed" 300 616 324 32 bg=#e0e0e0 ink=#808080
+- "Merged" 331 654 40 12 bg=#e0e0e0 ink=#606060
+- "Filed" 398 654 25 12 bg=#e0e0e0 ink=#606060
+chart-flow-box "This week: 211 merged, 403 filed" 300 672 324 12 bg=#e0e0e0 ink=#202020
+- "2" 322 690 7 12 bg=#e0e0e0 ink=#606060
+- "7" 342 702 6 12 bg=#e0e0e0 ink=#606060
+- "18" 362 720 11 12 bg=#e0e0e0 ink=#606060
+- "65" 381 732 13 12 bg=#e0e0e0 ink=#606060
+- "63" 403 750 14 12 bg=#e0e0e0 ink=#606060
+- "126" 421 762 18 12 bg=#e0e0e0 ink=#606060
+- "27" 445 780 13 12 bg=#e0e0e0 ink=#606060
+- "27" 466 792 13 12 bg=#e0e0e0 ink=#e0e0e0
+- "37" 488 810 13 12 empty
+- "63" 507 822 14 12 empty
+- "32" 530 840 14 12 empty
+- "75" 550 852 13 12 empty
+- "32" 572 870 14 12 empty
+- "40" 591 882 14 12 empty
+- "Thu" 316 1002 39 12 empty
+- "Fri" 358 1002 39 12 empty
+- "Sat" 400 1002 39 12 empty
+- "Sun" 442 1002 39 12 empty
+- "Mon" 485 1002 39 12 empty
+- "Tue" 527 1002 39 12 empty
+- "Wed" 569 1002 39 12 empty
+chart-parks "" 300 1014 324 240 empty
+- "Parks, by cause" 300 1014 324 32 empty
+- "Builder questions" 331 1052 90 12 empty
+- "Failed jobs" 448 1052 56 12 empty
+- "Conflicts with main" 331 1076 99 12 empty
+- "Stuck findings" 457 1076 74 12 empty
+- "Other" 558 1076 29 12 empty
+chart-parks-box "This week: 496 parks: builder questions 159, failed jobs 124, conflicts with main 89, stuck findings 87, other 37" 300 1094 324 24 empty
+- "5" 316 1221 39 12 empty
+- "44" 358 1200 39 12 empty
+- "173" 400 1128 39 12 empty
+- "50" 442 1196 39 12 empty
+- "100" 485 1169 39 12 empty
+- "70" 527 1185 39 12 empty
+- "54" 569 1194 39 12 empty
+- "Thu" 316 1242 39 12 empty
+- "Fri" 358 1242 39 12 empty
+- "Sat" 400 1242 39 12 empty
+- "Sun" 442 1242 39 12 empty
+- "Mon" 485 1242 39 12 empty
+- "Tue" 527 1242 39 12 empty
+- "Wed" 569 1242 39 12 empty
+chart-spend "" 300 1254 324 186 empty
+- "Spend" 300 1254 324 32 empty
+chart-spend-box "This week: $1254.61 spent" 300 1292 324 12 empty
+- "$0" 316 1410 39 12 empty
+- "$26" 358 1401 39 12 empty
+- "$227" 400 1332 39 12 empty
+- "$267" 442 1318 39 12 empty
+- "$278" 485 1314 39 12 empty
+- "$274" 527 1315 39 12 empty
+- "$182" 569 1347 39 12 empty
+- "Thu" 316 1428 39 12 empty
+- "Fri" 358 1428 39 12 empty
+- "Sat" 400 1428 39 12 empty
+- "Sun" 442 1428 39 12 empty
+- "Mon" 485 1428 39 12 empty
+- "Tue" 527 1428 39 12 empty
+- "Wed" 569 1428 39 12 empty
+- "Review findings, by cause" 300 1440 324 32 empty
+week-findings "Implementation 141, test gap 12, disputed 6, spec gap 2" 300 1472 324 40 empty
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 report "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 back "" 648 50 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 660 52 31 20 bg=#e0e0e0 ink=#202020
-- "Where yard stands" 711 52 153 21 bg=#e0e0e0 ink=#202020
-- "Standing report, example/yard" 872 56 158 12 bg=#e0e0e0 ink=#808080
+- "Back" 660 52 31 20 cut by the top
+- "Where yard stands" 711 52 153 21 cut by the top
+- "Standing report, example/yard" 872 56 158 12 cut by the top
 report-body "" 632 89 560 703 bg=#e0e0e0 ink=#202020
-report-byline "Written by Flywheel, 2 Dec 11:40" 632 89 560 20 bg=#e0e0e0 ink=#606060
+report-byline "Written by Flywheel, 2 Dec 11:40" 632 89 560 20 cut by the top
 report-verdict "" 632 109 560 67 bg=#e0e0e0 ink=#202020
-- "At risk" 672 121 504 21 bg=#e0e0e0 ink=#202020
-- "Merges keep pace with filing, but parks per merge rose for a second week." 672 144 504 20 bg=#e0e0e0 ink=#202020
-- "Path" 632 176 560 32 bg=#e0e0e0 ink=#808080
+- "At risk" 672 121 504 21 cut by the top
+- "Merges keep pace with filing, but parks per merge rose for a second week." 672 144 504 20 cut by the top
+- "Path" 632 176 560 32 cut by the top
 - "Runs its own tickets: done in November" 668 212 508 20 bg=#e0e0e0 ink=#606060
 - "Runs Fiber's tickets: two repos, one queue" 668 238 474 20 bg=#e0e0e0 ink=#202020
 - "Now" 1152 242 24 12 bg=#e0e0e0 ink=#2080e0

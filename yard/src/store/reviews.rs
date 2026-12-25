@@ -236,13 +236,16 @@ impl Store {
     /// [`FindingState::Superseded`] each open finding the ticket's newest
     /// earlier `review.done` of the same kind, node and head raised that
     /// this review did not (review-rounds.md, section 1i). The fold reads
-    /// the same rule from the events (`Facts::supersede`).
+    /// the same rule from the events (`Facts::supersede`). A review from
+    /// before the ticket's newest `ticket.placed` is not earlier for this:
+    /// its open findings stay open (t-1773).
     fn supersede(&self, ticket: TicketId, name: &str, payload: &Value) -> Result<(), StoreError> {
         let Some(now) = super::supersede::review_of(name, payload) else {
             return Ok(());
         };
-        let earlier: Vec<super::supersede::Raised> = self
-            .events(ticket)?
+        let rows = self.events(ticket)?;
+        let placed = rows.iter().rposition(|row| row.name == "ticket.placed");
+        let earlier: Vec<super::supersede::Raised> = rows[placed.map_or(0, |at| at + 1)..]
             .iter()
             .filter_map(|row| super::supersede::review_of(&row.name, &row.payload))
             .collect();

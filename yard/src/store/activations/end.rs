@@ -608,9 +608,15 @@ impl Store {
             .yardd_replies_to
             .clone()
             .unwrap_or_else(|| self.routing.unknown_filer.clone());
+        let looker = self.set_up_role(&looker, Some(&row.role));
         let labels = crate::store::Labels::marks();
-        let mut card =
-            crate::store::cards::failed_twice_card(&row.role, doing, &reason, &looker, &labels);
+        let mut card = crate::store::cards::failed_twice_card(
+            &row.role,
+            doing,
+            &reason,
+            looker.as_deref(),
+            &labels,
+        );
         card.detail = Some(format!(
             "activation A-{id} of {} on {subject} ended {reason} twice in a row",
             labels.label(&row.role)

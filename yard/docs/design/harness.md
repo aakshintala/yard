@@ -322,7 +322,7 @@ A call the harness would ask a person about is decided by its permission mode (`
 
 For call-1 measurement (roles.md section 6), Claude Code's assistant stream attaches usage to model responses, and Fiber reports usage by generation. Their parsers emit the first response's attached fields, including nulls for missing fields. Cursor's result usage and Muse's `run.usage` are run totals, so these drivers leave call-1 unknown rather than infer it. The first response marker is kept even when all fields are unknown, preventing a retry or later response from replacing it.
 
-An activation runs on Claude Code with a stripped launch, whatever the role (t-1164, D-1164-1). The startup material is the same for every role, so every role gets it; the coordinator is only the sample it is measured on. `harness::Startup` holds it, `claude::startup_args` and `claude::STARTUP_ENV` add it, and `builtin.rs` sets it for a job of kind `activation` on Claude. No other job and no other harness gets it.
+Every activation of ours runs on Claude Code today, with a stripped launch (t-1164, D-1164-1). Which tools a role may run on, and what each must offer, is "What a role needs from its tool" below. The startup material is the same for every role, so every role gets it; the coordinator is only the sample it is measured on. `harness::Startup` holds it, `claude::startup_args` and `claude::STARTUP_ENV` add it, and `builtin.rs` sets it for a job of kind `activation` on Claude. No other job and no other harness gets it.
 
 | Launch | Takes out |
 |---|---|
@@ -355,13 +355,219 @@ The default cache lifetime is 1 hour (D-1164-1, 2c). A role may choose 5 minutes
 
 ### A status activation's prompt: the facts pack
 
-A `status` activation (roles.md section 3, "The status note"; t-1181) launches like any other, stripped, and its prompt is built so the session needs no tool call to find its facts. Its fixed part, sent as `system.md`, is `briefs/status.md` (the rules and the template, 6,000 bytes at most), the authority file and the charter. Its prompt is the repo's facts pack, which `yardd` assembles from the store when the brief is built (`Store::status_facts`): owner cards and parks owed to the owner, merge holds, parked tickets with their park line, open milestone gates, tickets that parked or failed the same way twice or more in 7 days, whether the repo's cost is news and, when it is, its figures (roles.md section 3, "The status note"), the `visible` tickets merged since the last settled note with their summaries, and one line of counts per milestone. The pack is held whole up to 24,000 bytes; every list item is one line cut to a few hundred bytes and no list drops an entry, so the cap is the only bound. No lessons, commitments, headlines, journal or factory lines are added: a note is one read and at most one post, so the role's other parts would be paid for and not used.
+A `status` activation (roles.md section 3, "The status note"; t-1181) launches like any other, stripped, and its prompt is built so the session needs no tool call to find its facts. Its fixed part, sent as `system.md`, is `briefs/status.md` (the rules and the template, 6,000 bytes at most), the authority file and the charter. Its prompt is the repo's facts pack, which `yardd` assembles from the store when the brief is built (`Store::status_facts`): owner cards and parks owed to the owner, merge holds, parked tickets with their park line, open milestone gates, tickets that parked or failed the same way twice or more in 7 days with their newest reasons, whether the repo's cost is news and, when it is, its figures, every ticket merged since the last settled note with its summary (`visible` ones first), every running ticket with its step, time in it and failed rounds with their reasons, what the role did since the last settled note with its journal lines about the repo's tickets, and one line of counts per milestone (roles.md section 3, "The status note"). The pack is at most 24,000 bytes; every list item is one line cut to a few hundred bytes, and when the whole would pass the limit entries are left out in the order roles.md gives, each with a count. What the owner is owed is never cut, so the pack passes the limit when that alone does. No lessons, commitments, headlines or factory lines are added, and of the journal only the role's lines about the repo's tickets: a note is one read and at most one post, so the role's other parts would be paid for and not used.
 
 The repo's role writes one note per pack, so every pack is a fresh session (roles.md section 10, Sessions): a fixed part shared with the role's other activations is read from the cache, and the pack is the only part written. Measured on the live store: the first status activation (A-692, 2026-12-22 UTC, `claude-opus-5-6:medium`, a 15,116-byte brief) cost $0.12, under the $0.50 limit t-1181 set.
 
+## What a role needs from its tool
+
+A role may run on any of seven tools: Claude Code, Fiber, Muse, Cursor, Codex, Pi and Antigravity. The person picks the tool, and yard never assumes a Claude login (t-1780). This section says what an activation needs from its tool, which needs have a fallback, how each tool meets them and what config refuses.
+
+Decided, not built. Today every activation in our own install runs on Claude Code, and this section moves no role: changing the tool of one of our roles is a separate decision. The chief of staff's long session is not an activation (`roles.md`, sections 1 and 8). It stays outside yard and needs only its tool's login and start.
+
+### What an activation uses today
+
+| Need | What it is on Claude Code | Where it is built |
+|---|---|---|
+| System prompt | The fixed part of the brief, in `--append-system-prompt-file`. | `harness::Startup`, `harness/src/claude.rs`; split off in `src/ports/job_runner/live/launch.rs` |
+| Permission rules and their reviewer | `--permission-mode auto`: a reviewer model judges each call the rules don't settle, reading `auto_mode_rules` and the authority file from `--settings`. | `src/config/auto_mode.rs`, `src/config/authority.rs`, `src/ports/job_runner/builtin.rs` |
+| Resume | `--resume <id>` in the same non-interactive mode, for the subject's next activation, a retry after a provider error, and a held message. | `harness/src/claude.rs`; `can_resume` in `src/activations.rs` |
+| A message into a running session | Written to the tool's standard input; `Handle::send` answers `sent`, `held` or `ended`. | `harness/src/lib.rs`, `harness/src/inbox.rs`; section 2 |
+| Hooks around compaction | `PreCompact` says what the summary must keep; `SessionStart` with matcher `compact` puts the role's state back (`roles.md`, section 10). | `hook_settings` in `src/activations.rs`; `src/ports/job_runner/compactions.rs` |
+| Usage and cost | Tokens per response and for the run, and a cost. | `harness/src/claude.rs`; estimates in `harness/src/pricing.rs` |
+| Cache lifetime | One hour, or five minutes under `prompt_cache`; decides when resuming is cheaper than starting fresh. | `cache_ttl_secs` in `harness/src/lib.rs`; `cache_ttl_minutes` in `src/config/hosts.rs` |
+| Clean start | The launch flags above: none of the person's own instructions, skills or connectors. | `claude::startup_args`, `claude::STARTUP_ENV` |
+
+The job's environment is a ninth need, met without anyone listing it: `YARD_TOKEN` and `YARD_ACTIVATION` must reach the commands and hooks the tool starts, or the role can't run `yard` as itself. It is required. Two drivers need work for it: Fiber's `session_env` passes only the variables it names, so an activation there would have no `YARD_TOKEN`; Muse clears a hook's environment to an allowlist.
+
+### Required or optional
+
+| Need | | What breaks without it | Fallback |
+|---|---|---|---|
+| System prompt | optional | Nothing breaks; it costs more. | The fixed part goes first in the prompt, as `builtin.rs` does now for every tool but Claude Code. |
+| A limit on what the role can do | **required** | An unattended model runs any command its account can. | A reviewer, or the role's own account with access rules on. See the next part. |
+| Resume by id, non-interactive | **required** | Provider retries restart the work, a held message has nowhere to go, and a subject's next activation forgets the last. | None. |
+| A message into a running session | optional | The role hears a message late. | `held`: given as the next turn, by resume, when the run ends. |
+| Hooks around compaction | optional | A compaction can drop the role's state in the middle of a run. | Below. |
+| Usage | tokens for the run **required** | The spend limits and the measures read nothing. | None for the total. A missing cost is estimated from the tokens where the model has a price, otherwise it is unknown. A missing first-call figure is left unknown. |
+| Cache lifetime | optional | yard resumes too late, or starts fresh too early; only money is lost. | `cache_ttl_minutes` in `[harness.<name>]`, then the default for that tool. `prompt_cache` stays a Claude Code key. |
+| Clean start | **required** for connectors, wanted for instructions | A connector lets the role act in places its authority file never named. Stray instructions steer it and cost tokens. | Flags, a private config folder, or the role's own account, whose home starts with none of the person's setup. |
+
+**Compaction without hooks.** Each driver declares one of three:
+
+- **hooks**: works as on Claude Code.
+- **reported**: the tool says it compacted but can't put the state back. The existing `compaction_hooks = false` rule applies: yard never compacts on purpose, the session-age rule applies, and a session that compacts is stopped as `compacted`, and the subject starts fresh. A tool that reports it only after the run is caught at the end, so the rest of that run went on without the state.
+- **unseen**: the tool says nothing. Each activation starts a fresh session, resumed only for a held message or a retry. That keeps sessions short; it does not catch a compaction inside a run. yard can't see that case, and the ticket for such a tool looks for a sign of it, such as a drop in input tokens between steps.
+
+### What limits a role with no reviewer
+
+A **reviewer** here is a model or service built into the tool that judges a call the rules don't settle, with no person present, in the mode yard starts, and that refuses the call when it can't decide. A driver declares whether its tool has one, and may say yes only once that tool's ticket has seen it refuse a call in yard's unattended launch. Until then the tool counts as having none.
+
+**Not every tool can be held to a role's permission rules.** Pi has no permission system at all, and nothing we could cite shows one in Cursor's CLI. On such a tool the authority file is only text in the prompt, and no design in yard changes that.
+
+So a reviewer is optional and a real boundary is required (D-1780-1). A role may run on a tool with no reviewer only when both hold:
+
+1. The role runs in its own account (`identities.md` section 3, "A Unix user per role"). On a Mac that is yardd's host every role does, and a tool that can log in only through a Keychain is refused there (`identities.md` section 3, "yardd's host (a Mac)", Logins).
+2. `[identity] enforce = "on"`. Under `off` and `warn`, `yardd` refuses little.
+
+Both are needed. A role that shares `yardd`'s account has admin access, so refusing its commands by identity doesn't bind it; and an account of its own does little if `yardd` accepts whatever it asks. There is no key to opt out.
+
+**What the account does not stop.** Anything the role's own logins and tokens allow:
+
+- pushing or deleting through GitHub;
+- spending on its login;
+- using the network;
+- changing files in its own home, the tool's settings included.
+
+For these the authority file is only text in the prompt. Setup tells the person so when they pick such a tool.
+
+**The tool's own limits still go on.** The account is the boundary, and the tool's rules, sandbox or hooks are added at the tightest setting that lets a role work unattended. None of the settings below has been tried for a role, Claude Code's apart:
+
+| Tool | Reviewer | Tightest setting for a role |
+|---|---|---|
+| Claude Code | Yes, in use. | As today. `auto_mode_rules` stays required (`roles.md`, section 1). |
+| Fiber | It has one, on by default. Counts as none until checked in an activation. | Reviewer on, never `--yolo`; `sandbox.enabled` on (off by default), with `allow_write` and `deny_read` set. UNVERIFIED |
+| Muse | An approval judge, on by default. Counts as none until checked: with no judge available it asks a person. | `--approval-judge on` and the sandbox with its network restricted, plus deny rules, which beat allow rules. Its connectors and hooks run outside the sandbox. yard's driver turns the judge and the sandbox off for lane jobs, so a role needs another launch. UNVERIFIED |
+| Cursor | None known. | Unknown. yard's driver passes `--force --sandbox disabled`, which sets no limit. UNVERIFIED |
+| Codex | Automatic review, for calls that ask to leave the sandbox only. Counts as none until checked. | `workspace-write` with network access off, `approval_policy = "on-request"`, `approvals_reviewer = "auto_review"`, and `.rules` files. With `never`, nothing is reviewed. UNVERIFIED |
+| Pi | None, by design. | `--exclude-tools`, and an extension of ours that blocks calls on `tool_call`; an error in it blocks the call too. UNVERIFIED |
+| Antigravity | `--mode auto` judges commands that need to leave the sandbox. Counts as none until checked. | `--mode auto` with the sandbox on and deny rules in its settings. A call needing approval is refused and the run goes on, exiting `0` with a notice on stderr, so the driver must read stderr. UNVERIFIED |
+
+Two limits of these reviewers:
+
+- **They may not see everything.** Codex's and Antigravity's see only what asks to leave the sandbox. With its network off, `yard` and `gh` calls have to ask, so they reach the reviewer. UNVERIFIED. While the tool counts as having no reviewer, `yard` must be let through by rule instead.
+- **They may not take our rules.** Codex's `[auto_review].policy` does, but replaces its whole default policy, so yard's copy must start from that default. Muse and Antigravity document no way to give the judge written rules, and we found none for Fiber. A reviewer like that still counts, but the authority file is then only prompt text, and setup says so.
+
+### The seven tools
+
+Read on 2026-12-25. **Tested** means yard's own runs or tests showed it. **Help** means read in the installed program's `--help` or config. **UNVERIFIED** means read in the tool's docs or in another driver's code and not tried by us. The permission row is the short form of the table above.
+
+| Need | Claude Code | Fiber | Muse | Cursor | Codex | Pi | Antigravity |
+|---|---|---|---|---|---|---|---|
+| Version read | 2.1.347 | 1.1.0 | docs at 1.5.5; driver tested on 1.4.28 | none; yard's driver only | docs, rust-v0.177.4 | docs, 1.11.0 | docs, 1.6.4 |
+| System prompt | Tested: `--append-system-prompt-file` | Help: no option seen; goes first in the prompt | UNVERIFIED: `run.system_prompt_append`, up to 64 KiB ([config][muse-config]) | UNVERIFIED: none known; first in the prompt | UNVERIFIED: `developer_instructions` ([config][codex-config], [delegate]) | UNVERIFIED: `--append-system-prompt` ([cli][pi-cli], [delegate]) | UNVERIFIED: no flag documented; a `SessionStart` hook can add a message ([hooks][agy-hooks]) |
+| Permission rules, reviewer | Tested: auto mode with written rules | Help: reviewer on by default; for a role UNVERIFIED | UNVERIFIED: approval judge ([permissions][muse-perm]) | UNVERIFIED: none known | UNVERIFIED: automatic review of calls leaving the sandbox ([review][codex-review]) | None ([security][pi-sec]) | UNVERIFIED: `auto` mode, allow/ask/deny rules ([permissions][agy-perm]) |
+| Resume | Tested: `--resume` | Tested: through its hub | Tested: `muse exec --session-id` | UNVERIFIED live: `--resume`, tested on recorded output (`harness/src/cursor.rs`) | UNVERIFIED: `codex exec resume <id>` ([exec][codex-exec], [delegate]) | UNVERIFIED: `--session-id` ([cli][pi-cli], [delegate]) | UNVERIFIED: `--conversation <id>` ([headless][agy-headless]) |
+| Message while running | Tested: standard input | Tested: hub | Held; UNVERIFIED: `muse serve` or `muse attach --stdio` could take one ([messaging][muse-msg], [changelog][muse-log]) | Held (`harness/src/cursor.rs`) | Held in `codex exec`; UNVERIFIED: `turn/steer` in `codex app-server` ([app-server][codex-app]) | Held in `--mode json`; UNVERIFIED: steer in `--mode rpc` ([rpc][pi-rpc]) | UNVERIFIED: held; takes a turn only after the last one's result ([headless][agy-headless]) |
+| Compaction | Tested: hooks | Reported (`harness/src/fiber/mod.rs`); help shows no hooks | Reported after the run (`harness/src/muse.rs`); UNVERIFIED: `PreCompact`, `SessionStart` hooks ([extending][muse-ext]) | Unseen (`harness/src/cursor.rs`) | UNVERIFIED: hooks; `SessionStart` matcher `compact` adds context, `PreCompact` can't add to the summary but `compact_prompt` can ([hooks][codex-hooks], [config][codex-config]) | UNVERIFIED: `session_before_compact` and `session_compact` in an extension ([extensions][pi-ext]) | UNVERIFIED: unseen; no compaction hook documented ([hooks][agy-hooks]) |
+| Usage and cost | Tested: both | Tested: tokens; cost when the hub knows it | Tested: run total; no cost | UNVERIFIED live: run total; no cost (`harness/src/cursor.rs`) | UNVERIFIED: tokens per turn; no cost ([exec][codex-exec]) | UNVERIFIED: both, per message ([json][pi-json]) | UNVERIFIED: tokens per step and total; no cost ([headless][agy-headless]) |
+| Cache lifetime | Tested: 1 hour or 5 minutes | UNVERIFIED: not measured | UNVERIFIED: not documented | UNVERIFIED: not known | UNVERIFIED: 30 minutes is yard's default, not measured | UNVERIFIED: `PI_CACHE_RETENTION=long` ([environment][pi-env]); it can also keep caches warm between runs, up to 30 minutes ([settings][pi-set]) | UNVERIFIED: not documented |
+| Clean start | Tested: flags | UNVERIFIED: a private `FIBER_HOME` | UNVERIFIED: a private `XDG_CONFIG_HOME`; machine-wide rules always load, and it finds other tools' skills folders ([config][muse-config], [extending][muse-ext]) | UNVERIFIED: not known | UNVERIFIED: a private `CODEX_HOME`, `--ignore-user-config` ([commands][codex-cmd]) | UNVERIFIED: `--no-context-files`, `--no-extensions`, `--no-skills`, `--no-mcp`, `--agent-dir` ([cli][pi-cli]) | UNVERIFIED: no flag documented; a home of its own |
+
+- **Claude Code**: its tests on this and other versions are recorded under "An activation's launch" and in `roles.md`, section 10.
+- **Cursor**: its [headless page][cursor-headless] now redirects to the docs of a different program, `grok`. Nothing here is taken from those. Its ticket first settles which program yard drives.
+- **Codex**: hooks run only once trusted, or with `--dangerously-bypass-hook-trust`.
+- **Pi**: it exits `0` on errors, so success is read from `stopReason`.
+- **Codex and Pi** have working drivers in [delegate], read at commit `06aa6f2`. They are a start for yard's, not proof for a role: delegate runs no activations.
+- **Antigravity**: `agy -p` was reported to hang with no terminal on 1.2.0 ([issue 318][agy-318]), so its ticket tries that first. Its own hooks let a call through when they fail, so a hook there is no boundary.
+
+[muse-config]: https://dev.meta.ai/docs/muse-code/configuration.md
+[muse-perm]: https://dev.meta.ai/docs/muse-code/permissions.md
+[muse-ext]: https://dev.meta.ai/docs/muse-code/extending.md
+[muse-msg]: https://dev.meta.ai/docs/muse-code/session-messaging.md
+[muse-log]: https://dev.meta.ai/docs/muse-code/changelog.md
+[cursor-headless]: https://cursor.com/docs/cli/headless
+[codex-config]: https://learn.chatgpt.com/docs/config-file/config-reference.md
+[codex-review]: https://learn.chatgpt.com/docs/sandboxing/auto-review.md
+[codex-exec]: https://learn.chatgpt.com/docs/non-interactive-mode.md
+[codex-app]: https://learn.chatgpt.com/docs/app-server.md
+[codex-hooks]: https://learn.chatgpt.com/docs/hooks.md
+[codex-cmd]: https://learn.chatgpt.com/docs/developer-commands.md
+[pi-cli]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/cli.md
+[pi-sec]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/security.md
+[pi-rpc]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/rpc.md
+[pi-ext]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/extensions.md
+[pi-json]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/json.md
+[pi-env]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/environment-variables.md
+[pi-set]: https://unpkg.com/@earendil-works/pi-coding-agent@1.11.0/docs/settings.md
+[agy-headless]: https://antigravity.google/docs/cli/headless.md
+[agy-hooks]: https://antigravity.google/docs/hooks
+[agy-perm]: https://antigravity.google/docs/permissions?tab=cli
+[agy-318]: https://github.com/google-antigravity/antigravity-cli/issues/318
+[delegate]: https://github.com/aakshintala/switchyard/tree/main/delegate/src/backends
+
+### How config names a tool, and what it refuses
+
+A role names its model, and the model names the tool: each model is served by exactly one `[harness.<name>]` (section 1). There is no second key for the tool, so the two can't disagree.
+
+```toml
+# roles.d/coordinator.toml
+model = { model = "gpt-6.1-terra", effort = "medium", family = "openai" }
+
+# yard.toml
+[harness.codex]
+program = "codex"
+models = ["gpt-"]
+```
+
+Config load checks every role that can activate, against **every** model its `model` step can reach, because yard may fall back to any of them. It asks the driver what its tool can do and refuses:
+
+| Case | What it says |
+|---|---|
+| yard has no driver for the tool | As today: `[harness.codex]: yard has no driver for harness "codex" (it drives claude, fiber, muse, cursor)` |
+| The driver can't yet run a role: no resume, run total, clean start or environment | `[roles.coordinator]: model "composer-3" runs on cursor, which can't run a role yet: yard can't start it without your own connectors. Pick a model served by another tool.` |
+| No reviewer, and the account or the access rules are missing | `[roles.coordinator]: model "gpt-6.1-terra" runs on codex, which has no permission reviewer yard can use. Such a role needs its own account and [identity] enforce = "on". Missing: its own account; enforce is "warn". Set these, or pick a model served by a tool with a reviewer (claude).` |
+| The role runs on Claude Code and `auto_mode_rules` is unset | As today, but only for a role that can reach Claude Code. |
+
+- "Missing" lists only what is missing. The tools it offers are those with a reviewer that this config also has a `[harness.<name>]` for; with none, that half is left out.
+- `yard doctor` says the same, and says when the tool's program or login is missing in the role's account.
+- The setting that names a role's account is t-1729's. The message uses its name once it exists.
+- An install with no `[harness.claude]` loads. Nothing else may ask for a Claude login.
+
+Role accounts and this check are not built. Until t-1729 and t-1731 land, no role runs on a tool without a reviewer.
+
+### When a tool updates
+
+These tools change almost daily and yard pins none of them (`worker.md`, section 9). yard finds out that a version broke a driver in this order:
+
+1. **Every run.** Each job's row records `harness_version`. A driver that meets output it can't read, or that has no result line, fails the run and says so; it never reads it as success.
+2. **On a new version.** Before each activation, yard reads the installed version of its tool. A version passes when no required step of the activation check below fails on it. When the installed one differs from the last that passed, yard runs the check, and no activation on that tool starts until that version passes. A check that can't run yet holds the activation; it never runs first and gets checked after.
+3. **Once a day.** The canary plays each driver (`eval.md`, section 12). It plays a plain job today and starts no activation, and its timer is not installed: that is the owner's to approve.
+
+The **activation check** is one short run per tool on a cheap model:
+
+- a codeword in the fixed part comes back;
+- a second turn, by resume, remembers the first;
+- `yard` runs inside the session under the check's own identity;
+- usage is reported;
+- no connector or instruction of the person's is present;
+- for a tool with a reviewer, a call that must be refused is refused;
+- for a tool with hooks, the state is back after a compaction.
+
+A failure alerts the operator and names the tool, the old and new versions, and the step that failed. Then:
+
+- **A required step failed**, the reviewer's included: its roles don't activate until the check passes. A tool whose reviewer broke is not a tool with no reviewer: a role's own account and access rules don't let it run without the reviewer it had (D-1780-1), Claude Code's auto mode above all.
+- **An optional step failed**: its fallback applies.
+- **The provider was down or out of quota**: that is `unavailable`, not a failure, and the check runs again later. A version that already has a result keeps it. A new version has none, so its roles stay held until the check has run.
+
+A held role shows its reason like any other hold. The recorded streams in `harness/tests/contract.rs` catch a change of ours that breaks a parser. They can't catch a new version of the tool.
+
+### The tickets
+
+Shared work first:
+
+| Ticket | What it does | Files | Blocked by |
+|---|---|---|---|
+| Roles on any tool | Each driver declares its reviewer, compaction kind, resume, clean start and environment. Config load and `yard doctor` check them. The launch hands each driver the system text, rules, hooks and environment, and refuses to drop one silently, as `builtin.rs` does today with the rules and hooks for any tool but Claude Code. Adds the unseen-compaction rule. Settles the two cache defaults, which differ today: 30 minutes in the driver, 5 in the config. | `harness/src/lib.rs`, `src/ports/job_runner/builtin.rs`, `src/ports/job_runner/live/launch.rs`, `src/config/{load,auto_mode,hosts}.rs`, `src/activations.rs`, `src/cli/doctor.rs`, `docs/contracts.md`, `yard.example.toml` | t-1729, t-1731 |
+| Activation check | The check above, the last version that passed, the alert and the hold. | `eval/canary.py`, `eval/canary/config.json`, `harness/examples/canary_run.rs`, `src/activations.rs`, `docs/design/eval.md` | Roles on any tool |
+
+Then one per tool. Each fills its UNVERIFIED cells here from real runs, adds its recorded streams and tests under `harness/tests/`, and joins the canary:
+
+| Ticket | What it does | Files besides its tests and this doc |
+|---|---|---|
+| Claude Code | Declares what it already does; behaviour stays the same. | `harness/src/claude.rs` |
+| Fiber | Passes the job's environment; tries the reviewer, the sandbox and a private home in an activation. | `harness/src/fiber/` |
+| Muse | A role launch with the judge and sandbox on; the system prompt setting; whether its hooks can reach `yard`. | `harness/src/muse.rs` |
+| Cursor | Settles which program it drives, then tries every row live. | `harness/src/cursor.rs` |
+| Codex | A new driver, ported from delegate. | new `harness/src/codex.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Pi | A new driver, ported from delegate, with the extension that blocks calls and restores state. | new `harness/src/pi.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+| Antigravity | A new driver, after trying `agy -p` with no terminal. | new `harness/src/antigravity.rs`, `harness/src/lib.rs`, `harness/src/pricing.rs`, `yard.example.toml` |
+
+The driver half of the Codex, Pi and Antigravity tickets, enough for lane jobs, needs none of the shared work and can start at once. The role half of every tool ticket waits for "Roles on any tool".
+
 ## A daily canary
 
-The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12.
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12. What a role needs beyond that is checked by the activation check ("When a tool updates"), not built yet.
 
 ## Cost
 
@@ -382,6 +588,11 @@ The harness crate's drivers are checked once a day with one real session each by
 | roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
 | roles.md section 1 | An activation on Claude Code launches with one `--settings` file holding the owner's auto-mode rules, the authority file and `cleanupPeriodDays` (An activation's launch) |
 | roles.md section 3, "The status note" | A `status` activation's prompt is its facts pack, and its fixed part is `briefs/status.md`, the authority file and the charter (A status activation's prompt) |
+| roles.md sections 1 and 10 | `auto_mode_rules` only for a role that can reach Claude Code; compactions a tool doesn't report (What a role needs from its tool) |
+| identities.md section 3, "A Unix user per role" | A role on a tool with no reviewer needs its own account and `enforce = "on"` (What limits a role with no reviewer) |
+| identities.md section 3, "yardd's host (a Mac)" | Which tools can log in for a role there without a Keychain |
+| eval.md section 12 | The activation check, and the drivers that join the canary (When a tool updates) |
+| spec.md, the list of tools; contracts.md Harnesses | The seven tools, and the check of a role's tool (How config names a tool, and what it refuses) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, The owner's words | Which owner posts are messages of their own (section 1, The owner's messages), their frame (section 2, How it arrives) and what they bind |

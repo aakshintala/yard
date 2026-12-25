@@ -6,7 +6,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 
 {{role_names}}## Commands
 
-- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board.
+- `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: the board. On a thread the session has already read, add `--after <id>` with the `seen:` id of its last read to get only the posts since; `--after 0` gives all.
 - `yard post` `--from <role> --ask|--fyi <role> --kind <kind> [--ticket <id>] --text <s>`: `--to` for `owner`, `all`, questions, decisions; a reply takes `--reply-to <id>`. In a shared thread add `--seen <id>` (`seen:` of `yard read`). For text from a file, write it under `$TMPDIR`, never `/tmp`, and join the write and the post with `&&`, so a failed write stops the post: `cat > "$TMPDIR/post.md" <<'EOF' &&`, then the post with `--text-file "$TMPDIR/post.md"`.
 - `yard topic subscribe|unsubscribe <id> --by <role>`: posts and tags subscribe.
 - `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies don't resolve. Threads never close.

@@ -25,6 +25,7 @@ pub(crate) use posts::{BetweenFilter, TopicNav, TopicPage};
 mod brief_facts;
 mod builds;
 pub mod cards;
+mod check_sightings;
 mod claims;
 mod close_note;
 mod close_now;
@@ -92,7 +93,7 @@ use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
-pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
@@ -192,8 +193,10 @@ pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
 mod work_edit;
+mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
+mod yardd_samples;
 pub use work_edit::{Edited, WORK_EDITED, WorkEdit, WorkEvent};
 mod works;
 
@@ -226,6 +229,7 @@ pub use backup_events::BackupPushed;
 pub use blocks::{BlockedReport, BlockedStat};
 pub use brief_facts::EarlierActivation;
 pub use builds::{BUILD_DAYS, Pair, RepoHostBuilds};
+pub use check_sightings::CheckSighting;
 pub use claims::{Claim, Held, MergeLockKeeper};
 pub use commitments::{
     CiEnd, Commitment, CommitmentState, TEXT_MAX_BYTES, TRIGGER_FORMS, Trigger, YARDD, age_words,
@@ -254,8 +258,8 @@ pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOP
 pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
-    earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, REVIEWER_CLAIMS,
+    SESSION_NODES, earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper, KEPT_NAMED, SlotHelper};
 pub use host_workers::HostWorker;
@@ -347,6 +351,7 @@ pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
 pub use works::{NewWork, Work};
+pub use yardd_samples::{YARDD_SAMPLE_DAYS, YarddSample};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
@@ -950,11 +955,15 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config with no `[roles]` table whose one repo,
-    /// `example/widgets` as in `yard.example.toml`, names flywheel its
-    /// role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of a config whose `[roles]` table sets up the built-in
+    /// roles with nothing changed, so a card to the owner names them, and
+    /// whose one repo, `example/widgets` as in `yard.example.toml`, names
+    /// flywheel its role: a park on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
+            set_up: ["flywheel", "surveyor", "switchyard"]
+                .map(String::from)
+                .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
             ..Default::default()
         }

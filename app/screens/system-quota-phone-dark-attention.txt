@@ -18,14 +18,16 @@ system-tab-work "" 90 137 60 32 bg=#000000 ink=#e0e0e0 label="Work 2"
 system-tab-machines "" 154 137 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
 - "Machines" 164 147 50 12 bg=#000000 ink=#e0e0e0
 - "2" 220 147 7 12 bg=#000000 ink=#e0e0e0
-system-tab-fuel "" 241 137 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 3"
+system-tab-fuel "" 241 137 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 - "Fuel" 251 147 22 12 bg=#000000 ink=#e0e0e0
-- "3" 279 147 7 12 bg=#000000 ink=#e0e0e0
+- "6" 279 147 7 12 bg=#000000 ink=#e0e0e0
+system-tab-reports "" 299 137 60 32 bg=#000000 ink=#e0e0e0 label="Reports"
+- "Reports" 309 147 40 12 bg=#000000 ink=#e0e0e0
 system-list "" 0 177 390 601 bg=#000000 ink=#e0e0e0
 system-panel "" 0 177 390 438 bg=#000000 ink=#e0e0e0 label="Overview"
-- "Codex runs out Thu afternoon, 1 days before it resets" 52 205 310 40 bg=#000000 ink=#e0e0e0
+- "Muse Monthly runs out Sun evening, 8 days before it resets" 52 205 310 40 bg=#000000 ink=#e0e0e0
 - "Work goes to the other subscriptions first." 52 247 310 12 bg=#000000 ink=#e0e0e0
-- "Muse runs out Sun evening, 8 days before it resets" 52 275 310 40 bg=#000000 ink=#e0e0e0
+- "Codex Weekly runs out Thu afternoon, 1 days before it resets" 52 275 310 40 bg=#000000 ink=#e0e0e0
 - "Work goes to the other subscriptions first." 52 317 310 12 bg=#000000 ink=#e0e0e0
 system-glance "" 16 353 358 181 bg=#000000 ink=#e0e0e0
 - "At a glance" 16 353 75 21 bg=#000000 ink=#e0e0e0
@@ -36,9 +38,9 @@ glance-machines "" 16 432 358 50 bg=#000000 ink=#e0e0e0 label="Machines, 2 of 4 
 - "Machines" 28 440 334 20 bg=#000000 ink=#e0e0e0
 - "2 of 4 lanes in use" 28 462 95 12 bg=#000000 ink=#e0e0e0
 - "no reading from mac" 133 462 108 12 bg=#000000 ink=#c0c0c0
-glance-fuel "" 16 482 358 52 bg=#000000 ink=#e0e0e0 label="Fuel, 2 of 3 run out before their reset"
+glance-fuel "" 16 482 358 52 bg=#000000 ink=#e0e0e0 label="Fuel, 2 of 6 run out before their reset"
 - "Fuel" 28 490 334 20 bg=#000000 ink=#e0e0e0
-- "2 of 3 run out before their reset" 47 513 163 12 bg=#000000 ink=#e0a060
+- "2 of 6 run out before their reset" 47 513 163 12 bg=#000000 ink=#e0a060
 system-version "" 16 550 358 41 bg=#000000 ink=#e0e0e0
 - "Version" 16 550 51 21 bg=#000000 ink=#e0e0e0
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 579 358 12 bg=#000000 ink=#c0c0c0

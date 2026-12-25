@@ -18,24 +18,42 @@ system-tab-work "" 89 137 60 32 bg=#e0e0e0 ink=#202020 label="Work 2"
 system-tab-machines "" 153 137 83 32 bg=#e0e0e0 ink=#202020 label="Machines 2"
 - "Machines" 163 147 50 12 bg=#e0e0e0 ink=#202020
 - "2" 219 147 7 12 bg=#e0e0e0 ink=#606060
-system-tab-fuel "" 240 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 3"
+system-tab-fuel "" 240 137 55 32 bg=#e0e0e0 ink=#202020 label="Fuel 6"
 - "Fuel" 250 147 22 12 bg=#e0e0e0 ink=#202020
-- "3" 278 147 7 12 bg=#e0e0e0 ink=#606060
+- "6" 278 147 7 12 bg=#e0e0e0 ink=#606060
+system-tab-reports "" 299 137 60 32 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 309 147 40 12 bg=#e0e0e0 ink=#202020
 system-list "" 0 177 390 601 bg=#e0e0e0 ink=#202020
-system-panel "" 0 177 390 243 bg=#e0e0e0 ink=#202020 label="Fuel"
+system-panel "" 0 177 390 519 bg=#e0e0e0 ink=#202020 label="Fuel"
 - "Fuel" 16 197 28 21 bg=#e0e0e0 ink=#202020
-- "1 of 3 run out before their reset" 52 202 322 12 bg=#e0e0e0 ink=#606060
-- "Codex" 16 226 40 20 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 66 230 82 12 bg=#e0e0e0 ink=#606060
-- "12% left" 16 263 41 12 bg=#e0e0e0 ink=#806000
-- "runs out Thu morning, 2 days early" 86 263 182 12 bg=#e0e0e0 ink=#202020
-- "Muse" 16 288 34 20 bg=#e0e0e0 ink=#202020
-- "resets Dec 14" 60 292 70 12 bg=#e0e0e0 ink=#606060
-- "17% left" 16 324 41 12 bg=#e0e0e0 ink=#202020
-- "Claude" 16 348 44 20 bg=#e0e0e0 ink=#202020
-- "resets Mon 09:00" 70 352 92 12 bg=#e0e0e0 ink=#606060
-- "58% left" 16 384 44 12 bg=#e0e0e0 ink=#202020
-- "lasts, 48% to spare" 70 384 100 12 bg=#e0e0e0 ink=#606060
+- "1 of 6 run out before their reset" 52 202 322 12 bg=#e0e0e0 ink=#606060
+- "Claude" 16 226 358 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 16 250 46 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 72 254 92 12 bg=#e0e0e0 ink=#606060
+- "58% left" 16 286 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 48% to spare" 70 286 100 12 bg=#e0e0e0 ink=#606060
+- "Codex" 16 310 358 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 16 334 46 20 bg=#e0e0e0 ink=#202020
+- "resets Fri 00:00" 72 338 82 12 bg=#e0e0e0 ink=#606060
+- "12% left" 16 371 41 12 bg=#e0e0e0 ink=#806000
+- "runs out Thu morning, 2 days early" 86 371 182 12 bg=#e0e0e0 ink=#202020
+- "Muse" 16 396 358 12 bg=#e0e0e0 ink=#606060
+- "Monthly" 16 420 51 20 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 77 424 70 12 bg=#e0e0e0 ink=#606060
+- "17% left" 16 456 41 12 bg=#e0e0e0 ink=#202020
+- "OpenCode Go" 16 480 358 12 bg=#e0e0e0 ink=#606060
+- "Session" 16 504 49 20 bg=#e0e0e0 ink=#202020
+- "resets in 3 h" 75 508 64 12 bg=#e0e0e0 ink=#606060
+- "74% left" 16 540 43 12 bg=#e0e0e0 ink=#202020
+- "lasts, 70% to spare" 69 540 99 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 16 564 46 20 bg=#e0e0e0 ink=#202020
+- "resets Mon 09:00" 72 568 92 12 bg=#e0e0e0 ink=#606060
+- "61% left" 16 600 42 12 bg=#e0e0e0 ink=#202020
+- "lasts, 38% to spare" 68 600 100 12 bg=#e0e0e0 ink=#606060
+- "Monthly" 16 624 51 20 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 77 628 70 12 bg=#e0e0e0 ink=#606060
+- "83% left" 16 660 44 12 bg=#e0e0e0 ink=#202020
+- "lasts, 59% to spare" 70 660 100 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

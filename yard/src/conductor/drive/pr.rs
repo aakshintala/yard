@@ -248,10 +248,11 @@ impl Conductor<'_> {
                 )),
             ));
         }
-        if facts
-            .reviewed_nodes
-            .iter()
-            .any(|node| node == SECOND_REVIEW)
+        // One a role placed the ticket at since is not read: it runs again.
+        if self
+            .shape(&self.store.ticket(ticket)?)
+            .pipeline
+            .has_read(SECOND_REVIEW, facts)
         {
             // A fix after the second review's findings may have run on the
             // reviewer's own family: the review then no longer stands, unless

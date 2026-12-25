@@ -15,8 +15,6 @@ home-tickets "" 0 150 390 36 bg=#e0e0e0 ink=#202020 label="Tickets"
 home-system "" 0 186 390 36 bg=#e0e0e0 ink=#202020 label="System, down"
 - "System" 16 194 295 20 bg=#e0e0e0 ink=#202020
 - "down" 345 198 29 12 bg=#e0e0e0 ink=#a04040
-home-reports "" 0 222 390 36 bg=#e0e0e0 ink=#202020 label="Reports"
-- "Reports" 16 230 358 20 bg=#e0e0e0 ink=#202020
 home-new "" 322 718 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#a04040
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#a04040 label="Home, down"

@@ -103,6 +103,8 @@
   "quota": [
     {
       "name": "Claude",
+      "service": "Claude",
+      "limit": "Weekly",
       "left": 58,
       "reset": "resets Mon 09:00",
       "resets_at": 1796608800000,
@@ -112,6 +114,8 @@
     },
     {
       "name": "Codex",
+      "service": "Codex",
+      "limit": "Weekly",
       "left": 44,
       "reset": "resets Fri 00:00",
       "resets_at": 1796392800000,

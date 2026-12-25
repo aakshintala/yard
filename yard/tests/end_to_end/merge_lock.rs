@@ -274,7 +274,7 @@ pub(super) fn merge_checked(world: &World) -> Conductor<'_> {
 }
 
 /// Main moves on after claim and the build preflight.
-fn main_moves_before_the_merge(world: &World, merge: MergeMain) {
+pub(super) fn main_moves_before_the_merge(world: &World, merge: MergeMain) {
     world.git.set_merge_main_after(2, merge);
 }
 

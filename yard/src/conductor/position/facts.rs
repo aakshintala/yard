@@ -172,6 +172,14 @@ pub struct Facts {
     /// a code or behaviour kind, the node it names or the default
     /// pipeline's of that kind.
     pub reviewed_nodes: Vec<String>,
+    /// Every placement on record, with the reviews ended since: a review a
+    /// placement covers has not read the head until it ends again
+    /// (`Pipeline::has_read`).
+    pub placed_reviews: Vec<PlacedReview>,
+    /// How many `ticket.placed` this record holds, a reopened ticket's
+    /// earlier ones included: the merge begins only while the store holds no
+    /// more (`Store::begin_merge`).
+    pub placements: u32,
     /// The `review` node each finding was raised under, with a verify's new
     /// findings under the node it was the job of.
     pub raised_under: Vec<(String, FindingId)>,
@@ -229,6 +237,10 @@ pub struct Facts {
     /// A fix was made since the findings were last judged.
     /// Never set with no `fix_base`: a verify needs one (t-1696).
     pub fix_unverified: bool,
+    /// The CI fixes among what the verify owed at `fix_base` reads. It
+    /// lasts as long as that base does, and means nothing while
+    /// `fix_unverified` is not set.
+    pub ci_fix_verify: Option<CiFixVerify>,
     /// Each finding the last verify left open, with how many verifies in a
     /// row have left it open, counted from the verify that added it. An
     /// `unparked` after a `finding_stuck` park starts the counts again.
@@ -239,6 +251,9 @@ pub struct Facts {
     /// by that retry and by a fix.
     pub unquoted: Vec<FindingId>,
     pub fixes: u32,
+    /// The check-only fixes in a row (`check.fixed`) of a group's failed
+    /// check, since a check passed, a fix that is a round, or an unpark.
+    pub check_fixes: u32,
     /// The reason of the last park when it was one that ends a count (a
     /// merge refusal or a stuck finding), until an unpark releases it.
     pub held_park: Option<ParkReason>,
@@ -374,8 +389,8 @@ pub struct Facts {
     /// no check has ended since: the check runs again, and a failure goes to
     /// the repair, as a first failure does (parks.md section 3a).
     pub recheck: bool,
-    /// The repair job sent back to repair the failed check left the head
-    /// where it was (`check.unchanged`), and no check has ended since: the
+    /// The repair job sent back to repair the failed check, or the fix job a
+    /// group's failed check was sent to, left the head where it was (`check.unchanged`), and no check has ended since: the
     /// check runs again, and a failure parks `job_failed` saying the repair
     /// changed nothing, with no second repair.
     pub repair_unchanged: Option<JobKind>,
@@ -475,6 +490,19 @@ pub struct Facts {
     pub flake_asked_runs: Vec<RunAttempt>,
 }
 
+/// The CI fixes no review has read: `fix_ci` jobs that changed a head the
+/// reviews had read (t-1774).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFixVerify {
+    /// The head before the first of them: their lines, and any repair of
+    /// theirs, are the diff from here to the head.
+    pub from: CommitSha,
+    /// No other fix waits on the same verify.
+    pub alone: bool,
+    /// Each fix's job, with the failed checks it answered.
+    pub fixes: Vec<(JobId, Vec<String>)>,
+}
+
 /// A CI failure that stood on `commit` after wait_ci's own rerun.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CiFailure {
@@ -564,6 +592,7 @@ impl Facts {
             tests: Vec::new(),
             running: None,
             log: report.logs.first().cloned().unwrap_or_default(),
+            compared: None,
         })
     }
 
@@ -598,6 +627,7 @@ impl Facts {
                     tests: Vec::new(),
                     running: None,
                     log: report.logs.first()?.clone(),
+                    compared: None,
                 })
             }
             _ => None,
@@ -629,6 +659,39 @@ pub struct CheckFailed {
     /// For a check killed at its timeout, the tests still running then.
     pub running: Option<Vec<String>>,
     pub log: String,
+    /// For a group's check, what its record says of main (`check.compared`).
+    pub compared: Option<Compared>,
+}
+
+impl CheckFailed {
+    /// The failure as a ruling sends it to a fix: nothing is left to judge.
+    pub(super) fn ruled(mut self) -> Self {
+        if let Some(compared) = &mut self.compared {
+            compared.ruled = true;
+        }
+        self
+    }
+}
+
+impl Compared {
+    /// Whether the failure goes to a fix: main does not have all of it, or a
+    /// ruling sends it.
+    pub fn to_fix(&self) -> bool {
+        !self.mains || self.ruled
+    }
+}
+
+/// A group's failed check beside main (`check.compared`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compared {
+    pub failures: Vec<String>,
+    pub exit: String,
+    pub failed_on_base: Vec<String>,
+    pub base_timed_out: bool,
+    /// Main has every one of the failures.
+    pub mains: bool,
+    /// A ruling sends this failure to a fix, whatever main fails.
+    pub ruled: bool,
 }
 
 /// How many lost checks on one head are run again before the next loss
@@ -696,4 +759,20 @@ pub struct SecondReviewDue {
     /// The repo's `second_review.role` when it was found: only its approval
     /// of the head counts.
     pub role: String,
+}
+
+/// One `ticket.placed` and the reviews that answer it. Placements add up: a
+/// later one drops no review an earlier one is still owed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlacedReview {
+    /// The node the ticket was placed at.
+    pub node: String,
+    /// The decision it was placed under.
+    pub decision: String,
+    /// The ticket's newest job at the placement: a review begun by it does
+    /// not answer the placement.
+    pub after: Option<JobId>,
+    /// The `review` nodes whose review began and ended after the placement,
+    /// while the head they read stands.
+    pub read: Vec<String>,
 }
