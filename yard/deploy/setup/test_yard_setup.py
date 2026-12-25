@@ -49,6 +49,12 @@ def own(path, owner):
 kill = os.environ.get("FAKE_KILL", "").partition(":")
 killed = kill[0] == name and any(arg.endswith(kill[2]) for arg in args)
 def die_now():
+    if name == "apt-get":
+        data["interrupted"] = True
+        save()
+    if name == "runuser":
+        home = next(arg[5:] for arg in args if arg.startswith("HOME="))
+        open(home + "/.gitconfig.lock", "x").close()
     os.kill(os.getppid(), signal.SIGKILL)
     sys.exit(1)
 if killed and name != "useradd":
@@ -115,8 +121,14 @@ elif name == "dpkg-query":
 elif name == "apt-get":
     record()
     if args[0] == "install":
-        data["packages"] += args[2:]
+        if data.get("interrupted"):
+            sys.exit("E: dpkg was interrupted")
+        data["packages"] += [arg for arg in args[1:] if not arg.startswith("-")]
         save()
+elif name == "dpkg":
+    record()
+    data["interrupted"] = False
+    save()
 elif name == "loginctl":
     record()
     linger = root + "/var/lib/systemd/linger"
@@ -126,7 +138,7 @@ elif name == "mv":
     os.execv("/bin/mv", ["mv"] + args)
 '''
 FAKES = ("id", "uname", "getent", "groupadd", "useradd", "usermod", "chown", "stat",
-         "runuser", "dpkg-query", "apt-get", "loginctl", "mv")
+         "runuser", "dpkg-query", "dpkg", "apt-get", "loginctl", "mv")
 FOLDERS = {
     "/var/lib/yard-setup": ("root:root", 0o755),
     "/var/lib/yard": ("yard:yard", 0o700),
@@ -244,7 +256,7 @@ class SetupTests(unittest.TestCase):
         self.assert_installed()
         self.assertIn("The agent tool is not installed", out)
         self.assertIn("Not built yet", out)
-        self.assertIn("apt-get install -y git curl zstd\n", self.log.read_text())
+        self.assertIn("apt-get install -y -f git curl zstd\n", self.log.read_text())
         before = self.snapshot()
         again = self.base()
         self.assertEqual(self.snapshot(), before)
@@ -276,6 +288,17 @@ class SetupTests(unittest.TestCase):
 
     def test_killed_in_5a(self):
         self.killed_then_finishes("apt-get:zstd")
+
+    def test_killed_while_git_writes_an_identity(self):
+        self.killed_then_finishes("runuser:yard@localhost")
+
+    def test_a_lock_that_is_not_from_a_stopped_run_is_left(self):
+        self.base()
+        self.path("/var/lib/yard/.gitconfig").unlink()
+        lock = self.path("/var/lib/yard/.gitconfig.lock")
+        lock.write_text("")
+        self.assertNotEqual(self.run_setup().returncode, 0)
+        self.assertTrue(lock.exists())
 
     def test_killed_between_useradd_and_the_home_mode(self):
         self.killed_then_finishes("useradd:yard-lane")

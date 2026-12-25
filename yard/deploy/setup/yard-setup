@@ -141,16 +141,26 @@ member() {
   esac
 }
 
-# git_identity <user> <home>: what is set already is kept.
+# git_identity <user> <home>: what is set already is kept. A stopped git leaves
+# its lock behind: it is removed only when the marker says the write was ours.
 git_identity() {
   for pair in user.name=yard user.email=yard@localhost; do
     key=${pair%%=*}
+    write="$2/.gitconfig $key"
     code=0
     runuser -u "$1" -- env HOME="$R$2" git config --global --get "$key" >/dev/null || code=$?
     case $code in
-      0) had "git $key of $1" ;;
+      0)
+        unmark "$write"
+        had "git $key of $1"
+        ;;
       1)
+        if is_marked "$write"; then
+          runuser -u "$1" -- rm -f "$R$2/.gitconfig.lock"
+        fi
+        mark "$write"
         runuser -u "$1" -- env HOME="$R$2" git config --global "$key" "${pair#*=}"
+        unmark "$write"
         did "git $key of $1"
         ;;
       *) die "git could not read the config of $1" ;;
@@ -243,9 +253,12 @@ for package in git curl zstd python3; do
   esac
 done
 if [ -n "$missing" ]; then
+  # A stopped install leaves dpkg interrupted, and apt-get then refuses to run.
+  # What this cannot finish is left to apt-get, with -f, to mend or report.
+  DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
   apt-get update
   # shellcheck disable=SC2086 # One argument for each package.
-  DEBIAN_FRONTEND=noninteractive apt-get install -y $missing
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -f $missing
   did "packages$missing"
 fi
 
