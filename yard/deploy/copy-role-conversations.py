@@ -6,6 +6,9 @@ deploy/INSTALL.md, "Copying a role's conversations").
 
   sudo python3 deploy/copy-role-conversations.py <role> <old folder> <new folder>
 
+With --claude-config <dir> the originals are read from <dir>, for a yardd that
+runs with CLAUDE_CONFIG_DIR set.
+
 <old folder> is where yardd runs the role's sessions now, and <new folder>
 where they will run in the role's account. Run it as root, while none of the
 role's sessions run: a conversation copied while it is written is cut short,
@@ -31,6 +34,8 @@ import sys
 import tarfile
 
 CHUNK = 1 << 20
+# Beside the project folders, never in one: no saved file can have this path,
+# and no project folder this name, which does not start with "-".
 TEMP = ".yard-copy.tmp"
 
 
@@ -59,11 +64,11 @@ def become(user):
     os.umask(0o077)
 
 
-def plan(role, old, new, yard_user):
+def plan(role, old, new, yard_user, config=None):
     """The two accounts and the two project folders, or a refusal."""
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", role):
         raise Refused(f"{role!r} is not a role's name")
-    for folder in (old, new):
+    for folder in (old, new) if config is None else (old, new, config):
         if not os.path.isabs(folder):
             raise Refused(f"{folder} is not an absolute path")
     # A process sees its working folder with every link resolved.
@@ -83,8 +88,11 @@ def plan(role, old, new, yard_user):
     home = os.stat(writer.pw_dir)
     if home.st_uid != writer.pw_uid or stat.S_IMODE(home.st_mode) & 0o077:
         raise Refused(f"{writer.pw_dir} must be owned by {writer.pw_name}, mode 0700")
-    source = Path(reader.pw_dir, ".claude/projects", project_name(old))
+    config = Path(reader.pw_dir, ".claude") if config is None else Path(config)
+    source = config / "projects" / project_name(old)
     target = Path(writer.pw_dir, ".claude/projects", project_name(new))
+    if source.is_symlink():
+        raise Refused(f"{source} is a link: it may lead to another role's conversations")
     if not source.is_dir():
         raise Refused(f"{role} has nothing saved at {source}")
     return reader, writer, source, target
@@ -95,19 +103,28 @@ def fail(error):
 
 
 def read(source, stream):
-    """Send every regular file under `source`, following no link."""
-    with tarfile.open(fileobj=stream, mode="w|", format=tarfile.PAX_FORMAT) as tar:
-        for folder, folders, files in os.walk(source, onerror=fail):
-            folders.sort()
-            for name in sorted(files + [f for f in folders if Path(folder, f).is_symlink()]):
-                path = Path(folder, name)
-                relative = str(path.relative_to(source))
-                if not stat.S_ISREG(path.lstat().st_mode):
-                    print(f"skipped, not a regular file: {relative!r}", flush=True)
-                    continue
-                opened = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-                with open(opened, "rb") as file:
-                    tar.addfile(tar.gettarinfo(arcname=relative, fileobj=file), file)
+    """Send every regular file under `source`, following no link, `source`
+    itself included."""
+    # Everything is opened relative to this descriptor or one under it, so a
+    # folder swapped for a link while this runs leads nowhere else.
+    root = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with tarfile.open(fileobj=stream, mode="w|", format=tarfile.PAX_FORMAT) as tar:
+            for folder, folders, files, inside in os.fwalk(".", onerror=fail, dir_fd=root):
+                folders.sort()
+                links = [f for f in folders
+                         if stat.S_ISLNK(os.lstat(f, dir_fd=inside).st_mode)]
+                for name in sorted(files + links):
+                    relative = os.path.normpath(os.path.join(folder, name))
+                    if not stat.S_ISREG(os.lstat(name, dir_fd=inside).st_mode):
+                        print(f"skipped, not a regular file: {relative!r}", flush=True)
+                        continue
+                    opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                                     dir_fd=inside)
+                    with open(opened, "rb") as file:
+                        tar.addfile(tar.gettarinfo(arcname=relative, fileobj=file), file)
+    finally:
+        os.close(root)
 
 
 def same(data, path):
@@ -130,7 +147,7 @@ def write(target, stream):
     copied, there, differ = [], 0, 0
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
     target.chmod(0o700)
-    temp = target / TEMP
+    temp = target.parent / TEMP
     temp.unlink(missing_ok=True)  # A run that was killed left it.
     with tarfile.open(fileobj=stream, mode="r|") as tar:
         for member in tar:
@@ -189,11 +206,15 @@ def main(arguments=None):
     parser.add_argument("old", help="the folder yardd runs the role's sessions in now")
     parser.add_argument("new", help="the folder they will run in, in the role's account")
     parser.add_argument("--yard-user", default="yard", help="yardd's user (default: yard)")
+    parser.add_argument("--claude-config", metavar="DIR",
+                        help="yardd's CLAUDE_CONFIG_DIR, when it has one "
+                             "(default: .claude in yardd's home)")
     given = parser.parse_args(arguments)
     try:
         if os.geteuid() != 0:
             raise Refused("run as root")
-        reader, writer, source, target = plan(given.role, given.old, given.new, given.yard_user)
+        reader, writer, source, target = plan(
+            given.role, given.old, given.new, given.yard_user, given.claude_config)
     except (Refused, OSError) as error:
         print(f"copy-role-conversations.py: {error}", file=sys.stderr)
         return 1

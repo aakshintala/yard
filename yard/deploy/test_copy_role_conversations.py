@@ -6,8 +6,10 @@ user is recorded, not made, so no root, account or real home is touched.
 
 import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
+import shutil
 import stat
 import tempfile
 from types import SimpleNamespace
@@ -56,7 +58,7 @@ class CopyTests(unittest.TestCase):
         name = copy_role.project_name(self.new(role))
         return self.temp / f"yard-role-{role}/.claude/projects" / name
 
-    def run_copy(self, role, old=None, euid=0):
+    def run_copy(self, role, old=None, euid=0, options=()):
         """The exit code and everything printed, the children's lines too."""
         def become(user):
             with open(self.became, "a") as file:
@@ -68,7 +70,8 @@ class CopyTests(unittest.TestCase):
               mock.patch.object(copy_role.os, "geteuid", lambda: euid),
               mock.patch.object(copy_role.pwd, "getpwnam", self.users.__getitem__),
               contextlib.redirect_stdout(out), contextlib.redirect_stderr(out)):
-            code = copy_role.main([role, str(old or self.roles / role), str(self.new(role))])
+            code = copy_role.main(
+                [role, str(old or self.roles / role), str(self.new(role)), *options])
             out.flush()
             out.seek(0)
             return code, out.read()
@@ -128,6 +131,41 @@ class CopyTests(unittest.TestCase):
         self.assertIn("skipped, not a regular file: 's3.jsonl'\n", text)
         self.assertIn("skipped, not a regular file: 'theirs'\n", text)
         self.assertEqual(sorted(os.listdir(self.copies("alpha"))), ["memory", "s1", "s1.jsonl"])
+
+    def test_a_project_folder_that_is_a_link_is_not_followed(self):
+        shutil.rmtree(self.saved("alpha"))
+        self.saved("alpha").symlink_to(self.saved("beta"))
+        code, text = self.run_copy("alpha")
+        self.assertEqual(code, 1, text)
+        self.assertIn("is a link", text)
+        self.assertEqual(os.listdir(self.temp / "yard-role-alpha"), [])
+        # The reader refuses it too, for a link made after the check.
+        stream = io.BytesIO()
+        with self.assertRaises(OSError):
+            copy_role.read(self.saved("alpha"), stream)
+        self.assertEqual(stream.getvalue(), b"")
+
+    def test_a_saved_file_named_as_the_temporary_one_is_copied_and_never_replaced(self):
+        (self.saved("alpha") / copy_role.TEMP).write_text("theirs\n")
+        code, text = self.run_copy("alpha")
+        self.assertEqual(code, 0, text)
+        kept = self.copies("alpha") / copy_role.TEMP
+        self.assertEqual(kept.read_text(), "theirs\n")
+        kept.write_text("already here\n")
+        (self.saved("alpha") / copy_role.TEMP).unlink()
+        code, text = self.run_copy("alpha")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(kept.read_text(), "already here\n")
+
+    def test_the_originals_are_read_from_yardds_claude_config(self):
+        config = self.temp / "cc"
+        (self.temp / "yard/.claude").rename(config)
+        code, text = self.run_copy("alpha", options=("--claude-config", str(config)))
+        self.assertEqual(code, 0, text)
+        self.assertEqual((self.copies("alpha") / "s1.jsonl").read_text(), "alpha one\n")
+        code, text = self.run_copy("alpha", options=("--claude-config", "cc"))
+        self.assertEqual(code, 1, text)
+        self.assertIn("cc is not an absolute path", text)
 
     def test_a_failed_write_is_reported(self):
         (self.temp / "yard-role-alpha/.claude").write_text("in the way")
