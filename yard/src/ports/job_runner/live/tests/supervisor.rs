@@ -579,4 +579,6 @@ fn a_recovered_check_logs_a_cgroup_it_could_not_remove() {
 
     let log = fs::read_to_string(dir.join("stdout")).unwrap();
     assert!(log.contains("could not remove the cgroups"), "{log:?}");
+    let kept = fs::read_dir(&base).unwrap().next().unwrap().unwrap().path();
+    assert!(log.contains(kept.to_str().unwrap()), "{log:?}");
 }

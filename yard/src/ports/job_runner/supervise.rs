@@ -947,9 +947,12 @@ mod tests {
             .status()
             .unwrap();
         let log = fs::read_to_string(root.join("job/stdout")).unwrap();
+        let kept = fs::read_dir(root.join("cg")).unwrap().next().unwrap();
+        let kept = kept.unwrap().path();
         fs::remove_dir_all(&root).unwrap();
         assert!(status.success(), "{status}");
         assert!(log.contains("could not remove the cgroups"), "{log:?}");
+        assert!(log.contains(kept.to_str().unwrap()), "{log:?}");
     }
 
     static SKEW: std::sync::Mutex<Vec<(PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());
