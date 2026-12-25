@@ -10,7 +10,7 @@ use crate::service::server::{Request as Command, Response, Server};
 use crate::store::NewToken;
 use crate::testing::wait::wait_until;
 
-const LANE: &str = "yard_lane_testtokenforthenetworkapi";
+pub(super) const LANE: &str = "yard_lane_testtokenforthenetworkapi";
 const WORKER: &str = "yard_worker_testtokenforthenetworkapi";
 const ROLE: &str = "yard_role_testtokenforthenetworkapi";
 
@@ -76,13 +76,13 @@ fn host_leaves(world: &World) {
     }
 }
 
-fn tokens(world: &World) {
+pub(super) fn tokens(world: &World) {
     issue(world, "lane:t-1", LANE, None);
     issue(world, "worker:lane-host", WORKER, None);
     issue(world, "role:surveyor", ROLE, Some(actor::own_uid() + 1));
 }
 
-fn url(world: &World) -> String {
+pub(super) fn url(world: &World) -> String {
     format!("http://{}", world.addr)
 }
 
@@ -113,7 +113,7 @@ fn by_http(world: &World, argv: &[&str], token: &str) -> Response {
     }
 }
 
-fn command(argv: &[&str]) -> Command {
+pub(super) fn command(argv: &[&str]) -> Command {
     let args = ["yard", "--config", "unused.toml"].iter().chain(argv);
     let cli = Cli::try_parse_from(args).unwrap_or_else(|error| panic!("{argv:?}: {error}"));
     crate::cli::request(&cli.command).unwrap()
