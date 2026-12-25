@@ -75,13 +75,13 @@ question-18 "" 54 51 320 643 bg=#c0c0c0 ink=#202020
 - "Design asks you" 70 67 288 12 bg=#c0c0c0 ink=#404040
 - "Keep the touch off, given the browser gap?" 70 83 288 52 bg=#c0c0c0 ink=#202020
 - "An agent that drives a signed-in browser can click approve." 70 147 288 45 bg=#c0c0c0 ink=#202020
-pick-18-A "" 70 206 288 78 bg=#c0c0c0 ink=#202020 label="A, Keep it off, and use the console in a browser no agent drives"
+pick-18-A "" 70 206 288 78 bg=#c0c0c0 ink=#202020 label="Keep it off, and use the console in a browser no agent drives"
 - "A" 98 216 12 22 bg=#c0c0c0 ink=#404040
 - "Keep it off, and use the console in a browser no agent drives" 118 216 240 66 bg=#c0c0c0 ink=#202020
 recommended-18 "" 98 292 95 16 bg=#a0a0c0 ink=#2060a0 label="Design recommends this"
 - "Recommended" 106 294 79 12 bg=#a0a0c0 ink=#2060a0
 - "A: the gap is closed by where you sign in, and the touch costs you every answer." 98 312 260 67 bg=#e0e0e0 ink=#202020
-pick-18-B "" 70 478 288 56 bg=#e0e0e0 ink=#202020 label="B, Keep the touch for approvals and buttons only"
+pick-18-B "" 70 478 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"
 - "Keep the touch for approvals and buttons only" 117 488 241 44 bg=#e0e0e0 ink=#202020
 - "Closes the gap in any browser." 98 538 260 22 bg=#c0c0c0 ink=#202020
 - "One touch per approval, which is what you objected to." 98 568 260 45 bg=#c0c0c0 ink=#202020

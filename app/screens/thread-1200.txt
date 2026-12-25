@@ -154,7 +154,7 @@ question-18 "" 686 140 490 464 bg=#e0e0e0 ink=#202020
 - "Design asks you" 706 160 450 12 bg=#e0e0e0 ink=#606060
 - "Keep the touch off, given the browser gap?" 706 176 450 26 bg=#e0e0e0 ink=#202020
 - "An agent that drives a signed-in browser can click approve." 706 214 450 22 bg=#e0e0e0 ink=#202020
-pick-18-A "" 706 262 450 44 bg=#e0e0e0 ink=#202020 label="A, Keep it off, and use the console in a browser no agent drives"
+pick-18-A "" 706 262 450 44 bg=#e0e0e0 ink=#202020 label="Keep it off, and use the console in a browser no agent drives"
 - "A" 734 262 12 22 bg=#e0e0e0 ink=#606060
 - "Keep it off, and use the console in a browser no agent drives" 754 262 402 44 bg=#e0e0e0 ink=#202020
 recommended-18 "" 734 314 95 16 bg=#e0e0e0 ink=#2080e0 label="Design recommends this"
@@ -162,7 +162,7 @@ recommended-18 "" 734 314 95 16 bg=#e0e0e0 ink=#2080e0 label="Design recommends 
 - "A: the gap is closed by where you sign in, and the touch costs you every answer." 734 334 422 45 bg=#e0e0e0 ink=#202020
 - "No touches after sign-in." 734 386 422 22 bg=#e0e0e0 ink=#202020
 - "It relies on your habit. Yard can't check it." 734 417 422 22 bg=#e0e0e0 ink=#202020
-pick-18-B "" 706 464 403 22 bg=#e0e0e0 ink=#202020 label="B, Keep the touch for approvals and buttons only"
+pick-18-B "" 706 464 403 22 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"
 - "B" 734 464 11 22 bg=#e0e0e0 ink=#606060
 - "Keep the touch for approvals and buttons only" 753 464 356 22 bg=#e0e0e0 ink=#202020
 - "Closes the gap in any browser." 734 490 422 22 bg=#e0e0e0 ink=#202020

@@ -190,8 +190,7 @@ fn option(
     let mut press = row().min_w(0.0).shrink().ml(-inset).child(name);
     if look.live {
         let (id, post, key) = (t.id, p.id, o.key.clone());
-        let words = named(o, ',');
-        let spoken = format!("{words}{}", if on { ", chosen" } else { "" });
+        let spoken = format!("{}{}", o.label, if on { ", chosen" } else { "" });
         if look.phone {
             // Room above a name of several lines too, which the least height alone leaves bare.
             press = press.min_h(TARGET).center_y().pt(10.0).pb(2.0);

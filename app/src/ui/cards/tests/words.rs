@@ -101,7 +101,7 @@ fn a_key_of_one_character_is_drawn_beside_the_name_and_each_name_is_drawn_once()
     let label = "Keep the touch for approvals and buttons only";
     assert!(texts(&rt).iter().any(|t| t == "B"), "the key");
     assert_eq!(texts(&rt).iter().filter(|t| t.contains(label)).count(), 1);
-    assert_eq!(name(&rt, "pick-18-B"), format!("B, {label}"));
+    assert_eq!(name(&rt, "pick-18-B"), label, "named by the name alone");
     // The prose starts on the inset under the choice mark, left of the key and the name.
     assert!(left(&rt, "B") >= left(&rt, "Closes the gap in any browser."));
 }

@@ -76,7 +76,7 @@ question-18 "" 54 -164 320 643 bg=#e0e0e0 ink=#202020
 - "Night Owl asks you" 70 -148 288 12 empty
 - "Keep the touch off, given the browser gap?" 70 -132 288 52 empty
 - "An agent that drives a signed-in browser can click approve." 70 -68 288 45 empty
-pick-18-A "" 70 -8 288 78 bg=#e0e0e0 ink=#202020 label="A, Keep it off, and use the console in a browser no agent drives"
+pick-18-A "" 70 -8 288 78 bg=#e0e0e0 ink=#202020 label="Keep it off, and use the console in a browser no agent drives"
 - "A" 98 2 12 22 bg=#e0e0e0 ink=#202020
 - "Keep it off, and use the console in a browser no agent drives" 118 2 240 66 bg=#e0e0e0 ink=#202020
 recommended-18 "" 98 78 95 16 bg=#e0e0e0 ink=#2080e0 label="Night Owl recommends this"
@@ -84,7 +84,7 @@ recommended-18 "" 98 78 95 16 bg=#e0e0e0 ink=#2080e0 label="Night Owl recommends
 - "A: the gap is closed by where you sign in, and the touch costs you every answer." 98 98 260 67 bg=#e0e0e0 ink=#202020
 - "No touches after sign-in." 98 173 260 22 bg=#e0e0e0 ink=#202020
 - "It relies on your habit. Yard can't check it." 98 204 260 45 bg=#e0e0e0 ink=#202020
-pick-18-B "" 70 263 288 56 bg=#e0e0e0 ink=#202020 label="B, Keep the touch for approvals and buttons only"
+pick-18-B "" 70 263 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"
 - "B" 98 273 11 22 bg=#e0e0e0 ink=#606060
 - "Keep the touch for approvals and buttons only" 117 273 241 44 bg=#e0e0e0 ink=#202020
 - "Closes the gap in any browser." 98 323 260 22 bg=#e0e0e0 ink=#202020

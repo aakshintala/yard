@@ -126,6 +126,9 @@ fn a_form_cards_options_have_no_mark_and_no_control() {
                 .filter_map(|e| e.label)
                 .find(|l| l.ends_with(", chosen"));
             assert_eq!(chosen, None, "{case}");
+            let tree = rt.accessibility_json().to_string();
+            assert!(!tree.contains("Your answer"), "{case}");
+            assert!(!has(&rt, "answered-18"), "{case}: who chose it");
             let [x, y, _, h] = rect(&rt, &block);
             assert_eq!(
                 colour(x + 2.0, y + h / 2.0),
@@ -141,6 +144,12 @@ fn a_form_cards_options_have_no_mark_and_no_control() {
                 "{case}: key {key} at {x},{y}, its name at {name:?}"
             );
         }
+        // A reply that names an option chooses none, so it is read as its own post.
+        assert_eq!(
+            shows(&rt, "B. Only on the box"),
+            answered && !by_button,
+            "{case}"
+        );
         assert!(has(&rt, "recommended-18"));
         assert_eq!(rect(&rt, "opt-18-A-0")[0], edge, "{case}: the explanation");
     }
@@ -152,10 +161,36 @@ fn an_answered_card_unfolded_marks_the_chosen_option_with_no_control() {
     serve(&fake, 10, answered_elsewhere);
     let mut rt = opened(&fake, TALL, 10);
     click(&mut rt, "unfold-18");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
     assert!(has(&rt, "mark-18-A") && has(&rt, "mark-18-B"));
     assert!(!has(&rt, "pick-18-A") && !has(&rt, "pick-18-B"));
     assert!(!has(&rt, "send-answer-18") && !has(&rt, "add-note-18"));
     assert!(has(&rt, "answered-18"), "who chose it");
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .unwrap()
+        .to_rgba()
+        .unwrap();
+    let colour = |x: f32, y: f32| {
+        let (x, y) = ((x * 2.0) as u32, (y * 2.0) as u32);
+        rgba[((y * w + x) * 4) as usize..][..3].to_vec()
+    };
+    // The answer names B. A mark's colours: the block beside it, between its edge and its
+    // middle, and its middle.
+    for (key, filled) in [("A", false), ("B", true)] {
+        let [x, y, _, h] = rect(&rt, &format!("mark-18-{key}"));
+        let middle = y + h / 2.0;
+        let block = colour(rect(&rt, &format!("option-18-{key}"))[0] + 2.0, middle);
+        let [inside, centre] = [4.0, 9.0].map(|dx| colour(x + dx, middle));
+        if filled {
+            assert_ne!(inside, block, "{key} is filled");
+            assert_ne!(centre, inside, "{key} has its dot");
+        } else {
+            assert_eq!([inside, centre], [block.clone(), block], "{key} is hollow");
+        }
+    }
 }
 
 #[test]
