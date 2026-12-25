@@ -69,6 +69,24 @@ impl Conductor<'_> {
         on: Option<&CommitSha>,
         retry: bool,
     ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
+        match self.run_job_read(step, run, spec, on, retry, None)? {
+            Some(ran) => Ok(ran),
+            None => Err(Halt::Error(ConductorError::Missing("a job to run"))),
+        }
+    }
+
+    /// [`Self::run_job`] for a review whose order was built from a record
+    /// holding `read` placements: `None`, with no job reserved, when the
+    /// ticket has been placed since.
+    pub(super) fn run_job_read(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+        retry: bool,
+        read: Option<u32>,
+    ) -> Result<Option<(JobId, JobState, JobResult, bool)>, Halt> {
         self.continue_slot_wait(step, spec)?;
         let kind = spec.kind;
         // A job whose result this runner cannot give is not started: the
@@ -137,8 +155,14 @@ impl Conductor<'_> {
         self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
-                let (job, left_behind) =
-                    self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+                let held = self.held(spec.ticket);
+                let reserved = match read {
+                    Some(read) => self.store.reserve_review_job(held, run, kind, read)?,
+                    None => Some(self.store.reserve_job(held, run, kind)?),
+                };
+                let Some((job, left_behind)) = reserved else {
+                    return Ok(None);
+                };
                 // A job left behind from before trust ran where a lane could
                 // shape its result, which would not count: it is stopped where
                 // it runs and another is sent to the review worker.
@@ -509,7 +533,7 @@ impl Conductor<'_> {
                 );
             }
         }
-        Ok((job, state, result, retried.is_some()))
+        Ok(Some((job, state, result, retried.is_some())))
     }
 
     /// What the retries before this job give it, when it is one: the job

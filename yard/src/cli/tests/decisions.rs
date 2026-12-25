@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_role() {
     let (store, clock) = crate::store::testing::store();
-    let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+    let mut roles: Vec<String> = crate::config::testing::ROLES.map(String::from).to_vec();
     roles.push("coordinator".to_string());
     let store = store.with_routing(crate::store::ParkRouting {
         roles,
@@ -43,7 +43,7 @@ fn an_owner_reply_to_a_keep_list_question_wakes_yard_wait_for_the_configured_rol
 #[test]
 fn a_stop_report_goes_to_the_taker_an_open_stopped_park_keeps_not_the_routed_one() {
     let (store, _) = crate::store::testing::store();
-    let mut roles: Vec<String> = crate::config::DEFAULT_ROLES.map(String::from).to_vec();
+    let mut roles: Vec<String> = crate::config::testing::ROLES.map(String::from).to_vec();
     roles.push("coordinator".to_string());
     let store = store.with_routing(crate::store::ParkRouting {
         roles: roles.clone(),

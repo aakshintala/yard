@@ -100,7 +100,7 @@ pub(crate) fn read(config: &Config, repo: &str) -> Read {
 }
 
 fn example() -> Config {
-    Config::parse(&crate::config::testing::text("yard.db"), Path::new("/yard")).unwrap()
+    Config::parse(&crate::config::testing::full("yard.db"), Path::new("/yard")).unwrap()
 }
 
 fn minutes(minutes: u64) -> Duration {
@@ -205,7 +205,7 @@ type = "merge"
 
 /// The example repo with every key the conductor reads set.
 pub(crate) fn every_key_text() -> String {
-    let text = crate::config::testing::text("yard.db").replacen(
+    let text = crate::config::testing::full("yard.db").replacen(
         "main_checks = [\"ci\"]\n",
         "main_checks = [\"ci\"]\n\
          merge_check = \"scripts/merge-check --all\"\n\

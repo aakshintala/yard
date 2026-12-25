@@ -1,0 +1,36 @@
+# One role's runner: `yard-role-runner@<name>` starts that role's sessions
+# and plain helper jobs as the account yard-role-<name>, and takes
+# connections from yardd's user alone, which its config names. Each step of
+# installing it needs the owner's yes: deploy/INSTALL.md, "A role's own
+# runner". See docs/design/worker.md section 7.
+[Unit]
+Description=yard runner for the role %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=yard-role-%i
+# The role's own group, whose only other member is yard: the socket (0660)
+# and the send sockets are open to those two and nobody else.
+Group=yard-role-%i
+# Its jobs reach yardd's socket (0660, group yard-clients).
+SupplementaryGroups=yard-clients
+Environment=YARD_WORKER_CONFIG=/etc/yard/role-%i.toml
+Environment=PATH=/var/lib/yard-role-%i/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
+# /run/yard-role-<name> holds runner.sock and runner.send. Preserved across a
+# stop, or a restart removes the send sockets of the sessions still running.
+RuntimeDirectory=yard-role-%i
+RuntimeDirectoryMode=0750
+RuntimeDirectoryPreserve=yes
+LimitNOFILE=65536:524288
+ExecStart=/usr/local/bin/yard runner --confined
+Restart=always
+RestartSec=5
+# Sessions outlive a runner restart; only the runner process is stopped.
+Delegate=yes
+KillMode=process
+OOMPolicy=continue
+
+[Install]
+WantedBy=multi-user.target

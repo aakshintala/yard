@@ -41,7 +41,7 @@ fn set(world: &World, ms: i64, role: &str, doing: &str, waiting: &[&str]) {
     let waiting: Vec<String> = waiting.iter().map(|item| item.to_string()).collect();
     world
         .store
-        .set_role_status(&crate::config::DEFAULT_ROLES, role, doing, &waiting)
+        .set_role_status(&crate::config::testing::ROLES, role, doing, &waiting)
         .unwrap();
 }
 
@@ -467,7 +467,7 @@ const TWO_ROLES: &str =
     "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
 
 #[test]
-fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
+fn the_roles_are_the_configs_roles_tables_in_file_order() {
     let world = world_config("roles-config", TWO_ROLES);
     let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
         .as_array()
@@ -478,11 +478,11 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
     assert_eq!(
         names,
         [
-            json!("coordinator"),
-            json!("design"),
             json!("surveyor"),
             json!("flywheel"),
-            json!("switchyard")
+            json!("switchyard"),
+            json!("coordinator"),
+            json!("design")
         ]
     );
     assert_eq!(status(&owner_get(&world, "/api/roles/coordinator")), "200");
@@ -490,7 +490,7 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
 }
 
 #[test]
-fn with_no_roles_table_the_three_defaults_are_the_roles() {
+fn the_example_configs_three_tables_are_its_roles() {
     let world = world("roles-default", Duration::from_secs(5));
     let names: Vec<Value> = json_of(&world, "/api/roles")["roles"]
         .as_array()

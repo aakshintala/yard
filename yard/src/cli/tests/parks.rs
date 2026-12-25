@@ -4,7 +4,7 @@ use super::*;
 fn the_cli_asks_the_client_url_when_the_config_sets_one() {
     let (url, api) = crate::worker::tests::fake_api("from the network API");
     let text =
-        testing::text("yard.db").replacen("[client]\n", &format!("[client]\nurl = {url:?}\n"), 1);
+        testing::full("yard.db").replacen("[client]\n", &format!("[client]\nurl = {url:?}\n"), 1);
     let config = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let request = Request {
         command: Command::Status(StatusArgs {

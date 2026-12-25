@@ -450,7 +450,7 @@ fn the_migration_marker_stands_only_while_a_migration_runs() {
     assert!(matches!(failed, Err(StoreError::NotWal(_))), "{failed:?}");
     assert!(!marker.exists());
 
-    let text = crate::config::testing::text(&path.display().to_string());
+    let text = crate::config::testing::full(&path.display().to_string());
     let config = crate::config::Config::parse(&text, &dir).unwrap();
     drop(Store::open_marking_migration(&config, Arc::new(SystemClock)).unwrap());
     assert!(!marker.exists());

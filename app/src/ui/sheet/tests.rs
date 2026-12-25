@@ -31,7 +31,7 @@ fn sheet(fake: &Arc<Fake>, role: &'static str) -> Runtime<State> {
 }
 
 /// Flywheel's Direct page, read, as the owner opens it from Home, at [`LATER`].
-fn direct_page(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+pub(super) fn direct_page(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
@@ -49,7 +49,7 @@ fn direct_page(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// Presses the name atop the Direct page and waits for the sheet's read.
-fn open_from_name(rt: &mut Runtime<State>) {
+pub(super) fn open_from_name(rt: &mut Runtime<State>) {
     press(rt, "channel-about");
     until(rt, settled);
     rt.frame(1.0 / 60.0);
@@ -68,7 +68,7 @@ fn shown_and_pressed(rt: &mut Runtime<State>) -> (bool, bool) {
 }
 
 /// A console whose Direct page with flywheel holds a message and its reply.
-fn talked() -> Arc<Fake> {
+pub(super) fn talked() -> Arc<Fake> {
     let fake = Arc::new(Fake::console());
     let page = include_str!("../../../../yard/console/fixtures/direct/coordinator.json");
     fake.serve("/api/direct/flywheel", page.replace("coordinator", "flywheel"));
@@ -85,18 +85,18 @@ fn conversation(rt: &Runtime<State>) -> Vec<(String, [f32; 4])> {
         .collect()
 }
 
-fn back(rt: &mut Runtime<State>) {
+pub(super) fn back(rt: &mut Runtime<State>) {
     rt.update(|st, _| crate::ui::back(st));
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
 }
 
-fn thread_read(id: u64) -> impl Fn(&State) -> bool {
+pub(super) fn thread_read(id: u64) -> impl Fn(&State) -> bool {
     move |st| matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, thread::Read::Ready(_)))
 }
 
-fn press(rt: &mut Runtime<State>, key: &str) {
+pub(super) fn press(rt: &mut Runtime<State>, key: &str) {
     tap(rt, key);
     rt.frame(1.0 / 60.0);
 }
@@ -674,7 +674,7 @@ fn a_thread_of_the_direct_page_goes_over_the_sheet_and_closing_it_brings_the_she
 
 /// The role's list holding its standing topic, as yardd gives it: titled by the role, rooted
 /// by yardd, with no text.
-fn standing_list() -> String {
+pub(super) fn standing_list() -> String {
     let mut list: serde_json::Value = serde_json::from_str(&page(90..91, None)).unwrap();
     list["topics"][0]["title"] = "flywheel".into();
     list["topics"][0]["from"] = "yardd".into();

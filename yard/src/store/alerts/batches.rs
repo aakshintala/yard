@@ -8,9 +8,10 @@ use crate::store::{Post, Store, StoreError, Subject, SubjectKind, TicketState};
 mod tests;
 
 impl Store {
-    /// Restore the immediate exception after its card was written, in the
-    /// card writer's transaction. No pending alerts are pulled forward.
-    pub(crate) fn immediate_review_alert(&self, post: &Post) -> Result<(), StoreError> {
+    /// Take an alert out of the sweep (a second-review card, a red release
+    /// run, a failed listed workflow) and start its role's activation now,
+    /// in the writer's transaction. No pending alerts are pulled forward.
+    pub(crate) fn immediate_alert(&self, post: &Post) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE alert_delivery SET batched = 0 WHERE post = ?1",
             [post.id],
@@ -127,7 +128,8 @@ impl Store {
     }
     /// Register a yardd alert for a role, preserving any explicit reply that
     /// predates registration. Returns false for a post that is not such an alert.
-    /// Immediate second-review alerts remain registered but are marked non-batched.
+    /// Immediate alerts ([`Self::immediate_alert`]) remain registered but are
+    /// marked non-batched.
     pub fn track_alert_delivery(&self, post: i64, role: &str) -> Result<bool, StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO alert_delivery (post, role, answered_by)

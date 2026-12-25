@@ -336,6 +336,33 @@ pub(super) fn answered_placement(
     ))
 }
 
+/// The section a review's order carries for the placements it runs again for:
+/// each one's node and decision. A review judges, so it is told what to look
+/// at, not to act (t-1773).
+pub(super) fn placed_review_section(
+    store: &Store,
+    ticket: TicketId,
+    placements: &[&PlacedReview],
+) -> Result<String, StoreError> {
+    let decisions = store.decisions(ticket)?;
+    let mut section = "\n\n## The placement this review answers\n".to_string();
+    for placed in placements {
+        let text = decisions
+            .iter()
+            .find(|ruled| ruled.name() == placed.decision)
+            .map_or("", |ruled| ruled.text.as_str());
+        section.push_str(&format!(
+            "\nA role put the ticket at the {} node under decision {}: {text}\n",
+            placed.node, placed.decision
+        ));
+    }
+    section.push_str(
+        "\nThis review runs again because of it, on a head it may have passed before. Read the \
+         whole change, and look closely at what the decision asks about.\n",
+    );
+    Ok(section)
+}
+
 /// The failure a placed repair is sent back on. It has no job of its own,
 /// and `commit` is the head it starts from. On a head with no check result it
 /// carries what the ticket's `last` failed check found, if one is on record,

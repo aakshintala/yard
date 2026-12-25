@@ -337,7 +337,7 @@ fn an_empty_or_over_long_unpark_note_writes_nothing() {
 /// model keeps the family the cross-family check reads.
 #[test]
 fn the_config_names_a_model_for_every_model_job_kind() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
     let models = models(&config.models);
     for kind in [
         JobKind::Diagnose,
@@ -1535,14 +1535,16 @@ fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
 #[test]
 fn status_takes_the_roles_the_config_names() {
     let mut world = World::new("role-status-config");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
-    world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
+    world.config.roles = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .roles;
     let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
     assert_eq!(set.unwrap().text, "coordinator: x");
-    // A built-in stays a role when the table leaves it out.
-    let built_in = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
-    assert_eq!(built_in.unwrap().text, "surveyor: x");
+    // So do the example's own roles, each with a table.
+    let own = world.yard(&["status", "--role", "surveyor", "--doing", "x"]);
+    assert_eq!(own.unwrap().text, "surveyor: x");
     let refused = world.yard(&["status", "--role", "nobody", "--doing", "x"]);
     assert!(
         refused
@@ -1655,7 +1657,7 @@ fn a_direct_run_or_claim_refuses_a_ticket_marked_run() {
 fn a_direct_run_or_claim_on_a_worker_host_follows_the_host_marks() {
     let mut world = World::new("direct-marks");
     let path = world.dir.join("yard.toml");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen(
             "\n[github]\n",
             "\n[hosts.far-host]\nlanes = 1\nbuilds = 1\nworker_token = \"far.token\"\n\n[github]\n",
@@ -2063,6 +2065,96 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     assert_eq!(placed["decision"], decision.as_str());
     // With no park open, a placement releases nothing.
     place("merge", &decision).unwrap();
+    let rows = world.store.events(TicketId(1)).unwrap();
+    assert_eq!(rows.last().unwrap().name, "ticket.placed");
+}
+
+/// t-1773, D-1773-1: a placement at `second_review` on a head that review
+/// does not run on is refused with the reason that applies, and writes
+/// nothing. On a due, unapproved head it is taken.
+#[test]
+fn ticket_place_at_a_second_review_the_head_is_not_due_is_refused() {
+    use crate::types::CommitSha;
+
+    let world = World::new("ticket-place-second-review");
+    world.new_ticket("Work", &[]);
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            crate::store::DecisionKind::Role,
+            "Read the head again.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    let head = |name: &str| CommitSha(name.to_string());
+    let built = |name: &str| {
+        append_to_t1(
+            &world,
+            &Event::Built {
+                node: None,
+                job: JobId(1),
+                commit: head(name),
+            },
+        );
+    };
+    let due = |name: &str, check: &[&str]| {
+        append_to_t1(
+            &world,
+            &Event::SecondReviewDue {
+                head: head(name),
+                paths: vec!["crates/loop/src/reviewer/mod.rs".to_string()],
+                check: check.iter().map(|path| path.to_string()).collect(),
+                role: "surveyor".to_string(),
+            },
+        );
+    };
+    let place = || {
+        world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                "second_review",
+                "--decision",
+                &decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+    };
+    let refused = |reasons: &[&str]| {
+        let before = world.store.events(TicketId(1)).unwrap();
+        let error = place().unwrap_err().to_string();
+        for reason in reasons {
+            assert!(error.contains(reason), "{error}");
+        }
+        assert_eq!(world.store.events(TicketId(1)).unwrap(), before);
+    };
+
+    built("c1");
+    refused(&["no second_review.due", "touches a named path"]);
+    due("c1", &["scripts/check"]);
+    refused(&["required check", "yard approve t-1 --head c1"]);
+    due("c1", &[]);
+    append_to_t1(
+        &world,
+        &Event::SecondReviewApproved {
+            role: "surveyor".to_string(),
+            head: head("c1"),
+        },
+    );
+    refused(&["surveyor has approved t-1 at c1"]);
+    // A due record of an older head does not make the new one due.
+    built("c2");
+    refused(&["no second_review.due"]);
+
+    due("c2", &[]);
+    place().unwrap();
     let rows = world.store.events(TicketId(1)).unwrap();
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
 }
@@ -2578,7 +2670,7 @@ fn run_with_no_host_uses_the_only_host_or_lists_them() {
 fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
     let dir = temp_dir("helper-binary");
     let key = key_file("cli-helper-binary");
-    let text = testing::text("yard.db")
+    let text = testing::full("yard.db")
         .replacen("\"keys/agents.pem\"", &format!("{key:?}"), 1)
         .replacen("\"keys/reviewer.pem\"", &format!("{key:?}"), 1);
     let path = dir.join("yard.toml");

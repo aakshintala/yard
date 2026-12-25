@@ -92,7 +92,7 @@ A rule about a repo's code, not about the role's own conduct, is a `repo` decisi
 Each role has an area, and the authority file names them. Who ratifies a major decision (section 2b) follows from who has the most context on it, which is usually the role whose area it touches (Ratifying, below). There are two kinds of area: a repo, held by that repo's role, and the machines and tools, held by the chief of staff. No area is split between two roles, so no role works from half a repo's context. The roles' names are not chosen yet: each role names itself (below, "Naming"), and until then this document says "the repo's role" and "the chief of staff", and examples write `<role>`.
 
 - **The repo's role.** Each configured repo has exactly one role, named by `[repos.<name>] role`. That role owns all of the repo: what it builds and its design, its tickets and triage, rulings, parks, process, pacing and merges under its merge rule. One role may own several repos. A repo with no `role` fails config load.
-- **The chief of staff.** A long session outside yard (section 8) with a yard identity, `activations = false` and `chief = true` (the one role with that key, which lets it run `yard job run` outside an activation, harness.md section 1; t-1211). It owns the machines and the tools: hosts, `yardd`'s deploys, rollbacks and restarts, the harness, quota across repos, and the order between repos. It reaches the hosts by SSH, not through `yardd`, so it can repair a broken yard (identities.md section 1). It acts for the owner within the authority file, and its answers are never owner answers.
+- **The chief of staff.** A long session outside yard (section 8) with a yard identity, `activations = false` and `chief = true` (the one role with that key, which lets it run `yard job run` outside an activation, harness.md section 1; t-1211). It owns the machines and the tools: hosts, `yardd`'s deploys, rollbacks and restarts, the harness, quota across repos, and the order between repos. It reaches the hosts by SSH, not through `yardd`, so it can work on a broken yard (identities.md section 1). It has no admin rights: deploys and rollbacks go through the update helper, and for a service change or a repair it writes the command and the person runs it. A person may grant their own chief more. Its account, folder and how it is opened are setup.md section 2. It acts for the owner within the authority file, and its answers are never owner answers.
 - **Ratifying.** The authority file holds the owner's grant of who ratifies; this section says how yard applies it. A major decision is ratified by the role with the most context on it, and by default the chief of staff. A decision by the chief of staff is ratified by the role with the most context on it, never the chief of staff itself. A role never ratifies its own decision. When an objector objects a second time, the decision goes to the role that is neither the decider nor the objector (section 2b). Ruled: owner 2026-12-20, with the authority file's text.
 
 An area is stated in yard's terms. `yardd` fills a free lane, merges a ticket whose merge rule holds, holds merges onto a red base branch, and ends a ticket's claim at its merge or close, so none of these is a role's duty.
@@ -121,6 +121,7 @@ One table per moved role, in `roles.d` (below, "Where a role's table lives"). A 
 | `charter` | required | Path of the charter file, relative to `yard.toml` |
 | `charter_max_bytes` | `12000` | Config load fails when the charter, with the 14 bytes of its heading and blank lines, is larger |
 | `model` | required | A step in the `[models]` form (models.md section 1): one table, a list, or a table of tiers. The entry picked from it gives the model and its effort, which go to the harness; the model picks the harness through `[harness.<name>]`. Which harnesses can run a role: harness.md, "What a role needs from its tool" |
+| `wake_models` | none | A table, `[roles.<name>.wake_models]`, naming a model by what woke the role: `reminder`, `alert`, `status`, `post`, `wake_on` and `park.<reason>` for any park reason. Each value has the form of `model`, and the first entry it gives at the normal tier is used. Config load refuses an unknown key or park reason, and an entry `model` itself would be refused for. A wake with no entry runs on `model` (section 10, "The model of a session") |
 | `lessons_always_max_bytes` | `8000` | Budget for the rendered `always` lessons, the brief's part 3. Adding an `always` lesson past it is refused |
 | `lessons_matched_max_bytes` | `8000` | Budget for the rendered matched lessons, part 5 |
 | `commitments_cap` | `30` | Open commitments at most |
@@ -283,6 +284,7 @@ Rules:
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 - A timed reminder (`at:`, `in:`, `every:`) does not start a run on its fire: it waits for the role's next sweep, and all of a role's due ones share one run (section 3, Reminder sweeps; t-1476). `yard commitment add --on-time` starts one at once instead, for one real deadline, so it takes `at:` and `in:` only (D-1476-1). With `every:` it is refused: "--on-time works with at: or in: only; a repeating reminder waits for the next sweep, up to 10 minutes". With an event trigger: "--on-time works with at: or in: only; an event reminder starts its run when the event happens". A refused add stores nothing. Event reminders start their run when they fire.
+- A reminder that needs the role's `model` whatever `wake_models` says is marked: `yard commitment add --normal-model`, or `yard commitment mark <id> --normal-model` on an open or fired one (`--clear` undoes it). `add` and `list` show a marked one as ", normal model". Who may `mark` is who may `done` and `drop`.
 - A one-time timed reminder says what it stands in for: `yard commitment add` with `at:` or `in:` is refused without `--no-event "<what you are waiting for>"` (at most 400 bytes, not blank), and the refusal lists the event triggers to wait on instead. The text is kept in `commitments.no_event`, so `yard query` finds the events still missing. `--no-event` is refused on an event trigger and on `every:`; repeating reminders are unchanged (t-1581).
 
 #### CI ending on a head
@@ -398,7 +400,7 @@ Not every decision needs a second role.
 | Who | One role. It stands from the moment it is recorded | One role decides and another ratifies. It takes effect when ratified |
 | Example | One more review round for a ticket | A higher round cap for every ticket of a repo |
 
-`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role with the most context on it (section 1, Ratifying). When `--to` is left out, `yard post` sends it to the role the decider's `[roles.<name>] ratifier` names, which for a repo's role is the chief of staff, the default ratifier; the chief of staff, which never ratifies its own decision, names with `--to` the role with the most context on its decision; any other role with no `ratifier` must give `--to`. Config load fails when a `ratifier` names the role itself or a role that is not configured. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts on a major decision; any role may object.
+`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role with the most context on it (section 1, Ratifying). When `--to` is left out, `yard post` sends it to the role the decider's `[roles.<name>] ratifier` names, and unset, to the chief of staff, the default ratifier; the chief of staff, which never ratifies its own decision, names with `--to` the role with the most context on its decision; with no chief configured, a role with no `ratifier` must give `--to` (D-1708-1). Config load fails when a `ratifier` names the role itself or a role that is not configured. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts on a major decision; any role may object.
 
 - Ratifying is a reply to the decision whose first line is exactly `RATIFIED <id>`, and objecting is one whose first line is exactly `OBJECTION <id>`, with the reason below. `<id>` is the decision's post id, `P-<n>` (or bare `<n>`), or the name its text gives it, `DECISION-<word>-<n>` (letters, digits and dashes in the middle part; t-1010). A name binds only to a thread whose root decision carries that exact name as a whole token in its title or text; a reply naming another is refused like a mismatched `P-<n>`, and the refusal names the decision the root carries (D-1010-1). A decision that never names itself is ratified by its `P-<n>`. There is no command for either. A bare `RATIFIED <id>` is accepted; a condition goes on the lines below it and is counted (section 9). A role never ratifies its own decision, and a lane never ratifies.
 - A decision's opening paragraph is one line, and the line right under it, with no blank line between, is `Read at <12-hex sha>.`, naming the commit the role read: the branch's head for a ticket's code, the base branch's for a document. `Read at: none.` when it read no code.
@@ -536,7 +538,9 @@ Entries are not in `yard search` or `yard query` yet.
 
 ## 3. Activations
 
-An activation is one session `yardd` starts for one subject.
+An activation is one session `yardd` starts for one subject. Which model it
+runs on depends on what woke it, when the role sets `wake_models` (section 10,
+"The model of a session").
 
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
@@ -559,7 +563,9 @@ Replies update only delivery state, not the alert's condition or resolution.
 
 Every yardd alert to a role is batched except an alert for a merge waiting on
 that role's second review (move.md, "A second review for named paths"), including
-its reminder card. Each such exception starts its own activation immediately
+its reminder card, and the alerts of a red release run (`release:<repo>`) and a
+failed listed workflow (`workflow:`; order.md, "A failed listed workflow starts
+the repo's role"; t-1721). Each such exception starts its own activation immediately
 and pulls no pending alert forward. Owner, role and lane posts keep their
 existing immediate wake rules.
 
@@ -598,7 +604,9 @@ before it. The batch is frozen: one that falls due later waits for the next
 sweep. One that fires again while it waits keeps its first wait, so a later
 `every:` fire does not move it past a boundary it was due at. Immediately before launch, members marked done or dropped are left out,
 and nothing launches when none remain. Each batch has its own session, never resumed, and no run of
-a timed reminder is resumed or restarted, an `--on-time` one included.
+a timed reminder is resumed or restarted, an `--on-time` one included. A batch
+with any marked reminder runs on the role's `model`, the unmarked ones with it
+(section 10, "The model of a session").
 
 The run closes each reminder with `done` or `drop`; a repeating one stays open.
 What a run leaves returns by these rules, each reminder on its own:
@@ -660,7 +668,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 
 A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
-An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
+An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, and the `release:<repo>` and `workflow:` alerts, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
 
 ### The brief
 
@@ -747,28 +755,34 @@ Runs of alert batches and of timed reminders are outside this paragraph: what th
 
 ### The status note
 
-A repo's role writes the repo's status note: one post that tells the owner where their attention is needed, and nothing else (t-1181, D-1181-1). Ticket merges are the expected state and are noise. The note replaces the 8-hour snapshot a role posted by habit; that was no code, so nothing was removed. The chief of staff's note is not this: the chief has activations off.
+A repo's role writes the repo's status note: one post that tells the owner what needs them, what was done since the last note, what is running now, and why anything went wrong, with what is being changed about it (t-1181, D-1181-1; t-1771, D-1771-1). The note replaces the 8-hour snapshot a role posted by habit; that was no code, so nothing was removed. The chief of staff's note is not this: the chief has activations off.
 
 When it starts:
 
 - On schedule: every `[status] every_hours` (contracts.md; default `4`, `0` turns it off), at the activations tick, for each repo in `[repos]` whose role has activations on, when the repo's last note started at least that long ago and the repo has had pipeline activity since. A repo with no settled note yet is due once it has any activity at all.
 - On demand: `yard status --note <repo>` (contracts.md), from a role, the owner or admin. It starts the activation and prints its id (`A-<id>`). It does not wait for the post or print it: the post shows in the channel, or, after a settled end with nothing to say, nothing does.
-- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a `visible` ticket. Any other merge does not count. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210402_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
+- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a ticket, `visible` or not. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210402_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
 - With no role for the repo, or the role's activations off, the schedule skips the repo silently, and `yard status --note` refuses, naming which. It also refuses while the repo's last note is queued or running, naming that activation.
 
-The facts pack. `yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts. Each section is a `###` heading, then one line per item, every item and none counted away (the pack's byte cap is the only bound), or "None.":
+The facts pack. `yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts. Each section is a `###` heading, then one line per item, or "None.". A failed round or a repeat has its reasons on lines under its item. Every item is listed unless the byte limit below leaves it out:
 
 | Section | What it lists |
 |---|---|
 | Header | The repo, the time, and when the last note started (or that this is the first) |
 | Owed to the owner (cards and parks) | Parks the owner takes, with their park line, and each question or alert waiting on the owner (console-api.md, Needs you), with its body in one line: a question's title, context, options and recommendation, up to 800 bytes about one of the repo's tickets or from its role about none |
 | Merge holds | Each held ticket, who held it, since when and why |
-| Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause |
+| Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause; marked "stopped by the owner" when it is a `stopped` park whose stop the owner or admin made, not a role or `yardd`; and, when an owner's decision on its ticket was recorded after the park began, with that decision's first line, or, for a record for another recorder only, its id and recorder and none of its words (D-1452-1) |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
-| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count |
+| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count and the reason of each of its newest 3 stops or failures, or "no reason recorded"; a repeated park or spend stop carries the marks of a parked ticket's line, read at its newest park of that reason |
 | Cost | "As expected: leave cost out of the note.", with no figures, unless cost is news (below). Then, for the last 24 hours and as a daily average of the 7 days before: spend, tickets merged, spend per merged ticket and fix rounds per merged ticket, then spend by kind of job and by model for both periods, the largest increase first; a period with no merges says nothing merged |
-| Merged and visible since the last note | Each `visible` ticket merged since the last settled note (or the last 7 days, for the first), with its summary line. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
+| Merged since the last note | Each ticket of the repo merged since the last settled note (or the last 7 days, for the first), with its summary, or its title when it has none; the `visible` ones are marked and come first. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
+| Running now | Each running ticket with its title, step, time in that step and count of failed rounds, and each round's step and reason: the failed tests or checks (for a local check that names no test, the compiler errors, format diffs, lints and scans its log names), or the first line of each of that round's findings, or "no reason recorded" |
+| What the role did since the last note | The role's unparks, answers, settled findings, merge holds set and lifted, closes and tickets filed, with their ruling or summary, then its journal lines about the repo's tickets |
 | Milestones | One line per milestone with an open ticket, in rank order: open and done; then the open tickets with no milestone |
+
+A failed round is one `check.failed`, `ci.tests_failed`, `wait_ci.failed` or `merge_check.failed` event, or one `review.done` or `verify.done` with outcome `findings`; `wip.failed`, a job yard retried and a stop are not rounds. The count runs from the ticket's start, or from its own last `merge.done` when it was reopened after one. Merging main into its branch resets nothing.
+
+The limit is 24,000 bytes. When the pack would pass it, merged tickets without `visible` are left out first, then, each only as far as needed: the role's journal lines, then its other actions, oldest first; the reasons of failed rounds, oldest first, the ticket's line and count staying; the reasons of repeats, oldest first; `visible` merges, oldest first; then lines of the other sections, longest section first. Each section says how many it left out. What the owner is owed is never cut: when that section and the headings alone pass the limit, the pack goes over it.
 
 When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the note writes about cost only then, giving the reason from the pack or saying the cause is not known:
 
@@ -777,15 +791,20 @@ When cost is news (t-1589, D-1589-1). `yardd` decides, not the role, and the not
 - A note runs every few hours over the same 24, so when the last settled note was started under 24 hours ago and the same rule, worked out as of its start, was already true, it is not news again.
 - Every note is judged as of its start, even when its pack is built later. A job's cost is recorded when it ends, so a job still running at a note's start counts as $0 for that note, also when a later note works the rule out again. A rise that shows only once such a job ends is therefore news to the next note.
 
-The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack is held whole to 24,000 bytes). It carries no lessons, commitments, headlines, journal or factory lines, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
+The brief is `briefs/status.md` (the rules and the template), the authority file, the charter and the pack, in that order (section 6 budgets do not apply; the pack keeps its own limit, above). It carries no lessons, commitments, headlines or factory lines, and of the journal only the lines above, to keep a note under $0.50 (UNVERIFIED: not yet measured on the live store).
 
 The template. One post, sections in this order, an empty section left out:
 
-1. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
-2. `## Worth knowing`: at most 3 risks, surprises or trends.
-3. `## Everything else`: one line of counts per milestone.
+1. The opening sentence: the one thing the owner most needs to know.
+2. `## Needs you`: at most 3 items, each saying what, why it matters, what happens if the owner waits, and the one action.
+3. `## Done since the last update`: related tickets grouped, in plain words.
+4. `## Running now`: each running ticket and its step in one short line.
+5. `## Worth knowing`: at most 3 risks, surprises or trends, each with what happened, why, and what the role is changing to fix it. Where the pack does not show the cause, it says the cause is not known; it never guesses.
+6. `## Everything else`: one line of counts per milestone.
 
-When nothing belongs in sections 1 and 2, the role posts nothing and exits: a counts-only note is never posted. The post is a topic root in the repo's status channel (work slug `<repo-name>-status`, `yard-status` for this repo; `yardd` opens the channel in the role's name when the note is queued and the channel is missing), addressed to `owner`, kind `post`, with no card and no ticket. "Needs you" items are text in the post; cards stay for keep-list asks.
+A park the role holds is not listed as news: the note says what the role did about it. A park the owner chose is left out: always when the pack marks it "stopped by the owner", and when it carries an owner's decision that says to leave the ticket parked. Neither rule hides anything under Owed to the owner.
+
+A note is posted when anything merged, needs the owner or is worth knowing. Otherwise the role posts nothing and exits: a note with only running tickets and counts is never posted. The post is a topic root in the repo's status channel (work slug `<repo-name>-status`, `yard-status` for this repo; `yardd` opens the channel in the role's name when the note is queued and the channel is missing), addressed to `owner`, kind `post`, with no card and no ticket. "Needs you" items are text in the post; cards stay for keep-list asks.
 
 For the channel slug, the repo basename is lowercased, runs of non-alphanumeric characters become hyphens, and leading and trailing hyphens are dropped. A name beginning with a digit gains `repo-`; an empty name becomes `repo-status`. The channel name and scope are limited to 140 bytes.
 
@@ -885,7 +904,7 @@ Each input has a byte budget. Items are rendered whole in the stated order until
 |---|---|---|
 | `briefs/improve.md`: what the run does and may write | Fixed | 6,000 |
 | The charter, so a proposed edit can quote it exactly | Fixed | `charter_max_bytes` |
-| The owner's words: every `post` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A thing said twice shows as two entries | Newest first | 16,000 |
+| The owner's words: every `post` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A post names a role when the role is its addressee, is in its tags, or wrote the post it quotes (`posts.quote`, not `reply_to`); `all`, `owner`, `yardd` and a job are not roles, and names in the body are not read. One that names roles is to those roles only, whoever started the thread. One that names none is to the role that started the thread and each role the thread was opened to (the root's addressee and tags) (D-1793-1). In a Direct conversation the thread is the one its `reply_to` chain gives (console-api.md, Direct), its root that thread's first message, not the conversation's; a thread the owner started there is opened to the Direct's role. A thing said twice shows as two entries | Newest first | 16,000 |
 | `misses` rows against the role's posts (section 9), with the post's first 300 bytes, and its `spec_gap` misses; then the role's `--not-a-gap` rulings of the period, one line each | Misses newest first, then the rulings | 8,000 |
 | Parks routed to the role: ticket, reason, how each ended, and the activation that took it | Newest first | 8,000 |
 | Retries: each activation that ended `unsettled`, `timeout`, `failed` or `compacted`, its resume (`unsettled`) or fresh restart (the others) and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
@@ -984,6 +1003,8 @@ A long session that idles past the cache lifetime writes its whole context to th
 
 The cache lifetime for a Claude Code activation is 1 hour by default, and a role may choose 5 minutes with `prompt_cache = "5m"` (section 1). Claude Code caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Another harness's lifetime is unmeasured.
 
+Cheaper models by wake. A role may name a cheaper model for wakes that need less, such as a reminder that only checks whether something merged (`wake_models`, section 1; which model a run takes, section 10, "The model of a session"). A session that moves up to the role's `model` starts fresh, so it pays one full brief's cache write.
+
 The cost of the choice. A 5-minute cache write costs 1.25 times the input price and a 1-hour write 2 times, so `"5m"` is cheaper for every write it covers. It costs more only when a session is resumed 5 to 60 minutes after it last ran, or when no run of the role has touched the fixed part for 5 minutes: then the 5-minute write is paid again where the 1-hour entry would have been read. Measured on the coordinator over 48 hours to 12-23: cache writes were about 60% of its cost on Opus 5.6, runs averaged 1.2 minutes, and replaying the period with those misses counted gave an estimated net saving of $7. Checked by hand on Claude Code 2.1.356 with a subscription login: with `FORCE_PROMPT_CACHING_5M=1` set, all cache writes are reported as `ephemeral_5m_input_tokens`, and the harness's own cost figure uses the lower rate.
 
 The cached block. On Claude Code the fixed part (parts 1 to 3 and the authority file) is not in the first prompt: it is the session's appended system prompt, so a breakpoint falls at its end and the next activation of the role, on any subject, reads it from the cache. The first prompt is the rest of the brief. Measured on a lane: with the fixed part in the prompt, every activation wrote about 9,100 tokens of it to the cache again; in the system prompt, a second subject wrote 2,732 tokens in all. A resume keeps the system prompt its session started with. Another harness gets the fixed part first in its prompt, as before. The launch, the material it leaves out, and why the default cache lifetime is 1 hour are in harness.md, "An activation's launch".
@@ -1042,10 +1063,10 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 ## 7. How an activation runs
 
 - A new job kind `activation`, through the local job runner. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
-- It always runs locally on `[service] host`, as yardd's owner-side user, with that user's harness login and role folders. A `worker_token` on that same host sends lanes, checks and lane git through the confined worker, never role activations. No separate `activation_host` setting is needed (t-1292).
+- It always runs locally on `[service] host`, as yardd's owner-side user, with that user's harness login and role folders. A role whose own account is set runs in that account instead, through its own runner; every role does on a Mac that is yardd's host (decided, not built: identities.md section 3). A `worker_token` on that same host sends lanes, checks and lane git through the confined worker, never role activations. No separate `activation_host` setting is needed (t-1292).
 - It runs with `TMPDIR` set to a new directory of its own, `a<id>` under `[jobs] check_tmp`, mode 0700, with a name short enough for a Unix socket inside it. Every activation runs as one user, so in a shared `/tmp` one role's file could stand where another's write failed, or be overwritten with no error, and the wrong text was posted (t-1691). The supervisor makes it before the harness starts, and an activation whose directory cannot be made fails rather than run in `/tmp`. It is removed when the activation ends; for one that died or was stopped, the runner removes it as it records the end. While it cannot be removed the activation is not taken as ended, however it ended: it reads as still running, a stop of it fails, and the removal is tried again, after a restart of yardd too. A Fiber session keeps the `TMPDIR` it was started with, on every resume (harness.md section 1). So the job dir's `session-tmpdir` names that path, and an activation that resumes the session makes the path a symlink to its own directory and removes both at its end; a Fiber session with no such record is not resumed, and the activation starts fresh. The briefs say to write a post's text under `$TMPDIR` and to join the write and the post with `&&`.
 - It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`.
-- Role activations never run as the confined lane user. yardd must run as the owner-side user that can access the harness login and role folders.
+- Role activations never run as the confined lane user. Until roles have accounts of their own (identities.md section 3), yardd must run as the owner-side user that can access the harness login and role folders.
 - Jobs outlive a `yardd` restart (worker.md section 5), so an activation that rebuilds and restarts `yardd` is found again by key and its end is recorded.
 - Which harness runs it is set by `model`, through `[harness.<name>]` (harness.md section 1).
 - An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
@@ -1062,7 +1083,7 @@ When the hold begins, one alert goes directly to the owner, never to a role. It 
 |---|---|
 | The owner opens a live chat with a role | The session attaches to a topic (below). The talk stays in the chat; its decisions reach the store as they are made |
 | A role with no `[roles.<name>]` table or `activations = false` | Not moved yet |
-| The chief of staff (section 1, Areas) | By design, not because it has not moved yet: it holds the machines and the tools from outside yard, so it can repair a broken yard |
+| The chief of staff (section 1, Areas) | By design, not because it has not moved yet: it holds the machines and the tools from outside yard, so it can repair a broken yard, with commands the person runs where admin rights are needed (setup.md section 6) |
 | Lane agents | Already started per park by the conductor; unchanged |
 | Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time. The run's own stalls, churn and idle lanes are the exception: `yardd`'s watch reads them and raises an alert (section 9, "The coordinator's watch duties") |
 
@@ -1086,7 +1107,7 @@ The first role moved is the build coordinator: the session that today files yard
 
 ### The coordinator's watch duties
 
-The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert only while it holds (D-1148-1). The stall and churn alerts go to the role of the ticket's repo unless their `[alerts]` key is set; the idle alert goes to the coordinator when one is configured and its key is unset (D-1598-1). The duties below are those of whichever role takes the alert. Alerts wait for the fixed-clock batch described in Alert sweeps (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
+The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert only while it holds (D-1148-1). The stall and churn alerts go to the role of the ticket's repo unless their `[alerts]` key is set; the idle alert, its key unset, goes to the chief of staff (D-1708-1). The duties below are those of whichever role takes the alert. Alerts wait for the fixed-clock batch described in Alert sweeps (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
 
 | Duty | The alert | What the role that takes it does |
 |---|---|---|
@@ -1094,7 +1115,7 @@ The long session also watched, every 30 minutes, for what no event reports. With
 | Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
 | Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
 
-With no coordinator configured, an unset `idle` goes to the pacing role. A key that is set may name only configured roles. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.
+With no chief configured, an unset `idle` goes to the role `[tickets] unknown_filer` names. A key that is set may name only configured roles. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.
 
 Steps:
 1. Commitments with ticket triggers, lessons, misses and recorded session usage (sections 2a, 2c and 6) are built. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6). Misses are marked with `yard miss`.
@@ -1170,7 +1191,30 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 - A session's first activation starts a conversation in the harness with the full brief (section 6).
 - Every later activation resumes that conversation when the session-age rule allows it (pipeline.md section 4, "The session-age rule": a different model or harness goes fresh; inside the harness's cache TTL it resumes, whatever its size; past it, only under `[jobs] role_resume_max_tokens` (default 40,000), and over it the activation starts fresh with the earlier activation's final text whole and its ticket's unsettled findings, the brief leaving out the 1,500-byte copy of that text (section 3, "A returning subject")). The limit is a role's own and lower than a lane's `resume_max_tokens`: past the cache's lifetime a resumed session is written again in full, at about twice the input price, and the first paragraph of this section says what that costs. Its prompt is the boundary prompt below.
-- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when the role's `model` changed, or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the decisions of the parts that block it first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
+- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when its model changed (the role's `model` or a `wake_models` entry was edited, or the session moved up, below), or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the decisions of the parts that block it first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
+
+### The model of a session
+
+A role with no `wake_models` runs every activation on `model`. With one, the first run of a session fixes its model by the wake that started it, and the session keeps it. A wake that needs `model` moves the session there for good, never back; that run starts fresh, as above for a changed model. The session stores the key its model came from (`sessions.wake_key`, `normal` once on `model`). Editing an entry changes the model of the sessions on its key; a session whose key is gone from the settings runs on `model`.
+
+| Wake | Key |
+|---|---|
+| A fired commitment, timed or on an event, not marked `--normal-model`; a reminder batch with none marked | `reminder` |
+| A `wake_on` match with no commitment | `wake_on` |
+| An alert batch | `alert` |
+| A status note | `status` |
+| A park | `park.<reason>` |
+| Any other `post` or `topic` wake | `post` |
+
+Always on `model`: a wake the owner's words bring (below), a decision to ratify, a second-review alert or its late reminder, `improve`, a stand-up, a marked reminder, and a batch holding one.
+
+Three rules say when a session moves up and which owner posts count (D-1795-1):
+
+1. A reason with no entry needs `model`, so it moves a cheaper session up for good: leaving a key out is how a role says "normal". A key set to the role's `model` does the same. A key set to another cheaper model does not move the session, which keeps the model its first wake gave it.
+2. A run takes `model` when the owner's post, answer or decision caused it, even if an earlier session was given that post, or when its prompt gives an owner's post that no session of the role was given before, as a message or in yard's text. One given again because the earlier run did not take it, a `held` one included, counts as new. An older owner post marked "already given to an earlier session of yours" does not count by itself. This is judged when the run starts and its prompt is built, not when the wake is queued.
+3. A commitment or `wake_on` match fired by the owner's own answer or decision takes `model`, and one such member puts its whole batch there. The same trigger fired by a role's answer or decision keeps its `reminder` or `wake_on` key.
+
+A post that reaches a run already going does not change its model; when it causes a following run, that run takes rule 2.
 
 ### Two kinds of state
 

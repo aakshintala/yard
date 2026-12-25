@@ -348,6 +348,10 @@ impl Store {
                     "{role} already has an activation queued or running on {subject}"
                 ))
             })?;
+        // A start on the owner's own note is caused by it.
+        if owner_note {
+            self.mark_owner_caused(id)?;
+        }
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)

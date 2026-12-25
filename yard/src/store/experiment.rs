@@ -473,7 +473,7 @@ impl Store {
     /// The cost of the nearest run, from `run` back along the chain of
     /// resumes, that recorded one; 0 when none did. The walk ends at the run
     /// that began the session (`resumed` false).
-    fn last_recorded_cost(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
+    pub(super) fn last_recorded_cost(&self, mut run: Option<i64>) -> Result<f64, StoreError> {
         while let Some(id) = run {
             let (cost, resumed, earlier): (Option<f64>, bool, Option<i64>) = self.conn.query_row(
                 "SELECT cost_usd, resumed, resumes FROM activations WHERE id = ?1",

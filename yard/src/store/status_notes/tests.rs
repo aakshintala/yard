@@ -3,8 +3,8 @@ use serde_json::json;
 use super::*;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::job_runner::{JobKind, JobState, Usage};
+use crate::store::Activating;
 use crate::store::testing::{execute, store, ticket};
-use crate::store::{Activating, ParkRouting};
 use crate::types::JobId;
 use std::sync::Arc;
 
@@ -148,23 +148,9 @@ fn a_note_is_due_only_after_its_period_and_only_with_pack_activity() {
 }
 
 #[test]
-fn only_the_merge_of_a_visible_ticket_counts_as_activity() {
+fn a_merge_hold_counts_as_activity() {
     let (store, clock) = activating();
-    let quiet = ticket(&store, "Rename a helper", &[]).id;
-    let shown = ticket(&store, "Show the cost on the card", &[]).id;
-    clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
     let since = Through::default();
-    store.append_event(quiet, "merge.done", &json!({})).unwrap();
-    assert!(!store.status_activity(REPO, since).unwrap());
-    execute(
-        &store,
-        "UPDATE tickets SET visible = 1, summary = 'Cost shows on the card' WHERE id = ?1",
-        [shown.0],
-    );
-    store.append_event(shown, "merge.done", &json!({})).unwrap();
-    assert!(store.status_activity(REPO, since).unwrap());
-    // A merge hold counts too.
-    let (store, clock) = activating();
     let held = ticket(&store, "Hold me", &[]).id;
     assert!(!store.status_activity(REPO, since).unwrap());
     clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
@@ -242,7 +228,7 @@ fn the_pack_names_parks_holds_and_milestones_and_says_none_for_an_empty_list() {
 #[test]
 fn an_unknown_routing_skips_every_repo_silently() {
     let (store, _) = store();
-    let store = store.with_routing(ParkRouting::default());
+    let store = store.with_routing(crate::store::testing::team());
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
     assert!(store.queue_due_status(4).unwrap().is_empty());

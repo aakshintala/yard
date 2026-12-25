@@ -93,7 +93,7 @@ use migrate::back_up_before_folding;
 pub use migrate::check_backup;
 use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
-pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
+pub use merge_holds::{MergeHold, MergeStop, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
@@ -189,10 +189,13 @@ pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
 mod typed_answer;
 mod verdicts;
+mod wake_models;
+pub(crate) use parks::stop_reason;
 pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
 mod work_edit;
+mod workflow_alerts;
 mod workflow_edits;
 mod workflow_question;
 mod yardd_samples;
@@ -270,7 +273,7 @@ pub(crate) use journal::tests as journal_tests;
 pub use journal::{JOURNAL_TEXT_MAX, JournalFilter, JournalLine, session_of};
 pub use lessons::{
     ALWAYS_HEADING, Lesson, LessonKind, Matched, NewLesson, SCOPE_FORMS, Scope, Subject,
-    SubjectKind, Wake, always_part_len, render_always,
+    SubjectKind, Wake, always_part_len, park_reasons, render_always,
 };
 pub use major::{
     DecisionRef, DecisionStanding, DecisionVerdict, conditions, reads_at, verdict_line,
@@ -387,6 +390,8 @@ pub struct Store {
     /// The asker, while the post being written is the note that closes its
     /// question ([`Store::close_with_note`]).
     closing_note: std::cell::RefCell<Option<String>>,
+    /// Set while an owner's own post queues activations (`caused_by`).
+    owner_wake: std::cell::Cell<bool>,
     /// Who takes each park: from config in `yardd` and the CLI.
     routing: ParkRouting,
     /// Each repo's `environment_hints`, added to the park of its tickets.
@@ -645,6 +650,7 @@ impl Store {
             no_standing: std::cell::Cell::new(false),
             answer_follows: Default::default(),
             closing_note: Default::default(),
+            owner_wake: Default::default(),
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),
@@ -954,17 +960,51 @@ pub(crate) mod testing {
         (store, clock)
     }
 
-    /// The routing of a config whose `[roles]` table sets up the built-in
-    /// roles with nothing changed, so a card to the owner names them, and
-    /// whose one repo, `example/widgets` as in `yard.example.toml`, names
-    /// flywheel its role: a park on a [`new_ticket`] goes to flywheel.
+    /// The routing of `yard.example.toml`, its three roles and what each
+    /// takes, less its repo's role.
+    pub(crate) fn team() -> super::ParkRouting {
+        use crate::config::RoleList;
+        let switchyard = RoleList::of(&["switchyard"]);
+        let flywheel = RoleList::of(&["flywheel"]);
+        super::ParkRouting {
+            roles: ["surveyor", "flywheel", "switchyard"]
+                .map(String::from)
+                .to_vec(),
+            workflows: vec!["switchyard".to_string()],
+            unknown_filer: "surveyor".to_string(),
+            triage: "surveyor".to_string(),
+            ratifiers: [
+                ("surveyor", "flywheel"),
+                ("flywheel", "surveyor"),
+                ("switchyard", "surveyor"),
+            ]
+            .map(|(role, ratifier)| (role.to_string(), ratifier.to_string()))
+            .into(),
+            alerts: crate::config::Alerts {
+                host: switchyard.clone(),
+                github_repo: switchyard.clone(),
+                ci_queued: switchyard.clone(),
+                activation_failed: switchyard.clone(),
+                token_cap: flywheel.clone(),
+                quota: flywheel.clone(),
+                idle: flywheel,
+                github: RoleList::of(&["switchyard", "flywheel"]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// [`team`] with its set-up roles, so a card to the owner names them,
+    /// and with its one repo, `example/widgets`, as flywheel's: a park
+    /// on a [`new_ticket`] goes to flywheel.
     pub(crate) fn routing() -> super::ParkRouting {
         super::ParkRouting {
             set_up: ["flywheel", "surveyor", "switchyard"]
                 .map(String::from)
                 .to_vec(),
             repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
-            ..Default::default()
+            ..team()
         }
     }
 

@@ -447,7 +447,7 @@ fn place_at_repair(world: &World, ticket: TicketId, text: &str) {
 }
 
 /// Place the ticket at `node` under a decision holding `text`.
-fn place_at(world: &World, ticket: TicketId, node: &str, text: &str) {
+pub(super) fn place_at(world: &World, ticket: TicketId, node: &str, text: &str) {
     let post = world
         .store
         .new_post(&yard::store::NewPost {

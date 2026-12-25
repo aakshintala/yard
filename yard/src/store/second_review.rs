@@ -128,7 +128,7 @@ impl Store {
             second_review_late_card(ask),
         )?;
         if let Some(post) = &post {
-            self.immediate_review_alert(post)?;
+            self.immediate_alert(post)?;
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -159,7 +159,7 @@ impl Store {
             second_review_card(ask),
         )?;
         if let Some(post) = &post {
-            self.immediate_review_alert(post)?;
+            self.immediate_alert(post)?;
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -222,11 +222,11 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::{new_ticket, store};
-    use crate::store::{Activating, ActivationState, EndReason, Ended, Exit, ParkRouting};
+    use crate::store::{Activating, ActivationState, EndReason, Ended, Exit};
 
     /// A store whose surveyor takes activations.
     fn activating(store: Store) -> Store {
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {

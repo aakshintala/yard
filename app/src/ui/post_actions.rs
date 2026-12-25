@@ -465,14 +465,25 @@ fn bar(at: At, k: &Kit) -> El {
     )
 }
 
+/// A radius no chip reaches, so the renderer clamps it to half each chip's own height. The kit's
+/// button grows with the text size, so a fixed radius of half the default height would stop
+/// being half the height at a larger size.
+const PILL: f32 = 999.0;
+
 /// The chips under a post: each emoji and its count, tinted when the owner is among those who
-/// reacted, naming them on hover. A press adds or takes away the owner's.
+/// reacted, naming them on hover. A press adds or takes away the owner's. Each is a pill with a
+/// hairline border, and they wrap onto a second line rather than run off the post.
 pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
     let id = at.key();
-    let mut out = row().key(format!("{id}-chips")).gap(4.0).pt(4.0);
+    let mut out = row()
+        .key(format!("{id}-chips"))
+        .gap(4.0)
+        .pt(4.0)
+        .flex_wrap();
+    let border = k.c.border_muted;
     for (i, r) in list.iter().enumerate() {
         let mine = r.by.iter().any(|b| b == "owner");
         let names =
@@ -492,9 +503,15 @@ pub(super) fn chips(at: At, list: &[Reaction], k: &Kit) -> Option<El> {
                 } else {
                     ButtonVariant::Outline
                 })
+                // The tinted chip has no ring of its own; both get the same hairline border.
+                .skin_with(move |s| ButtonSkin {
+                    ring: Some((1.0, border)),
+                    ..s
+                })
                 .help(names)
                 .on_press(move |st: &mut State, tx: &mut Tx| react(st, at, emoji.clone(), tx))
                 .build(k)
+                .radius(PILL)
                 .key(format!("{id}-chip-{i}"))
                 .label(label),
         );
@@ -605,9 +622,9 @@ fn said(st: &State, at: At) -> Option<Said> {
                 return Some(Said {
                     origin: st.kept()?,
                     words: r.root_text.clone(),
-                    name: home::name(r.from.as_deref().unwrap_or("owner")),
+                    name: home::name(r.text_sender()),
                     forwarded: [
-                        home::id_name(r.from.as_deref().unwrap_or("owner")),
+                        home::id_name(r.text_sender()),
                         match &c.place {
                             Place::Channel(topics::Channel::Work(slug), _) => format!("#{slug}"),
                             p => stored_title(p),
@@ -621,7 +638,8 @@ fn said(st: &State, at: At) -> Option<Said> {
                     reactions: r.reactions.clone(),
                     cut: r.root_more,
                     text_post: r.text_post(),
-                    // An entry's read has no more of its root than who wrote it and its text.
+                    // Editing follows the root, of which an entry's read has who wrote it and,
+                    // but on a stand-up, its text.
                     editable: r.from.as_deref().unwrap_or("owner") == "owner"
                         && !super::thread::edit::ratified(&r.root_text),
                     files: r.root_files.clone(),

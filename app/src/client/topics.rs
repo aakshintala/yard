@@ -169,6 +169,11 @@ pub struct RowStandup {
     /// The post `root_text` is from; none while it is a fixed line.
     #[serde(default)]
     pub post: Option<u64>,
+    /// That post's sender and time; none with no post, or from a server without them.
+    #[serde(default)]
+    pub post_sender: Option<String>,
+    #[serde(default)]
+    pub post_at: Option<i64>,
 }
 
 impl Row {
@@ -176,6 +181,21 @@ impl Row {
     /// other's is its thread's first.
     pub fn text_post(&self) -> Option<u64> {
         self.standup.as_ref().and_then(|s| s.post)
+    }
+
+    /// Who wrote the text its entry shows: a stand-up's names them, and any other's is the
+    /// root's.
+    pub fn text_sender(&self) -> &str {
+        let named = self.standup.as_ref().and_then(|s| s.post_sender.as_deref());
+        named.or(self.from.as_deref()).unwrap_or("owner")
+    }
+
+    /// When that text was written.
+    pub fn text_at(&self) -> i64 {
+        self.standup
+            .as_ref()
+            .and_then(|s| s.post_at)
+            .unwrap_or(self.at)
     }
 
     /// The owner owes in it.

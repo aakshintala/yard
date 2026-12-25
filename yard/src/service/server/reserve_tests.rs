@@ -36,7 +36,7 @@ impl Lanes for NoLanes {
 /// `hold` lanes for the repo when given.
 fn config(name: &str, hold: Option<u32>) -> (Config, crate::testing::TempDir) {
     let dir = crate::testing::TempDir::new("reserve", name);
-    let mut text = crate::config::testing::text("yard.db");
+    let mut text = crate::config::testing::full("yard.db");
     if let Some(hold) = hold {
         let at = "[hosts.lane-host]\n";
         assert!(text.contains(at));

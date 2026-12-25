@@ -48,9 +48,15 @@ pub enum TicketCommand {
     /// under a decision recorded on the ticket. A ticket placed at a job
     /// node (build, fix, repair) runs that node's job next, after any merge
     /// of main owed first, even on a pushed head or with no open finding;
-    /// the job's brief carries the decision. The merge guard still reads
+    /// the job's brief carries the decision. A ticket placed at a review
+    /// (or a group) runs that review (or all the group's) in full on the
+    /// head, and each code or behaviour review after it, under a merge hold
+    /// too; the earlier reviews stand, and the merge waits for the new ones.
+    /// `second_review` is refused where that review is not due on the head,
+    /// with the reason. The merge guard still reads
     /// the head: a ticket placed at the merge merges only a reviewed head
-    /// with no open finding.
+    /// with no open finding. A placement stops a merge not yet sent, and is
+    /// refused while the merge call is under way and after the merge.
     Place(TicketPlaceArgs),
 
     /// Print the ready list: open tickets with no open blocker and no live claim.

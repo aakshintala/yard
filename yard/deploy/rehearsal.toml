@@ -164,6 +164,14 @@ model = "model-b"
 effort = "high"
 family = "family-b"
 
+# The roles the tables above name. No activation runs in a rehearsal.
+[roles]
+standup_chair = "surveyor"
+[roles.surveyor]
+activations = false
+[roles.flywheel]
+activations = false
+
 [tickets]
 unknown_filer = "surveyor"
 

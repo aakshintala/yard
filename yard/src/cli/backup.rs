@@ -27,7 +27,7 @@ use super::{
     Cli, CliError, Command, EntryCommand, JournalCommand, Output, TicketCommand, TicketListArgs,
     TicketShowArgs, board, entry, journal, tickets, token,
 };
-use crate::config::{Config, DEFAULT_ROLES};
+use crate::config::{BARE_TOKEN_ROLES, Config};
 use crate::ports::clock::SystemClock;
 use crate::service::actor;
 use crate::store::{
@@ -227,10 +227,12 @@ fn role_in_copy(
         .filter(|row| {
             row.live(store.now()) && row.bind_uid.is_none_or(|uid| uid == actor::own_uid())
         })
-        .map(|row| match DEFAULT_ROLES.contains(&row.identity.as_str()) {
-            true => format!("role:{}", row.identity),
-            false => row.identity,
-        });
+        .map(
+            |row| match BARE_TOKEN_ROLES.contains(&row.identity.as_str()) {
+                true => format!("role:{}", row.identity),
+                false => row.identity,
+            },
+        );
     identity
         .as_deref()
         .and_then(actor::role_of)

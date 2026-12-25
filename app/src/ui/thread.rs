@@ -299,6 +299,15 @@ pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words:
 }
 
 fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>, goto: Option<u64>) {
+    // A role's sheet opened from the thread stands in its place: whatever opens takes that place.
+    super::places::drop_sheet(st);
+    if let Screen::Thread(t) = st.top()
+        && t.id == id
+        && (find.is_some() || goto.is_some())
+    {
+        let uid = t.uid();
+        super::places::drop_behind(st, uid);
+    }
     if let Screen::Thread(t) = st.top_mut()
         && t.id == id
     {

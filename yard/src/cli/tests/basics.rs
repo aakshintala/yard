@@ -218,7 +218,7 @@ fn ticket_template_prints_the_ticket_md() {
     // A repo that names its own gets it; the directory's is unchanged.
     std::fs::write(world.dir.join("own.md"), "## Why\n\nSay why.\n").unwrap();
     let path = world.dir.join("yard.toml");
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "[repos.\"example/widgets\"]\n",
         "[repos.\"example/widgets\"]\nticket_template = \"own.md\"\n",
         1,
@@ -688,13 +688,13 @@ fn role_name_sets_and_clears_and_refuses_with_the_reason() {
 /// last (t-350, D27).
 #[test]
 fn yard_url_wins_over_the_config_and_the_client_url_over_the_socket() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "[client]\n",
         "[client]\nurl = \"https://config.example.ts.net\"\n",
         1,
     );
     let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
-    let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+    let without = Config::parse(&testing::full("yard.db"), Path::new("/nonexistent")).unwrap();
     let env = || Some("https://env.example.ts.net".to_string());
     assert_eq!(api_url(None, env()).as_deref(), env().as_deref());
     assert_eq!(api_url(Some(&with), env()).as_deref(), env().as_deref());
@@ -716,7 +716,7 @@ fn yard_url_wins_over_the_config_and_the_client_url_over_the_socket() {
 /// the token it lacks.
 #[test]
 fn yard_url_with_no_token_fails_naming_the_token_though_a_config_names_a_socket() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("/nonexistent")).unwrap();
     let request = Request {
         command: Command::Status(StatusArgs {
             role: None,
