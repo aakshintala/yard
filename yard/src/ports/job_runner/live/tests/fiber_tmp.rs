@@ -74,6 +74,29 @@ fn serve(conn: UnixStream, home: &Path, turn: u32, env: &mut Vec<(String, String
                 send(json!({"kind": "session_started", "payload": {"supervised": true}}));
             }
             "prompt" => {
+                if home.join("spawn-detached").exists() {
+                    use std::os::unix::process::CommandExt;
+                    let mut command = crate::testing::command("sh");
+                    command
+                        .args(["-c", "exec sleep 300"])
+                        .envs(env.iter().cloned());
+                    // SAFETY: setsid is async-signal-safe and touches no memory.
+                    unsafe {
+                        command.pre_exec(|| {
+                            if libc::setsid() == -1 {
+                                Err(std::io::Error::last_os_error())
+                            } else {
+                                Ok(())
+                            }
+                        });
+                    }
+                    let child = command.spawn().unwrap();
+                    supervise::write_atomic(
+                        &home.join(format!("child-{turn}")),
+                        &child.id().to_string(),
+                    )
+                    .unwrap();
+                }
                 let ran = crate::testing::command("sh")
                     .args(["-c", TOOL])
                     .env_remove("TMPDIR")
@@ -135,6 +158,32 @@ fn key(id: i64) -> String {
 /// Nothing is at `path`, not even a symlink that leads nowhere.
 fn gone(path: &Path) -> bool {
     fs::symlink_metadata(path).is_err()
+}
+
+/// A detached tool started by the hub ends with its Fiber job.
+#[test]
+fn a_fiber_jobs_detached_tool_ends_with_the_job() {
+    let setup = Setup::new("fiber-detached");
+    let home = setup.root.join("f");
+    hub(&home);
+    fs::write(home.join("spawn-detached"), "").unwrap();
+    let runner = runner(&setup, &home);
+    let job = runner
+        .start(&key(9), &activation(&setup, 9, "role-token"))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let pid: i32 = fs::read_to_string(home.join("child-1"))
+        .unwrap()
+        .parse()
+        .unwrap();
+    // SAFETY: the signal targets only the child this test started.
+    let survived = unsafe { libc::kill(pid, 0) == 0 };
+    if survived {
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+    }
+    assert!(!survived, "a detached Fiber tool outlived its job");
 }
 
 /// Activation 9 starts a conversation, 10 and 11 resume it: each one's tools
