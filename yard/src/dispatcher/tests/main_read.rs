@@ -197,6 +197,41 @@ fn merge_held(shared: &Shared, repo: &str) -> bool {
 }
 
 #[test]
+fn a_failed_run_behind_a_waiting_head_alerts() {
+    let (mut config, _dir) = config("main-read-older-failure");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let settings = config.repos.get_mut(&repo).unwrap();
+    settings.required_checks = vec!["check".to_string()];
+    settings.main_checks = vec!["check".to_string()];
+    let named = repo.clone();
+    let stub = Stub::serve(move |line| {
+        if line.contains("/actions/runs?") && !line.contains("head_sha=") {
+            return reply("", 200, r#"{"total_count":2,"workflow_runs":[{"id":2,"name":"yard","head_sha":"4d057ec2","status":"pending","conclusion":null},{"id":1,"name":"yard","head_sha":"older","status":"completed","conclusion":"failure"}]}"#);
+        }
+        if line.contains("/commits/older/check-runs?") {
+            return reply("", 200, r#"{"total_count":1,"check_runs":[{"id":4,"name":"check-macos","status":"completed","conclusion":"failure","app":{"slug":"github-actions"}}]}"#);
+        }
+        if line.contains("/commits/older/status?") {
+            return reply("", 200, r#"{"state":"pending","statuses":[]}"#);
+        }
+        answer(&named, Phase::Queued, line)
+    });
+    let key = key_file("dispatcher-main-older-failure");
+    let lanes = Arc::new(LiveMain { api: stub.url.clone(), key: key.to_path_buf() });
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    let mut dispatcher = Dispatcher::new(config.clone(), clock.clone(), lanes, shared).unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let store = Store::open(&config.database, clock).unwrap();
+    let alerts = store.read_posts(&crate::store::PostFilter {
+        addressee: "flywheel", after: 0, kind: Some(crate::store::PostKind::Alert), open_questions: false,
+    }).unwrap();
+    assert_eq!(alerts.len(), 1, "the failed older run should alert once: {alerts:?}");
+}
+
+#[test]
 fn a_failed_run_on_mains_head_makes_main_red_and_holds_merges_once_it_ends() {
     let (mut config, _dir) = config("main-read-live");
     let repo = config.repos.keys().next().unwrap().clone();
