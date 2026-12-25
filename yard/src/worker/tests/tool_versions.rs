@@ -832,6 +832,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     runner.start("t-1-check-1000-1", &spec).unwrap();
     assert!(

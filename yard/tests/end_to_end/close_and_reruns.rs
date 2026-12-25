@@ -173,6 +173,7 @@ fn running_build_spec(world: &World, ticket: TicketId) -> JobSpec {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     }
 }
 

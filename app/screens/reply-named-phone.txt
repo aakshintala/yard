@@ -5,90 +5,91 @@ thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-more "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 444 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -2430 358 16 empty
-- "Wed 2 Dec 2026" 151 -2402 88 12 empty
-mark-owner "" 16 -2374 28 28 empty
-- "Y" 26 -2366 8 12 empty
-- "You" 54 -2374 24 20 empty
-- "11:10" 84 -2370 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -2352 320 45 empty
-tick-10 "" 296 -2321 8 8 empty label="Picked up by Surveyor, 11:10"
-- "Surveyor put this in Identities and added design." 16 -2301 358 12 empty
-- "Reply" 39 -1827 29 12 empty
-- "Night Owl" 54 -2273 61 20 empty
-- "11:14" 121 -2269 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -2251 320 112 empty
-- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -2127 320 90 empty
-- "a diagram" 54 -2013 66 22 empty
-- ", run it or open it." 54 -1967 320 22 empty
-- "PDF" 64 -1390 35 22 empty
-- "rollout-plan.pdf" 109 -1389 95 20 empty
-- "182.0 KB" 214 -1385 46 12 empty
-- "Reply" 39 -1316 29 12 empty
-mark-owner "" 16 -1348 28 28 empty
-- "Y" 26 -1340 8 12 empty
-- "You" 54 -1348 24 20 empty
-- "11:21" 84 -1344 23 12 empty
-- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -1326 320 22 empty
-tick-13 "" 271 -1317 8 8 empty label="Picked up by Night Owl, 11:21\nPicked up by Switchyard, 11:21"
-- "HTML" 64 -1291 46 22 empty
-- "timeline.html" 120 -1290 78 20 empty
-- "6.1 KB" 208 -1286 31 12 empty
-- "Reply" 39 -839 29 12 empty
-- "Night Owl" 54 -1249 61 20 empty
-- "11:40" 121 -1245 26 12 empty
-- "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -1227 320 67 empty
-- "Role" 65 -1142 76 22 empty
-- "Asked" 161 -1142 79 22 empty
-- "Why it matters to the change" 259 -1142 104 45 empty
-- "switchyard" 65 -1084 76 22 empty
-- "Can an agent drive a browser that is signed in to the console?" 161 -1084 79 157 empty
-- "It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day" 259 -1084 104 202 empty
-- "flywheel" 65 -870 76 22 empty
-- "Should Resume ask again after a paused reason?" 161 -870 79 134 empty
-- "It runs the pause and resume buttons every day" 259 -870 104 90 empty
-- "coordinator" 65 -723 76 22 empty
-- "Can the merge wait for your answer?" 161 -723 79 90 empty
-- "It holds the merge" 259 -723 104 45 empty
-- "•" 54 -611 32 75 empty
-- "Changed" 86 -611 288 22 empty
+thread-top "" 16 -2457 358 16 empty
+- "Wed 2 Dec 2026" 151 -2429 88 12 empty
+mark-owner "" 16 -2401 28 28 empty
+- "Y" 26 -2393 8 12 empty
+- "You" 54 -2401 24 20 empty
+- "11:10" 84 -2397 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?\u{a0}\u{e000}" 54 -2379 320 45 empty
+tick-10 "" 296 -2348 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 16 -2328 358 12 empty
+- "Reply" 39 -1854 29 12 empty
+- "Night Owl" 54 -2300 61 20 empty
+- "11:14" 121 -2296 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all." 54 -2278 320 112 empty
+- "Sign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do" 54 -2154 320 90 empty
+- "a diagram" 54 -2040 66 22 empty
+- ", run it or open it." 54 -1994 320 22 empty
+- "PDF" 64 -1417 35 22 empty
+- "rollout-plan.pdf" 109 -1416 95 20 empty
+- "182.0 KB" 214 -1412 46 12 empty
+- "Reply" 39 -1343 29 12 empty
+mark-owner "" 16 -1375 28 28 empty
+- "Y" 26 -1367 8 12 empty
+- "You" 54 -1375 24 20 empty
+- "11:21" 84 -1371 23 12 empty
+- "Yes, drop the per-answer touch.\u{a0}\u{e000}" 54 -1353 320 22 empty
+tick-13 "" 271 -1344 8 8 empty label="Picked up by Night Owl, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 64 -1318 46 22 empty
+- "timeline.html" 120 -1317 78 20 empty
+- "6.1 KB" 208 -1313 31 12 empty
+- "Reply" 39 -866 29 12 empty
+- "Night Owl" 54 -1276 61 20 empty
+- "11:40" 121 -1272 26 12 empty
+- "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each." 54 -1254 320 67 empty
+- "Role" 65 -1169 76 22 empty
+- "Asked" 161 -1169 79 22 empty
+- "Why it matters to the change" 259 -1169 104 45 empty
+- "switchyard" 65 -1111 76 22 empty
+- "Can an agent drive a browser that is signed in to the console?" 161 -1111 79 157 empty
+- "It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day" 259 -1111 104 202 empty
+- "flywheel" 65 -897 76 22 empty
+- "Should Resume ask again after a paused reason?" 161 -897 79 134 empty
+- "It runs the pause and resume buttons every day" 259 -897 104 90 empty
+- "coordinator" 65 -750 76 22 empty
+- "Can the merge wait for your answer?" 161 -750 79 90 empty
+- "It holds the merge" 259 -750 104 45 empty
+- "•" 54 -638 32 75 empty
+- "Changed" 86 -638 288 22 empty
+- "•" 86 -612 32 22 empty
+- "identities.md, section 4" 118 -612 256 22 empty
 - "•" 86 -585 32 22 empty
-- "identities.md, section 4" 118 -585 256 22 empty
-- "•" 86 -558 32 22 empty
-- "the console's answer path" 118 -558 256 22 empty
-- "•" 54 -532 32 22 empty
-- "Unchanged: sign-in by passkey" 86 -532 288 22 empty
-- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 66 -486 1037 20 empty
-- "The change: https://example.com/pull/118" 54 -430 320 22 empty
-- "Reply" 39 -373 29 12 empty
-- "Flywheel" 54 -395 56 20 empty
-- "11:52" 116 -391 25 12 empty
-- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 -373 320 45 empty
-- "Reply" 39 -272 29 12 empty
-- "Switchyard" 54 -316 69 20 empty
-- "11:58" 129 -312 25 12 empty
-- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12." 54 -294 320 90 empty
-- "Coordinator reviewed the change and is holding the merge for your answer." 16 -199 358 24 empty
-- "Reply" 39 149 29 12 bg=#e0e0e0 ink=#806000
-- "Night Owl" 54 -159 61 20 empty
-- "12:06" 121 -155 28 12 empty
-question-18 "" 54 -137 320 616 bg=#e0e0e0 ink=#202020
-- "Asks you" 66 -125 296 12 empty
-- "Keep the touch off, given the browser gap?" 66 -105 296 20 empty
-- "An agent that drives a signed-in browser can click approve." 80 -77 282 45 empty
-- "A" 72 -10 8 12 cut by the top
-- "Keep it off, and use the console in a browser no agent drives" 94 -24 268 40 cut by the top
-- "Night Owl recommends this." 94 20 268 20 bg=#e0e0e0 ink=#202020
-- "A: the gap is closed by where you sign in, and the touch costs you every answer." 94 44 268 67 bg=#e0e0e0 ink=#202020
-- "No touches after sign-in." 94 115 268 22 bg=#e0e0e0 ink=#202020
-- "It relies on your habit. Yard can't check it." 94 142 268 45 bg=#e0e0e0 ink=#202020
-- "B" 72 208 7 12 bg=#202020 ink=#e0e0e0
-- "Keep the touch for approvals and buttons only" 94 194 268 40 bg=#e0e0e0 ink=#202020
-- "Closes the gap in any browser." 94 238 268 22 bg=#e0e0e0 ink=#202020
-- "One touch per approval, which is what you objected to." 94 265 268 45 bg=#e0e0e0 ink=#202020
-- "A, Keep it off, and use the console in a browser no agent drives" 78 326 272 40 bg=#e0e0e0 ink=#202020
-- "B, Keep the touch for approvals and buttons only" 78 388 272 40 bg=#e0e0e0 ink=#202020
-- "Add a note" 78 446 67 20 bg=#e0e0e0 ink=#202020
+- "the console's answer path" 118 -585 256 22 empty
+- "•" 54 -559 32 22 empty
+- "Unchanged: sign-in by passkey" 86 -559 288 22 empty
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 66 -513 1037 20 empty
+- "The change: https://example.com/pull/118" 54 -457 320 22 empty
+- "Reply" 39 -400 29 12 empty
+- "Flywheel" 54 -422 56 20 empty
+- "11:52" 116 -418 25 12 empty
+- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 -400 320 45 empty
+- "Reply" 39 -299 29 12 empty
+- "Switchyard" 54 -343 69 20 empty
+- "11:58" 129 -339 25 12 empty
+- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12." 54 -321 320 90 empty
+- "Coordinator reviewed the change and is holding the merge for your answer." 16 -226 358 24 empty
+- "Reply" 39 136 29 12 bg=#e0e0e0 ink=#806000
+- "Night Owl" 54 -186 61 20 empty
+- "12:06" 121 -182 28 12 empty
+question-18 "" 54 -164 320 643 bg=#e0e0e0 ink=#202020
+- "Night Owl asks you" 70 -148 288 12 empty
+- "Keep the touch off, given the browser gap?" 70 -132 288 52 empty
+- "An agent that drives a signed-in browser can click approve." 70 -68 288 45 empty
+pick-18-A "" 70 -8 288 78 bg=#e0e0e0 ink=#202020 label="Keep it off, and use the console in a browser no agent drives"
+- "A" 98 2 12 22 bg=#e0e0e0 ink=#202020
+- "Keep it off, and use the console in a browser no agent drives" 118 2 240 66 bg=#e0e0e0 ink=#202020
+recommended-18 "" 98 78 95 16 bg=#e0e0e0 ink=#2080e0 label="Night Owl recommends this"
+- "Recommended" 106 80 79 12 bg=#e0e0e0 ink=#2080e0
+- "A: the gap is closed by where you sign in, and the touch costs you every answer." 98 98 260 67 bg=#e0e0e0 ink=#202020
+- "No touches after sign-in." 98 173 260 22 bg=#e0e0e0 ink=#202020
+- "It relies on your habit. Yard can't check it." 98 204 260 45 bg=#e0e0e0 ink=#202020
+pick-18-B "" 70 263 288 56 bg=#e0e0e0 ink=#202020 label="Keep the touch for approvals and buttons only"
+- "B" 98 273 11 22 bg=#e0e0e0 ink=#606060
+- "Keep the touch for approvals and buttons only" 117 273 241 44 bg=#e0e0e0 ink=#202020
+- "Closes the gap in any browser." 98 323 260 22 bg=#e0e0e0 ink=#202020
+- "One touch per approval, which is what you objected to." 98 354 260 45 bg=#e0e0e0 ink=#202020
+- "Add a note" 70 436 67 20 bg=#e0e0e0 ink=#202020
 - "Surveyor" 28 515 334 20 bg=#e0e0e0 ink=#202020
 - "Flywheel" 28 547 334 20 bg=#e0e0e0 ink=#202020
 - "Switchyard" 28 579 334 20 bg=#e0e0e0 ink=#202020
@@ -101,9 +102,9 @@ reply "" 28 751 334 34 bg=#e0e0e0 ink=#202020
 - "@" 36 759 318 18 bg=#e0e0e0 ink=#202020 label="Reply"
 attach-plus "" 28 788 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 send "" 318 788 44 44 bg=#e0e0e0 ink=#202020 label="Send"
-- "https://example.invalid/x.png" 90 -2104 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 -1967 34 23 empty label="run it"
-- "open it" 117 -1967 45 23 empty label="open it"
-- "https://example.com/pull/118" 141 -430 190 23 empty label="https://example.com/pull/118"
-- "https://example.com/notes" 54 -227 178 23 empty label="https://example.com/notes"
-- "#12" 264 -227 23 23 empty label="#12"
+- "https://example.invalid/x.png" 90 -2131 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -1994 34 23 empty label="run it"
+- "open it" 117 -1994 45 23 empty label="open it"
+- "https://example.com/pull/118" 141 -457 190 23 empty label="https://example.com/pull/118"
+- "https://example.com/notes" 54 -254 178 23 empty label="https://example.com/notes"
+- "#12" 264 -254 23 23 empty label="#12"

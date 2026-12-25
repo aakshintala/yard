@@ -302,6 +302,7 @@ fn check_order(lane: &Path) -> Order {
             test_report: None,
             phase: None,
             failed_first: Vec::new(),
+            compare_base: false,
         }),
         job_timeout_ms: None,
         resume: None,
