@@ -12,6 +12,7 @@ use crate::ui_tests::{
     KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
+mod late;
 mod served;
 
 /// System on its Reports tab at `size`, read.

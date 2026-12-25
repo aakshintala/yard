@@ -21,6 +21,9 @@ pub(super) const OLD: i64 = 24 * 3_600_000;
 pub(super) struct Reports {
     pub(super) list: List,
     pub(super) week: Week,
+    /// The number of the newest list read taken in, or of the tab's opening before any: an
+    /// answer to an older read lands nowhere.
+    listed: u64,
 }
 
 pub(super) enum List {
@@ -51,6 +54,7 @@ pub(super) fn start(st: &mut State) {
     s.reports = Some(Reports {
         list: List::Loading,
         week,
+        listed: week::fresh(),
     });
     read(st, origin);
     week::fetch(st, Range::Week, token);
@@ -64,11 +68,16 @@ fn open_tabs(st: &mut State) -> impl Iterator<Item = &mut Reports> {
 }
 
 fn read(st: &mut State, origin: String) {
+    let asked = week::fresh();
     super::run(
         st,
         move |f| reports::standing(f, &origin),
-        |st, answer, _| {
+        move |st, answer, _| {
             for r in open_tabs(st) {
+                if asked < r.listed {
+                    continue;
+                }
+                r.listed = asked;
                 r.list = match (&answer, &r.list) {
                     (Ok(list), _) => List::Ready(list.clone()),
                     // A read again that fails leaves the list drawn.

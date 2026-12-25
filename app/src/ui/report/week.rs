@@ -25,8 +25,8 @@ pub(in crate::ui) struct Week {
     pub(in crate::ui) token: u64,
 }
 
-/// A token no read has had.
-fn fresh() -> u64 {
+/// A token no read has had, greater than every one before it.
+pub(in crate::ui) fn fresh() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
