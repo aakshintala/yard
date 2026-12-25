@@ -11,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use ring::digest::{SHA256, digest};
 use ring::rand::{SecureRandom, SystemRandom};
 
-use crate::config::{Config, DEFAULT_ROLES};
+use crate::config::{BARE_TOKEN_ROLES, Config};
 use crate::store::{Store, StoreError, Token};
 
 /// Who a request runs as.
@@ -76,7 +76,7 @@ pub fn role_of(identity: &str) -> Option<&str> {
 
 /// Resolve the caller: peer uid `own` is admin; otherwise a valid token's
 /// identity; otherwise `uid:<peer>`. A valid token is marked used. A row
-/// carrying a bare built-in role name is read as `role:<name>`; a role
+/// carrying a bare name of the old team is read as `role:<name>`; a role
 /// token whose role left `config` is not valid.
 pub fn resolve(
     store: &Store,
@@ -88,7 +88,7 @@ pub fn resolve(
     let presented = match token {
         None => Presented::None,
         Some(token) => match store.token_by_hash(&hash(token))?.map(|mut row| {
-            if DEFAULT_ROLES.contains(&row.identity.as_str()) {
+            if BARE_TOKEN_ROLES.contains(&row.identity.as_str()) {
                 row.identity = format!("role:{}", row.identity);
             }
             row
@@ -461,6 +461,38 @@ mod tests {
         );
     }
 
+    /// D-1708-1: an old row's bare "surveyor" is read as `role:surveyor`:
+    /// refused as retired once no `[roles]` table names it, valid while one
+    /// does.
+    #[test]
+    fn a_bare_name_token_is_refused_once_the_config_names_no_such_role() {
+        use crate::store::NewToken;
+        let (store, _) = crate::store::testing::store();
+        let new = NewToken {
+            identity: "surveyor".to_string(),
+            hash: hash("yard_old"),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: None,
+        };
+        store.issue_token(&new, "admin").unwrap();
+        let (peer, own) = (own_uid() + 1, own_uid());
+        let over_socket = |text: &str| {
+            let config = Config::parse(text, std::path::Path::new("")).unwrap();
+            resolve(&store, &config, Some("yard_old"), peer, own).unwrap()
+        };
+
+        let named = over_socket(&crate::config::testing::full("yard.db"));
+        assert_eq!(named.actor, Actor::Identity("role:surveyor".to_string()));
+
+        let chief = crate::config::testing::only("yard.db", "chief") + "\n[roles.chief]\n";
+        let retired = over_socket(&chief);
+        assert!(matches!(retired.token, Presented::Retired));
+        assert_eq!(retired.actor, Actor::Uid(peer));
+    }
+
     #[test]
     fn the_socket_refuses_a_lane_token_whose_claim_has_ended() {
         use crate::service::tokens::LaneTokens;
@@ -469,7 +501,7 @@ mod tests {
 
         let (store, clock) = store();
         let config = Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new(""),
         )
         .unwrap();
@@ -539,7 +571,7 @@ mod tests {
         use crate::store::testing::store;
 
         let (store, _clock) = store();
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         let config = Config::parse(&text, std::path::Path::new("")).unwrap();
         let admin = Caller {
             actor: Actor::Admin,

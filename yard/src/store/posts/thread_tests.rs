@@ -149,7 +149,7 @@ fn a_roles_tag_of_an_unbudgeted_role_is_refused_and_the_owners_is_not() {
     let (store, _) = store();
     let routing = crate::store::ParkRouting {
         unbudgeted: names(&["flywheel"]),
-        ..Default::default()
+        ..crate::store::testing::team()
     };
     let store = store.with_routing(routing);
     let root = store.new_post(&note("owner", "surveyor")).unwrap().id;
@@ -439,7 +439,7 @@ fn a_post_to_all_in_no_topic_reaches_every_role() {
 /// adds to no open topic, and wakes the role on it.
 #[test]
 fn a_yardd_notice_opens_no_thread_and_wakes_its_role() {
-    let mut routing = crate::store::ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     routing.activating.insert(
         "coordinator".to_string(),
         crate::store::Activating {

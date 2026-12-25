@@ -453,7 +453,7 @@ fn a_triage_brief_keeps_every_role_and_shares_its_room_between_the_lists_so_none
 fn a_briefs_dir_without_triage_md_serves_every_other_activation() {
     let (store, _) = store();
     let config = crate::config::Config::parse(
-        &crate::config::testing::text("yard.db"),
+        &crate::config::testing::full("yard.db"),
         std::path::Path::new("etc"),
     )
     .unwrap();

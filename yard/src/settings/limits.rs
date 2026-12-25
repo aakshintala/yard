@@ -51,7 +51,7 @@ mod tests {
 
     /// The example file, with `extra` appended.
     fn file(extra: &str) -> Config {
-        let text = crate::config::testing::text("yard.db") + extra;
+        let text = crate::config::testing::full("yard.db") + extra;
         Config::parse(&text, Path::new("/srv/yard")).unwrap()
     }
 
@@ -201,7 +201,7 @@ mod tests {
         let why = refusal(set(&file, &store, name, Some("0"), ADMIN, "w"));
         assert!(why.contains("at least 1"), "{why}");
         // The file's own 0 is refused at load.
-        let text = crate::config::testing::text("yard.db") + "\n[limits]\nsaved_work_days = 0\n";
+        let text = crate::config::testing::full("yard.db") + "\n[limits]\nsaved_work_days = 0\n";
         let error = Config::parse(&text, Path::new("/srv/yard")).unwrap_err();
         assert!(error.to_string().contains("saved_work_days"), "{error}");
     }

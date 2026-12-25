@@ -127,13 +127,13 @@ Roles are team mates who run the factory. A role may do everything except what i
 - No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
 - A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
-- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. The built-in `switchyard` role holds it by default. Any other name in `may` or `may_not` fails the config load.
+- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. No role holds it by default (D-1708-1). Any other name in `may` or `may_not` fails the config load.
 
 Every use of a role command is recorded with its actor, which is what bounds it; a command is not split between roles, so a role with the problem in front of it never waits for another role to run one command.
 
-- Records, `--by` and the board carry the bare role name; `role:<name>` is the token's identity only. A token row that carries a bare built-in name is read as `role:<name>`; nothing is reissued.
-- `may` adds to a built-in's defaults and `may_not = [...]` takes a default away. A `may` line never removes a grant by leaving it out. `workflows` is the only grant.
-- `token issue` for `role:<name>` is refused when `<name>` is not a built-in and the config has no `[roles.<name>]`. A live token whose role has left the config is refused as `unauthorized`. The config file is admin's, so adding a grant is the owner's step.
+- Records, `--by` and the board carry the bare role name; `role:<name>` is the token's identity only. An old token row that carries the bare name `surveyor`, `flywheel` or `switchyard` is read as `role:<name>`, and either spelling revokes it; nothing is reissued. Those names are no roles unless the config names them, so such a token is refused as a retired role's.
+- A role holds the grants its `may` lists, less those its `may_not` lists, and none by default. `workflows` is the only grant.
+- `token issue` for `role:<name>` is refused when the config has no `[roles.<name>]`. A live token whose role has left the config is refused as `unauthorized`. The config file is admin's, so adding a grant is the owner's step.
 - A role token is accepted for every row of the table whose role columns say yes, whatever the role's name.
 - `park move` and `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` are accepted from a role that is not the park's taker; the record carries the actor. The taker is still who the park is for.
 - `yard caps` raises and lowers for any role. It prints the effective cap beside the one asked for when they differ.

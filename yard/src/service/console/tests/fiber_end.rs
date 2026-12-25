@@ -267,7 +267,7 @@ fn fiber_review(
         Duration::from_secs(5),
         None,
         Some(false),
-        &crate::config::testing::text("yard.db"),
+        &crate::config::testing::full("yard.db"),
     );
     let address = world.config.job_api_url().unwrap();
     let ticket = super::tickets::ticket_n(&world, 1, "example/widgets", "Work", "", None);

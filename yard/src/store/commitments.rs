@@ -1695,10 +1695,10 @@ mod tests {
     /// with such a commitment does.
     #[test]
     fn a_withdrawn_question_fires_its_topic_commitment_and_starts_no_activation() {
-        use crate::store::{Activating, NewPost, ParkRouting};
+        use crate::store::{Activating, NewPost};
 
         let (store, _) = store();
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing.activating.insert(
             "surveyor".to_string(),
             Activating {
@@ -2652,9 +2652,9 @@ mod tests {
     /// A store where `surveyor` takes a stopped park, and it and `flywheel`
     /// are both woken by any park.
     fn stops() -> Store {
-        use crate::store::{Activating, ParkRouting};
+        use crate::store::Activating;
 
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::team();
         routing
             .parks
             .insert("stopped".to_string(), "surveyor".to_string());

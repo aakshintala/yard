@@ -6,7 +6,7 @@ use super::{Config, testing};
 
 /// The example with `reserve` set on its one host, of 2 lanes.
 fn with_reserve(reserve: &str) -> String {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let set = text.replacen(
         "[hosts.lane-host]\n",
         &format!("[hosts.lane-host]\nreserve = {reserve}\n"),
@@ -20,7 +20,7 @@ fn with_reserve(reserve: &str) -> String {
 /// loads.
 #[test]
 fn a_reserve_loads_and_defaults_to_none() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
     assert!(config.hosts["lane-host"].reserve.is_empty());
     let config =
         Config::parse(&with_reserve("{ \"example/widgets\" = 2 }"), Path::new("")).unwrap();

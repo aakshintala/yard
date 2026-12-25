@@ -131,7 +131,7 @@ Two Apps (spec 4.6): one the agents act through, and the reviewer, which only po
 | Actions | Read and write | No access |
 | Checks | Read-only | No access |
 | Commit statuses | Read-only | Read and write |
-| Workflows | Read and write, only if a role holds the `workflows` grant (`switchyard` does by default; `docs/design/identities.md`, section 5) | No access |
+| Workflows | Read and write, only if a role holds the `workflows` grant (the example config grants it to `switchyard`; `docs/design/identities.md`, section 5) | No access |
 | Metadata | Read-only (GitHub adds it) | Read-only (GitHub adds it) |
 
 On each App's page, note its App ID and generate a private key, which downloads a `.pem` file. Under "Install App", install both Apps on every repo yard serves.
@@ -198,7 +198,7 @@ The example's values are placeholders. Change these:
 
 - The repo table's name: `[repos."example/widgets"]` becomes `[repos."owner/name"]`.
 - `base_branch`: the repo's default branch, which may be `master` or another name rather than `main`.
-- `role`: leave `"flywheel"` for now. It is built in, as `surveyor` (`[tickets] unknown_filer`) and `switchyard` are, so it needs no table; section 8 adds your own role and switches to it.
+- `role`: leave `"flywheel"` for now. The example gives it a table, as it does `surveyor` (`[tickets] unknown_filer`) and `switchyard`; section 8 adds your own role and switches to it.
 - `check`: the command that exits 0 when the repo is good, in the repo's own language (`"make test"`, `"npm test"`; `"true"` if it has no tests).
 - `check_tests`: a command that runs the tests named as its last arguments. The example's needs `cargo`; delete the line if you have none.
 - `deep_paths` and `merge_uncounted`: the example's are a Rust repo's. Delete them or name your own.
@@ -231,7 +231,7 @@ Write nothing to `/etc/yard/yardd-worker.token`. The worker registers with a tok
 - The model is one that `[models]` or a `[[models.pool]]` row lists.
 - `[roles] authority` names the authority file, which every brief carries (at most 6000 bytes unless `authority_max_bytes` says otherwise).
 - `[roles] auto_mode_rules` names a JSON file with an `autoMode` object, the owner's rules for Claude Code's auto mode.
-- The name is not already a role: `surveyor`, `flywheel` and `switchyard` always are.
+- The name is not already a role: the example config already has `surveyor`, `flywheel` and `switchyard`.
 
 Starter files are in `deploy/starter/`: a repo role's charter, an authority file, and auto-mode rules that allow nothing extra. Read and edit them to suit, install the two owner's files:
 

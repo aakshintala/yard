@@ -253,7 +253,7 @@ mod tests {
     fn push_rotate_is_admins_and_makes_a_new_key_and_removes_every_device() {
         let dir = crate::testing::TempDir::new("owner", "push-rotate");
         let config =
-            crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+            crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
         let store =
             Store::open(&config.database, Arc::new(FakeClock::new(Timestamp(1_000)))).unwrap();
         let path = crate::push::key_path(&config);

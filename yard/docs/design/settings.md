@@ -60,7 +60,7 @@ Operating settings, the whole list:
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role was sent may wait, with no later post or command from it, before System calls the role silent (console-api.md (System)) |
-| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `"<chief of staff>"` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
+| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `"<chief of staff>"` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)). The default is the role with `chief = true`; with no chief, the role `[tickets] unknown_filer` names (D-1708-1) |
 | `alerts.token_cap` | `"<chief of staff>"` | The same |
 | `alerts.yardd` | The role `alerts.host` names | The same, for `yardd`'s own memory and CPU over their limits (parks.md section 1) |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |

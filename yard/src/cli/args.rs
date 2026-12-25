@@ -431,7 +431,7 @@ pub enum JobCommand {
         until: Option<String>,
     },
     /// Move a running job to another tools version: the host's current one,
-    /// or `--to`. Appends `tools.changed` and reports to flywheel.
+    /// or `--to`. Appends `tools.changed` and reports to the chief of staff.
     Retool {
         /// The job's id.
         job: i64,

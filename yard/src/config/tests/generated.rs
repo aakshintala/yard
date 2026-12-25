@@ -6,14 +6,14 @@ use super::*;
 const SCREENS: &str = "# generated = [{ paths = \"app/screens/*.txt\", regenerate = \"cd app && UPDATE_SCREENS=1 cargo test -q\" }]";
 
 fn with_generated(line: &str) -> String {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     assert!(text.contains(SCREENS), "the example names the key");
     text.replacen(SCREENS, line, 1)
 }
 
 #[test]
 fn generated_entries_load_in_order_and_default_to_none() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
     assert!(config.repos["example/widgets"].generated.is_empty());
 
     let text = with_generated(

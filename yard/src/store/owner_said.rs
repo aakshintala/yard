@@ -1420,7 +1420,7 @@ mod tests {
     fn a_retraction_park_gets_the_hints_its_text_matches() {
         let (store, _clock) = store();
         let mut config = crate::config::Config::parse(
-            &crate::config::testing::text("yard.db"),
+            &crate::config::testing::full("yard.db"),
             std::path::Path::new(""),
         )
         .unwrap();

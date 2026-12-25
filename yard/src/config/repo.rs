@@ -909,9 +909,11 @@ pub struct Import {
     /// [`crate::config::Config::repo_triage`] (D-741-1, D-1064-1).
     #[serde(default)]
     pub triage: Option<String>,
-    /// The role that takes a park file's park when it names none.
-    #[serde(default = "default_scheduler_role")]
-    pub scheduler: String,
+    /// The role that takes a park file's park when it names none. Unset,
+    /// the repo's `role` does; read it through
+    /// [`crate::config::Config::repo_scheduler`] (D-1708-1).
+    #[serde(default)]
+    pub scheduler: Option<String>,
 }
 
 impl Default for Import {
@@ -930,7 +932,7 @@ impl Default for Import {
             plan_pattern: None,
             blocked_marker: default_blocked_marker(),
             triage: None,
-            scheduler: default_scheduler_role(),
+            scheduler: None,
         }
     }
 }
@@ -944,10 +946,6 @@ fn default_kind() -> crate::store::TicketKind {
 
 fn default_blocked_marker() -> String {
     DEFAULT_BLOCKED_MARKER.to_string()
-}
-
-fn default_scheduler_role() -> String {
-    "flywheel".to_string()
 }
 
 impl Import {
