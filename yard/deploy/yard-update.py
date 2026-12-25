@@ -31,6 +31,7 @@ import socket
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import urllib.error
@@ -40,6 +41,7 @@ import zipfile
 
 LIMIT = 512 * 1024 * 1024
 WORKFLOW = ".github/workflows/yard.yml"
+PUBLIC_REPO = "aakshintala/yard"
 DAY = 24 * 60 * 60
 ANSWER_SECONDS = 2 * 60
 CONFIRM_SECONDS = 15 * 60
@@ -181,13 +183,15 @@ def config(parent):
     require(isinstance(value, dict), "helper config must be an object")
     needed = ("repo", "request_uid", "platform", "binaries", "briefs", "services")
     for key in value:
-        require(key in needed + ("migrate_minutes", "store", "socket"),
+        require(key in needed + ("migrate_minutes", "store", "socket", "source"),
                 f"unknown helper config key {ascii(key)}")
     for key in needed:
         require(key in value, f"missing helper config key '{key}'")
     for key, other in (("store", "socket"), ("socket", "store")):
         require(key in value or other not in value,
                 f"missing helper config key '{key}': '{other}' needs it")
+    require(value.get("source", "ci") in ("ci", "release"),
+            "helper config key 'source' must be ci or release")
     require(isinstance(value["repo"], str) and
             re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value["repo"]),
             "helper config key 'repo' must be owner/name")
@@ -224,10 +228,12 @@ def config(parent):
 def request(value):
     require(isinstance(value, dict), "request must be an object")
     action = value.get("action")
-    fields = {"fetch": {"commit", "token"}, "install": {"commit"},
+    fields = {"fetch": {"commit"}, "install": {"commit"},
               "previous": {"commit"}, "keep": set(), "undo": set()}
     require(isinstance(action, str) and action in fields, "unknown action")
-    require(set(value) == {"id", "action"} | fields[action], "wrong request fields")
+    allowed = {"id", "action"} | fields[action]
+    require(set(value) == allowed or (action == "fetch" and set(value) == allowed | {"token"}),
+            "wrong request fields")
     require(isinstance(value["id"], str) and
             re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value["id"]), "invalid request id")
     if "commit" in value:
@@ -295,6 +301,131 @@ class GitHub:
             data = response.read(LIMIT + 1)
         require(len(data) <= LIMIT, "artifact too large")
         return data
+
+
+class PublicGitHub:
+    """Unauthenticated, fixed-origin release API and bounded asset downloads."""
+
+    def __init__(self):
+        self.base = "https://api.github.com/repos/" + PUBLIC_REPO
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
+
+    def read(self, url, limit, accept="application/vnd.github+json"):
+        for _ in range(4):
+            parsed = urllib.parse.urlsplit(url)
+            require(parsed.scheme == "https" and parsed.hostname in (
+                "api.github.com", "github.com", "release-assets.githubusercontent.com",
+                "objects.githubusercontent.com") and not parsed.username and
+                not parsed.password and parsed.port in (None, 443), "unsafe release redirect")
+            try:
+                response = self.opener.open(urllib.request.Request(url, headers={
+                    "Accept": accept, "User-Agent": "yard-update",
+                    "X-GitHub-Api-Version": "2022-11-28"}), timeout=60)
+            except urllib.error.HTTPError as error:
+                try:
+                    if error.code in (301, 302, 303, 307, 308):
+                        url = urllib.parse.urljoin(url, error.headers.get("Location", ""))
+                        continue
+                    if error.code in (403, 429):
+                        raise Refused("GitHub release access refused or rate limited") from None
+                    if error.code == 404:
+                        raise Refused("release or release asset not found") from None
+                    raise Refused("GitHub release request failed") from None
+                finally:
+                    error.close()
+            except OSError:
+                raise Refused("GitHub release network failure") from None
+            with response:
+                try:
+                    data = response.read(limit + 1)
+                except OSError:
+                    raise Refused("GitHub release network failure") from None
+            require(len(data) <= limit, "release file too large")
+            return data
+        raise Refused("too many release redirects")
+
+    def get(self, path):
+        return decode(self.read(self.base + path, 16 * 1024 * 1024))
+
+    def listing(self, path):
+        result = []
+        for page in range(1, 101):
+            items = self.get(path + ("&" if "?" in path else "?") +
+                             f"per_page=100&page={page}")
+            require(isinstance(items, list), "invalid GitHub release listing")
+            result.extend(items)
+            if len(items) < 100:
+                return result
+        raise Refused("GitHub release listing too large")
+
+    def asset(self, asset_id, limit):
+        require(type(asset_id) is int and asset_id > 0, "invalid release asset")
+        return self.read(self.base + f"/releases/assets/{asset_id}", limit,
+                         "application/octet-stream")
+
+
+def verified_release(github, commit, target):
+    releases = github.listing("/releases")
+    matches = []
+    for release in releases:
+        if release.get("draft") is not False:
+            continue
+        tag = release.get("tag_name")
+        require(isinstance(tag, str) and tag, "invalid release tag")
+        resolved = github.get("/commits/" + urllib.parse.quote(tag, safe=""))
+        if resolved.get("sha") == commit:
+            matches.append(release)
+    require(len(matches) == 1, "no unique published release for commit")
+    release = matches[0]
+    release_id = release.get("id")
+    require(type(release_id) is int and release_id > 0, "invalid release id")
+    assets = github.listing(f"/releases/{release_id}/assets")
+    filename = {"linux": "yard-linux-x86_64.tar.gz", "linux-arm64":
+                "yard-linux-aarch64.tar.gz", "macos": "yard-macos-arm64.tar.gz"}[target]
+    def one(name):
+        found = [a for a in assets if a.get("name") == name and a.get("state") == "uploaded"]
+        require(len(found) == 1, "missing or ambiguous release asset")
+        return found[0]["id"]
+    sums = github.asset(one("SHA256SUMS"), 1024 * 1024).decode("utf-8")
+    expected = {}
+    for line in sums.splitlines():
+        match = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9._-]+)", line)
+        require(match is not None and match[2] not in expected, "invalid release checksums")
+        expected[match[2]] = match[1]
+    require(filename in expected, "release checksum missing")
+    data = github.asset(one(filename), LIMIT)
+    digest = hashlib.sha256(data).hexdigest()
+    require(digest == expected[filename], "release checksum mismatch")
+    return data, {"commit": commit, "release": release_id, "digest": "sha256:" + digest,
+                  "fetched_at": int(time.time())}
+
+
+def unpack_release(data, destination, commit):
+    """Inspect every tar member, extracting only the build, not bundled tools."""
+    seen = set()
+    total = 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+        for entry in archive:
+            name = entry.name
+            parts = PurePosixPath(name).parts
+            require(name not in seen and not name.startswith("/") and
+                    all(part not in (".", "..") for part in parts) and
+                    str(PurePosixPath(name)) == name, "unsafe archive path")
+            seen.add(name)
+            require(entry.isfile(), "archive contains a link or special file")
+            total += entry.size
+            require(total <= 1024 * 1024 * 1024, "expanded artifact too large")
+            wanted = name in BINARIES or (len(parts) == 2 and parts[0] == "briefs" and
+                                          re.fullmatch(BRIEF, parts[1]))
+            if wanted:
+                path = os.path.join(destination, *parts)
+                os.makedirs(os.path.dirname(path), mode=0o755, exist_ok=True)
+                with archive.extractfile(entry) as source, open(path, "xb") as output:
+                    shutil.copyfileobj(source, output)
+                os.chmod(path, 0o755 if name in BINARIES else 0o644)
+    require(set(BINARIES) <= seen and any(re.fullmatch(r"briefs/" + BRIEF, name)
+            for name in seen), "incomplete release")
+    require(stamp(os.path.join(destination, "yard")) == commit[:12], "wrong binary version")
 
 
 def verified_download(github, commit, target):
@@ -488,7 +619,7 @@ class Services:
 # What a step can fail with. Never BaseException: a killed helper undoes nothing
 # itself, and the next run does.
 FAILURES = (Refused, OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile,
-            subprocess.SubprocessError)
+            tarfile.TarError, subprocess.SubprocessError)
 
 
 def why(error, otherwise):
@@ -731,15 +862,23 @@ class Helper:
 
     def fetch(self, value, github_factory):
         commit = value["commit"]
-        github = github_factory(self.settings["repo"], value["token"])
-        data, metadata = verified_download(github, commit, self.settings["platform"])
+        if self.settings.get("source", "ci") == "release":
+            require("token" not in value, "release fetch refuses a token")
+            data, metadata = verified_release(PublicGitHub(), commit, self.settings["platform"])
+        else:
+            require("token" in value, "CI fetch requires a token")
+            github = github_factory(self.settings["repo"], value["token"])
+            data, metadata = verified_download(github, commit, self.settings["platform"])
         with opened(directory("builds", self.root, self.uid)) as builds:
             try:
                 # An absolute path is needed for exec; fchdir also avoids resolving
                 # the root prefix again. The helper is single-threaded/one-shot.
                 os.fchdir(builds)
                 with tempfile.TemporaryDirectory(prefix=".fetch-", dir=".") as staging:
-                    unpack(data, os.path.abspath(staging), commit)
+                    if self.settings.get("source", "ci") == "release":
+                        unpack_release(data, os.path.abspath(staging), commit)
+                    else:
+                        unpack(data, os.path.abspath(staging), commit)
                     with open(os.path.join(staging, "verified.json"), "x") as output:
                         json.dump(metadata, output)
                     # Never traverse or trust an existing build, including a

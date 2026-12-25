@@ -75,6 +75,7 @@ the script again when the edit names another service, which needs the gate below
 | `briefs` | The folder that holds the briefs. Its `*.md` files are replaced as a set: one the build does not have is removed |
 | `services` | The systemd units, with `.service`, or launchd labels, in the order they start. They stop in reverse |
 | `store`, `socket` | yardd's host only, both or neither: the paths of the store and of yardd's socket. `services` must then name `yardd.service`. The socket must be `yard`'s. Refused on macOS |
+| `source` | Optional: `ci` (the default when absent), or `release` for the public yard releases. All hosts in a yard must use the same source |
 | `migrate_minutes` | Optional, default 15: the limit on copying and migrating the store, together |
 
 Paths are absolute, with no `.`, `..` or link in them. The binaries and the
@@ -108,6 +109,18 @@ path, command, URL or download origin. Unknown, missing, duplicate and
 action-inapplicable JSON fields are refused. Repeating the id in the last result
 does not repeat work. A lock on the file `lock` serializes invocations.
 
+For `source: "release"`, omit `token` from the fetch request: supplying one is
+refused. The helper uses the fixed public yard repository, finds the published
+release of the requested commit, and downloads its platform archive and
+`SHA256SUMS` without credentials. Drafts, missing releases and assets, network
+failures, rate limits, unsafe redirects, oversized downloads and mismatched
+checksums are refused. Only HTTPS GitHub API and GitHub release asset hosts are
+allowed. The checksum detects damaged or mixed downloads; it does not protect
+against someone who controls the repository. The archive's bundled helper and
+service files are not installed. Its `yard` must report the requested commit as
+for CI builds. Release metadata records the release id and checksum instead of a
+CI run and artifact id.
+
 The helper independently reads main's last 50 commits, all push runs at the
 requested full hash, the commit's checks, the identity of the `yard` workflow,
 and the selected run's artifact provenance. Every push run must have completed
@@ -117,7 +130,7 @@ match GitHub's artifact digest. The token is sent only to the fixed GitHub API,
 not to its signed download redirect. HTTP proxies from the environment are not
 used, and redirects cannot downgrade to HTTP.
 
-A checked archive contains exactly `yard`, `yardd` and `briefs/*.md`, matching
+For the CI source, a checked archive contains exactly `yard`, `yardd` and `briefs/*.md`, matching
 the release producer in t-1351. Extraction rejects links, special files,
 traversal, duplicate paths, unexpected files and excessive sizes. The helper
 executes the staged `yard --version` with a five-minute limit and a
