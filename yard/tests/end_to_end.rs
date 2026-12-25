@@ -40,6 +40,8 @@ mod close_issue;
 mod diagnose_hosts;
 #[path = "end_to_end/file_size_failures.rs"]
 mod file_size_failures;
+#[path = "end_to_end/fix_again.rs"]
+mod fix_again;
 #[path = "end_to_end/fix_cancel.rs"]
 mod fix_cancel;
 #[path = "end_to_end/fix_ci.rs"]

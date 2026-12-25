@@ -97,6 +97,11 @@ pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
 /// after it, wins where the two speak to the same thing.
 pub const CODE_REVIEW_BRIEF: &str = "code-review.md";
 
+/// What a fix job sent a finding an earlier fix did not close is told ahead
+/// of its findings (t-1816). Read from `[jobs] briefs` alone, so a repo's
+/// own `fix.md` cannot drop it.
+pub const FIX_AGAIN_BRIEF: &str = "fix-again.md";
+
 /// The most bytes a first review's static text may hold, filled: the
 /// code-review method and `review.md` up to `{{docs}}`. Raised from the
 /// review brief's own 4,500 by 11,500 for the method (t-1210).
