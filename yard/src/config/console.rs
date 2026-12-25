@@ -56,6 +56,10 @@ pub fn check_url(url: &str) -> Result<(), String> {
     }
 }
 
+fn web_dir() -> PathBuf {
+    PathBuf::from("/usr/local/share/yard/web")
+}
+
 /// The console `yardd` serves over HTTP.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +67,9 @@ pub struct Console {
     /// The address it listens on. Loopback only until the console has sign-in.
     #[serde(deserialize_with = "loopback")]
     pub listen: std::net::SocketAddr,
+    /// Directory holding the independently installed web app bundle.
+    #[serde(default = "web_dir")]
+    pub web_dir: PathBuf,
     /// Optional: the origin a proxy serves the console under, such as
     /// `https://box.example.ts.net`. Its host is accepted in `Host`, and it
     /// in `Origin`, beside the listen address and `localhost`.

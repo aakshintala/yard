@@ -542,6 +542,7 @@ worker_token_days = 30
 # The address must be loopback until the console has sign-in.
 # [console]
 # listen = "127.0.0.1:7878"
+# web_dir = "/usr/local/share/yard/web"
 # origin = "https://box.example.ts.net"
 # rp_id = "box.example.ts.net"
 # Days a passkey sign-in lasts.

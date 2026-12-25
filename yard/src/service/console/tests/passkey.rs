@@ -1070,6 +1070,7 @@ fn a_session_that_ends_after_admission_writes_nothing() {
 fn the_relying_party_needs_a_secure_origin_that_matches_its_id() {
     let console = |rp_id: Option<&str>, origin: Option<&str>| crate::config::Console {
         listen: "127.0.0.1:1".parse().unwrap(),
+        web_dir: "/usr/local/share/yard/web".into(),
         rp_id: rp_id.map(str::to_string),
         origin: origin.map(str::to_string),
         session_days: 7,

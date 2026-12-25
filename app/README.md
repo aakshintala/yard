@@ -41,7 +41,15 @@ python3 -m http.server 8000 -d /tmp/yard-web   # then open http://localhost:8000
 node web-test.mjs /tmp/yard-web   # headless Chromium (CHROME=<path> if none is on PATH), Node 22 or newer
 ```
 
-The build needs `clang` (on a Mac, one that targets wasm32, such as Homebrew's `llvm`).
+The build needs `clang` (on a Mac, one that targets wasm32, such as Homebrew's `llvm`). On Linux without Chromium, download the headless shell into temporary space and use it for the test:
+
+```sh
+D=$(mktemp -d "$TMPDIR/chrome.XXXXXX")
+url=$(curl -fsSL https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json | jq -r '.channels.Stable.downloads["chrome-headless-shell"][] | select(.platform=="linux64") | .url')
+curl -fsSL -o "$D/shell.zip" "$url" && python3 -I -m zipfile -e "$D/shell.zip" "$D"
+export CHROME="$D/chrome-headless-shell-linux64/chrome-headless-shell"
+chmod +x "$CHROME"; "$CHROME" --version
+```
 
 ## Linux
 

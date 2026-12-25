@@ -53,7 +53,11 @@ cat > "$out/index.html" <<'HTML'
 <link rel="icon" href="data:,">
 <style>html,body{margin:0;width:100%;height:100%;overflow:hidden;overscroll-behavior:none;touch-action:pinch-zoom}#status{font:16px system-ui;padding:24px}</style>
 <main id="status" aria-live="polite">Loading…</main>
-<script type="module">
+<script type="module" src="./start.js"></script>
+</html>
+HTML
+
+cat > "$out/start.js" <<'JS'
 import init from './app.js';
 const status = document.querySelector('#status');
 try {
@@ -63,18 +67,17 @@ try {
     status.textContent = String(error);
     throw error;
 }
-</script>
-</html>
-HTML
+JS
 
 echo "Bundle in $out (bytes: plain, gzip -9)"
 plain_total=0
 gzip_total=0
 while IFS= read -r file; do
     plain=$(wc -c < "$out/$file")
-    packed=$(gzip -9 -c "$out/$file" | wc -c)
+    gzip -n -9 -c "$out/$file" > "$out/$file.gz"
+    packed=$(wc -c < "$out/$file.gz")
     printf '%10d %10d  %s\n' "$plain" "$packed" "$file"
     plain_total=$((plain_total + plain))
     gzip_total=$((gzip_total + packed))
-done < <(cd "$out" && { printf '%s\n' index.html app.js app_bg.wasm "${faces[@]}"; [[ ! -d snippets ]] || find snippets -type f | sort; })
+done < <(cd "$out" && { printf '%s\n' index.html start.js app.js app_bg.wasm "${faces[@]}"; [[ ! -d snippets ]] || find snippets -type f ! -name '*.gz' | sort; })
 printf '%10d %10d  total\n' "$plain_total" "$gzip_total"

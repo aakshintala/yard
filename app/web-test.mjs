@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Opens the web bundle `build-web.sh` made in headless Chromium, waits for the sample Home to draw,
-// and fails on a panic or any error in the browser's console. Usage: node web-test.mjs DIR.
+// and fails on a panic or any error in the browser's console. Usage: node web-test.mjs DIR_OR_URL.
 // CHROME names the browser when none of the usual commands is on PATH. No packages: it talks to the
 // browser's DevTools protocol itself.
 import { spawn, spawnSync } from "node:child_process";
@@ -16,14 +16,16 @@ const HOME = ["Fiber cutover", "The failing check is the socket test on Linux"];
 const DRAW_MS = 60_000;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
-const root = resolve(process.argv[2] ?? "");
-if (!process.argv[2]) throw new Error("usage: node web-test.mjs DIR");
+const input = process.argv[2];
+if (!input) throw new Error("usage: node web-test.mjs DIR_OR_URL");
+const remote = /^https?:\/\//.test(input);
+const root = remote ? null : resolve(input);
 
 const chrome = [process.env.CHROME, "google-chrome", "chromium", "chromium-browser", "chrome-headless-shell"]
   .find((name) => name && spawnSync(name, ["--version"]).status === 0);
 if (!chrome) throw new Error("no Chromium found: set CHROME to its path");
 
-const server = createServer((req, res) => {
+const server = remote ? null : createServer((req, res) => {
   const { pathname } = new URL(req.url, "http://localhost");
   const file = join(root, pathname === "/" ? "index.html" : pathname);
   try {
@@ -35,7 +37,7 @@ const server = createServer((req, res) => {
     res.writeHead(404).end();
   }
 });
-await new Promise((done) => server.listen(0, "127.0.0.1", done));
+if (server) await new Promise((done) => server.listen(0, "127.0.0.1", done));
 
 const profile = mkdtempSync(join(tmpdir(), "web-test-"));
 // No sandbox: CI's Ubuntu refuses it, and the only page opened is our own.
@@ -98,7 +100,7 @@ try {
   await call("Log.enable");
   await call("Inspector.enable");
   await call("Page.enable");
-  await call("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/` });
+  await call("Page.navigate", { url: remote ? input : `http://127.0.0.1:${server.address().port}/` });
 
   // The app draws on a canvas; its accessibility mirror holds the words.
   const text = () => evaluate(`document.querySelector("[data-rune-a11y]")?.innerHTML ?? ""`);
@@ -133,7 +135,7 @@ try {
     browser.kill();
     await gone;
   }
-  server.close();
+  server?.close();
   rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
 }
 

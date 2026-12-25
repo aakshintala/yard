@@ -287,6 +287,7 @@ enum Incoming {
         rest: usize,
         host: Option<String>,
         origin: Option<String>,
+        web_headers: (Option<String>, Option<String>),
     },
     /// Answer with this status and close; the flag is whether the request
     /// was a `HEAD`, which gets no body.
@@ -369,6 +370,7 @@ impl Console {
             host,
             origin,
             (fetch_dest, fetch_site, file_name, visible),
+            (encoding, condition),
         ) = match read_request(&mut request, || self.file_max_bytes()) {
             Incoming::Request {
                 method,
@@ -383,6 +385,7 @@ impl Console {
                 rest,
                 host,
                 origin,
+                web_headers,
             } => (
                 method,
                 target,
@@ -394,6 +397,7 @@ impl Console {
                 host,
                 origin,
                 fetch,
+                web_headers,
             ),
             Incoming::Refuse(status, head_only) => {
                 dropped(&format!("{status}: {}", refused_head(status)));
@@ -459,6 +463,11 @@ impl Console {
                     ..Answer::new(503, "text/plain; charset=utf-8", "")
                 }
             })
+        } else if path == "/app" || path.starts_with("/app/") {
+            place = places.web.place();
+            place
+                .is_none()
+                .then(|| Answer::busy("too many web app requests at once, retry"))
         } else if !heavy {
             place = places.requests.place();
             place.is_none().then(|| {
@@ -504,6 +513,35 @@ impl Console {
             return;
         }
         let api = path.starts_with("/api/") || path.starts_with("/auth/");
+        if path == "/app" || path.starts_with("/app/") {
+            let mut out = Timed::new(stream, Duration::from_secs(60));
+            if !host.as_ref().is_some_and(|host| names.hosts.contains(host)) {
+                let _ = write(
+                    &mut out,
+                    &Answer::error(421, false),
+                    method == "HEAD",
+                    false,
+                );
+            } else {
+                let config = self.config.get();
+                let root = config
+                    .console
+                    .as_ref()
+                    .map(|c| c.web_dir.as_path())
+                    .unwrap_or(Path::new("/usr/local/share/yard/web"));
+                if let Err(error) = web::serve(
+                    &mut out,
+                    root,
+                    &method,
+                    path,
+                    encoding.as_deref().unwrap_or(""),
+                    condition.as_deref().unwrap_or(""),
+                ) {
+                    dropped(&format!("its answer could not be written: {error}"));
+                }
+            }
+            return;
+        }
         // A request with a bearer token is that token's alone: the cookie
         // is not read, and a token that is no live session is 401 whatever
         // cookie came with it. A live one is not held to the `Origin` rule,
@@ -1873,6 +1911,7 @@ fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u64) -> Incom
     let (mut fetch_dest, mut fetch_site, mut file_name) = (None, None, None);
     let mut visible = None;
     let (mut host, mut origin) = (None, None);
+    let (mut encoding, mut condition) = (None, None);
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
             return refuse(400, &head);
@@ -1907,6 +1946,10 @@ fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u64) -> Incom
             file_name = Some(value.to_string());
         } else if name.eq_ignore_ascii_case(push::VISIBLE_HEADER) {
             visible = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("accept-encoding") {
+            encoding = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            condition = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
             // The app sends a length, so no chunked reader.
             return refuse(400, &head);
@@ -1974,6 +2017,7 @@ fn read_request(stream: &mut impl Read, file_max: impl FnOnce() -> u64) -> Incom
         rest: body.saturating_sub(already),
         host,
         origin,
+        web_headers: (encoding, condition),
     }
 }
 
@@ -2079,6 +2123,7 @@ pub(crate) use tickets::{doing_of, step_of};
 /// and for the check of a body's opening parts.
 pub(crate) use tickets::{heading, intro, section};
 pub(crate) mod topics;
+mod web;
 mod writes;
 
 #[cfg(test)]

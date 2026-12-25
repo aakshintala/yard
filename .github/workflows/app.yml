@@ -106,7 +106,14 @@ jobs:
           start=$(date +%s)
           ./build-web.sh "$RUNNER_TEMP/web"
           CHROME=google-chrome node web-test.mjs "$RUNNER_TEMP/web"
+          CHROME=google-chrome YARD_WEB_DIR="$RUNNER_TEMP/web" cargo test --locked --lib live_tests::web_bundle_from_yardd -- --ignored --exact
           echo "web: $(( $(date +%s) - start )) s"
+      - if: ${{ github.event_name == 'push' && steps.scope.outputs.skip != 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-web
+          path: ${{ runner.temp }}/web/
+          retention-days: 30
       # A skipped job reports zero tests, as yard.yml does for a docs-only change.
       - if: ${{ !cancelled() && steps.scope.outputs.skip == 'true' }}
         run: |

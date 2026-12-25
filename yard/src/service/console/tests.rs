@@ -196,6 +196,7 @@ fn world_from(
     }
     config.console = origin.map(|origin| crate::config::Console {
         listen: "127.0.0.1:7878".parse().unwrap(),
+        web_dir: dir.join("web"),
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
@@ -248,6 +249,7 @@ fn world_from(
     if let Some(signed_writes) = passkeys {
         config.console = Some(crate::config::Console {
             listen: addr,
+            web_dir: dir.join("web"),
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
@@ -1611,6 +1613,8 @@ fn the_system_and_tickets_reads_answer_while_the_write_lock_is_held() {
     }
     writer.execute_batch("ROLLBACK").unwrap();
 }
+
+mod web;
 
 #[test]
 fn a_json_answer_marks_its_serialising_apart_from_the_write() {

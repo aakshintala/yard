@@ -61,6 +61,20 @@ sudo install -m 644 briefs/*.md /usr/local/share/yard/briefs/
 
 yardd reads the briefs at run time and will not start without all of them.
 
+Optional web app: build it from this checkout with `(cd ../app && ./build-web.sh "$TMPDIR/yard-web")`, or unpack the `yard-release-web` workflow artifact into that directory. Install a root-owned copy in a new directory, then move it into place:
+
+```sh
+sudo install -d -m 755 /usr/local/share/yard
+sudo cp -a "$TMPDIR/yard-web" /usr/local/share/yard/web.new
+sudo chown -R root:root /usr/local/share/yard/web.new
+sudo find /usr/local/share/yard/web.new -type d -exec chmod 755 {} +
+sudo find /usr/local/share/yard/web.new -type f -exec chmod 644 {} +
+if [ -d /usr/local/share/yard/web ]; then sudo mv /usr/local/share/yard/web /usr/local/share/yard/web.old; fi
+sudo mv /usr/local/share/yard/web.new /usr/local/share/yard/web
+```
+
+The app is at `/app/`; no yardd restart is needed. Keep `web.old` until the replacement is verified, then remove it before the next install. The update helper and numbered releases do not install this bundle yet: they need an independently verified web artifact, an installation and rollback step, and release/update tests before they can do so.
+
 A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). For yard's own repo, install `deploy/briefs/yard/*.md` to `/usr/local/share/yard/briefs-yard/` and set `briefs = "/usr/local/share/yard/briefs-yard"` in its `[repos."<owner>/<name>"]` table.
 
 Yard's own repo also names its macOS check, so an app change built on a Linux host is checked on the Mac host before its merge, with no hand step (`docs/design/repos.md`, section 2, `host_checks`). Put this line in the same table; the host must be in `[hosts]` and run a worker. `app/Cargo.toml` holds the Rune pin:

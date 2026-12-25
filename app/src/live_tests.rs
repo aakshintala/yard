@@ -34,6 +34,19 @@ use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
 use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
+#[test]
+#[ignore = "build the web bundle and set YARD_WEB_DIR before running"]
+fn web_bundle_from_yardd() {
+    let dir = std::env::var_os("YARD_WEB_DIR").expect("YARD_WEB_DIR is required");
+    let live = Live::try_start_web(&built().yardd, Some(Path::new(&dir))).expect("yardd starts");
+    let status = Command::new("node")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("web-test.mjs"))
+        .arg(format!("{}/app/", live.origin))
+        .status()
+        .expect("node starts");
+    assert!(status.success(), "browser test failed");
+}
+
 /// `yardd`, `yard` and the example: this process's own, built once for its tests.
 struct Built {
     yardd: PathBuf,
@@ -169,6 +182,10 @@ impl Live {
 
     /// One start: the live `yardd`, or yardd's stderr when it exited before it answered.
     fn try_start(yardd: &Path) -> Result<Live, String> {
+        Self::try_start_web(yardd, None)
+    }
+
+    fn try_start_web(yardd: &Path, web_dir: Option<&Path>) -> Result<Live, String> {
         let built = built();
         // The folder holds the pid and a count, never the caller's name: `yardd`'s socket is
         // `<dir>/yardd.sock`, and macOS takes at most 103 bytes of a path (t-1375).
@@ -182,6 +199,22 @@ impl Live {
             .unwrap()
             .port();
         let out = run(&built.app_store, |c| c.arg(&dir).arg(port.to_string()));
+        if let Some(web_dir) = web_dir {
+            let config = dir.join("yard.toml");
+            let text = std::fs::read_to_string(&config).unwrap();
+            let value =
+                serde_json::to_string(web_dir.to_str().expect("web directory must be UTF-8"))
+                    .unwrap();
+            std::fs::write(
+                &config,
+                text.replacen(
+                    "\n[console]\n",
+                    &format!("\n[console]\nweb_dir = {value}\n"),
+                    1,
+                ),
+            )
+            .unwrap();
+        }
         let mut lines = out.lines();
         let session = lines.next().unwrap();
         let role = lines.next().unwrap();

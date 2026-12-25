@@ -21,6 +21,8 @@ pub const MAX_COMMANDS: usize = 64;
 /// ([`super::heavy::MAX_OPEN`]) apart: the app's reads and writes, sign-in,
 /// files and pages.
 pub const MAX_REQUESTS: usize = 16;
+/// Concurrent web bundle downloads, separate from ordinary requests.
+pub const MAX_WEB: usize = 24;
 /// Of the commands, the `wait`s served at once. A wait holds its connection
 /// for minutes; one over this cap is told to retry.
 pub const MAX_WAITS: usize = 8;
@@ -30,6 +32,7 @@ pub struct Places {
     pub(super) connections: Count,
     pub(super) commands: Count,
     pub(super) requests: Count,
+    pub(super) web: Count,
     pub(super) waits: Count,
 }
 
@@ -39,6 +42,7 @@ impl Default for Places {
             connections: Count::new(MAX_CONNECTIONS),
             commands: Count::new(MAX_COMMANDS),
             requests: Count::new(MAX_REQUESTS),
+            web: Count::new(MAX_WEB),
             waits: Count::new(MAX_WAITS),
         }
     }

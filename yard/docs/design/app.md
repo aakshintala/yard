@@ -290,7 +290,7 @@ Files, from a post and from the shelf, tried in Chromium: pictures and text open
 | Times do not refresh | No threads; the refresh timers need another source | S |
 | Sign-in: "this device cannot use a passkey" | No web passkey code | M |
 | The session is lost on reload | Rune has no credential store on the web; the console's session cookie is unused by the app. Decided, not built: the web version uses that cookie, so a reload keeps the session (`identities.md` section 4, The web version's session) | M |
-| `yardd` cannot serve it | It serves only its own page's files, and its content policy blocks the inline start script and WebAssembly (needs `'wasm-unsafe-eval'` too) | M |
+| `yardd` serves the sample-data bundle | `/app/` serves an independently installed bundle under a scoped policy; console-api.md, Rules | Done |
 | No notifications | Apple only; the server would need Web Push | L |
 | Attach fails: "native file dialogs are unsupported on web", and picture code uses files | No picker or in-memory path in the app | M |
 | A picture's Share crashes the app; no file can be saved | `ui/image/share.rs` writes under `std::env::temp_dir()`, which panics in a browser; Rune has no share sheet or download there | M |
