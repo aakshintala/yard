@@ -155,6 +155,8 @@ mod inbox_tests;
 #[cfg(test)]
 mod places_tests;
 #[cfg(test)]
+mod sample_tests;
+#[cfg(test)]
 mod system_layout_tests;
 #[cfg(test)]
 mod system_tabs_tests;
@@ -672,6 +674,11 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         changed |= home::pull_inbox_read(st);
     }
     changed |= home::title_moved(st);
+    // The browser test waits for this (`web-test.mjs`).
+    #[cfg(target_arch = "wasm32")]
+    if home::settled(st) {
+        crate::web::home_read();
+    }
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);
     changed |= needs::pulled(st);

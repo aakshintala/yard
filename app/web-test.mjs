@@ -14,8 +14,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 // and a thread of the General channel beside it.
 const HOME = ["Fiber cutover", "The failing check is the socket test on Linux"];
 const DRAW_MS = 60_000;
-// How long the drawn page is watched: the reads and the timers a start sets off run after it.
-const SETTLE_MS = 5_000;
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm" };
 
 const root = resolve(process.argv[2] ?? "");
@@ -94,7 +92,7 @@ try {
   };
 
   const evaluate = async (expression) =>
-    (await call("Runtime.evaluate", { expression, returnByValue: true })).result.value;
+    (await call("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result.value;
 
   await call("Runtime.enable");
   await call("Log.enable");
@@ -106,16 +104,20 @@ try {
   const text = () => evaluate(`document.querySelector("[data-rune-a11y]")?.innerHTML ?? ""`);
   const start = Date.now();
   let seen = "";
-  while (errors.length === 0 && !HOME.every((word) => seen.includes(word))) {
+  // The app sets `yardHomeRead` once every read Home started has landed (`src/web.rs`).
+  let read = false;
+  while (errors.length === 0 && !(read && HOME.every((word) => seen.includes(word)))) {
     if (Date.now() - start > DRAW_MS) {
       errors.push(`no sample Home after ${DRAW_MS / 1000} s; the page holds: ${seen.slice(0, 2000)}`);
       break;
     }
     await sleep(200);
     seen = await text();
+    read = await evaluate(`globalThis.yardHomeRead === true`);
   }
   const drawn = Date.now() - start;
-  await sleep(SETTLE_MS);
+  // One more frame, and the tasks it queued: what the last read's landing set off has run.
+  await evaluate(`new Promise((done) => requestAnimationFrame(() => setTimeout(done)))`);
   if (await evaluate(`!!document.querySelector("[data-rune-panicked], [data-rune-error]")`)) {
     errors.push("the app panicked");
   }

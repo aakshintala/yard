@@ -128,8 +128,22 @@ pub fn dir(settings: Option<&Path>) -> Option<PathBuf> {
 /// A name for a copy no other has.
 fn unique() -> String {
     static N: AtomicU64 = AtomicU64::new(0);
-    let now = crate::profile::now_ms();
-    format!("{now}-{}", N.fetch_add(1, Ordering::Relaxed))
+    format!("{}-{}", stamp(), N.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Now, as fine as the clock gives it: the counter starts at 0 in every process, so this alone
+/// keeps apart the names two copies of the app make.
+#[cfg(not(target_arch = "wasm32"))]
+fn stamp() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos())
+}
+
+/// Now. `SystemTime::now` panics in a browser.
+#[cfg(target_arch = "wasm32")]
+fn stamp() -> u128 {
+    crate::profile::now_ms() as u128
 }
 
 /// Where the files of the draft kept under `draft` are kept.
@@ -677,6 +691,14 @@ pub fn notice_view(st: &State, k: &Kit) -> Option<El> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_copys_name_is_stamped_in_nanoseconds() {
+        let name = unique();
+        let stamp: u128 = name.split('-').next().unwrap().parse().unwrap();
+        // Nanoseconds since 1970 passed 10^18 in 2001; milliseconds are near 10^12.
+        assert!(stamp > 1_000_000_000_000_000_000, "{name}");
+    }
 
     #[test]
     fn a_size_reads_in_bytes_kilobytes_or_megabytes() {
