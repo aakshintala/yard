@@ -118,6 +118,22 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(self.tree(), before)
         self.assertEqual(self.logged("chown", "systemctl", "launchctl", "helper"), [])
 
+    def test_arm_hosts_use_systemd_and_keep_their_config(self):
+        for kind in ("yardd", "lane"):
+            with self.subTest(kind=kind):
+                self.host(kind)
+                self.run_script(FAKE_MACHINE="aarch64")
+                value = json.loads(self.config.read_text())
+                self.assertEqual(value["platform"], "linux-arm64")
+                self.units_of(kind)
+                with mock.patch.object(update.platform, "system", return_value="Linux"), \
+                     mock.patch.object(update.platform, "machine", return_value="aarch64"), \
+                     mock.patch.object(update, "read_file", return_value=copy.deepcopy(value)):
+                    self.assertEqual("store" in update.config(0), kind == "yardd")
+                before = self.config.read_text()
+                self.run_script(FAKE_MACHINE="aarch64")
+                self.assertEqual(self.config.read_text(), before)
+
     def test_each_kind_of_host(self):
         for kind in SERVICES:
             with self.subTest(kind=kind):

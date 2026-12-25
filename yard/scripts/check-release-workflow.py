@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard the two independently scheduled main-only release jobs (t-1351).
+"""Guard the independently scheduled main-only release jobs (t-1351).
 
 This intentionally accepts one spelling of the job-level condition, so a
 changed condition must be reviewed here too. It is not a general YAML parser.
@@ -29,7 +29,7 @@ def errors(text):
         elif current is not None:
             jobs[current][-1].append(line)
     problems = []
-    for name in ("release-linux", "release-macos"):
+    for name in ("release-linux", "release-linux-arm64", "release-macos"):
         blocks = jobs.get(name, [])
         if len(blocks) != 1:
             problems.append(f"expected exactly one {name} job")
