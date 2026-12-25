@@ -127,6 +127,10 @@ pub struct RoleAlert {
     pub ended_at: Option<i64>,
 }
 
+/// The opening line of the owner's card when the role it would name is not
+/// set up.
+const NO_ROLE: &str = "No role is set up for this.";
+
 const ROW: &str = "id, kind, key, role, ticket, post, owner, handed_by, at, ended_at";
 
 fn row_alert(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoleAlert> {
@@ -184,6 +188,7 @@ impl Store {
                 )),
                 false => None,
             };
+            let opening = opening.map(|opening| self.opening_about(&role, opening));
             self.conn.execute(
                 "INSERT INTO role_alerts (kind, key, role, ticket, card, at, away)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -249,6 +254,26 @@ impl Store {
             .cloned()
             .collect();
         (taker, copies)
+    }
+
+    /// The role a card to the owner names where it would name `named`:
+    /// `named` when it is set up (it has a table in `[roles]` or
+    /// `roles.d`), else the first set-up role in name order that is not
+    /// `except`. None when there is no such role (D-1765-1).
+    pub fn set_up_role(&self, named: &str, except: Option<&str>) -> Option<String> {
+        let set_up = &self.routing.set_up;
+        (set_up.iter().find(|role| *role == named))
+            .or_else(|| set_up.iter().find(|role| Some(role.as_str()) != except))
+            .cloned()
+    }
+
+    /// `opening`, the line of the owner's card that names `role`; when
+    /// `role` is not set up, the line that says so instead.
+    pub(in crate::store) fn opening_about(&self, role: &str, opening: String) -> String {
+        match self.routing.set_up.iter().any(|name| name == role) {
+            true => opening,
+            false => NO_ROLE.to_string(),
+        }
     }
 
     /// The role that takes what `role` cannot (D-1156-1): its ratifier when
@@ -644,7 +669,7 @@ impl Store {
             ),
             None => format!("{role} has had this for {had} and has not answered."),
         };
-        Ok(Some(opening))
+        Ok(Some(self.opening_about(&alert.role, opening)))
     }
 
     /// Refuse `by`'s close of `root` while the fault it reports is open: a

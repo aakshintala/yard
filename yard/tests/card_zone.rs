@@ -45,14 +45,30 @@ fn cards_write_their_times_in_the_configured_zone_across_a_daylight_saving_chang
     // The cards that carry a time.
     let now = utc(2026, 3, 9, 13, 0);
     let since = utc(2026, 3, 9, 2, 30);
-    let host = host_card("box", false, since, now, 2, "flywheel", &Default::default());
+    let host = host_card(
+        "box",
+        false,
+        since,
+        now,
+        2,
+        Some("flywheel"),
+        &Default::default(),
+    );
     assert_eq!(host.first, "Box has been unreachable since 8 Mar 19:30");
     assert!(
         host.evidence[0].starts_with("Down since 8 Mar 19:30, "),
         "{:?}",
         host.evidence
     );
-    let review = host_card("box", true, since, now, 0, "flywheel", &Default::default());
+    let review = host_card(
+        "box",
+        true,
+        since,
+        now,
+        0,
+        Some("flywheel"),
+        &Default::default(),
+    );
     assert_eq!(
         review.first,
         "The review worker has been unreachable since 8 Mar 19:30"
