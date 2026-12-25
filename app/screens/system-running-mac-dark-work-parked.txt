@@ -57,9 +57,9 @@ system-tab-work "" 405 152 61 32 bg=#000000 ink=#e0e0e0 label="Work 9"
 system-tab-machines "" 470 152 83 32 bg=#000000 ink=#e0e0e0 label="Machines 2"
 - "Machines" 480 162 50 12 bg=#000000 ink=#e0e0e0
 - "2" 536 162 7 12 bg=#000000 ink=#e0e0e0
-system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 4"
+system-tab-fuel "" 557 152 55 32 bg=#000000 ink=#e0e0e0 label="Fuel 6"
 - "Fuel" 567 162 22 12 bg=#000000 ink=#e0e0e0
-- "4" 594 162 7 12 bg=#000000 ink=#e0e0e0
+- "6" 594 162 7 12 bg=#000000 ink=#e0e0e0
 system-list "" 300 192 892 600 bg=#000000 ink=#e0e0e0
 system-panel "" 300 192 892 210 bg=#000000 ink=#e0e0e0 label="Work"
 - "Work" 332 214 35 21 bg=#000000 ink=#e0e0e0

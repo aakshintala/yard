@@ -80,6 +80,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();

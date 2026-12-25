@@ -549,6 +549,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
     let rc = |name: &str| worktree.path.join(name);
@@ -692,6 +693,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
+        compare_base: false,
     };
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
     assert!(error.to_string().contains("no token for t-1"), "{error}");

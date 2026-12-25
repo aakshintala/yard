@@ -45,7 +45,7 @@ pub(super) fn read_start(pid: u32) -> Start {
 }
 
 /// Whether `pid` names a process now (signal 0 reaches it, or is refused).
-fn pid_exists(pid: u32) -> bool {
+pub(super) fn pid_exists(pid: u32) -> bool {
     // SAFETY: kill takes plain integers and touches no memory; signal 0
     // only asks whether the pid exists.
     let gone = unsafe { kill(pid as i32, 0) } != 0
@@ -423,8 +423,9 @@ pub(super) fn stop_session(lock: &str) -> Result<(), PortError> {
     Err(failed(format!("session {sid} outlived SIGKILL")))
 }
 
-/// The variable that marks every process a check started (t-755): the
-/// supervisor sets it on the check's command to the check's job dir, and
+/// The variable that marks every process a check started (t-755), or a model
+/// job under its supervisor (t-1757): the supervisor sets it on the check's
+/// command, or the harness, to the job's dir, and
 /// every process the check starts inherits it, one that left the check's
 /// group and session by `setsid` included.
 pub(crate) const CHECK_ID: &str = "YARD_CHECK_ID";
@@ -627,10 +628,10 @@ pub(in crate::ports::job_runner) fn kill_descendants(
 
 /// One row of the process table: pid, parent pid, and whether the process
 /// has ended and only waits to be reaped.
-type Row = (i32, i32, bool);
+pub(super) type Row = (i32, i32, bool);
 
 /// The live processes below `root` in `table`, children and theirs.
-fn descendants(table: &[Row], root: i32) -> Vec<i32> {
+pub(super) fn descendants(table: &[Row], root: i32) -> Vec<i32> {
     let mut found = Vec::new();
     let mut parents = vec![root];
     while let Some(parent) = parents.pop() {
@@ -658,7 +659,7 @@ fn parse_stat(text: &str) -> Option<Row> {
 }
 
 #[cfg(target_os = "linux")]
-fn process_table() -> Result<Vec<Row>, PortError> {
+pub(super) fn process_table() -> Result<Vec<Row>, PortError> {
     let proc = fs::read_dir("/proc").map_err(|error| failed(format!("/proc: {error}")))?;
     Ok(proc
         .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("stat")).ok())
@@ -674,7 +675,10 @@ fn process_table() -> Result<Vec<Row>, PortError> {
 /// The live processes of this user, zombies and this one left out, whose
 /// environment holds the entry `mark`; and, with `since`, those whose
 /// environment cannot be read that may be the check's ([`may_be_the_checks`]).
-fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), PortError> {
+pub(super) fn marked(
+    mark: &[u8],
+    since: Option<Duration>,
+) -> Result<(Vec<i32>, Vec<i32>), PortError> {
     let out = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,uid=,stat=,etime="])
         .env("LC_ALL", "C")

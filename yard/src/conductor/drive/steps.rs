@@ -380,6 +380,7 @@ impl Conductor<'_> {
             slot: None,
             build_only: false,
             failed_first: facts.failed_last.clone(),
+            compare_base: self.shape(ticket).pipeline.groups_check(),
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(&commit), false)?;
         // A commit made while the check ran was not checked.
@@ -945,6 +946,7 @@ impl Conductor<'_> {
                     slot: None,
                     build_only: false,
                     failed_first: Vec::new(),
+                    compare_base: false,
                 };
                 self.job(step, run, &spec, Some(&commit))?
             }
@@ -1232,6 +1234,18 @@ impl Conductor<'_> {
         // Findings held for surveyor wait on it, not on a fix.
         let mut findings = self.store.open_findings(ticket.id)?;
         findings.retain(|finding| !facts.surveyor.contains(&finding.id));
+        // A group's failed check goes to this fix with the findings. A fix
+        // of a CI failure or a held workflow change is sent neither.
+        let failed_check = match facts.fix_owed {
+            Some(ParkReason::CiFailed | ParkReason::WorkflowEdit) => None,
+            _ => shape.pipeline.group_failure(facts),
+        };
+        let check_only = failed_check.filter(|_| findings.is_empty());
+        if let Some(failure) = check_only
+            && self.judged_without_fix(ticket, facts, worktree, failure)?
+        {
+            return Ok(());
+        }
         // A ruling on a `ci_failed` park: the fix is for CI, with the
         // ruling in the amendments, and is sent no finding.
         let brief = match facts.fix_owed {
@@ -1281,6 +1295,12 @@ impl Conductor<'_> {
         };
         // A ruling on a `surveyor` park: the fix acts on it.
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
+        let brief = match failed_check.and_then(|failure| {
+            group_check::section(failure, check_only.is_some(), ticket.fixes_main)
+        }) {
+            Some(section) => format!("{brief}\n\n{section}"),
+            None => brief,
+        };
         let round = facts.fixes + 1;
         let sent: Vec<FindingId> = findings.iter().map(|finding| finding.id).collect();
         let workflow = facts.fix_owed == Some(ParkReason::WorkflowEdit);
@@ -1296,9 +1316,12 @@ impl Conductor<'_> {
         // stays and the verify judges the refutations on the report.
         let commit = match self.git.changed(worktree)? {
             true => {
-                let message = match workflow {
-                    true => format!("{}: the workflow change, as ruled", ticket.id),
-                    false => format!("{}: fix review findings, round {round}", ticket.id),
+                let message = match (workflow, check_only) {
+                    (true, _) => format!("{}: the workflow change, as ruled", ticket.id),
+                    (false, Some(_)) => format!("{}: fix the failed check", ticket.id),
+                    (false, None) => {
+                        format!("{}: fix review findings, round {round}", ticket.id)
+                    }
                 };
                 self.commit_job_work(ticket.id, job, worktree, &message)?
             }
@@ -1355,16 +1378,25 @@ impl Conductor<'_> {
         if let Some(text) = form_free_evidence(&form) {
             events.push(Event::FixEvidence { job, text });
         }
-        events.push(Event::Fixed {
-            job,
-            commit,
-            round,
-            report: Some(result.log),
-            findings: sent,
-            unclaimed,
-            evidence_notes,
-            claims,
-            node: self.job_node(ticket, facts, Step::Fix, Brief::Fix),
+        let node = self.job_node(ticket, facts, Step::Fix, Brief::Fix);
+        events.push(match check_only {
+            Some(_) => Event::CheckFixed {
+                job,
+                commit,
+                report: Some(result.log),
+                node,
+            },
+            None => Event::Fixed {
+                job,
+                commit,
+                round,
+                report: Some(result.log),
+                findings: sent,
+                unclaimed,
+                evidence_notes,
+                claims,
+                node,
+            },
         });
         // Yardd's own CI fix round whose job says the failure is not the
         // change's parks as a fix that failed CI does (D-847-1). The park is
@@ -1423,7 +1455,26 @@ impl Conductor<'_> {
         if base == &commit {
             self.set_pr_body(ticket, facts)?;
         }
+        // The CI fixes this verify reads (t-1774).
+        let ci = facts.ci_fix_verify.as_ref();
+        let ci_note = match ci {
+            Some(ci) => {
+                let fixes = ci
+                    .fixes
+                    .iter()
+                    .map(|(job, checks)| Ok((*job, &checks[..], self.store.handoff(*job)?)))
+                    .collect::<Result<Vec<_>, StoreError>>()?;
+                Some(ci_verify_note(&format!("{}..{commit}", ci.from), &fixes))
+            }
+            None => None,
+        };
+        let ci_alone = ci.is_some_and(|ci| ci.alone);
+        let findings = self.store.open_findings(ticket.id)?;
         let diff = match base == &commit {
+            _ if ci_alone && findings.is_empty() => format!(
+                "`git diff {base}..{commit}`: the CI fix and any repair of it. The section \
+                 about it below says what `new` takes."
+            ),
             true => format!(
                 "The fix changed no file: the head is still {commit} and the diff is \
                  empty. Judge each refutation on the evidence in the fix report."
@@ -1432,7 +1483,8 @@ impl Conductor<'_> {
                 "`git diff {base}..{commit}`: judge the findings against it, and add \
                  only a new P1 on a line this diff added or changed. When no finding \
                  was sent, the section \"No finding was sent\" below says what else \
-                 `new` takes."
+                 `new` takes. Where a section about a CI fix is below, it says what \
+                 else `new` takes on that fix's lines, deleted ones included."
             ),
         };
         // The fix's claims, from its form.
@@ -1444,12 +1496,11 @@ impl Conductor<'_> {
                 .collect::<Vec<_>>()
                 .join("\n"),
         };
-        let findings = self.store.open_findings(ticket.id)?;
         let claims = self.author_claims(ticket)?;
         // A fix a placement sent no finding: the verify judges it against
         // the placing decision, and names no id (t-1237).
         let decision = match (&facts.placed_decision, findings.is_empty()) {
-            (Some(name), true) => self
+            (Some(name), true) if !ci_alone => self
                 .store
                 .decisions(ticket.id)?
                 .into_iter()
@@ -1463,6 +1514,8 @@ impl Conductor<'_> {
             decision
                 .as_ref()
                 .map(|(name, text)| (name.as_str(), text.as_str())),
+            ci_note.as_deref(),
+            ci_alone,
         );
         let brief = format!(
             "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \

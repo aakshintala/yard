@@ -237,6 +237,8 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 |---|---|
 | Answer each finding it was sent: closed, `open`, `preexisting`, held for surveyor (old records only), and change its cause (section 1c) | As given |
 | Add a P1 on a line the fix diff added or changed | `regression` |
+| After a CI fix: add a P1 on a line the CI fix or its repair added, changed or deleted | `regression` |
+| After a CI fix: add a change that gets CI to pass by weakening, skipping or deleting a test or check, or by hiding the failure instead of fixing its cause, on a line the CI fix or its repair added, changed or deleted, unless the ticket or a recorded decision asks for it. It blocks the merge | `regression` |
 | Name, in `elsewhere`, a defect on a line the ticket's branch adds or changes against its merge-base, outside the fix diff | `branch`: `yardd` adds it as an open, blocking finding on this ticket, files no ticket, and it goes to the next fix round under `round_limit` like any open finding. It counts as a review miss. On a red-main fix (section 1d) it is deferred as a follow-up ticket like any finding without `blocks_main` |
 
 | A scoped verify may not | Where it goes |
@@ -446,6 +448,12 @@ A fix that changes no file and gives no evidence goes on to verify, with an empt
 A fix sent no finding has no `F-<id>` to key its evidence by: a role placed the ticket at fix under a decision with none open (t-1237). Its form gives `evidence` as one text instead, at most 20 lines, which `yard job end` refuses past that. It is appended as `fix.evidence` {`job`, `text`} in `fix.done`'s transaction, commit or none. The latest is listed in the PR body's `## Evidence` section as "For the fix, from fix job N", and shown under the next verify brief's fix report.
 
 That verify is sent no finding, so it has no id to name. Its brief names the decision that placed the ticket, with its text, and the verify judges the fix against it. It gives `findings` as `{}` and ends `approved` when the fix does what the decision asked. When the fix falls short, it gives each shortfall in `new` and ends `findings`, and each one opens as a finding for the next fix. When it names an id anyway, the form refuses the id and says what to give instead.
+
+A CI fix that changes a head the reviews had read owes a verify too, before the ticket is pushed or merged (contracts.md Reviews): `yard/briefs/fix-ci.md` forbids the job to weaken a test the ticket asked for, and nobody else reads that diff. Its brief states the two items of section 1h's table, and gives the failed checks the CI fix answers and that job's handoff (`changed`, `check`, `left_out`, `weakened`). The verify does not judge the whole ticket again: the reviews approved it.
+
+- No review fix was waiting: it is sent no finding, its diff runs from the head before the CI fix, and its "No finding was sent" section says to give `findings` as `{}`.
+- A review fix was still waiting on its verify: one verify judges both, from that fix's base. It answers that fix's findings as usual, and the two items apply to the CI fix's lines.
+- A placed fix with no finding was still waiting: it is judged against its placing decision as above, and the two items apply to the CI fix's lines.
 
 A fix whose commit is the first on the ticket's record gets no verify: a ticket brought in with its work done and placed at fix has no commit before that fix to diff from. No review has read an earlier head either, so the reviews read the whole change, that fix included, with the placing decision in their amendments. A finding of theirs goes straight to a fix, whose verify runs from the first fix's commit. This is read from the record as it stands and not recorded at the placement, so a ticket already placed goes on after a plain unpark (t-1696).
 

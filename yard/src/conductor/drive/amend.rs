@@ -352,6 +352,7 @@ pub(super) fn placed_repair(
         tests: Vec::new(),
         running: None,
         log: String::new(),
+        compared: None,
     };
     match (checked, last) {
         (true, _) => CheckFailed {

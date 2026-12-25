@@ -169,7 +169,9 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
                 compare(&mut rt, &format!("system-{name}-{on}-{shade}"));
                 if name == "runway" {
                     assert!(
-                        texts(&rt).iter().any(|t| t.contains("Codex runs out")),
+                        texts(&rt)
+                            .iter()
+                            .any(|t| t.contains("Codex Weekly runs out")),
                         "{on} {shade}: no attention row for Codex: {:?}",
                         texts(&rt)
                     );
@@ -1006,7 +1008,7 @@ fn a_fuel_shortage_row_and_a_full_host_row_open_their_tabs() {
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
     for (says, section) in [
-        ("Codex runs out", "system-fuel"),
+        ("Codex Weekly runs out", "system-fuel"),
         ("All 4 lanes on box are taken", "system-machines"),
     ] {
         // A window too short to hold the head over a section.
@@ -1482,4 +1484,123 @@ fn system_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_fa
 fn the_pause_why_hook_is_none_with_no_system_open() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     assert!(super::pause::why_edit(&mut rt.state).is_none());
+}
+
+/// The words drawn on Fuel, top to bottom, that are one of `of`.
+fn fuel_words(rt: &Runtime<State>, of: &[&str]) -> Vec<String> {
+    texts(rt)
+        .into_iter()
+        .filter(|t| of.contains(&t.as_str()))
+        .collect()
+}
+
+/// QUOTA with OpenCode Go's Monthly limit running out, after Codex's and before Muse's.
+fn monthly_runs_out(v: &mut Value) {
+    v["quota"][5]["left"] = 10.into();
+    v["quota"][5]["rate_per_day"] = 8.0.into();
+    v["quota"][5]["resets_at"] = (NOW + 3 * DAY).into();
+    v["quota"][5]["at_reset"] = (-14).into();
+}
+
+#[test]
+fn attention_orders_limits_by_the_servers_projection_then_left_then_name() {
+    // Each service sorts against the order its row is expected in.
+    let limit = |name: &str, service: &str, left: u32, rate: f64| {
+        serde_json::json!({
+            "name": name, "service": service, "limit": "Weekly", "left": left,
+            "reset": "resets tomorrow", "resets_at": NOW + DAY, "rate_per_day": rate,
+            "at_reset": -1,
+        })
+    };
+    let body = edited(QUOTA, |v| {
+        v["quota"] = serde_json::json!([
+            // The same rounded projection: -0.8 and -0.4 before rounding.
+            limit("d weekly", "A", 20, 20.8),
+            limit("c weekly", "B", 10, 10.4),
+            // Equal in projection and in what is left.
+            limit("b weekly", "C", 30, 30.5),
+            limit("a weekly", "D", 30, 30.5),
+        ]);
+    });
+    let (_, rt) = system(&body, WIDE);
+    let rows: Vec<String> = texts(&rt)
+        .into_iter()
+        .filter(|t| t.ends_with(" before it resets"))
+        .filter_map(|t| t.split_once(" runs out ").map(|(name, _)| name.to_owned()))
+        .collect();
+    assert_eq!(rows, ["B Weekly", "A Weekly", "D Weekly", "C Weekly"]);
+}
+
+#[test]
+fn fuel_groups_limits_under_their_service_and_attention_names_them_in_full() {
+    let body = edited(QUOTA, monthly_runs_out);
+    let (_, mut rt) = system(&body, WIDE);
+    // By what is left at reset, least first, which is not the server's order.
+    let rows: Vec<String> = texts(&rt)
+        .into_iter()
+        .filter(|t| t.contains(" runs out ") && t.ends_with(" before it resets"))
+        .collect();
+    let starts = [
+        "Muse Monthly runs out ",
+        "OpenCode Go Monthly runs out ",
+        "Codex Weekly runs out ",
+    ];
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for (row, start) in rows.iter().zip(starts) {
+        assert!(row.starts_with(start), "{rows:?}");
+    }
+    tab(&mut rt, "fuel");
+    let words = [
+        "Claude",
+        "Codex",
+        "Muse",
+        "OpenCode Go",
+        "Session",
+        "Weekly",
+        "Monthly",
+    ];
+    assert_eq!(
+        fuel_words(&rt, &words),
+        [
+            "Claude",
+            "Weekly",
+            "Codex",
+            "Weekly",
+            "Muse",
+            "Monthly",
+            "OpenCode Go",
+            "Session",
+            "Weekly",
+            "Monthly",
+        ]
+    );
+    let said = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("fuel-opencode-go time:Monthly"))
+        .and_then(|e| e.label);
+    assert_eq!(
+        said.as_deref(),
+        Some("OpenCode Go Monthly, 10% left, 8.0% a day over the last 24 hours")
+    );
+}
+
+#[test]
+fn a_console_without_the_service_and_limit_fields_is_drawn_by_name() {
+    let body = edited(QUOTA, |v| {
+        for q in v["quota"].as_array_mut().unwrap() {
+            let q = q.as_object_mut().unwrap();
+            q.remove("service");
+            q.remove("limit");
+        }
+    });
+    let (_, mut rt) = system(&body, PHONE);
+    attention_row(&rt, "Codex runs out ");
+    tab(&mut rt, "fuel");
+    assert!(
+        !texts(&rt)
+            .iter()
+            .any(|t| t == "OpenCode Go" || t == "Weekly")
+    );
+    assert!(has(&rt, "fuel-Claude-runway"));
+    assert!(shows(&rt, "Claude") && shows(&rt, "opencode-go session"));
 }

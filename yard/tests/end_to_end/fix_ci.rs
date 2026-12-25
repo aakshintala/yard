@@ -1120,3 +1120,256 @@ fn a_failed_log_read_that_errors_records_nothing_and_the_retry_names_the_test() 
     assert_eq!(merges.len(), 1);
     assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
 }
+
+/// A CI fix's change is read by a scoped verify before it is pushed, as a
+/// review fix's is (ci-throughput.md, section 2; t-1774).
+#[test]
+fn a_ci_fixs_change_is_verified_before_it_is_pushed_again() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    let fixed = record.iter().position(|n| n == "fix.done").unwrap();
+    let after = &record[fixed..];
+    let verified = after.iter().position(|n| n == "verify.done");
+    let pushed = after.iter().position(|n| n == "push.done");
+    assert!(
+        verified.is_some() && pushed.is_none_or(|pushed| verified.unwrap() < pushed),
+        "{after:?}"
+    );
+}
+
+/// The names in the record from the latest `fix.done` on.
+fn since_the_fix(world: &World, ticket: TicketId) -> Vec<String> {
+    let record = world.record(ticket);
+    let fixed = record.iter().rposition(|n| n == "fix.done").unwrap();
+    record[fixed..].to_vec()
+}
+
+/// A verify that found nothing open and adds `finding`.
+fn verify_finds(finding: &str) -> JobOutput {
+    JobOutput::Verify {
+        quotes: Vec::new(),
+        reading: None,
+        open: Vec::new(),
+        blocks_main: Vec::new(),
+        new: vec![finding.to_string()],
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes: Vec::new(),
+        elsewhere: Vec::new(),
+        titles: Default::default(),
+        failed: Vec::new(),
+    }
+}
+
+/// The verify's order is the CI fix's: its diff from the head before the fix,
+/// the failed checks and the fix job's handoff. It ends before any push, and
+/// its approval takes the ticket through CI to the merge (t-1774).
+#[test]
+fn a_ci_fixs_verify_is_told_the_diff_the_checks_and_the_handoff_and_then_merges() {
+    let mut world = World::new();
+    let dir = hermetic::temp_path("fix-ci-verify");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    world.store = yard::store::Store::open(&path, world.clock.clone()).unwrap();
+    let ticket = failed_after_rerun(&world);
+    let clock = world.clock.clone();
+    world.jobs.on_start(JobKind::Fix, move |key| {
+        let form = serde_json::json!({
+            "changed": "raised the widget timeout",
+            "check": "the widget test passed",
+            "left_out": "",
+            "weakened": "none",
+            "approach": "not for a reviewer",
+        });
+        yard::store::Store::open(&path, clock)
+            .unwrap()
+            .end_job_with_form(ticket, Some(key), key, "done", &form.to_string())
+            .unwrap();
+    });
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let after = since_the_fix(&world, ticket);
+    assert_eq!(
+        after[..4],
+        ["fix.done", "check.done", "verify.done", "push.done"],
+        "{after:?}"
+    );
+    assert_eq!(named_times(&after, "merge.done"), 1, "{after:?}");
+    let fixed = payloads(&world, ticket, "fix.done")[0]["commit"].clone();
+    let verifies = jobs_of(&world, JobKind::Verify);
+    assert_eq!(verifies.len(), 1);
+    let brief = &verifies[0].brief;
+    for part in [
+        format!("`git diff c1..{}`", fixed.as_str().unwrap()),
+        "- `ci`".to_string(),
+        "raised the widget timeout".to_string(),
+        "## No finding was sent".to_string(),
+        "weakening, skipping or deleting a test or check".to_string(),
+    ] {
+        assert!(brief.contains(&part), "{part}: {brief}");
+    }
+    assert!(!brief.contains("not for a reviewer"), "{brief}");
+    assert!(!brief.contains("Judge the fix against"), "{brief}");
+}
+
+/// What a CI fix's verify finds is fixed, and that fix is verified.
+#[test]
+fn a_finding_of_a_ci_fixs_verify_is_fixed_and_that_fix_verified() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let finds = verify_finds("The test it fails is now skipped.");
+    world
+        .jobs
+        .script(JobKind::Verify, JobState::Succeeded, finds);
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let after = since_the_fix(&world, ticket);
+    assert_eq!(
+        after[..3],
+        ["fix.done", "check.done", "verify.done"],
+        "{after:?}"
+    );
+    assert_eq!(named_times(&after, "verify.done"), 1, "{after:?}");
+    let record = world.record(ticket);
+    assert_eq!(named_times(&record, "fix.done"), 2, "{record:?}");
+    assert_eq!(named_times(&record, "verify.done"), 2, "{record:?}");
+    // The second verify reads the fix of the finding, not the CI fix again.
+    let brief = &jobs_of(&world, JobKind::Verify)[1].brief;
+    assert!(!brief.contains("CI failed and a fix job"), "{brief}");
+}
+
+/// Two CI fix rounds each have a verify of their own change, and a repair of
+/// the failed check after a CI fix is in that verify's diff.
+#[test]
+fn each_fix_ci_round_is_verified_with_its_repair() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    let failed = local_failure(&["widgets::count"], &[]);
+    world.jobs.script(JobKind::Check, JobState::Failed, failed);
+    world.run(ticket);
+    let record = world.record(ticket);
+    assert_eq!(
+        since_the_fix(&world, ticket)[..5],
+        [
+            "fix.done",
+            "check.failed",
+            "check.repaired",
+            "check.done",
+            "verify.done"
+        ],
+        "{record:?}"
+    );
+    let head = |name: &str| {
+        let payload = payloads(&world, ticket, name).pop().unwrap();
+        payload["commit"].as_str().unwrap().to_string()
+    };
+    let first = head("push.done");
+    assert_eq!(first, head("check.repaired"));
+    let brief = &jobs_of(&world, JobKind::Verify)[0].brief;
+    assert!(
+        brief.contains(&format!("`git diff c1..{first}`")),
+        "{brief}"
+    );
+
+    for attempt in [1, 2] {
+        world
+            .github
+            .set_pr(PrNumber(1), failing(&first, &["ci"], attempt))
+            .unwrap();
+        world.run(ticket);
+    }
+
+    let second = head("push.done");
+    assert_ne!(first, second);
+    assert_eq!(named_times(&world.record(ticket), "fix.done"), 2);
+    let verifies = jobs_of(&world, JobKind::Verify);
+    assert_eq!(verifies.len(), 2);
+    let brief = &verifies[1].brief;
+    let range = format!("`git diff {first}..{second}`");
+    assert!(brief.contains(&range), "{brief}");
+}
+
+/// The default pipeline pushing before it reviews, so a review fix is
+/// pushed, and CI can fail on it, before its verify.
+fn published_before_review() -> yard::conductor::pipeline_load::RepoPipelines {
+    use yard::conductor::pipeline::Pipeline;
+    static PIPELINE: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
+    let pipeline = PIPELINE.get_or_init(|| {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        for (from, outcome, to) in [
+            ("check", "pass", "publish"),
+            ("wait_ci", "pass", "code_review"),
+            ("second_review", "approved", "merge"),
+        ] {
+            let node = pipeline.nodes.iter_mut().find(|n| n.name == from);
+            let edges = &mut node.unwrap().edges;
+            edges.retain(|(name, _)| name != outcome);
+            edges.push((outcome.to_string(), to.to_string()));
+        }
+        Box::leak(Box::new(pipeline))
+    });
+    super::world::pipelines_of(pipeline)
+}
+
+/// A CI fix that starts while a review fix still waits on its verify: one
+/// verify judges both, from the review fix's base, with its finding.
+#[test]
+fn a_ci_fix_on_a_waiting_review_fix_is_judged_by_one_verify() {
+    let mut world = World::new();
+    world.pipelines = published_before_review();
+    let finding = "The widget drops its fourth item without an error.";
+    let review = JobOutput::Review {
+        blocks_main: Vec::new(),
+        findings: vec![(finding.to_string(), Cause::Implementation)],
+        notes: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Passed);
+    // The reviews find it and the fix is pushed; CI fails on that push.
+    let mut outcome = world.run(ticket).outcome;
+    for _ in 0..5 {
+        if world.record(ticket).iter().any(|n| n == "fix.done") {
+            break;
+        }
+        outcome = world.run(ticket).outcome;
+    }
+    assert!(jobs_of(&world, JobKind::Verify).is_empty(), "{outcome:?}");
+    let pushed = payloads(&world, ticket, "push.done").pop().unwrap();
+    let fixed = pushed["commit"].as_str().unwrap().to_string();
+    for attempt in [1, 2] {
+        world
+            .github
+            .set_pr(PrNumber(1), failing(&fixed, &["ci"], attempt))
+            .unwrap();
+        world.run(ticket);
+    }
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let record = world.record(ticket);
+    assert_eq!(named_times(&record, "fix.done"), 2, "{record:?}");
+    assert_eq!(named_times(&record, "verify.done"), 1, "{record:?}");
+    let verifies = jobs_of(&world, JobKind::Verify);
+    assert_eq!(verifies.len(), 1, "{record:?}");
+    let sent = &verifies[0].findings;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].body.starts_with(finding), "{}", sent[0].body);
+    let brief = &verifies[0].brief;
+    let head = payloads(&world, ticket, "fix.done")[1]["commit"].clone();
+    for part in [
+        format!("`git diff c1..{}`", head.as_str().unwrap()),
+        format!("`git diff {fixed}..{}`", head.as_str().unwrap()),
+        "## The CI fix".to_string(),
+        "on that fix's lines, deleted ones included".to_string(),
+    ] {
+        assert!(brief.contains(&part), "{part}: {brief}");
+    }
+}

@@ -202,6 +202,7 @@ fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, Strin
         .ok_or_else(|| "quotas is missing or not a list".to_string())?;
     let mut readings = Vec::new();
     let mut lowest: Option<(f64, Option<Timestamp>)> = None;
+    let service = reader_name(entry, "name");
     for quota in quotas {
         let key = text(quota, "key")?;
         let quota_status = text(quota, "status")?;
@@ -227,13 +228,16 @@ fn provider_readings(entry: &Value, id: &str) -> Result<Vec<QuotaReading>, Strin
         {
             lowest = Some((left, resets_at));
         }
-        readings.push(reading(
+        let mut read = reading(
             QuotaView::key(id, Some(key)),
             quota_status,
             left,
             resets_at,
             at,
-        ));
+        );
+        read.service = service.clone();
+        read.label = reader_name(quota, "label");
+        readings.push(read);
     }
     let (left, resets_at) = match lowest {
         Some((left, resets_at)) => (Some(left), resets_at),
@@ -249,6 +253,13 @@ fn text<'a>(object: &'a Value, field: &str) -> Result<&'a str, String> {
         .get(field)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("{field} is missing or not text"))
+}
+
+/// A name the feed gives for a reader, `None` when it is missing, empty or
+/// not text: it never makes the entry unreadable.
+fn reader_name(object: &Value, field: &str) -> Option<String> {
+    let name = object.get(field)?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 fn reading(
@@ -269,6 +280,8 @@ fn reading(
         resets_at,
         at,
         source: "feed".to_string(),
+        service: None,
+        label: None,
     }
 }
 

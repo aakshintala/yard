@@ -109,15 +109,6 @@ pub fn harness_host(name: &str) -> Option<&str> {
     name.strip_prefix("host:")?.strip_suffix(":harness")
 }
 
-/// Clears `flag` when dropped, on every return path of the post that set it.
-pub(super) struct ResetFlag<'a>(pub(super) &'a std::cell::Cell<bool>);
-
-impl Drop for ResetFlag<'_> {
-    fn drop(&mut self) {
-        self.0.set(false);
-    }
-}
-
 /// Minutes from `since` to `now`, never below zero.
 fn minutes(since: i64, now: i64) -> i64 {
     (now - since).max(0) / 60_000
@@ -1169,10 +1160,6 @@ impl Store {
         let (role, also) = self.condition_roles_now(name);
         let role = role.as_str();
         let mut first = 0;
-        // `fit:<step>` names each host and the harness it refuses: the post
-        // redactor's host mask would read "[host]" for each (models.md M6).
-        self.keep_hosts.set(name.starts_with("fit:"));
-        let _reset = ResetFlag(&self.keep_hosts);
         for to in std::iter::once(role).chain(also.iter().map(String::as_str)) {
             let reply_to = match alert {
                 Some(alert) if to != role => self.alert_copy(alert, to)?,
