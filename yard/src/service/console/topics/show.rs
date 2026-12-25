@@ -101,10 +101,12 @@ pub(super) fn thread_summary_with(
             .count()
     });
     let first = topic.shown_root();
-    // A stand-up's entry reads as its summary, or the line in its place.
+    // A stand-up's row line follows the newest post for the owner; its text
+    // stays the summary's, or until there is one the line in its place.
     let shown = thread.standup.map(|state| standup::line(state, topic));
+    let text = thread.standup.map(|state| standup::text(state, topic));
     // A standing topic's root is `yardd`'s note, never shown (t-1257).
-    let full = match &shown {
+    let full = match &text {
         Some((Some(post), _)) => post.body.clone(),
         Some((None, line)) => line.clone(),
         None if thread.hides(first) => String::new(),

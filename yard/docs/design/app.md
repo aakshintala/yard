@@ -122,7 +122,7 @@ Each row has a test of its match and of where a press goes, including `PR #<n>` 
 | Opening | With the summary unread, or none, the thread opens at its head, so a discussion longer than the screen runs on below; all of it fitting, it sits at the foot. A read summary opens at the newest post. A later read of the open thread moves nothing |
 | A long thread | Opened at its head, it draws every post, so the first reply follows the head. Opened at the newest post, it draws the last 100; scrolling to its top shows all the older ones at once, under the head, which stays where it is |
 | A named post | A link, `#<n>`, a search hit, a saved item or a notification that names a folded post opens the row and goes to the post |
-| Entries | A list's entry has no row: it shows the text the read gives, and a press opens the thread. "Show more" and Copy text on it take the whole text of the post the read names (`standup.post`), the summary's, not the root's |
+| Entries | A list's entry has no row: it shows the text the read gives, the summary once there is one, and a press opens the thread. Its name, picture and time are the read's `standup.post_sender` and `standup.post_at`, so the role that wrote the text, else the root's; the picture, Forward and Share name the same one. Whether it can be edited follows the root. "Show more" and Copy text on it take the whole text of the post the read names (`standup.post`), not the root's |
 
 ## Dialog surfaces
 

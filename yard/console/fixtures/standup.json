@@ -273,6 +273,8 @@
     "folded": 2,
     "line": "All is well.",
     "post": 14,
+    "post_at": 86401000,
+    "post_sender": "flywheel",
     "summary": {
       "at": 86401000,
       "id": 14,
