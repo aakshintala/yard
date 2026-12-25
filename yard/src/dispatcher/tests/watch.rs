@@ -51,7 +51,11 @@ struct Watched {
 impl Watched {
     fn new(name: &str) -> (Watched, TempDir) {
         let dir = TempDir::new("disp", name);
-        let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+        let config = crate::config::testing::parse(
+            &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+            dir.path(),
+        )
+        .unwrap();
         (Watched::with(config, name), dir)
     }
 
@@ -214,6 +218,97 @@ fn startup_tick_reads_existing_pr_before_watch_and_throttles_refresh() {
     dispatcher.tick().unwrap();
     dispatcher.settle();
     assert_eq!(reads.load(Ordering::SeqCst), 2);
+}
+
+/// With no `[github]` a tick asks GitHub nothing and opens no condition,
+/// though a ticket of a repo since removed still has its PR open (D-1910-1).
+#[test]
+fn a_tick_with_no_github_reads_nothing_and_alerts_nothing() {
+    use crate::ports::github::{PrSnapshot, PrState, RunAttempt, RunJob, WorkflowRun};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[derive(Default)]
+    struct Counted(AtomicUsize);
+    impl Counted {
+        fn read<T>(&self) -> Result<T, ConductorError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(ConductorError::Port(PortError::Failed {
+                port: "github",
+                message: "asked".into(),
+            }))
+        }
+    }
+    struct NoGithub(Arc<Counted>);
+    impl Lanes for NoGithub {
+        fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+            unreachable!("no repo is configured")
+        }
+        fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+            self.0.read()
+        }
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+            unreachable!()
+        }
+        fn ticket_pr_state(
+            &self,
+            _: &str,
+            _: crate::types::PrNumber,
+        ) -> Result<Option<PrState>, ConductorError> {
+            self.0.read()
+        }
+        fn ticket_pr_snapshot(
+            &self,
+            _: &str,
+            _: crate::types::PrNumber,
+        ) -> Result<Option<PrSnapshot>, ConductorError> {
+            self.0.read()
+        }
+        fn workflow_runs(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<Vec<WorkflowRun>, ConductorError> {
+            self.0.read()
+        }
+        fn run_jobs(&self, _: &str, _: RunAttempt) -> Result<Vec<RunJob>, ConductorError> {
+            self.0.read()
+        }
+        fn sync_issues(&self, _: &str, _: bool, _: &Shared) -> Result<(), ConductorError> {
+            self.0.read()
+        }
+    }
+    let dir = TempDir::new("disp", "watch-no-github");
+    let text = crate::config::testing::unconnected(&crate::config::testing::full("yard.db"));
+    let config = Config::parse(&text, dir.path()).unwrap();
+    assert!(config.github.is_none() && config.repos.is_empty());
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open_configured(&config, clock.clone()).unwrap();
+    let id = ticket(&store, "left open", &[]).id;
+    store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    let asked = Arc::new(Counted::default());
+    let mut dispatcher = Dispatcher::new(
+        config,
+        clock,
+        Arc::new(NoGithub(asked.clone())),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    for _ in 0..3 {
+        dispatcher.tick().unwrap();
+        dispatcher.settle();
+        fake.advance(Duration::from_secs(61));
+    }
+    assert_eq!(asked.0.load(Ordering::SeqCst), 0);
+    assert_eq!(store.open_conditions().unwrap().len(), 0);
 }
 
 #[test]
@@ -922,7 +1017,11 @@ fn park_churn_clears_on_unpark_and_alerts_again_on_recurrence() {
 #[test]
 fn idle_counts_only_a_ticket_the_host_could_take() {
     let dir = TempDir::new("disp", "watch-idle");
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let a = config.hosts.keys().next().unwrap().clone();
     let second = config.hosts[&a].clone();
     config.hosts.insert("fit-host".to_string(), second);
@@ -956,7 +1055,11 @@ fn idle_detail(name: &str, jobs: usize) -> Option<String> {
 /// whose next step is the check (`check`) or a build job.
 fn idle_detail_at(name: &str, jobs: usize, check: bool, build_taken: bool) -> Option<String> {
     let dir = TempDir::new("disp", name);
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let a = config.hosts.keys().next().unwrap().clone();
     config.hosts.get_mut(&a).unwrap().lanes = 6;
     let mut watched = Watched::with(config, name);
@@ -1068,7 +1171,11 @@ fn idle_needs_a_build_slot_only_for_a_step_that_runs_in_one() {
 #[test]
 fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
     let dir = TempDir::new("disp", "watch-idle-min");
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let a = config.hosts.keys().next().unwrap().clone();
     config.hosts.get_mut(&a).unwrap().lanes = 6;
     let mut watched = Watched::with(config, "watch-idle-min");
@@ -1105,7 +1212,11 @@ fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
 #[test]
 fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
     let dir = TempDir::new("disp", "watch-idle-fresh");
-    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let host = config.hosts.keys().next().unwrap().clone();
     let mut watched = Watched::with(config, "watch-idle-fresh");
     // Two lanes, both taken by claimed tickets; the waiter holds none.
@@ -1150,7 +1261,11 @@ fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
 /// waiting on a lane for as long as the test lets time pass.
 fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     let dir = TempDir::new("disp", name);
-    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let config = crate::config::testing::parse(
+        &crate::config::testing::team_alerts(&crate::config::testing::full("yard.db")),
+        dir.path(),
+    )
+    .unwrap();
     let host = config.hosts.keys().next().unwrap().clone();
     let mut watched = Watched::with(config, name);
     let filler = ticket(&watched.store, "filler", &[]).id;

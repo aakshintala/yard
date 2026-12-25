@@ -24,12 +24,19 @@ const DEPLOYING: i32 = 30;
 /// How far yardd's ticks, one a second, must go on while it is unconfirmed.
 pub const TICKED_MS: i64 = 6_000;
 
-/// What every role shares.
+/// What every role shares, in the example's `[roles]`.
 const ROLES: &str = r#"
 [roles]
+standup_chair = "surveyor"
 authority = "authority.md"
 auto_mode_rules = "auto-mode.json"
 "#;
+
+/// The example's `[roles]`, which [`ROLES`] replaces.
+const EXAMPLES: &str = "\n[roles]\nstandup_chair = \"surveyor\"\n";
+
+/// The example's table of flywheel, which [`FLYWHEEL`]'s file replaces.
+const TABLE: &str = "\n[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n";
 
 /// The role flywheel, which a post to it activates.
 const FLYWHEEL: &str = r#"charter = "roles.d/flywheel.md"
@@ -56,7 +63,10 @@ pub fn with_role(name: &str, held: Held) -> Pass {
     ] {
         fs::write(root.join(file), text).unwrap();
     }
-    pass.rig.yard.edit_config(|text| text + ROLES);
+    pass.rig.yard.edit_config(|text| {
+        assert!(text.contains(EXAMPLES) && text.contains(TABLE));
+        text.replacen(EXAMPLES, ROLES, 1).replacen(TABLE, "\n", 1)
+    });
     pass
 }
 

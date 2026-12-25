@@ -92,7 +92,7 @@ fn a_step_loads_as_one_table_a_list_or_a_table_of_the_three_tiers() {
 
 #[test]
 fn a_review_list_with_no_family_outside_the_author_lists_fails() {
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     // Every review entry of the build's family.
     let same = text.replacen(
         "[models.review.deep]\nmodel = \"model-b\"\neffort = \"high\"\nfamily = \"family-b\"",
@@ -132,11 +132,11 @@ fn a_review_list_with_no_family_outside_the_author_lists_fails() {
 
 #[test]
 fn a_roles_activation_keys_load_and_a_bad_wake_on_is_refused() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let table = "\n[roles.flywheel]\nwake_on = [\"ticket:*:new\", \"ticket:*:parked:ci_failed\", \
                      \"post:alert\"]\nmax_parallel = 3\nactivation_max_minutes = 20\n\
                      attach_stale_secs = 60\n";
-    let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&(full.clone() + table), Path::new("")).unwrap();
     let role = config.role("flywheel");
     assert_eq!(role.wake_on.len(), 3);
     assert_eq!(
@@ -152,10 +152,12 @@ fn a_roles_activation_keys_load_and_a_bad_wake_on_is_refused() {
     assert_eq!(config.park_routing().attach_stale_secs["flywheel"], 60);
     for bad in ["at:2026-12-01T00:00Z", "topic:4:closed", "ticket:*:opened"] {
         let text = format!("{full}\n[roles.flywheel]\nwake_on = [{bad:?}]\n");
-        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&text, Path::new(""))
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("wake_on") && error.contains(bad), "{error}");
     }
-    let error = Config::parse(
+    let error = crate::config::testing::parse(
         &format!("{full}\n[roles.flywheel]\nmax_parallel = 0\n"),
         Path::new(""),
     )
@@ -166,7 +168,7 @@ fn a_roles_activation_keys_load_and_a_bad_wake_on_is_refused() {
 
 #[test]
 fn an_unknown_key_is_an_error_at_any_depth() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     for (find, replace) in [
         ("database =", "databse = \"x\"\ndatabase ="),
         ("lanes = 2", "lanes = 2\nlane = 3"),
@@ -185,7 +187,7 @@ fn an_unknown_key_is_an_error_at_any_depth() {
 /// harness.
 #[test]
 fn the_example_serves_every_model_it_lists() {
-    let config = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let config = Config::parse(&testing::full("yard.db"), Path::new("")).unwrap();
     let mut seen = 0;
     for (_, step) in config.models.steps() {
         for entry in Tier::ALL.iter().flat_map(|tier| step.get(*tier)) {
@@ -215,7 +217,7 @@ fn the_example_serves_every_model_it_lists() {
 /// A Muse model loads with `[harness.muse]` and fails without it.
 #[test]
 fn a_muse_model_needs_the_muse_harness() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "model = \"model-b\"",
         "model = \"muse/muse-spark-1.3\"",
         1,
@@ -238,7 +240,7 @@ fn a_muse_model_needs_the_muse_harness() {
 
 #[test]
 fn a_model_no_harness_serves_fails_to_load() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "models = [\"claude-\", \"model-a\", \"model-b\"]",
         "models = [\"claude-\", \"model-a\"]",
         1,
@@ -252,7 +254,7 @@ fn a_model_no_harness_serves_fails_to_load() {
 
 #[test]
 fn a_model_two_harnesses_serve_fails_naming_both() {
-    let text = testing::text("yard.db").replacen(
+    let text = testing::full("yard.db").replacen(
         "models = [\"fiber/\"]",
         "models = [\"fiber/\", \"model-\"]",
         1,
@@ -268,7 +270,7 @@ fn a_model_two_harnesses_serve_fails_naming_both() {
 #[test]
 fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
     let with = |model: &str| {
-        testing::text("yard.db")
+        testing::full("yard.db")
             + &format!(
                 "\n[models.summarise]\nsmall = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
                      normal = [{{ model = \"{model}\", family = \"family-a\" }}]\n\
@@ -297,7 +299,7 @@ fn a_summarise_model_no_harness_serves_or_two_serve_fails_to_load() {
 /// a `via` key is no longer read.
 #[test]
 fn a_harness_yard_has_no_driver_for_fails_to_load() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let other =
         full + "\n[harness.example-agent]\nprogram = \"example-agent\"\nmodels = [\"other-\"]\n";
     let error = Config::parse(&other, Path::new(""))
@@ -308,7 +310,7 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
         "{error}"
     );
     assert!(error.contains("claude, fiber"), "{error}");
-    let via = testing::text("yard.db").replacen(
+    let via = testing::full("yard.db").replacen(
         "program = \"claude\"",
         "program = \"claude\"\nvia = \"builtin\"",
         1,
@@ -316,11 +318,29 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
     let error = Config::parse(&via, Path::new("")).unwrap_err().to_string();
     assert!(error.contains("unknown field `via`"), "{error}");
     let delegate =
-        testing::text("yard.db").replacen("[jobs]", "[jobs]\ndelegate = \"delegate\"", 1);
+        testing::full("yard.db").replacen("[jobs]", "[jobs]\ndelegate = \"delegate\"", 1);
     let error = Config::parse(&delegate, Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(error.contains("unknown field `delegate`"), "{error}");
+}
+
+/// Grok Build's harness is `grok`; `cursor`, the name it had, is refused
+/// with a message that says so.
+#[test]
+fn grok_is_taken_and_cursor_is_refused_naming_it() {
+    let with = |name: &str| {
+        testing::full("yard.db")
+            + &format!("\n[harness.{name}]\nprogram = \"grok\"\nmodels = [\"grok-\"]\n")
+    };
+    Config::parse(&with("grok"), Path::new("")).unwrap();
+    let error = Config::parse(&with("cursor"), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[harness.cursor]: yard has no driver for harness \"cursor\": use \"grok\""),
+        "{error}"
+    );
 }
 
 /// `[jobs] path` is required, and nothing falls back to `yardd`'s own
@@ -329,7 +349,7 @@ fn a_harness_yard_has_no_driver_for_fails_to_load() {
 /// to copy in (D-268-1).
 #[test]
 fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let line = full
         .lines()
         .find(|line| line.starts_with("path = "))
@@ -364,7 +384,7 @@ fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path()
 #[test]
 fn an_idle_window_of_zero_fails() {
     for key in ["idle_secs", "tool_idle_secs"] {
-        let text = testing::text("yard.db").replacen("[jobs]", &format!("[jobs]\n{key} = 0"), 1);
+        let text = testing::full("yard.db").replacen("[jobs]", &format!("[jobs]\n{key} = 0"), 1);
         let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
         assert!(error.contains(&format!("[jobs] {key} is 0")), "{error}");
     }
@@ -372,15 +392,15 @@ fn an_idle_window_of_zero_fails() {
 
 #[test]
 fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is_not() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     // No `[roles]` table: surveyor, flywheel and switchyard are long
     // sessions, so nothing is warned about.
-    let config = Config::parse(&full, Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&full, Path::new("")).unwrap();
     assert!(config.warnings().is_empty());
     assert!(config.park_routing().unbudgeted.is_empty());
     let tables = "\n[roles]\nstandup_chair = \"reviewer\"\n\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
                       \n[roles.session]\nactivations = false\n";
-    let config = Config::parse(&(full + tables), Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&(full + tables), Path::new("")).unwrap();
     assert!(config.role("reviewer").activations);
     assert_eq!(config.role("builder").max_tokens_per_day, Some(500_000));
     assert_eq!(config.park_routing().unbudgeted, ["reviewer"]);
@@ -399,14 +419,15 @@ fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is
 
 #[test]
 fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
-    let full = testing::text("yard.db");
-    let config = Config::parse(&full, Path::new("")).unwrap();
+    let full = testing::full("yard.db");
+    let bare = testing::only("yard.db", "flywheel") + "\n[roles.flywheel]\n";
+    let config = Config::parse(&bare, Path::new("")).unwrap();
     assert_eq!(config.role("flywheel"), Role::default());
     assert_eq!(Role::default().lessons_always_max_bytes, 8000);
     assert_eq!(Role::default().lessons_matched_max_bytes, 8000);
     let table = "\n[roles.flywheel]\ncommitments_cap = 5\n\
                      lessons_always_max_bytes = 600\nlessons_matched_max_bytes = 700\n";
-    let config = Config::parse(&(full.clone() + table), Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&(full.clone() + table), Path::new("")).unwrap();
     let role = config.role("flywheel");
     assert_eq!(
         (
@@ -416,15 +437,18 @@ fn a_role_table_sets_its_caps_and_budgets_and_refuses_unknown_keys() {
         ),
         (5, 600, 700)
     );
-    assert_eq!(config.role("surveyor"), Role::default());
+    assert_eq!(
+        config.role("surveyor").commitments_cap,
+        Role::default().commitments_cap
+    );
     let unknown = full + "\n[roles.flywheel]\nlessons_max_bytes = 1\n";
-    let error = Config::parse(&unknown, Path::new("")).unwrap_err();
+    let error = crate::config::testing::parse(&unknown, Path::new("")).unwrap_err();
     assert!(error.to_string().contains("unknown field"), "{error}");
 }
 
 #[test]
 fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let role = Role::default();
     assert_eq!(
         (
@@ -435,7 +459,7 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
         (150_000, true, 12_000)
     );
     let table = |more: &str| format!("{full}\n[roles.flywheel]\n{more}");
-    let config = Config::parse(
+    let config = crate::config::testing::parse(
         &table("compact_window_tokens = 100000\ncompaction_hooks = false\n"),
         Path::new(""),
     )
@@ -446,7 +470,8 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
         (100_000, false)
     );
     let error =
-        Config::parse(&table("compact_window_tokens = 99999\n"), Path::new("")).unwrap_err();
+        crate::config::testing::parse(&table("compact_window_tokens = 99999\n"), Path::new(""))
+            .unwrap_err();
     assert!(
         error.to_string().contains("compact_window_tokens is 99999"),
         "{error}"
@@ -457,11 +482,11 @@ fn a_compaction_window_under_what_claude_code_accepts_fails_config_load() {
 /// model on Claude Code; another value, or a role with none, fails the load.
 #[test]
 fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     let claude = "model = { model = \"claude-role\", family = \"family-a\" }";
     let table = |more: &str| format!("{full}\n[roles.flywheel]\n{claude}\n{more}");
     let setting = |more: &str| {
-        Config::parse(&table(more), Path::new(""))
+        crate::config::testing::parse(&table(more), Path::new(""))
             .unwrap()
             .role("flywheel")
             .prompt_cache_setting()
@@ -470,7 +495,7 @@ fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
     assert_eq!(setting("prompt_cache = \"1h\"\n"), "1h");
     assert_eq!(setting("prompt_cache = \"5m\"\n"), "5m");
 
-    let error = Config::parse(&table("prompt_cache = \"10m\"\n"), Path::new(""))
+    let error = crate::config::testing::parse(&table("prompt_cache = \"10m\"\n"), Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(
@@ -485,7 +510,7 @@ fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
          {{ model = \"claude-role\", family = \"family-a\" }}]\nprompt_cache = \"5m\"\n"
     );
     assert_eq!(
-        Config::parse(&mixed, Path::new(""))
+        crate::config::testing::parse(&mixed, Path::new(""))
             .unwrap()
             .role("flywheel")
             .prompt_cache_setting(),
@@ -498,7 +523,7 @@ fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
             "{full}\n[roles.flywheel]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n\
              prompt_cache = \"{value}\"\n"
         );
-        let error = Config::parse(&fiber_only, Path::new(""))
+        let error = crate::config::testing::parse(&fiber_only, Path::new(""))
             .unwrap_err()
             .to_string();
         assert!(
@@ -510,12 +535,12 @@ fn prompt_cache_takes_five_minutes_or_an_hour_on_a_claude_role() {
     let fiber_only = format!(
         "{full}\n[roles.flywheel]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n"
     );
-    Config::parse(&fiber_only, Path::new("")).unwrap();
+    crate::config::testing::parse(&fiber_only, Path::new("")).unwrap();
 }
 
 #[test]
 fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
-    let full = serve_all(&testing::text("yard.db"));
+    let full = serve_all(&testing::full("yard.db"));
     let names = |config: &Config| {
         let step = config.role("flywheel").model.unwrap();
         Tier::ALL.map(|tier| {
@@ -527,25 +552,25 @@ fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
     };
     let one = full.clone()
         + "\n[roles.flywheel]\nmodel = { model = \"role-model\", family = \"family-a\" }\n";
-    let config = Config::parse(&one, Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&one, Path::new("")).unwrap();
     assert_eq!(names(&config), [["role-model"]; 3]);
     let list = full.clone()
         + "\n[roles.flywheel]\nmodel = [{ model = \"m1\", family = \"family-a\" }, \
                { model = \"m2\", family = \"family-b\" }]\n";
-    let config = Config::parse(&list, Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&list, Path::new("")).unwrap();
     assert_eq!(names(&config), [["m1", "m2"]; 3]);
     let tiers = full.clone()
         + "\n[roles.flywheel.model]\nsmall = { model = \"s\", family = \"family-a\" }\n\
                normal = { model = \"n\", family = \"family-a\" }\n\
                deep = [{ model = \"d\", family = \"family-a\" }]\n";
-    let config = Config::parse(&tiers, Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&tiers, Path::new("")).unwrap();
     assert_eq!(names(&config), [["s"], ["n"], ["d"]]);
     // A tier table missing a tier fails, as it does under `[models]`.
     let missing = tiers.replacen("deep = ", "other = ", 1);
-    assert!(Config::parse(&missing, Path::new("")).is_err());
+    assert!(crate::config::testing::parse(&missing, Path::new("")).is_err());
     // A role `effort` key fails, naming the model step to put it on.
     let effort = one.clone() + "effort = \"high\"\n";
-    let error = Config::parse(&effort, Path::new(""))
+    let error = crate::config::testing::parse(&effort, Path::new(""))
         .unwrap_err()
         .to_string();
     assert!(
@@ -555,7 +580,7 @@ fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
     // No `model`: none.
     let none = full + "\n[roles.flywheel]\ncommitments_cap = 5\n";
     assert!(
-        Config::parse(&none, Path::new(""))
+        crate::config::testing::parse(&none, Path::new(""))
             .unwrap()
             .role("flywheel")
             .model
@@ -564,10 +589,10 @@ fn a_role_s_model_takes_one_table_a_list_or_a_table_of_tiers() {
 }
 
 #[test]
-fn workflows_is_the_one_grant_switchyards_by_default() {
+fn workflows_is_the_one_grant_and_only_may_gives_it() {
     use Grant::*;
-    let full = testing::text("yard.db");
-    let config = Config::parse(&full, Path::new("")).unwrap();
+    let full = testing::full("yard.db");
+    let config = crate::config::testing::parse(&full, Path::new("")).unwrap();
     let grants = |config: &Config, name| -> Option<Vec<Grant>> {
         config
             .grants(name)
@@ -579,14 +604,14 @@ fn workflows_is_the_one_grant_switchyards_by_default() {
     assert_eq!(grants(&config, "coordinator"), None);
     let tables = "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n\
                       [roles.switchyard]\nmay_not = [\"workflows\"]\n";
-    let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
+    let config = crate::config::testing::parse(&(full.clone() + tables), Path::new("")).unwrap();
     assert_eq!(grants(&config, "coordinator"), Some(vec![Workflows]));
     assert_eq!(grants(&config, "switchyard"), Some(vec![]));
 }
 
 #[test]
 fn a_removed_or_unknown_grant_fails_the_load_naming_ticket_17() {
-    let full = testing::text("yard.db");
+    let full = testing::full("yard.db");
     for name in [
         "close",
         "tier",
@@ -602,7 +627,9 @@ fn a_removed_or_unknown_grant_fails_the_load_naming_ticket_17() {
     ] {
         for key in ["may", "may_not"] {
             let text = format!("{full}\n[roles.coordinator]\n{key} = [\"{name}\"]\n");
-            let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+            let error = crate::config::testing::parse(&text, Path::new(""))
+                .unwrap_err()
+                .to_string();
             assert!(
                 error.contains(&format!("grant `{name}` is gone"))
                     && error.contains("identities.md ticket 17"),
@@ -616,7 +643,9 @@ fn a_removed_or_unknown_grant_fails_the_load_naming_ticket_17() {
         "may = [\"Workflows\"]",
     ] {
         let text = format!("{full}\n[roles.coordinator]\n{line}\n");
-        let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&text, Path::new(""))
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("unknown grant") && error.contains("ticket 17"),
             "{line}: {error}"
@@ -625,29 +654,29 @@ fn a_removed_or_unknown_grant_fails_the_load_naming_ticket_17() {
 }
 
 #[test]
-fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
-    let full = testing::text("yard.db");
+fn the_roles_are_the_ones_with_a_table_in_file_order() {
+    let full = testing::full("yard.db");
     let names = |more: &str| {
-        let config = Config::parse(&(full.clone() + more), Path::new("")).unwrap();
+        let config = crate::config::testing::parse(&(full.clone() + more), Path::new("")).unwrap();
         config.role_names().join(" ")
     };
     assert_eq!(names(""), "surveyor flywheel switchyard");
     assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
     assert_eq!(
         names("\n[roles]\nstandup_chair = \"design\"\n\n[roles.design]\n\n[roles.coordinator]\n"),
-        "design coordinator surveyor flywheel switchyard"
+        "surveyor flywheel switchyard design coordinator"
     );
     assert_eq!(
         names(
             "\n[roles]\nstandup_chair = \"flywheel\"\n\n[roles.flywheel]\n\n[roles.coordinator]\n"
         ),
-        "flywheel coordinator surveyor switchyard"
+        "surveyor switchyard flywheel coordinator"
     );
     assert_eq!(
         names(
             "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"
         ),
-        "coordinator switchyard surveyor flywheel"
+        "surveyor flywheel coordinator switchyard"
     );
 }
 
@@ -669,7 +698,7 @@ fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
     unset.cache_ttl_minutes = Some(7);
     assert_eq!(unset.cache_ttl("codex"), min(7));
 
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let omitted: String = text
         .lines()
         .filter(|line| {
@@ -713,7 +742,7 @@ fn review_family_is_different_unless_the_file_says_prefer_different() {
     }
     let config = load(Some("\"prefer_different\"")).unwrap();
     assert_eq!(config.models.review_family, ReviewFamily::PreferDifferent);
-    let text = testing::text("yard.db");
+    let text = testing::full("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert_eq!(config.models.review_family, ReviewFamily::Different);
     let error = load(Some("\"any\"")).unwrap_err().to_string();
@@ -721,4 +750,56 @@ fn review_family_is_different_unless_the_file_says_prefer_different() {
         error.contains("different") && error.contains("prefer_different"),
         "{error}"
     );
+}
+
+#[test]
+fn wake_cache_validates_keys_reasons_and_values() {
+    let parse = |entry: &str| {
+        Config::parse(
+            &(testing::full("yard.db") + &format!("\n[roles.surveyor.wake_cache]\n{entry}\n")),
+            Path::new(""),
+        )
+    };
+    assert!(parse("post = \"5m\"\ntopic = \"1h\"\npark.questions = \"5m\"").is_ok());
+    for bad in [
+        "unknown = \"5m\"",
+        "park.not_a_reason = \"5m\"",
+        "post = \"10m\"",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+}
+
+/// `[roles.<n>.wake_models]` entries are checked as `model` is, and name
+/// only wake keys and park reasons.
+#[test]
+fn a_wake_models_entry_is_refused_where_a_model_would_be() {
+    let with = |entry: &str| {
+        let text = testing::full("yard.db") + &format!("\n[roles.surveyor.wake_models]\n{entry}\n");
+        Config::parse(&text, Path::new(""))
+    };
+    let model = |name: &str| format!("{{ model = \"{name}\", family = \"family-a\" }}");
+    let served = model("model-a");
+    for key in [
+        "reminder",
+        "alert",
+        "status",
+        "post",
+        "wake_on",
+        "park.job_failed",
+    ] {
+        with(&format!("{key} = {served}")).unwrap();
+        let unserved = with(&format!("{key} = {}", model("nobody-serves-this")))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            unserved.contains(&format!("[roles.surveyor] wake_models.{key}"))
+                && unserved.contains("is served by no harness"),
+            "{unserved}"
+        );
+    }
+    let unknown = with(&format!("standup = {served}")).unwrap_err();
+    assert!(unknown.to_string().contains("unknown field"), "{unknown}");
+    let reason = with(&format!("park.nonsense = {served}")).unwrap_err();
+    assert!(reason.to_string().contains("is no park reason"), "{reason}");
 }

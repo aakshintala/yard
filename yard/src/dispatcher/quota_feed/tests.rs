@@ -331,9 +331,10 @@ fn a_depleted_reading_skips_its_entry() {
 
     let view = store.quota_view(&Quota::default()).unwrap();
 
+    let until = crate::store::shown_at(crate::store::parse_stamp("2026-12-14T00:00:00Z").unwrap());
     assert_eq!(
-        view.out.get("p-a").map(String::as_str),
-        Some("p-a depleted until 2026-12-14T00:00Z")
+        view.out.get("p-a"),
+        Some(&format!("p-a depleted until {until}"))
     );
     assert_eq!(chosen(&list, view).as_deref(), Some("b-1"));
 }

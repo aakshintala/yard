@@ -154,6 +154,9 @@ impl Store {
             )
             .optional()?;
         if let Some((live, state)) = live {
+            if self.owner_wake.get() {
+                self.mark_owner_caused(live)?;
+            }
             if state == "running" {
                 self.conn
                     .execute("UPDATE activations SET again = 1 WHERE id = ?1", [live])?;
@@ -172,8 +175,11 @@ impl Store {
             }
             return Ok(None);
         }
-        self.insert_activation(role, subject, ticket, uncapped, started_by, None, None)
-            .map(Some)
+        let id = self.insert_activation(role, subject, ticket, uncapped, started_by, None, None)?;
+        if self.owner_wake.get() {
+            self.mark_owner_caused(id)?;
+        }
+        Ok(Some(id))
     }
 
     /// Queue a new activation; `standup` is the stand-up it is a run of.
@@ -664,6 +670,10 @@ impl Store {
             // A status note is about a repo, not a ticket (t-1181).
             (SubjectKind::Status, Some(id)) => {
                 self.status_note(id)?;
+                None
+            }
+            (SubjectKind::StatusPrep, Some(id)) => {
+                self.status_prep(id)?;
                 None
             }
             _ => return Err(bad()),

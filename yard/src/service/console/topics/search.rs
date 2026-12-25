@@ -266,8 +266,16 @@ fn topic_json(
     words: &[String],
 ) -> Result<Value, StoreError> {
     let topic = &thread.topic;
+    // A role's Direct conversation itself is titled with the role's id, which
+    // the app shows by its display name; `line` holds a title a rename
+    // stored (t-1947).
+    let conversation = thread.standing.as_ref().filter(|_| !thread.inside);
+    let title = conversation.cloned().unwrap_or_else(|| topic.shown_title());
     // A standing topic is Direct with its role whatever else it is (t-1257).
     let place = match (thread.standing.as_ref(), &thread.work) {
+        _ if conversation.is_some() => {
+            json!({"kind": "direct", "name": "Direct", "slug": null, "hidden": false})
+        }
         (None, Some(work)) => json!({
             "kind": "work", "name": work.name, "slug": work.slug, "hidden": work.hidden,
         }),
@@ -302,7 +310,7 @@ fn topic_json(
     Ok(json!({
         "kind": "topic",
         "id": topic.root.id,
-        "title": topic.shown_title(),
+        "title": title,
         "place": place,
         "matches": hit.posts.len(),
         "line": {"post": best.id, "sender": best.sender, "text": text, "at": best.at.0},

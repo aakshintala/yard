@@ -8,6 +8,7 @@ impl Dispatcher {
     /// keeps what it had.
     pub(super) fn read_main(&self) {
         for repo in self.config.repos.keys() {
+            self.alert_finished_main(repo);
             let ci = self.lanes.main_ci(repo);
             if ci.is_ok() {
                 self.main_answered(repo);
@@ -20,9 +21,8 @@ impl Dispatcher {
                 },
                 Ok(BaseCi::Green) => false,
                 // A check still running is not red (#164), but one that has
-                // failed already is read: a counted failure makes main red,
-                // and an outside one alerts. With no failed check read, main
-                // keeps what it had.
+                // failed already is read: a counted failure makes main red.
+                // With no failed check read, main keeps what it had.
                 Ok(BaseCi::Pending) => match self.counted_red(repo, true) {
                     Some(red) => red,
                     None => continue,
@@ -89,14 +89,13 @@ impl Dispatcher {
     /// Whether main of `repo`, which GitHub reads as red, is red by the
     /// checks that count (`docs/design/repos.md`, section 4): a failed check
     /// among `main_checks`, or `required_checks` when that is empty. With
-    /// both empty every check counts. Each failed check outside the list
-    /// alerts flywheel once per check name a day, naming its run. `None`
-    /// when the failed checks cannot be read: main keeps what it had.
+    /// both empty every check counts. `None` when the failed checks cannot
+    /// be read: main keeps what it had. Outside failures are alerted by the
+    /// separate finished-run read.
     ///
     /// With `pending`, GitHub reads main as still running checks: a repo
     /// that names none keeps what it had, as before, and one that does reads
-    /// the checks that have failed, so an outside failure still alerts. With
-    /// none failed `None` keeps what main had.
+    /// the checks that have failed. With none failed `None` keeps what main had.
     fn counted_red(&self, repo: &str, pending: bool) -> Option<bool> {
         let Some(settings) = self.config.repos.get(repo) else {
             return (!pending).then_some(true);
@@ -117,35 +116,62 @@ impl Dispatcher {
         if failed.is_empty() {
             return (!pending).then_some(true);
         }
-        let (inside, outside): (Vec<_>, Vec<_>) =
-            failed.iter().partition(|check| named.contains(&check.name));
-        let now = self.clock.now().0;
-        let day = crate::store::format_at(Timestamp(now - now.rem_euclid(DAY_MS)));
-        let day = &day[..10];
-        for check in outside {
-            // The news first (console-api.md, "First line"); the first line
-            // up to the comma is the key that sends it once a day.
-            // The names are cut so the first line stays within 140 bytes; the
-            // body holds them whole.
-            let key = format!(
-                "The check `{}` failed on main of {} on {day} (UTC)",
-                cut_name(&check.name, 30),
-                cut_name(repo, 25)
-            );
-            let body = format!(
-                "{key}, but it does not make main red\n\nThe check `{}` failed on main of \
-                 {repo}. The run: {}. It is not in the repo's main_checks, so merges are not \
+        Some(failed.iter().any(|check| named.contains(&check.name)))
+    }
+
+    /// Outside failures are read from the latest finished run, not from
+    /// the head whose checks decide main's colour.
+    fn alert_finished_main(&self, repo: &str) {
+        let Some(settings) = self.config.repos.get(repo) else {
+            return;
+        };
+        let named = main_counted(&settings.main_checks, &settings.required_checks);
+        if named.is_empty() {
+            return;
+        }
+        let runs = match self.lanes.main_finished_run(repo) {
+            Ok(runs) => runs,
+            Err(error) => {
+                eprintln!("yardd: reading finished main run of {repo}: {error}");
+                return;
+            }
+        };
+        let day = self.store.today().date();
+        for run in runs {
+            for check in run
+                .failed
+                .iter()
+                .filter(|check| !named.contains(&check.name))
+            {
+                // The news first (console-api.md, "First line"); the first line
+                // up to the comma is the key that sends it once a day.
+                // The names are cut so the first line stays within 140 bytes; the
+                // body holds them whole.
+                let key = format!(
+                    "The check `{}` failed on main of {} on {day}",
+                    cut_name(&check.name, 30),
+                    cut_name(repo, 25)
+                );
+                let body = format!(
+                    "{key}, but it does not make main red\n\nThe check `{}` failed on main of \
+                 {repo} at commit {}. {}: {}. It is not in the repo's main_checks, so merges are not \
                  held for it.",
-                check.name,
-                check.named()
-            );
-            for role in self.store.outside_main_roles(repo).names() {
-                if let Err(error) = self.store.alert_once(role, None, &key, &body) {
-                    eprintln!("yardd: alerting {key}: {error}");
+                    check.name,
+                    run.commit.0,
+                    if run.run.is_some() {
+                        "The run"
+                    } else {
+                        "The check"
+                    },
+                    check.named()
+                );
+                for role in self.store.outside_main_roles(repo).names() {
+                    if let Err(error) = self.store.alert_once(role, None, &key, &body) {
+                        eprintln!("yardd: alerting {key}: {error}");
+                    }
                 }
             }
         }
-        Some(!inside.is_empty())
     }
 
     /// Keep `main:<repo>` (`docs/design/parks.md`, section 1). It opens when

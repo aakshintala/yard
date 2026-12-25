@@ -282,16 +282,15 @@ impl Channel {
     }
 }
 
-/// The channel on the stack. At most one is open: a place picked replaces the one before.
+/// The channel on the stack, the last opened. A place picked replaces the one before, so there is
+/// one, but for a role's page opened over its sheet on a narrow window ([`open_over`]).
 fn find(st: &mut State) -> Option<&mut Channel> {
-    let open = st.nav.entries().to_vec();
-    st.screens
-        .iter_mut()
-        .filter(|(id, _)| open.contains(id))
-        .find_map(|(_, s)| match s {
-            Screen::Channel(c) => Some(c),
-            _ => None,
-        })
+    let mut open = st.nav.entries().iter().rev().copied();
+    let last = open.find(|id| matches!(st.screen(*id), Screen::Channel(_)))?;
+    st.screens.iter_mut().find_map(|(id, s)| match s {
+        Screen::Channel(c) if *id == last => Some(c),
+        _ => None,
+    })
 }
 
 /// Shows a channel's new settings on its page, if it is open: the name at the top and the box,
@@ -412,6 +411,20 @@ pub fn open_bare(st: &mut State, place: Place) {
 }
 
 fn open_as(st: &mut State, place: Place, bare: bool) {
+    let c = build(st, place, bare);
+    super::open_place(st, Screen::Channel(c));
+    load(st, None);
+}
+
+/// Opens `place` over the screens there, on a narrow window: Back returns to the one on top.
+pub(super) fn open_over(st: &mut State, place: Place) {
+    let c = build(st, place, false);
+    super::push(st, Screen::Channel(c));
+    load(st, None);
+}
+
+/// The page of `place`, with the draft and files it was left with.
+fn build(st: &mut State, place: Place, bare: bool) -> Channel {
     let nav = home::nav(st).cloned();
     let saved = crate::prefs::get::<Saved>(&st.prefs, &place.key());
     let mut c = Channel::new(place, nav, saved);
@@ -421,8 +434,7 @@ fn open_as(st: &mut State, place: Place, bare: bool) {
     }
     c.files = attach::restored(st, &c.place.key());
     c.unsure = crate::prefs::get::<Unsure>(&st.prefs, &c.place.unsure_key());
-    super::open_place(st, Screen::Channel(c));
-    load(st, None);
+    c
 }
 
 /// The files of the open channel's draft, and where they are kept.
@@ -539,6 +551,18 @@ fn landed(
         st.landed += 1;
     }
     let Some(c) = find(st).filter(|c| c.place.key() == asked.key()) else {
+        // A page under another one takes no answer: it reads again once it is on top.
+        for (_, s) in &mut st.screens {
+            if let Screen::Channel(c) = s
+                && c.place.key() == asked.key()
+            {
+                c.older &= before.is_none();
+                if before.is_none() && c.round == round {
+                    c.fresh = None;
+                    c.pull_busy = false;
+                }
+            }
+        }
         return;
     };
     let mut sent = false;

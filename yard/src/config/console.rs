@@ -83,14 +83,17 @@ pub struct Console {
     #[serde(default)]
     pub signed_writes: bool,
     /// The role that places the owner's new threads, and that opens
-    /// streams and places threads beside the owner. Default `surveyor`.
-    #[serde(default = "triage")]
-    pub triage: String,
+    /// streams and places threads beside the owner. Unset, the role
+    /// `[tickets] unknown_filer` names; read it through
+    /// [`crate::config::Config::triage`].
+    #[serde(default)]
+    pub triage: Option<String>,
     /// The tokens a Summarise press takes from the day's cap, and the most
     /// its job may use before `yardd` stops it (console-api.md, Summarise).
     #[serde(default = "summary_reserve_tokens")]
     pub summary_reserve_tokens: u64,
-    /// The tokens summary jobs started in one UTC day may be charged.
+    /// The tokens summary jobs started in one day of the owner's time
+    /// zone may be charged.
     #[serde(default = "max_summary_tokens_per_day")]
     pub max_summary_tokens_per_day: u64,
     /// The role that reads the owner's reply to a post from `yardd` when
@@ -339,13 +342,6 @@ fn silent_minutes() -> u32 {
 
 fn stuck_minutes() -> u32 {
     DEFAULT_STUCK_MINUTES
-}
-
-/// `[console] triage` when none is given.
-pub const DEFAULT_TRIAGE: &str = "surveyor";
-
-fn triage() -> String {
-    DEFAULT_TRIAGE.to_string()
 }
 
 fn session_days() -> u32 {

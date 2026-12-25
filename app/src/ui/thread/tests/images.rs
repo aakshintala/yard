@@ -75,6 +75,10 @@ fn an_image_opens_full_size_and_back_closes_it_on_the_phone_and_the_mac() {
         let full = rect(&rt, "image-full");
         assert!(full[2] > size.0 * 0.8 && full[2] <= size.0, "fitted to the width: {full:?}");
         assert!((full[2] / full[3] - 2.0).abs() < 0.01, "its shape kept: {full:?}");
+        #[cfg(target_os = "linux")]
+        let name = format!("{name}-linux");
+        #[cfg(target_os = "linux")]
+        let name = name.as_str();
         compare(&mut rt, name);
         crate::ui_tests::tap(&mut rt, "back");
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));

@@ -304,6 +304,25 @@ fn private_dir(name: &str) -> PathBuf {
     unreachable!()
 }
 
+/// `text`, the example config and what a test adds, less the example's
+/// `[roles]` and its table of flywheel or switchyard where the test adds its
+/// own.
+fn own_roles(mut text: String) -> String {
+    for part in [
+        "\n[roles]\nstandup_chair = \"surveyor\"\n",
+        "\n[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n",
+        "\n[roles.switchyard]\nactivations = false\nratifier = \"surveyor\"\n\
+         may = [\"workflows\"]\n",
+    ] {
+        assert!(text.contains(part), "yard.example.toml has no {part}");
+        let header = part.split_inclusive(']').next().unwrap_or(part);
+        if text.matches(&format!("{header}\n")).count() > 1 {
+            text = text.replacen(part, "\n", 1);
+        }
+    }
+    text
+}
+
 struct World {
     dir: PathBuf,
     config_path: PathBuf,
@@ -330,7 +349,7 @@ impl World {
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
             .replace("worker_listen = \"100.64.0.1:7879\"\n", "");
         let config_path = dir.join("yard.toml");
-        std::fs::write(&config_path, edit(example.to_string())).unwrap();
+        std::fs::write(&config_path, own_roles(edit(example))).unwrap();
         let config = Config::load(&config_path).unwrap();
         let socket = config.service.socket.as_os_str().len();
         assert!(

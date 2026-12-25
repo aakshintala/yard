@@ -7,7 +7,7 @@
   canary.py report [--days N] [--series FILE] [--config FILE] [--baseline NAME]
 
 `run` gives one small coding task to each driver of yard's harness crate
-(claude, fiber, muse), one real session per driver, grades the file the
+(claude, fiber, muse, grok), one real session per driver, grades the file the
 session wrote against the task's hidden cases, and appends one row per
 driver to the series file (JSON lines). The day's task rotates by date;
 `--full` runs all three. Without `--runner` it builds the harness crate's

@@ -6,7 +6,11 @@
 //! standard input), a message is written to it and its sender waits until
 //! the stream shows the model was given it (`sent`), or the attempt ends
 //! first (`held`). With no channel a message is `held` at once. A held
-//! message is given in one more turn of the session before the run's end.
+//! message is given in one more turn of the session before the run's end,
+//! except one that starts with [`NO_MORE_TURN`]: it is written to a live
+//! channel like any other, without the mark, but answered `held` and dropped
+//! when the model was not given it, its sender giving it to a later run
+//! (roles.md section 10, "Boundaries").
 //!
 //! A channel is written by a thread of its own, from a queue, so the inbox's
 //! lock is never held across a write that can block (a full pipe) and the
@@ -16,12 +20,17 @@ use crate::Sent;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+/// Before a message's text: the run is owed no further turn for it.
+pub const NO_MORE_TURN: char = '\u{1e}';
+
 /// Writes one message to the live channel.
 pub(crate) type Channel = Box<dyn FnMut(&str) -> std::io::Result<()> + Send>;
 
 struct Message {
     id: u64,
     text: String,
+    /// Whether it may be given in one more turn when not given mid-run.
+    again: bool,
     /// The waiting sender, until it has its answer.
     reply: Option<mpsc::Sender<Sent>>,
 }
@@ -49,9 +58,11 @@ struct State {
 impl State {
     fn message(&mut self, text: &str, reply: Option<mpsc::Sender<Sent>>) -> Message {
         self.next += 1;
+        let marked = text.strip_prefix(NO_MORE_TURN);
         Message {
             id: self.next,
-            text: text.to_string(),
+            text: marked.unwrap_or(text).to_string(),
+            again: marked.is_none(),
             reply,
         }
     }
@@ -70,8 +81,13 @@ impl State {
     }
 
     /// Keep `message` to be given at a turn's end, in the order it was
-    /// accepted: a write can fail after a later message was held.
-    fn hold(&mut self, message: Message) {
+    /// accepted: a write can fail after a later message was held. One owed
+    /// no further turn is answered and dropped.
+    fn hold(&mut self, mut message: Message) {
+        if !message.again {
+            message.answer(Sent::Held);
+            return;
+        }
         let at = self.waiting.partition_point(|m| m.id < message.id);
         self.waiting.insert(at, message);
     }
@@ -164,7 +180,9 @@ impl Inbox {
         true
     }
 
-    /// A turn ended. True while a written message is unread: the channel
+    /// A turn ended. A marked message not seen to be read is answered `held`
+    /// and dropped: it keeps no channel open. True while another written
+    /// message is unread: the channel
     /// stays open and the harness reads it in a further turn. Otherwise the
     /// channel is dropped, so the attempt can end, and with nothing waiting
     /// the inbox closes in the same step, unless the turn failed in a way
@@ -173,6 +191,12 @@ impl Inbox {
     pub(crate) fn turn_ended(&self, resumes: bool) -> bool {
         let mut state = self.lock();
         state.flush();
+        state.written.retain_mut(|message| {
+            if !message.again {
+                message.answer(Sent::Held);
+            }
+            message.again
+        });
         if !state.written.is_empty() {
             return true;
         }
@@ -203,6 +227,16 @@ impl Inbox {
         }
         let mut messages = std::mem::take(&mut state.written);
         messages.append(&mut state.waiting);
+        messages.retain_mut(|m| {
+            if !m.again {
+                m.answer(Sent::Held);
+            }
+            m.again
+        });
+        if messages.is_empty() {
+            state.closed = true;
+            return None;
+        }
         messages.sort_by_key(|m| m.id);
         let mut taken: Vec<String> = Vec::new();
         for mut message in messages {
@@ -238,6 +272,50 @@ mod tests {
         assert_eq!(inbox.take_waiting(), Some(vec!["a".to_string()]));
         assert_eq!(inbox.take_waiting(), None);
         assert_eq!(inbox.send("b"), Sent::Ended);
+    }
+
+    #[test]
+    fn a_marked_message_is_written_without_its_mark_and_costs_no_further_turn() {
+        let marked = format!("{NO_MORE_TURN}a");
+        let inbox = Arc::new(Inbox::default());
+        assert_eq!(inbox.send(&marked), Sent::Held);
+        assert_eq!(inbox.take_waiting(), None);
+
+        let inbox = Arc::new(Inbox::default());
+        let (wrote, written) = mpsc::channel::<String>();
+        inbox.attach(Box::new(move |t| {
+            wrote.send(t.to_string()).unwrap();
+            Ok(())
+        }));
+        let answer = inbox.submit(&marked);
+        assert_eq!(written.recv().unwrap(), "a");
+        inbox.detach();
+        assert_eq!(answer.recv().unwrap(), Sent::Held);
+        assert_eq!(inbox.take_waiting(), None);
+    }
+
+    /// A turn that ends before a marked message is seen read gives it no
+    /// further one: it is `held`, and the channel goes. A message beside it
+    /// without the mark still keeps the channel open.
+    #[test]
+    fn a_marked_message_unread_at_a_turns_end_keeps_no_channel_open() {
+        let marked = format!("{NO_MORE_TURN}a");
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Box::new(|_| Ok(())));
+        let answer = inbox.submit(&marked);
+        assert!(!inbox.turn_ended(false));
+        assert_eq!(answer.try_recv(), Ok(Sent::Held));
+        assert_eq!(inbox.submit("late").recv().unwrap(), Sent::Ended);
+
+        let inbox = Arc::new(Inbox::default());
+        inbox.attach(Box::new(|_| Ok(())));
+        let answer = inbox.submit(&marked);
+        let plain = inbox.submit("b");
+        assert!(inbox.turn_ended(false));
+        assert_eq!(answer.try_recv(), Ok(Sent::Held));
+        assert!(plain.try_recv().is_err());
+        inbox.detach();
+        assert_eq!(inbox.take_waiting(), Some(vec!["b".to_string()]));
     }
 
     #[test]

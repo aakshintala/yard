@@ -343,6 +343,9 @@ impl LiveJobRunner {
         if let (Some(sends), Some(key)) = (&self.config.send_dir, dir.file_name()) {
             command.arg("--send-socket").arg(sends.join(key));
         }
+        if let Some(uid) = self.config.sender_uid {
+            command.arg("--sender-uid").arg(uid.to_string());
+        }
         command.env("PATH", &self.config.path);
         if kind == JobKind::Activation {
             let mut git = self.git.clone();
@@ -803,6 +806,16 @@ impl LiveJobRunner {
         if model
             && !session_stopped
             && let Some(note) = end_started(&dir, false, None, None)
+        {
+            let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
+        }
+        // A Fiber session's commands go by its mark, which a job that resumed
+        // the session shares: a job that recorded its end already ended its
+        // own, and a late stop of it must not end the later job's.
+        if model
+            && !session_stopped
+            && read(&exit)?.is_none()
+            && let Some(note) = end_fiber(&dir)
         {
             let _ = supervise::append(&dir.join("stderr"), &format!("\nyard: {note}\n"));
         }

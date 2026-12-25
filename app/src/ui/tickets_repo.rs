@@ -65,7 +65,7 @@ fn short(full: &str) -> &str {
 
 /// A repository as the switch and the rows name it: the name after the slash, its first letter
 /// capital; the whole `owner/name` when another in `seen` has that name too.
-fn name(full: &str, seen: &[String]) -> String {
+pub(in crate::ui) fn name(full: &str, seen: &[String]) -> String {
     let own = short(full);
     if seen
         .iter()

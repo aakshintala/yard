@@ -49,7 +49,11 @@ fn three_reminders_of_one_sweep_share_a_run_and_on_time_starts_its_own() {
     let brief = brief(&h);
     for one in &three {
         assert!(
-            brief.contains(&format!("{} when {}", one.name(), one.trigger)),
+            brief.contains(&format!(
+                "{} when {}",
+                one.name(),
+                crate::store::shown_trigger(&one.trigger)
+            )),
             "{brief}"
         );
     }
@@ -317,7 +321,7 @@ fn restore_puts_a_batch_back_whole() {
             text.contains(&format!(
                 "{} when {}: {}",
                 one.name(),
-                one.trigger,
+                crate::store::shown_trigger(&one.trigger),
                 one.text
             )),
             "{}: {text}",

@@ -383,7 +383,7 @@ Paths are relative to `yard/`. A path marked new does not exist yet. Each ticket
 
 Ticket 7's tests count a first run from the send of `make`, its answer lost. Ticket 11's tests price a `small` and a `large` machine from one rate, take no running time from the service's seconds, and start nothing when the rate is missing.
 
-Adding another service later is ticket 11 again, plus its row in section 6.
+Adding another service later is ticket 11 again, plus its row in section 6. Its guide and the tests every adapter must pass are release.md section 6.
 
 ## 8. Rejected
 

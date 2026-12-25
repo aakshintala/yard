@@ -653,16 +653,19 @@ pub(super) fn pipeline_rank(kind: JobKind) -> usize {
 /// which is `deep` when a role ran it again.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Tiers {
-    pub(super) tier: crate::types::Tier,
-    pub(super) diagnose: crate::types::Tier,
+    pub(super) set: crate::types::Tier,
+    pub(super) raised: Option<crate::types::Tier>,
+    pub(super) diagnose_deep: bool,
 }
 
 impl Tiers {
     pub(super) fn of(self, kind: JobKind) -> crate::types::Tier {
-        match kind {
-            JobKind::Diagnose => self.diagnose,
-            _ => self.tier,
+        Facts {
+            raised: self.raised,
+            diagnose_deep: self.diagnose_deep,
+            ..Default::default()
         }
+        .job_tier(self.set, kind)
     }
 }
 

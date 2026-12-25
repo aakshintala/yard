@@ -251,9 +251,9 @@ fn forty_symlinks_resolve_and_forty_one_are_refused() {
 fn configured_stores_through_two_names_take_one_lock() {
     let dir = dir("configured");
     let real =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let alias =
-        crate::config::Config::parse(&crate::config::testing::text("alias.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("alias.db"), &dir).unwrap();
     std::os::unix::fs::symlink(&real.database, &alias.database).unwrap();
     let clock = || -> std::sync::Arc<dyn crate::ports::clock::Clock> {
         std::sync::Arc::new(crate::ports::clock::SystemClock)

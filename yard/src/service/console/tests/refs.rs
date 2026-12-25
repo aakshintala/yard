@@ -14,7 +14,7 @@ fn filed_from(world: &World, topic: i64, title: &str) -> TicketId {
 
 /// A ticket titled `title` filed by a flywheel activation of `subject`.
 pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
-    let mut routing = crate::store::ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     let on = crate::store::Activating {
         wake_on: Vec::new(),
         max_parallel: 4,

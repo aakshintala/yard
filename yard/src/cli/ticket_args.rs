@@ -78,8 +78,8 @@ pub enum TicketCommand {
     /// again at diagnose.
     Reopen(TicketReopenArgs),
 
-    /// Set a ticket's review tier. The conductor may raise it to deep later,
-    /// when the diff touches a deep path; a tier here never lowers that.
+    /// Set the tier for build, fix and review models. A conductor raise for a
+    /// deep path changes reviews only and never lowers the tier a role set.
     Tier(TicketTierArgs),
 
     /// Change an open ticket's title or body. Any role or admin may, whoever
@@ -637,7 +637,7 @@ pub struct MarkArgs {
 pub struct HoldArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
-    /// Until 00:00 UTC of this day, YYYY-MM-DD; replaces any date hold.
+    /// Until 00:00 of this day in the owner's time zone, YYYY-MM-DD; replaces any date hold.
     /// With --clear, no day. With --merge-only, a one-shot trigger
     /// (`ticket:<id>:merged`, `main:<owner>/<name>:green:<sha>` and the rest)
     /// that clears the merge hold when it fires, with no run.

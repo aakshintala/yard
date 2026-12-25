@@ -139,7 +139,7 @@ pub struct Moved {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Hold {
-    /// Until 00:00 UTC of a date: `until` is that instant.
+    /// Until 00:00 of a date in the owner's time zone: `until` is that instant.
     Date { until: Timestamp },
     /// Until a sighting comment lands on the ticket's issue.
     Sighting,

@@ -16,6 +16,25 @@ use crate::ui_tests::{
     until,
 };
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_refused_question_card_link_shows_a_notice() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, 10, |thread| {
+        post(thread, 18)["question"]["context"] = json!(["[Card link](javascript:bad)"]);
+    });
+    let mut rt = opened(&fake, TALL, 10);
+    assert_eq!(
+        rt.accessibility_action_by_role("link", "Card link", rune::rune_a11y::Action::Click, None),
+        Ok(true)
+    );
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        read(&mut rt, |st| st.notice.as_ref().map(|n| n.0.clone())).as_deref(),
+        Some("Couldn't open the link.")
+    );
+}
+
 /// Tall enough that a thread's last posts and the reply box are all in sight.
 const TALL: (f32, f32) = (390.0, 2400.0);
 

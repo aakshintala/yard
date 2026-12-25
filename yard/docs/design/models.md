@@ -51,12 +51,21 @@ deep   = [{ model = "<large-model>",  family = "a", provider = "p1" }]
 | Rule | Detail |
 |---|---|
 | Form | A step's value is a list (one list for every tier, as above) or a table with all three of `small`, `normal` and `deep`, each a list. A table missing a tier fails config load |
-| Which tier | The ticket's tier when the job starts. A ticket is `normal` until a role sets its tier (`yard ticket tier`) or the conductor raises it to `deep` for a diff under a deep path, so a build can run at `normal` and its fixes at `deep` |
+| Which tier | The tier a role set when the job starts, initially `normal`. A diff under a deep path raises the tier for `review` (including conflict-resolution review), `review-behaviour` and `verify` to the higher of the set tier and the raise. Every other model job uses the set tier; `yard ticket tier` applies to the next job |
 | Inside the tier | The list is walked by the rules of section 3, quota included. Quota never moves a job to another tier's list: with no entry of its tier able to run, the ticket waits (section 4) |
 | The default config | `build` and `fix` by tier, a small, a medium and a large model of one family; `questions`, `diagnose`, `merge` and `check-repair` stay single lists |
 | Reviews | Under `review_family = "different"` (below), the rule that a review list holds a family outside the author's is checked against the build and fix lists of every tier |
 | The `summarise` step | Optional (console-api.md (Summarise)). A thread's summary job takes its `small` list, as a small job. With no `summarise` key it takes the `fix` step's, since the default config gives the review steps no tiers to take the lowest from |
 | Changing a list | A PR that changes a step's list links a bench report (bench.md section 7), or says why none was run |
+
+### When a role rates a ticket `deep`
+
+A role rates a ticket `deep` only when one of these is true, and the ticket says which:
+- it is a design;
+- it must be right in several parts of the code at once, such as a migration with running jobs, or a change to the order of pipeline steps;
+- a build at `normal` has already failed on it.
+
+A long spec, app work or a file under `deep_paths` is not a reason.
 
 Quota never falls through to a cheaper tier: a deep ticket built on the small model fails review rounds that cost more than the wait.
 
@@ -82,6 +91,8 @@ The order is the preference: the first entry is the model wanted when quota is n
 | `"prefer_different"` | The family is a preference. Such a job takes the first usable entry of another family, and an author's when none is usable. Config load checks no family rule, so lists holding one family load: someone with one subscription can run yard |
 
 Under either value a review is a fresh session: it never resumes the session of a build or fix job.
+
+A repo may set its own with `[repos."<owner>/<name>"] review`, which takes these two values and `"off"` (repo-policy.md section 1; **not built**). Unset, this setting holds. Config load then checks the family rule if any repo that is on asks for `"different"`.
 
 Under `"different"`, config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
 

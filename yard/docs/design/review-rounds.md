@@ -359,6 +359,19 @@ The wait itself needs nothing new: the CI wait already blocks until every check 
 
 A CI failure only in a repo's `mac_checks` uses the same mark and move before its fix job, and parks `ci_failed` with no connected Mac host (repos.md section 2, `mac_checks`; t-940).
 
+**In a repo with `no_ci`** (code-hosts.md section 4; D-1994-1; **not built**) there is no CI job to name, and the rest of this section stands:
+
+| Diagnosis | Proof |
+|---|---|
+| `local: true` | The reproduction, kept as a test, passes in yard's own check on the fixed head |
+| `local: false`, `host` named | The same, on that host |
+| `local: false`, no `host` | Parks `no_ci_job` at `diagnose`. The moves are to waive the proof with a reason, or to close |
+| `ci_job` given | `yard job end` refuses the form: "This repo has no CI: name a `host`, or leave both empty". `yard unpark --ci-job` is refused the same way. The diagnosis brief for such a repo does not offer one |
+
+A repo whose own check runs nothing (`check = "true"`) would pass with the bug still there. There yard runs the diagnosis's `command` once itself, on the head to be merged, as it runs a check: on the diagnosed host, in a build slot, before the first push. It records `proof.done` {`command`, `head`, `host`, `exit`, `log`}. An exit other than 0 is a failed check and goes to the fix job. The run is good for that head and for one a merge of main leaves with a byte-identical diff (move.md, the carry rule); any other new head runs it again. The merge step refuses a bug's head with no such record and no waiver.
+
+A diagnosis there must give a `command` that fails on the bug and exits 0 without it; `yard job end` refuses one with `command` empty.
+
 ### 2d. The question pass for a `task` ticket
 
 The predictors from Evidence, and where each is answered:
@@ -367,7 +380,7 @@ The predictors from Evidence, and where each is answered:
 |---|---|
 | An unconfirmed cause | Section 2a, for bugs. A `task` has no cause to confirm |
 | A bug that shows only on a platform the gate does not run | Section 2c |
-| A change to test seams or the gate's own rules | `[repos.<name>] deep_paths` raises the review tier (`tier.raised`) when configured for those paths; no question |
+| A change to test seams or the gate's own rules | `[repos.<name>] deep_paths` raises the review and verify tier (`tier.raised`) when configured for those paths, not the build or fix tier; no question |
 | New behaviour the area's document does not cover | The question pass, below |
 | A fix mixed with the check that proves it | The question pass, below |
 
@@ -515,6 +528,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | `src/conductor/event.rs` | `review.done` `findings` | The blocking findings' ids only |
 | contracts.md Store, yard query | Tables `yard query` reads | Adds `reviews` and `findings` |
 | spec 4.5 | "Every finding blocks" | "Every blocking finding blocks"; a note is posted on the PR, never a fix |
+| `src/conductor/event.rs` | new | `proof.done` {`command`, `head`, `host`, `exit`, `log`} (t-1994; not built) |
 
 ## Old amendment numbers
 

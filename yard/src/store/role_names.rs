@@ -12,6 +12,7 @@ use super::cards::cap;
 use super::commitments::YARDD;
 use super::posts::OWNER;
 use super::{Store, StoreError};
+use crate::types::TicketId;
 
 /// The most characters a display name may have.
 pub const ROLE_NAME_MAX: usize = 24;
@@ -123,17 +124,34 @@ impl Store {
     }
 
     /// The retired roles, by id, when `roles` are the configured ones: each
-    /// name but `owner` that still has a picture, a display name or a picked
-    /// mark (console-api.md, `GET /api/nav`, `retired`).
+    /// name that has posted, or that still has a picture, a display name or
+    /// a picked mark (console-api.md, `GET /api/nav`, `retired`). `owner`,
+    /// `admin`, `yardd`, `lane`, a ticket's own sender (`t-<n>`) and a lane
+    /// (`lane-t-<n>`, which posted before lanes were refused) are senders
+    /// that were never roles.
     pub fn retired_roles(&self, roles: &[&str]) -> Result<BTreeSet<String>, StoreError> {
+        // Each step seeks the next sender, past the other posts of this one,
+        // on the index `posts_sender` and by its expression.
         let mut statement = self.conn.prepare(
-            "SELECT name FROM pictures UNION SELECT role FROM role_names \
+            "WITH RECURSIVE senders (name) AS (
+                 SELECT (SELECT sender || '' FROM posts ORDER BY sender || '' LIMIT 1)
+                 UNION ALL
+                 SELECT (SELECT p.sender || '' FROM posts p
+                         WHERE p.sender || '' > senders.name ORDER BY p.sender || '' LIMIT 1)
+                 FROM senders WHERE senders.name IS NOT NULL)
+             SELECT name FROM senders WHERE name IS NOT NULL
+             UNION SELECT name FROM pictures UNION SELECT role FROM role_names
              UNION SELECT role FROM role_marks",
         )?;
         let mut held: BTreeSet<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
-        held.retain(|name| name != OWNER && !roles.contains(&name.as_str()));
+        held.retain(|name| {
+            let ticket = name.strip_prefix("lane-").unwrap_or(name);
+            ![OWNER, "admin", YARDD, "lane"].contains(&name.as_str())
+                && ticket.parse::<TicketId>().is_err()
+                && !roles.contains(&name.as_str())
+        });
         Ok(held)
     }
 

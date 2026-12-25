@@ -17,7 +17,7 @@ fn store() -> (Store, Arc<FakeClock>) {
     let (store, clock) = crate::store::testing::store();
     let mut routing = crate::store::testing::routing();
     // All reachable, so an alert goes to its role and not to the owner.
-    for role in crate::config::DEFAULT_ROLES {
+    for role in crate::config::testing::ROLES {
         let activating = Activating {
             wake_on: Vec::new(),
             max_parallel: 30,

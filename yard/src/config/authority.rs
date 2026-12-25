@@ -261,9 +261,9 @@ mod tests {
         std::fs::write(dir.join("charter.md"), charter).unwrap();
         let text = format!(
             "{}\n[roles]\n{roles}\n[roles.coordinator]\ncharter = \"charter.md\"\n",
-            testing::text("yard.db")
+            testing::full("yard.db")
         );
-        Config::parse(&text, dir).map_err(|error| error.to_string())
+        crate::config::testing::parse(&text, dir).map_err(|error| error.to_string())
     }
 
     #[test]
@@ -340,22 +340,25 @@ mod tests {
         let text = format!(
             "{}\n[roles]\nauthority = \"authority.md\"\n\n[roles.coordinator]\n\
              charter = \"charter.md\"\n",
-            testing::text("yard.db")
+            testing::full("yard.db")
         );
-        let error = Config::parse(&text, dir.path()).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&text, dir.path())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("is the authority file"), "{error}");
     }
 
     #[test]
     fn a_charter_over_its_cap_or_budgets_past_the_brief_cap_fail_config_load() {
-        let full = testing::text("yard.db");
+        let full = testing::full("yard.db");
         let dir = crate::testing::TempDir::new("charter", "cap");
         let charter = "x".repeat(101 - testing::MAY_DECIDE.len()) + testing::MAY_DECIDE;
         std::fs::write(dir.path().join("charter.md"), charter).unwrap();
         let full = full + &testing::authority(dir.path());
         let table =
             |more: &str| format!("{full}\n[roles.coordinator]\ncharter = \"charter.md\"\n{more}");
-        let config = Config::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
+        let config =
+            crate::config::testing::parse(&table("charter_max_bytes = 115\n"), dir.path()).unwrap();
         let role = config.role("coordinator");
         assert_eq!(role.charter, Some(dir.path().join("charter.md")));
         assert_eq!(
@@ -363,7 +366,8 @@ mod tests {
             (6000, 98304)
         );
         // The cap holds the rendered part: the file and its 14-byte heading.
-        let error = Config::parse(&table("charter_max_bytes = 114\n"), dir.path()).unwrap_err();
+        let error = crate::config::testing::parse(&table("charter_max_bytes = 114\n"), dir.path())
+            .unwrap_err();
         assert!(
             error.to_string().contains("101 bytes")
                 && error
@@ -383,12 +387,17 @@ mod tests {
             "lessons_always_max_bytes",
         ] {
             for small in [0, 1, 511] {
-                let error = Config::parse(&table(&format!("{key} = {small}\n")), dir.path());
+                let error = crate::config::testing::parse(
+                    &table(&format!("{key} = {small}\n")),
+                    dir.path(),
+                );
                 let error = error.unwrap_err().to_string();
                 assert!(error.contains(&format!("{key} is {small}")), "{error}");
             }
         }
-        let error = Config::parse(&table("subject_max_bytes = 29100\n"), dir.path()).unwrap_err();
+        let error =
+            crate::config::testing::parse(&table("subject_max_bytes = 29100\n"), dir.path())
+                .unwrap_err();
         let error = error.to_string();
         assert!(error.contains("subject_max_bytes 29100"), "{error}");
         assert!(error.contains("headlines_max_bytes 3000"), "{error}");
@@ -400,11 +409,13 @@ mod tests {
             "{error}"
         );
         let raised = table("subject_max_bytes = 29100\nbrief_max_bytes = 101400\n");
-        assert!(Config::parse(&raised, dir.path()).is_ok());
+        assert!(crate::config::testing::parse(&raised, dir.path()).is_ok());
         // The improve brief's input budgets, the charter's among them,
         // hold to improve_brief_max_bytes (roles.md section 4).
         let low = table("improve_brief_max_bytes = 143999\n");
-        let error = Config::parse(&low, dir.path()).unwrap_err().to_string();
+        let error = crate::config::testing::parse(&low, dir.path())
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("owner 16000"), "{error}");
         assert!(error.contains("charter 12000"), "{error}");
         assert!(error.contains("authority 6000"), "{error}");
@@ -413,13 +424,13 @@ mod tests {
             "{error}"
         );
         let exact = table("improve_brief_max_bytes = 144000\nimprove_every_hours = 0\n");
-        let parsed = Config::parse(&exact, dir.path()).unwrap();
+        let parsed = crate::config::testing::parse(&exact, dir.path()).unwrap();
         assert_eq!(parsed.role("coordinator").improve_every_hours, 0);
         // Two budgets at the largest integer a config holds refuse, naming
         // the budgets and the sum, rather than overflow the sum.
         let huge = i64::MAX;
         let wrapped = format!("subject_max_bytes = {huge}\ndecisions_max_bytes = {huge}\n");
-        let error = Config::parse(&table(&wrapped), dir.path()).unwrap_err();
+        let error = crate::config::testing::parse(&table(&wrapped), dir.path()).unwrap_err();
         let error = error.to_string();
         assert!(
             error.contains(&format!("subject_max_bytes {huge}")),

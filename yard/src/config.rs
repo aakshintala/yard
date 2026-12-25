@@ -85,7 +85,9 @@ pub struct Config {
     /// placement go to the earlier.
     #[serde(skip)]
     pub host_order: Vec<String>,
-    pub github: GitHub,
+    /// `[github]`: absent until GitHub is connected, which it may be only
+    /// while `[repos]` is empty (`docs/design/setup.md`, section 8).
+    pub github: Option<GitHub>,
     pub jobs: Jobs,
     pub models: Models,
     /// The programs model jobs run in, by harness name
@@ -147,8 +149,8 @@ pub struct Config {
     /// empty `unknown_filer` fails the load below.
     #[serde(default)]
     pub tickets: Tickets,
-    /// Per-role settings, by role name. A role with no table takes the
-    /// defaults. The roles are its keys and [`DEFAULT_ROLES`].
+    /// Per-role settings, by role name. The roles are its keys, and no
+    /// other name is one.
     #[serde(default)]
     pub roles: Option<BTreeMap<String, Role>>,
     /// The names of `[roles]` in the order the file gives them: the order
@@ -333,9 +335,20 @@ fn with_role_files(
 #[cfg(test)]
 pub(crate) mod testing {
     pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file, rules_file};
+    /// The roles of `yard.example.toml`.
+    pub(crate) const ROLES: [&str; 3] = ["surveyor", "flywheel", "switchyard"];
+    /// Its `[roles]` and the roles' tables, as it writes them.
+    const HEAD: &str = "[roles]\nstandup_chair = \"surveyor\"\n";
+    const TABLES: [&str; 3] = [
+        "[roles.surveyor]\nactivations = false\nratifier = \"flywheel\"\n",
+        "[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n",
+        "[roles.switchyard]\nactivations = false\nratifier = \"surveyor\"\n\
+         may = [\"workflows\"]\n",
+    ];
+
     /// The example config, `yard.example.toml`, with `database` as its
-    /// database.
-    pub(crate) fn text(database: &str) -> String {
+    /// database: what a test that needs no other roles loads.
+    pub(crate) fn full(database: &str) -> String {
         // A single-host config: the example is the box's, with a worker.
         let example = include_str!("../yard.example.toml")
             .replace("worker_token = \"keys/lane-host.token\"\n", "")
@@ -345,6 +358,114 @@ pub(crate) mod testing {
             &format!("database = \"{database}\""),
             1,
         )
+    }
+
+    /// `text` as a new install has it: no repo and no `[github]`.
+    pub(crate) fn unconnected(text: &str) -> String {
+        let mut kept = String::new();
+        let mut drop = false;
+        for line in text.lines() {
+            if line.starts_with('[') {
+                let name = line.trim_start_matches('[');
+                drop = name.starts_with("repos.") || name.starts_with("github");
+            }
+            if !drop {
+                kept.push_str(line);
+                kept.push('\n');
+            }
+        }
+        kept.push_str("[repos]\n");
+        kept
+    }
+
+    /// [`full`] with no role, for a test that names all of its own. It loads
+    /// only with a table for each role its text names.
+    pub(crate) fn text(database: &str) -> String {
+        let mut text = full(database);
+        for part in [HEAD].into_iter().chain(TABLES) {
+            assert!(text.contains(part), "yard.example.toml has no {part}");
+            text = text.replacen(part, "", 1);
+        }
+        text
+    }
+
+    /// [`text`] with each role it names as `role`, for a test whose roles
+    /// are exactly the ones it writes.
+    pub(crate) fn only(database: &str, role: &str) -> String {
+        let mut text = text(database);
+        for (key, old) in [("role", "flywheel"), ("unknown_filer", "surveyor")] {
+            let line = format!("\n{key} = \"{old}\"\n");
+            assert!(text.contains(&line), "yard.example.toml has no {line}");
+            text = text.replacen(&line, &format!("\n{key} = \"{role}\"\n"), 1);
+        }
+        text
+    }
+
+    /// `text`, which is [`full`] and what a test adds, less the example's
+    /// `[roles]` when the test writes its own, and less the example's table
+    /// of each role the test writes one for. A `[roles]` of the test's that
+    /// names no stand-up chair keeps the example's, and so does a role's
+    /// table that names no ratifier.
+    pub(crate) fn own_roles(text: &str) -> String {
+        let mut text = text.to_string();
+        for part in [HEAD].into_iter().chain(TABLES) {
+            let header = part.split_inclusive('\n').next().unwrap_or(part);
+            let own = format!("\n{header}");
+            if text.matches(&own).count() > 1 {
+                text = text.replacen(part, "", 1);
+                let ratifier = part.lines().find(|line| line.starts_with("ratifier = "));
+                let table = text.split_once(&own).map_or("", |(_, after)| after);
+                let table = table.split("\n[").next().unwrap_or("");
+                if let Some(line) = ratifier.filter(|_| !table.contains("ratifier = ")) {
+                    text = text.replacen(&own, &format!("{own}{line}\n"), 1);
+                }
+            }
+        }
+        if !text.contains("\nstandup_chair = ") {
+            text = text.replacen("\n[roles]\n", &format!("\n{HEAD}"), 1);
+        }
+        text
+    }
+
+    /// `text`, a whole config, with each `[alerts]` key it leaves out that has
+    /// no repo's role as its default naming who acts on it in the example's
+    /// team, for a test of what that role then has.
+    pub(crate) fn team_alerts(text: &str) -> String {
+        const KEYS: [&str; 9] = [
+            "host = \"switchyard\"",
+            "github_repo = \"switchyard\"",
+            "ci_queued = \"switchyard\"",
+            "activation_failed = \"switchyard\"",
+            "ci = \"switchyard\"",
+            "token_cap = \"flywheel\"",
+            "quota = \"flywheel\"",
+            "idle = \"flywheel\"",
+            "github = [\"switchyard\", \"flywheel\"]",
+        ];
+        const TABLE: &str = "\n[alerts]\n";
+        let mut text = text.to_string();
+        if !text.contains(TABLE) {
+            text += TABLE;
+        }
+        let (before, table) = text.split_once(TABLE).unwrap();
+        let set = table.split("\n[").next().unwrap_or("");
+        let unset: String = KEYS
+            .iter()
+            .filter(|line| {
+                let key = line.split_inclusive("= ").next().unwrap_or(line);
+                !set.lines().any(|line| line.starts_with(key))
+            })
+            .map(|line| format!("{line}\n"))
+            .collect();
+        format!("{before}{TABLE}{unset}{table}")
+    }
+
+    /// `Config::parse` of [`own_roles`].
+    pub(crate) fn parse(
+        text: &str,
+        dir: &std::path::Path,
+    ) -> Result<super::Config, toml::de::Error> {
+        super::Config::parse(&own_roles(text), dir)
     }
 }
 
