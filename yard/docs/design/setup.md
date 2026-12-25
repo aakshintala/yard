@@ -1,6 +1,6 @@
 # Design: from one command to a chief who sets up yard
 
-Status: design, 2026-12-24. Nothing here is built. Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
+Status: design, 2026-12-24. Nothing here is built, but for starting without GitHub (section 8, its last part). Written against `cae4c95de964`. OPEN marks an undecided point. UNVERIFIED marks a claim nobody has checked.
 
 A person runs one command. A short script installs yard, asks for admin rights once, asks which agent tool to use and logs it in. Then it opens a chat with the chief of staff, who interviews the person and finishes the setup with them. The same chief is there afterwards, for as long as yard is.
 
@@ -38,6 +38,12 @@ curl -fsSL https://github.com/<yard's repo>/releases/latest/download/install.sh 
 The script is an asset of a public release. It names its own release's commit and the SHA-256 of every file it downloads, so the script and the build cannot come from two releases. Its whole body is one function called on the last line, so a download cut short runs nothing. It reads answers from `/dev/tty`, since its standard input is the script itself.
 
 Today there is no such release: builds are CI artifacts kept 30 days, and downloading one takes a GitHub login. Ticket 1 publishes releases.
+
+### How a release is made
+
+A person makes a release from a commit on main with a successful main push run whose build files have not expired. The producer refuses an existing tag or release, a commit off main, a red run, missing files, a digest mismatch or a runnable program reporting a different commit. It takes programs and briefs from that run and the units, plists, helper, starter and setup files from that commit, not the checkout. Each available system has an archive. The release has a checksum file naming every other asset; when the installer exists it is filled with the commit and checksums. Missing ARM builds and the installer are reported.
+
+All checks happen before a draft is created. The checksum file is uploaded last, so an interrupted upload cannot be published unnoticed. Publishing lists releases to find exactly one matching draft, verifies the exact set of files and their checksums, and refuses an existing git tag. Discard also finds exactly one matching draft and never deletes a published release. A draft is not the latest public release.
 
 ### Which machines
 
@@ -300,7 +306,7 @@ The chief leads and one step is open at a time. Each step ends when a command sa
 
 | # | Step | The chief asks | Done when |
 |---|---|---|---|
-| 1 | Yard runs | Nothing. It says what is installed and what comes next, with about how many questions | `yard status` answers and shows the worker connected; `yard config check` exits 0. That a worker connects with no repo configured is UNVERIFIED: ticket 4 tries it first |
+| 1 | Yard runs | Nothing. It says what is installed and what comes next, with about how many questions | `yard status` answers and shows the worker connected; `yard config check` exits 0. A worker connects with no repo configured (tested in `src/service/workers/tests.rs`) |
 | 2 | The lanes' login | Which tool and login the building jobs use. The same tool is the default; the login is its own | `yard-setup login yard-lane <tool>`, then the tool's own check from section 3, run in that account |
 | 3 | Models and review | "Have you a login for a second company's models?" Below | `yard config check` exits 0, and `state.json` holds the person's answer |
 | 4 | Spending | What yard may use in a day. It gives the default and what it means | `yard config check`, and the key in `yard.toml` |
@@ -620,7 +626,7 @@ In the order they are built. Paths are under `yard/` unless they start with `.gi
 
 | # | Ticket | Files | Needs |
 |---|---|---|---|
-| 1 | Publish a release: programs, briefs, units, helper, `install.sh`, sums. `yard deploy` and the helper take builds from it when `own_repo` is not set | `.github/workflows/yard.yml`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | t-1807 for ARM |
+| 1 | t-1912: make a public release of programs, briefs, units, helper, `install.sh` and sums. t-1913: `yard deploy` and the helper take builds from it when `own_repo` is not set | `deploy/release.sh`, `deploy/release.py`, `deploy/test_release.py`, `deploy/yard-update.py`, `deploy/install-update-helper.sh`, their tests, `deploy/UPDATE.md`, `src/service/deploy_pick.rs`, `src/service/deploy/`, `src/config/load.rs`, `docs/design/worker.md` | t-1807 for ARM |
 | 2 | `yardd` starts with no GitHub App. Below | `src/config.rs`, `src/config/hosts.rs`, `src/config/load.rs`, `src/service/daemon.rs`, `src/cli/doctor.rs`, `src/cli/check_perms.rs`, `deploy/systemd/yardd.service`, `docs/contracts.md` | |
 | 3 | One GitHub App in place of two, with cut-down tokens. Design first | `docs/design/identities.md` section 5, `docs/design/code-hosts.md`; then the GitHub adapter and `src/config/hosts.rs` | 2 |
 | 4 | The script and `yard-setup base`, `status`, `login`: accounts, config, services, tokens, spare file | `deploy/setup/install.sh`, `deploy/setup/yard-setup`, `deploy/setup/yard.toml`, `deploy/setup/worker.toml`, their tests, `deploy/INSTALL.md` | 1, 2. For a Mac, t-1804's tickets |
@@ -644,11 +650,15 @@ Checked in the code and with a scratch `yardd`:
 | Case | Today |
 |---|---|
 | `[repos]` empty, App keys as `key_path` to files that do not exist | Starts and serves |
-| `[repos]` empty, App keys as `key_credential` and no such file | Exits 1. This is the form a real install uses |
-| No `[github]` table | Config load fails |
-| The unit `yardd.service` with a key file missing | systemd refuses to start it: its two `LoadCredential=` lines name the files |
+| `[repos]` empty, App keys as `key_credential` and no such file | Exits 1, saying the key file is missing. This is the form a real install uses |
+| No `[github]` table | Starts and serves while `[repos]` is empty. With any repo, config load fails |
+| The unit `yardd.service` with a key file missing, or the folder empty | systemd starts it, loading `not-connected` in the file's place; `yardd` exits 1 when the config names that key |
 
-So no repo works, and no App does not. Ticket 2 makes `[github]` optional while `[repos]` is empty, and makes a repo without it a config error. The unit loads the keys' folder in a way that lets it be empty. `yard doctor` and `check-perms` say `GitHub: not connected yet` as a note and not a failure. A key that is configured and missing stops `yardd`, as now.
+So an install runs with no App and no repo. `[github]` may be left out while `[repos]` is empty; a repo without it is a config error, at start and at a reload, naming what is missing. With no `[github]` nothing calls GitHub: no polling, and no wait condition, alert or repeated log line about it. A command that needs it (`yard gh-token`, and `yard deploy` when it would read yard's own repo) says GitHub is not connected. `yard doctor` and `check-perms` say `GitHub: not connected yet` as a note and not a failure.
+
+Adding or removing the whole `[github]` table takes a restart: a reload that does either is refused, as one that changes `database` is, says to restart `yardd`, and changes nothing. It says so before any missing-key error, and also when the same edit adds a repo. The start after it reads the file and connects. A change inside an existing table is a reload like any other.
+
+A `key_credential` that is configured and missing, unreadable or malformed (no PEM RSA private key) stops `yardd` at start and refuses a reload; a `key_path` file is read only when it signs (the table's first row). `yardd.service` keeps both `LoadCredential=` lines and adds `SetCredential=agents.pem:not-connected` and `SetCredential=reviewer.pem:not-connected`, which systemd uses only when that file is not there, so a configured key that reads `not-connected` is a missing one.
 
 ## Rejected
 

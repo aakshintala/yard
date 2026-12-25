@@ -105,7 +105,9 @@ fn no_issue_is_polled_while_launching_is_paused() {
         Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
     dispatcher.tick().unwrap();
     dispatcher.settle();
-    fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+    fake.advance(Duration::from_secs(
+        config.github.as_ref().unwrap().issue_poll_secs + 1,
+    ));
     dispatcher.tick().unwrap();
     dispatcher.settle();
     assert_eq!(lanes.polls(), [false, false]);
@@ -240,7 +242,9 @@ fn a_long_sync_of_one_repo_holds_no_tick() {
     let mut both = [(); 2].map(|()| begins.recv_timeout(limit).expect("a sync never began"));
     both.sort();
     assert_eq!(both, [slow.clone(), "zzz/later".to_string()]);
-    fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+    fake.advance(Duration::from_secs(
+        config.github.as_ref().unwrap().issue_poll_secs + 1,
+    ));
     tick.send(()).unwrap();
     ticked.recv_timeout(limit).expect("a tick waited on a sync");
     // Only now does the held sync end.

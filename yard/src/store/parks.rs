@@ -645,16 +645,18 @@ impl Store {
     /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
         self.resolve_stale_parks()?;
+        // The pattern is in the text, not bound, so that the index of the
+        // same condition serves it: it holds only the parks to route.
         let marked = format!(
-            "SELECT {COLUMNS} FROM posts r
-             WHERE r.kind = 'park' AND r.body LIKE ?1
+            "SELECT {COLUMNS} FROM posts r INDEXED BY posts_backfilled
+             WHERE r.kind = 'park' AND r.body LIKE '%{BACKFILLED}'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})"
         );
         let find = |conn: &rusqlite::Connection| -> Result<Vec<Post>, StoreError> {
             Ok(conn
                 .prepare(&marked)?
-                .query_map([format!("%{BACKFILLED}")], row_post)?
+                .query_map([], row_post)?
                 .collect::<Result<_, _>>()?)
         };
         if find(&self.conn)?.is_empty() {
@@ -849,14 +851,20 @@ impl Store {
     /// newest too when the ticket's last stop was released after it, as an
     /// unpark before this repair left it. Run when the store opens, by
     /// `route_backfilled`; it finds nothing once a store is clean.
+    /// `open_park_roots` holds the few threads that may be open, so a clean
+    /// store's open reads no park of the board's.
     pub(super) fn resolve_stale_parks(&self) -> Result<(), StoreError> {
+        // `EXISTS`, not `IN`: SQLite walks an `IN` list first, which is
+        // every thread there is.
         let open = format!(
             "SELECT r.id, r.ticket, t.state,
                     r.id = (SELECT MAX(n.id) FROM posts n
                             WHERE n.kind = 'park' AND n.ticket = r.ticket)
-             FROM posts r JOIN tickets t ON t.id = r.ticket
+             FROM open_park_roots o
+             CROSS JOIN posts r ON r.id = o.root
+             JOIN tickets t ON t.id = r.ticket
              WHERE r.kind = 'park'
-               AND r.id IN (SELECT root FROM topic_roots)
+               AND EXISTS (SELECT 1 FROM topic_roots k WHERE k.root = r.id)
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})
              ORDER BY r.id"

@@ -276,6 +276,29 @@ class Case(unittest.TestCase):
 
 
 class YarddHostTests(Case):
+    def test_arm_install_keep_and_undo_with_and_without_store(self):
+        for yardd in (True, False):
+            for end in ("keep", "undo"):
+                with self.subTest(yardd=yardd, end=end):
+                    host = self.host(yardd=yardd)
+                    host.settings["platform"] = "linux-arm64"
+                    host.request(action="install", commit=NEW)
+                    if yardd:
+                        host.when_answering(action=end)
+                    elif end == "undo":
+                        host.refuses.add((WORKER, NEW))
+                    host.run()
+                    self.whole(host, NEW if end == "keep" else OLD,
+                               "installed" if end == "keep" else "restored")
+
+    def test_arm_starts_down_services_without_a_request(self):
+        host = self.host()
+        host.settings["platform"] = "linux-arm64"
+        host.stop(WORKER)
+        host.log.clear()
+        host.run()
+        self.assertEqual(host.log, [("start", WORKER)])
+
     def test_an_install_answers_and_keep_ends_it(self):
         host = self.host()
         host.request(action="install", commit=NEW, id="deploy-1")
