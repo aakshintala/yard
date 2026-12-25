@@ -59,7 +59,7 @@ pub struct SpecGapMiss {
     pub at: Timestamp,
 }
 
-/// The misses marked on one UTC day against a role's posts (section 9),
+/// The misses marked on one day against a role's posts (section 9),
 /// split by who marked them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MissDay {
@@ -94,7 +94,7 @@ pub struct SessionDay {
 // A cost is read from a flag or JSON, which has no NaN.
 impl Eq for SessionDay {}
 
-/// One role's activations on one UTC day, beside its long session's
+/// One role's activations on one day, beside its long session's
 /// recorded day (`yard activation cost`, section 6 of `docs/design/roles.md`).
 /// An activation counts on the day it ended. A usage sum is `None` when no
 /// activation of the day gave that figure.
@@ -206,7 +206,7 @@ const NOT_A_RULING_AFTER: [&str; 4] = [
     "capture.filed",
 ];
 
-/// One role's ruling-quality figures for one UTC day (`yard activation cost
+/// One role's ruling-quality figures for one day (`yard activation cost
 /// --quality`, section 9 of `docs/design/roles.md`; D-198-4). The same
 /// figures read a long session's day and an activation day: both come from
 /// the role's posts and the tickets' records, not from the activations.
@@ -343,7 +343,7 @@ impl Store {
         Ok(miss)
     }
 
-    /// Per UTC day from `since`, oldest first, the misses marked against
+    /// Per day from `since`, oldest first, the misses marked against
     /// `role`'s posts, by the role and by others. Only a miss that names a
     /// post counts: a `spec_gap` miss names a ticket and finding, and the
     /// System tab shows those already. A day with none is left out.
@@ -359,7 +359,7 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut days: Vec<MissDay> = Vec::new();
         for (at, own) in rows {
-            let day = super::commitments::format_at(at)[..10].to_string();
+            let day = self.date_of(at);
             if days.last().is_none_or(|last| last.day != day) {
                 days.push(MissDay {
                     day,
@@ -464,17 +464,13 @@ impl Store {
             .optional()?)
     }
 
-    /// The UTC days of the last `days`, today first, as `YYYY-MM-DD`.
+    /// The dates of the last `days` days in the owner's time zone, today
+    /// first, as `YYYY-MM-DD`.
     pub fn last_days(&self, days: u32) -> Result<Vec<String>, StoreError> {
-        (0..days)
-            .map(|back| {
-                Ok(self.conn.query_row(
-                    "SELECT date(?1 / 1000, 'unixepoch', ?2)",
-                    params![self.now().0, format!("-{back} days")],
-                    |row| row.get(0),
-                )?)
-            })
-            .collect()
+        let today = self.today().number;
+        Ok((0..days)
+            .map(|back| self.day_numbered(today - i64::from(back)).date())
+            .collect())
     }
 
     /// The cost of the nearest run, from `run` back along the chain of
@@ -497,7 +493,7 @@ impl Store {
         Ok(0.0)
     }
 
-    /// Each of `roles` on each of the last `days` UTC days, newest first
+    /// Each of `roles` on each of the last `days` days, newest first
     /// within each role: its activations' usage and cost, its unprompted
     /// notes and the misses against its posts, beside the long session's
     /// recorded day.
@@ -550,11 +546,11 @@ impl Store {
                 .position(|row| row.role == role && row.day == day)
         };
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
+            "SELECT a.role, zone_date(a.ended_at) AS day, count(*),
                     SUM(a.tokens_in), SUM(a.cache_read), SUM(a.cache_write), SUM(a.tokens_out),
                     SUM(a.wall_ms)
              FROM activations a
-             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             WHERE a.state = 'ended' AND zone_date(a.ended_at) >= ?1
              GROUP BY a.role, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -574,11 +570,11 @@ impl Store {
         // count, and the tokens of the rows that reported usage. A helper
         // with no usage leaves the day's total unknown, never a silent 0.
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, count(*),
+            "SELECT a.role, zone_date(a.ended_at) AS day, count(*),
                     SUM(j.tokens), SUM(j.tokens IS NULL)
              FROM jobs j JOIN activations a ON a.id = j.parent
              WHERE j.kind = 'helper' AND a.state = 'ended'
-               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+               AND zone_date(a.ended_at) >= ?1
              GROUP BY a.role, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -597,12 +593,12 @@ impl Store {
         }
         // The self-improvement runs' tokens, and the stand-up's apart.
         let mut statement = self.conn.prepare(&format!(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+            "SELECT a.role, zone_date(a.ended_at) AS day,
                     coalesce(SUM(CASE WHEN a.subject_kind = 'improve' THEN {tokens} END), 0),
                     coalesce(SUM(CASE WHEN a.subject_kind != 'improve' AND a.standup IS NOT NULL
                                       THEN {tokens} END), 0)
              FROM activations a
-             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             WHERE a.state = 'ended' AND zone_date(a.ended_at) >= ?1
              GROUP BY a.role, day",
             tokens = super::improve::TOKENS
         ))?;
@@ -619,11 +615,11 @@ impl Store {
         // the total grew by since the last earlier run that recorded one: a
         // run in between with no cost neither counts nor resets it.
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.cost_usd,
+            "SELECT a.role, zone_date(a.ended_at) AS day, a.cost_usd,
                     coalesce(a.cost_per_session, 0) = 1 AND a.resumed = 1, a.resumes,
                     coalesce(s.kind, a.subject_kind), coalesce(a.wake_reason, 'unknown'), coalesce(a.model, 'unknown')
              FROM activations a LEFT JOIN sessions s ON s.id = a.session_id
-             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
+             WHERE a.state = 'ended' AND zone_date(a.ended_at) >= ?1",
         )?;
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
@@ -654,13 +650,13 @@ impl Store {
         // under the activation's day and kind of session (roles.md section
         // 6). A helper is a run of its own, never cumulative.
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+            "SELECT a.role, zone_date(a.ended_at) AS day,
                     coalesce(s.kind, a.subject_kind), SUM(j.cost_usd),
                     coalesce(a.wake_reason, 'unknown'), coalesce(j.model, 'unknown')
              FROM jobs j JOIN activations a ON a.id = j.parent
                          LEFT JOIN sessions s ON s.id = a.session_id
              WHERE j.kind = 'helper' AND j.cost_usd IS NOT NULL AND a.state = 'ended'
-               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+               AND zone_date(a.ended_at) >= ?1
              GROUP BY a.role, day, 3, 5, 6",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -679,13 +675,13 @@ impl Store {
         // caller, on the day each job ended, as delegated jobs and as cost of
         // the kind `helper`. Usage that is unknown leaves the day unknown.
         let mut statement = self.conn.prepare(
-            "SELECT j.caller, date(j.ended_at / 1000, 'unixepoch') AS day, count(*),
+            "SELECT j.caller, zone_date(j.ended_at) AS day, count(*),
                     SUM(j.tokens), SUM(j.tokens IS NULL), SUM(j.cost_usd),
                     SUM(j.cost_usd IS NOT NULL)
              FROM jobs j
              WHERE j.kind = 'helper' AND j.parent IS NULL AND j.caller IS NOT NULL
                AND j.ended_at IS NOT NULL
-               AND date(j.ended_at / 1000, 'unixepoch') >= ?1
+               AND zone_date(j.ended_at) >= ?1
              GROUP BY j.caller, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -714,10 +710,11 @@ impl Store {
         }
         // Attribute standalone helpers to their own model.
         let mut statement = self.conn.prepare(
-            "SELECT caller, date(ended_at / 1000, 'unixepoch'), coalesce(model, 'unknown'), SUM(cost_usd)
+            "SELECT caller, zone_date(ended_at), coalesce(model, 'unknown'), SUM(cost_usd)
              FROM jobs WHERE kind = 'helper' AND parent IS NULL AND caller IS NOT NULL
                AND ended_at IS NOT NULL AND cost_usd IS NOT NULL
-               AND date(ended_at / 1000, 'unixepoch') >= ?1 GROUP BY 1, 2, 3")?;
+               AND zone_date(ended_at) >= ?1 GROUP BY 1, 2, 3",
+        )?;
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
             let (role, day, model, cost): (String, String, String, f64) =
@@ -736,11 +733,11 @@ impl Store {
         // when its activation ended on another.
         let mut statement = self.conn.prepare(
             "SELECT role, day, session_id, SUM(n) FROM (
-                 SELECT a.role, date(c.at / 1000, 'unixepoch') AS day,
+                 SELECT a.role, zone_date(c.at) AS day,
                         coalesce(c.session_id, a.session_id) AS session_id, 1 AS n
                  FROM compactions c JOIN activations a ON a.id = c.activation
                  UNION ALL
-                 SELECT a.role, date(a.ended_at / 1000, 'unixepoch'), a.session_id, 1
+                 SELECT a.role, zone_date(a.ended_at), a.session_id, 1
                  FROM activations a
                  WHERE a.state = 'ended' AND a.end_reason = 'compacted')
              WHERE day >= ?1
@@ -765,10 +762,10 @@ impl Store {
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT DISTINCT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.session_id
+            "SELECT DISTINCT a.role, zone_date(a.ended_at) AS day, a.session_id
              FROM activations a
              WHERE a.state = 'ended' AND a.session_id IS NOT NULL
-               AND date(a.ended_at / 1000, 'unixepoch') >= ?1",
+               AND zone_date(a.ended_at) >= ?1",
         )?;
         let mut rows = statement.query(params![first])?;
         while let Some(row) = rows.next()? {
@@ -782,10 +779,10 @@ impl Store {
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day, a.id, a.cache_write
+            "SELECT a.role, zone_date(a.ended_at) AS day, a.id, a.cache_write
              FROM activations a JOIN activations e ON e.id = a.resumes
              WHERE a.state = 'ended' AND a.resumed = 1
-               AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+               AND zone_date(a.ended_at) >= ?1
                AND a.started_at - e.ended_at > ?2
              ORDER BY a.id",
         )?;
@@ -809,12 +806,12 @@ impl Store {
             .collect::<Vec<_>>()
             .join(", ");
         let mut statement = self.conn.prepare(&format!(
-            "SELECT json_extract(u.payload, '$.by'), date(u.at / 1000, 'unixepoch') AS day,
+            "SELECT json_extract(u.payload, '$.by'), zone_date(u.at) AS day,
                     u.at - (SELECT MAX(p.at) FROM events p
                             WHERE p.ticket_id = u.ticket_id AND p.name = 'parked'
                               AND p.seq < u.seq)
              FROM events u
-             WHERE u.name = 'unparked' AND date(u.at / 1000, 'unixepoch') >= ?1
+             WHERE u.name = 'unparked' AND zone_date(u.at) >= ?1
                AND NOT ((json_extract(u.payload, '$.ruling') IS NULL
                          OR json_extract(u.payload, '$.ruling') NOT LIKE 'D-%')
                         AND (SELECT b.name FROM events b
@@ -836,10 +833,10 @@ impl Store {
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(p.at / 1000, 'unixepoch') AS day, count(*)
+            "SELECT a.role, zone_date(p.at) AS day, count(*)
              FROM posts p JOIN activations a ON a.id = p.activation
              WHERE p.kind = 'post' AND p.reply_to IS NULL
-               AND date(p.at / 1000, 'unixepoch') >= ?1
+               AND zone_date(p.at) >= ?1
              GROUP BY a.role, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -850,10 +847,10 @@ impl Store {
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT p.sender, date(m.at / 1000, 'unixepoch') AS day,
+            "SELECT p.sender, zone_date(m.at) AS day,
                     SUM(m.by = p.sender), SUM(m.by != p.sender)
              FROM misses m JOIN posts p ON p.id = m.post_id
-             WHERE date(m.at / 1000, 'unixepoch') >= ?1
+             WHERE zone_date(m.at) >= ?1
              GROUP BY p.sender, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -865,12 +862,12 @@ impl Store {
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT a.role, date(a.ended_at / 1000, 'unixepoch') AS day,
+            "SELECT a.role, zone_date(a.ended_at) AS day,
                     coalesce(SUM(j.n), 0), SUM(j.n IS NULL)
              FROM activations a
              LEFT JOIN (SELECT activation, count(*) AS n FROM journal GROUP BY activation) j
                ON j.activation = a.id
-             WHERE a.state = 'ended' AND date(a.ended_at / 1000, 'unixepoch') >= ?1
+             WHERE a.state = 'ended' AND zone_date(a.ended_at) >= ?1
              GROUP BY a.role, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -882,11 +879,11 @@ impl Store {
             }
         }
         let mut statement = self.conn.prepare(
-            "SELECT role, date(at / 1000, 'unixepoch') AS day,
+            "SELECT role, zone_date(at) AS day,
                     SUM(kind = 'search'), SUM(kind = 'query'),
                     SUM(kind IN ('search', 'query') AND rows = 0), SUM(kind = 'session_show')
              FROM lookups
-             WHERE date(at / 1000, 'unixepoch') >= ?1
+             WHERE zone_date(at) >= ?1
              GROUP BY role, day",
         )?;
         let mut rows = statement.query(params![first])?;
@@ -970,7 +967,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT DISTINCT ticket_id FROM events
              WHERE name = 'unparked' AND json_extract(payload, '$.by') = ?1
-               AND date(at / 1000, 'unixepoch') = ?2
+               AND zone_date(at) = ?2
              ORDER BY ticket_id",
         )?;
         let tickets: Vec<i64> = statement
@@ -982,7 +979,7 @@ impl Store {
             for (at, ruling) in events.iter().enumerate() {
                 let ours = ruling.name == crate::dispatcher::UNPARKED
                     && ruling.payload["by"].as_str() == Some(role)
-                    && super::commitments::format_at(ruling.at)[..10] == *day;
+                    && self.date_of(ruling.at) == day;
                 if !ours {
                     continue;
                 }
@@ -1068,7 +1065,7 @@ impl Store {
             let mut statement = self.conn.prepare(
                 "SELECT v.id, p.id FROM posts p JOIN posts v ON v.topic = p.id
                  WHERE p.kind = 'decision' AND p.sender = ?1
-                   AND date(p.at / 1000, 'unixepoch') = ?2 AND v.verdict = ?3
+                   AND zone_date(p.at) = ?2 AND v.verdict = ?3
                    AND (?4 = 0 OR (instr(v.body, char(10)) > 0
                         AND trim(substr(v.body, instr(v.body, char(10)) + 1),
                                  ' ' || char(9) || char(10) || char(13)) <> ''))
@@ -1088,7 +1085,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT 'P-' || p.id FROM posts p
              WHERE p.kind = 'decision' AND p.sender = ?1 AND p.major = 1
-               AND date(p.at / 1000, 'unixepoch') = ?2
+               AND zone_date(p.at) = ?2
                AND EXISTS (SELECT 1 FROM posts o WHERE o.topic = p.id AND o.verdict = 'objection')
                AND EXISTS (SELECT 1 FROM posts n WHERE n.replaces = p.id AND {}
                              AND n.id > (SELECT MIN(o.id) FROM posts o
@@ -1111,7 +1108,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT p.id, n.sender FROM posts p JOIN posts n ON n.replaces = p.id
              WHERE p.kind = 'decision' AND n.kind = 'decision' AND p.sender = ?1
-               AND date(p.at / 1000, 'unixepoch') = ?2
+               AND zone_date(p.at) = ?2
                AND n.at <= p.at + 7 * 24 * 60 * 60 * 1000
              ORDER BY p.id, n.id",
         )?;

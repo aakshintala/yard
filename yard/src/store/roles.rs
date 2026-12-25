@@ -117,7 +117,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::config::DEFAULT_ROLES;
+    use crate::config::testing::ROLES;
     use crate::store::NewPost;
     use crate::store::testing::store;
 
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!(store.role_status("flywheel").unwrap(), None);
         let first = store
             .set_role_status(
-                &DEFAULT_ROLES,
+                &ROLES,
                 "flywheel",
                 "holding t-56",
                 &waiting(&["CI on t-41"]),
@@ -140,18 +140,13 @@ mod tests {
         assert_eq!(first.since, Timestamp(1_000));
         clock.advance(Duration::from_secs(1));
         let same = store
-            .set_role_status(&DEFAULT_ROLES, "flywheel", "holding t-56", &[])
+            .set_role_status(&ROLES, "flywheel", "holding t-56", &[])
             .unwrap();
         assert_eq!(same.since, Timestamp(1_000));
         assert!(same.waiting.is_empty());
         clock.advance(Duration::from_secs(1));
         let new = store
-            .set_role_status(
-                &DEFAULT_ROLES,
-                "flywheel",
-                "triaging",
-                &waiting(&["a", "b"]),
-            )
+            .set_role_status(&ROLES, "flywheel", "triaging", &waiting(&["a", "b"]))
             .unwrap();
         assert_eq!(new.since, Timestamp(3_000));
         assert_eq!(store.role_status("flywheel").unwrap(), Some(new));
@@ -161,11 +156,11 @@ mod tests {
     fn only_a_role_sets_a_status_and_never_a_blank_one() {
         let (store, _) = store();
         assert!(matches!(
-            store.set_role_status(&DEFAULT_ROLES, "owner", "x", &[]),
+            store.set_role_status(&ROLES, "owner", "x", &[]),
             Err(StoreError::UnknownRole(name)) if name == "owner"
         ));
         assert!(matches!(
-            store.set_role_status(&DEFAULT_ROLES, "surveyor", "  ", &[]),
+            store.set_role_status(&ROLES, "surveyor", "  ", &[]),
             Err(StoreError::BlankDoing)
         ));
         assert_eq!(store.role_status("surveyor").unwrap(), None);

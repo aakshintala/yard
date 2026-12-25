@@ -131,7 +131,7 @@ pub(super) fn github_budget_lines(
         .map(|(app, remaining, at)| {
             format!(
                 "GitHub API budget of App {app}: {remaining} requests left as of {}",
-                crate::store::format_at(*at)
+                crate::store::shown_at(*at)
             )
         })
         .collect()
@@ -231,7 +231,7 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         row.role,
         row.subject,
         state,
-        crate::store::format_at(row.queued_at)
+        crate::store::shown_at(row.queued_at)
     )
 }
 

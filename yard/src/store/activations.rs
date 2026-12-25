@@ -16,7 +16,6 @@ use std::collections::BTreeSet;
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
-use super::commitments::format_at;
 use super::lessons::{Subject, SubjectKind, Wake};
 use super::posts::OWNER;
 use super::{PostKind, Store, StoreError, parsed};
@@ -32,12 +31,10 @@ pub use wake::{Activating, WAKE_ON_FORMS, WakeOn};
 #[cfg(test)]
 mod tests;
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
 /// The start of every token-cap card's key.
 const TOKEN_CAP: &str = "token-cap ";
 
-/// The key of `role`'s token-cap card for UTC `day`.
+/// The key of `role`'s token-cap card for `day`, a date in the owner's zone.
 fn token_cap_key(role: &str, day: &str) -> String {
     format!("{TOKEN_CAP}{role} {day}")
 }
@@ -310,7 +307,7 @@ enum Verdict {
     /// Another activation of its subject or ticket is ahead of it, or the
     /// role is at `max_parallel`.
     Held,
-    /// The role is past `max_tokens_per_day` for the UTC day.
+    /// The role is past `max_tokens_per_day` for the day.
     Capped,
 }
 
@@ -439,14 +436,14 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// The tokens `role`'s activations have used this UTC day: each one that
-    /// ended today, by its reported total, and each running one, by its last
+    /// The tokens `role`'s activations have used today, in the owner's time
+    /// zone: each one that ended today, by its reported total, and each running one, by its last
     /// reported figure ([`Store::record_running_tokens`]), whenever it
     /// started; and each of their helper jobs that ended today, by its
     /// reported total, a helper that reported none counting 0
     /// (`docs/design/harness.md`, section 1).
     pub fn activation_tokens_today(&self, role: &str) -> Result<u64, StoreError> {
-        let day = self.now().0 - self.now().0.rem_euclid(DAY_MS);
+        let day = self.today().start.0;
         let used: i64 = self.conn.query_row(
             "SELECT COALESCE(SUM(tokens), 0) FROM activations
              WHERE role = ?1 AND (state = 'running' OR ended_at >= ?2)",
@@ -494,8 +491,8 @@ impl Store {
     /// The queued activations that may start now, in `queued_at` order
     /// (section 5): none on a subject or, for the same role, a ticket that
     /// has one running or ahead of it in the queue; at most `max_parallel`
-    /// running per role; none of a role past `max_tokens_per_day` this UTC
-    /// day unless it is uncapped. The first held start of a role in a day
+    /// running per role; none of a role past `max_tokens_per_day` today
+    /// unless it is uncapped. The first held start of a role in a day
     /// alerts `owner`, once (D-169-1, 2). An ordinary run on a stand-up's
     /// topic, one the owner's post started, never holds a stand-up turn: the
     /// turn starts beside it, and past `max_parallel` for it (D-1511-1).
@@ -605,24 +602,23 @@ impl Store {
             return Ok(Verdict::Start);
         }
         let now = self.now();
-        let day = format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
-        let day = &day[..10];
+        let today = self.day_of(now);
+        let day = today.date();
         let first = self.conn.execute(
             "INSERT OR IGNORE INTO activation_cap_alerts (role, day) VALUES (?1, ?2)",
             params![row.role, day],
         )? == 1;
         if first {
-            let day_start = now.0 - now.0.rem_euclid(DAY_MS);
-            let turns = Timestamp(day_start + DAY_MS);
+            let turns = today.next;
             let labels = super::Labels::marks();
             let mut card = super::cards::token_cap_card(&row.role, used, cap, turns, now, &labels);
             card.detail = Some(format!(
-                "{} used {used} tokens of its max_tokens_per_day of {cap} on {day} (UTC)",
+                "{} used {used} tokens of its max_tokens_per_day of {cap} on {day}",
                 labels.label(&row.role)
             ));
             let raise = super::alerts::Raise {
                 kind: super::alerts::AlertKind::TokenCap,
-                key: token_cap_key(&row.role, day),
+                key: token_cap_key(&row.role, &day),
                 card,
                 ticket: None,
                 subject: Some(row.role.clone()),
@@ -657,17 +653,16 @@ impl Store {
         })
     }
 
-    /// Close each token-cap card of a UTC day before today: the day turned,
+    /// Close each token-cap card of a day before today: the day turned,
     /// so its role may work again.
     pub fn close_token_caps(&self) -> Result<(), StoreError> {
-        let now = self.now();
-        let today = format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
+        let today = self.today().date();
         let marks = super::Labels::marks();
         for (key, root) in self.open_cards(TOKEN_CAP)? {
             let Some((role, day)) = key[TOKEN_CAP.len()..].rsplit_once(' ') else {
                 continue;
             };
-            if day == &today[..10] {
+            if day == today {
                 continue;
             }
             let back = super::cards::tokens_back(role, &marks);
@@ -680,7 +675,7 @@ impl Store {
             else {
                 continue;
             };
-            if day == &today[..10] {
+            if day == today {
                 continue;
             }
             self.end_alerts(&key, &super::cards::tokens_back(role, &marks))?;

@@ -406,6 +406,25 @@ impl gate::HoldLedger for StoreHolds {
         });
     }
 
+    fn ended(&self, keys: &[String]) -> Vec<String> {
+        let Some(shared) = self.shared.upgrade() else {
+            return Vec::new();
+        };
+        match Store::open_configured(&self.config, Arc::new(SystemClock))
+            .and_then(|store| store.ended_jobs(keys))
+        {
+            Ok(ended) => ended
+                .into_iter()
+                .filter(|(_, ticket)| ticket.is_none_or(|ticket| !shared.starts.under_way(ticket)))
+                .map(|(key, _)| key)
+                .collect(),
+            Err(error) => {
+                eprintln!("yardd: reading which jobs that hold a slot have ended: {error}");
+                Vec::new()
+            }
+        }
+    }
+
     /// A configured host with no worker: yardd's own processes. The review
     /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {
@@ -779,7 +798,7 @@ mod tests {
     fn an_expired_hold_stays_until_its_host_confirms_the_set_aside() {
         let root = crate::testing::TempDir::new("daemon", "record-expired");
         let db = root.join("yard.db");
-        let text = crate::config::testing::text(&db.display().to_string());
+        let text = crate::config::testing::full(&db.display().to_string());
         let config = Config::parse(&text, &root).unwrap();
         let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
         let id = crate::store::testing::ticket(&store, "t", &[]).id;

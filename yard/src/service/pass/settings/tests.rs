@@ -17,7 +17,7 @@ use crate::worker::protocol::Message;
 #[test]
 fn a_worker_that_connects_mid_pass_changes_the_refusals_under_one_config() {
     let dir = crate::testing::TempDir::new("pass-settings", "marks");
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let mut config = Config::parse(&crate::config::testing::full("yard.db"), dir.path()).unwrap();
     let host = config.hosts.keys().next().unwrap().clone();
     config.hosts.get_mut(&host).unwrap().worker_token = Some(PathBuf::from("token"));
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000)));

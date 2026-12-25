@@ -260,9 +260,8 @@ fn run_line(run: &SessionRun) -> String {
         or(run.side.as_deref()),
         or(run.harness.as_deref()),
         or(run.model.as_deref()),
-        crate::store::format_at(run.started_at),
-        run.ended_at
-            .map_or("-".to_string(), crate::store::format_at),
+        crate::store::shown_at(run.started_at),
+        run.ended_at.map_or("-".to_string(), crate::store::shown_at),
     ]
     .join("\t")
 }
@@ -278,7 +277,7 @@ fn event_line(event: &SessionEvent) -> String {
     let mut line = format!(
         "#{}\t{}\t{}\t{name}\t{}",
         event.n,
-        crate::store::format_at(event.at),
+        crate::store::shown_at(event.at),
         event.kind,
         escape(&event.text)
     );
@@ -328,7 +327,7 @@ fn session_log_command(command: &SessionCommand, store: &Store) -> Result<Output
             if let Some(at) = row.pruned_at {
                 lines.push(format!(
                     "its events were deleted by age at {}",
-                    crate::store::format_at(at)
+                    crate::store::shown_at(at)
                 ));
             }
             lines.extend(events.iter().map(event_line));

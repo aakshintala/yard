@@ -1,5 +1,5 @@
 //! What System's page holds as console-api.md's "System" draws it: the status block and its
-//! vitals, the facts line, Needs attention, what each tab holds, the status marks and section
+//! vitals, the facts line, Needs attention (its rows are the System panel's too), what each tab holds, the status marks and section
 //! heading they share, and what `yardd` not answering leaves of them. Machines and its check times
 //! are in `system_machines.rs`, Work in `system_work.rs`, Fuel in `system_fuel.rs`, Overview's
 //! At a glance in `system_glance.rs`, the tabs in `system_tabs.rs`, the head and its Pause sheet in `pause.rs`, the confirm cards in `system.rs`.
@@ -171,11 +171,11 @@ pub(super) fn paused(sys: &client::System) -> bool {
 
 /// One trouble or attention row: its mark, what is wrong, what is done or held up, and where it
 /// opens.
-struct Row {
-    mark: Mark,
-    says: String,
-    line: String,
-    opens: Opens,
+pub(super) struct Row {
+    pub(super) mark: Mark,
+    pub(super) says: String,
+    pub(super) line: String,
+    pub(super) opens: Opens,
 }
 
 #[derive(Clone)]
@@ -395,7 +395,7 @@ fn stopped(sys: &client::System) -> Option<Row> {
 
 /// Needs attention's rows: each trouble, why no new work starts, each subscription that runs out
 /// before its reset, and each host whose lanes are all taken while tickets wait.
-fn attention(sys: &client::System, now: i64) -> Vec<Row> {
+pub(super) fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
     out.extend(stopped(sys));
     let mut quota: Vec<&client::Quota> = sys.quota.iter().collect();
@@ -648,40 +648,47 @@ fn attention_card(sys: &client::System, now: i64, k: &Kit) -> El {
         );
     }
     for (n, r) in rows.into_iter().enumerate() {
+        let (says, opens) = (r.says.clone(), r.opens.clone());
         card = card.child(
-            row()
+            attention_row(r, k)
                 .key(format!("attention-{n}"))
-                .w_full()
-                .px(12.0)
-                .py(8.0)
-                .gap(10.0)
                 .role("button")
-                .label(r.says.clone())
-                .on_press(opener(r.opens))
-                .child(mark(r.mark, k))
-                .child(
-                    col()
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .gap(2.0)
-                        .child(
-                            text(r.says)
-                                .font(k.ty.ui_medium)
-                                .color(k.c.text_base)
-                                .wrap()
-                                .w_full(),
-                        )
-                        .children((!r.line.is_empty()).then(|| {
-                            text(r.line)
-                                .font(k.ty.small)
-                                .color(k.c.text_muted)
-                                .wrap()
-                                .w_full()
-                        })),
-                ),
+                .label(says)
+                .on_press(opener(opens)),
         );
     }
     card
+}
+
+/// One Needs attention row as the page and the System panel (`system_panel.rs`) draw it. Each
+/// adds its own key and press.
+pub(super) fn attention_row(r: Row, k: &Kit) -> El {
+    row()
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .gap(10.0)
+        .child(mark(r.mark, k))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(r.says)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full(),
+                )
+                .children((!r.line.is_empty()).then(|| {
+                    text(r.line)
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .w_full()
+                })),
+        )
 }
 
 /// A section: its heading and summary, "as of <time>" and dimmed while `yardd` is down.

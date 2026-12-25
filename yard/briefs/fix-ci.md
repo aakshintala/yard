@@ -1,6 +1,6 @@
 ## CI failed
 
-CI failed on {{commit}}, after its one rerun of the failed jobs, and this is fix_ci round {{round}}. Below are the checks that failed and are not failing on main too, each with the end of its log: they are the only failures this job is for. Make CI pass without weakening or deleting a test the ticket asked for. There are no findings for this fix: give no `claims`.
+CI failed on {{commit}}, after its one rerun of the failed jobs where a rerun could help, and this is fix_ci round {{round}}. Below are the checks that failed and are not failing on main too, each with the end of its log: they are the only failures this job is for. Make CI pass without weakening or deleting a test the ticket asked for. There are no findings for this fix: give no `claims`.
 
 Work in this order, and say each step in the form:
 

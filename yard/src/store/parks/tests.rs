@@ -46,7 +46,7 @@ fn open_ticket_and_park_reads_ignore_closed_park_history() {
 #[test]
 fn a_park_moved_to_an_activating_role_wakes_it_with_no_thread() {
     let (store, _) = store();
-    let mut routing = ParkRouting::default();
+    let mut routing = crate::store::testing::team();
     routing.activating.insert(
         "switchyard".to_string(),
         crate::store::Activating {
@@ -1533,7 +1533,7 @@ fn t941_opening_the_store_resolves_stale_parks_once() {
     let dir = dir.to_path_buf();
     std::fs::create_dir_all(dir.join("backups")).unwrap();
     let file =
-        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        crate::config::Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
     let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
         crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
     );

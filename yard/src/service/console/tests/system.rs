@@ -1401,7 +1401,7 @@ fn api_system_gives_the_model_measures_of_the_last_7_days() {
 #[test]
 fn api_system_counts_stuck_jobs_by_the_stuck_minutes_in_force() {
     let text =
-        crate::config::testing::text("yard.db") + "\n[console]\nlisten = \"127.0.0.1:7878\"\n";
+        crate::config::testing::full("yard.db") + "\n[console]\nlisten = \"127.0.0.1:7878\"\n";
     let world = world_from(
         "system-stuck-minutes",
         Duration::from_secs(5),

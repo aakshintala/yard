@@ -61,7 +61,7 @@ impl Facts for Fixed {
 /// once for every test: the tables ask it for each actor of each row.
 fn config() -> &'static Config {
     static CONFIG: std::sync::LazyLock<Config> = std::sync::LazyLock::new(|| {
-        let text = crate::config::testing::text("yard.db");
+        let text = crate::config::testing::full("yard.db");
         Config::parse(&text, std::path::Path::new("")).unwrap()
     });
     &CONFIG
@@ -1480,8 +1480,8 @@ fn an_identity_no_column_covers_is_refused() {
 
 /// The example config with `table` added.
 fn config_with(table: &str) -> Config {
-    let text = crate::config::testing::text("yard.db") + table;
-    Config::parse(&text, std::path::Path::new("")).unwrap()
+    let text = crate::config::testing::full("yard.db") + table;
+    crate::config::testing::parse(&text, std::path::Path::new("")).unwrap()
 }
 
 /// What `actor` may do of each row a grant used to name, as `y` and `-`,

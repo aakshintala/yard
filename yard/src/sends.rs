@@ -287,7 +287,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::testing::remove_at_exit(&dir);
-        let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let config = Config::parse(&crate::config::testing::full("yard.db"), &dir).unwrap();
         let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::SystemClock);
         let store = Store::open_configured(&config, clock.clone()).unwrap();
         let ticket = ticket(&store, "Build the widget", &[]).id;

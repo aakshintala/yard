@@ -62,14 +62,15 @@ pub struct Role {
     #[serde(default)]
     pub parks: Vec<String>,
     /// Who ratifies a major decision of the role's own area when `--to` is
-    /// left out (roles.md section 2b). Unset, `routes::default_ratifier`.
+    /// left out (roles.md section 2b). Unset, the chief
+    /// (`Config::ratifiers`).
     #[serde(default)]
     pub ratifier: Option<String>,
     /// Grants the role holds beyond the shared set (identities.md section
-    /// 1). For a built-in role they add to its column's defaults.
+    /// 1). No role holds one without this.
     #[serde(default)]
     pub may: Vec<Grant>,
-    /// Defaults a built-in role gives up.
+    /// Grants the role does not hold, whatever its `may` says.
     #[serde(default)]
     pub may_not: Vec<Grant>,
     /// The models the role's session runs on (`docs/design/models.md`,
@@ -78,8 +79,7 @@ pub struct Role {
     #[serde(default)]
     pub model: Option<Step>,
     /// Whether `yardd` starts the role's activations (roles.md, section 3).
-    /// A role with no `[roles.<name>]` table is a long session and starts
-    /// none.
+    /// Off, the role is a long session and starts none.
     #[serde(default = "default_activations")]
     pub activations: bool,
     /// Whether the role is the chief of staff (roles.md section 1): the one
@@ -339,16 +339,6 @@ impl<'de> Deserialize<'de> for Grant {
             other => Err(serde::de::Error::custom(format!(
                 "unknown grant `{other}`: `workflows` is the one grant (identities.md ticket 17)"
             ))),
-        }
-    }
-}
-
-impl Grant {
-    /// What a built-in role holds with no `may` line.
-    pub fn defaults(role: &str) -> &'static [Grant] {
-        match role {
-            "switchyard" => &[Grant::Workflows],
-            _ => &[],
         }
     }
 }

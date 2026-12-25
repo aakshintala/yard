@@ -820,6 +820,21 @@ pub(super) fn dequeue_stopped(
     Ok(())
 }
 
+/// Free every slot held for those of `jobs` the store now has as ended: no
+/// pass may be waiting on one `yard job stop` ended, to free them (t-1969).
+/// One whose stop failed has not ended and keeps its slots.
+pub(super) fn free_ended(
+    store: &Store,
+    shared: &Shared,
+    jobs: &[crate::store::Job],
+) -> Result<(), StoreError> {
+    let keys: Vec<String> = jobs.iter().map(|job| job.key.clone()).collect();
+    for (key, _) in store.ended_jobs(&keys)? {
+        shared.free_ended(&key);
+    }
+    Ok(())
+}
+
 /// The line logged when a job's stop fails.
 pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
     format!("yardd: stopping {ticket}'s job {key}: {error}")

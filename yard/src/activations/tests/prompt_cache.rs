@@ -10,8 +10,8 @@ use crate::store::second_review::SecondReviewAsk;
 #[test]
 fn wake_cache_applies_without_wake_models_and_records_reason() {
     let mut h = harness("");
-    let parsed = Config::parse(
-        &(crate::config::testing::text("yard.db")
+    let parsed = crate::config::testing::parse(
+        &(crate::config::testing::full("yard.db")
             + &format!("\n[roles.{ROLE}.wake_cache]\npost = \"5m\"\ntopic = \"1h\"\n")),
         Path::new(""),
     )
@@ -137,9 +137,11 @@ fn wake_cache_is_ignored_on_another_harness() {
     let mut h = harness("wake_cache.topic = \"5m\"\n");
     let text = format!(
         "{}\n[roles.{ROLE}]\nmodel = {{ model = \"fiber/role-model\", family = \"family-a\" }}\n",
-        crate::config::testing::text("yard.db")
+        crate::config::testing::full("yard.db")
     );
-    let listed = Config::parse(&text, Path::new("")).unwrap().role(ROLE);
+    let listed = crate::config::testing::parse(&text, Path::new(""))
+        .unwrap()
+        .role(ROLE);
     let roles = h.config.roles.as_mut().unwrap();
     roles.get_mut(ROLE).unwrap().model = listed.model;
     h.post("surveyor", ROLE, PostKind::Post, None);
@@ -176,9 +178,11 @@ fn a_start_gives_the_job_and_the_row_the_roles_setting_on_claude_code_only() {
         let mut h = harness("");
         let text = format!(
             "{}\n[roles.{ROLE}]\nmodel = {models}\n",
-            crate::config::testing::text("yard.db")
+            crate::config::testing::full("yard.db")
         );
-        let listed = Config::parse(&text, Path::new("")).unwrap().role(ROLE);
+        let listed = crate::config::testing::parse(&text, Path::new(""))
+            .unwrap()
+            .role(ROLE);
         let roles = h.config.roles.as_mut().unwrap();
         roles.get_mut(ROLE).unwrap().model = listed.model;
         reload(&mut h, ROLE, setting);
