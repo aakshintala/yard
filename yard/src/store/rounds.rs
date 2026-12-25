@@ -127,7 +127,7 @@ impl Store {
             by_reason[index].1.push(end - start);
             by_reason[index].2 += u32::from(repeat);
         };
-        for parks in self.parks_since(since)? {
+        for parks in self.parks_since(since, None)? {
             let mut ended: Vec<String> = Vec::new();
             for park in parks {
                 let end = park.end.unwrap_or(now);
@@ -162,12 +162,18 @@ impl Store {
     /// runs from the `parked` record that stops the ticket to its
     /// `unparked`, `close.requested` or `after_merge.done`; a `parked` record
     /// while the ticket is already parked is the same park.
-    pub(super) fn parks_since(&self, since: Timestamp) -> Result<Vec<Vec<Park>>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT DISTINCT ticket_id FROM events WHERE name = 'parked' AND at >= ?1")?;
+    /// Only `repo`'s tickets when it names one.
+    pub(super) fn parks_since(
+        &self,
+        since: Timestamp,
+        repo: Option<&str>,
+    ) -> Result<Vec<Vec<Park>>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT ticket_id FROM events WHERE name = 'parked' AND at >= ?1
+                 AND (?2 IS NULL OR ticket_id IN (SELECT id FROM tickets WHERE repo = ?2))",
+        )?;
         let tickets: Vec<i64> = statement
-            .query_map(params![since.0], |row| row.get(0))?
+            .query_map(params![since.0, repo], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
         let mut all = Vec::with_capacity(tickets.len());
         for ticket in tickets {

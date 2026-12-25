@@ -713,7 +713,7 @@ fn a_pass_lock_refusal_keeps_another_pass_in_flight_merge_fence() {
         lease,
     };
     // Another pass's merge call is under way: a hold is refused.
-    assert_eq!(store.begin_merge(held).unwrap(), None);
+    assert_eq!(store.begin_merge(held, 0).unwrap(), None);
     let refused = || {
         matches!(
             store.set_merge_hold(id, true, "flywheel", Some("wait")),

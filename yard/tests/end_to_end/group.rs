@@ -148,3 +148,37 @@ fn a_ticket_publishes_once_the_check_passed_and_every_review_approved() {
         assert_eq!(jobs_of(&world, kind)[0].head, Some(pushed[0].clone()));
     }
 }
+
+/// The review jobs started after the ticket, reviewed and held at its merge,
+/// was placed at `node`; it merges only after they end.
+fn reviews_after_a_placement_at(node: &str) -> Vec<JobKind> {
+    let world = grouped_world();
+    let ticket = placed_reviews::ready_to_merge(&world, &world.conductor("lane-a"));
+    let started = world.job_kinds().len();
+    place_at(&world, ticket, node, "Read the count again.");
+
+    assert_eq!(drive(&world, ticket), Outcome::Done);
+
+    let record = world.record(ticket);
+    let after = &record[at(&record, "ticket.placed")..];
+    let last = after.iter().rposition(|name| name == "review.done");
+    assert!(last.unwrap() < at(after, "merge.done"), "{after:?}");
+    let jobs = world.jobs.started()[started..].to_vec();
+    for job in &jobs {
+        assert!(job.brief.contains("Read the count again."), "{}", job.brief);
+    }
+    jobs.iter().map(|job| job.kind).collect()
+}
+
+/// t-1773: a placement at the group runs all its reviews again; one at a
+/// member, that review and those after it.
+#[test]
+fn a_placement_at_the_group_or_a_member_runs_its_reviews_again() {
+    let both = [JobKind::Review, JobKind::Behaviour];
+    assert_eq!(reviews_after_a_placement_at("verdicts"), both);
+    assert_eq!(reviews_after_a_placement_at("code_review"), both);
+    assert_eq!(
+        reviews_after_a_placement_at("behaviour_review"),
+        [JobKind::Behaviour]
+    );
+}

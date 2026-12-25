@@ -24,7 +24,6 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
         "role-surveyor",
         "home-tickets",
         "home-system",
-        "home-reports",
     ] {
         assert!(has(&rt, key), "{key}");
     }
@@ -45,7 +44,6 @@ fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
         "side-search",
         "home-tickets",
         "home-system",
-        "home-reports",
         "side-settings",
     ] {
         assert!(has(&rt, key), "{key}");
@@ -653,8 +651,8 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
             "no Tickets at {size:?}: {t:?}"
         );
         assert!(
-            t.iter().any(|s| s == "Reports"),
-            "no Reports at {size:?}: {t:?}"
+            !t.iter().any(|s| s == "Reports"),
+            "a Reports row at {size:?}: {t:?}"
         );
         assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
     }

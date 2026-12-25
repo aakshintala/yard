@@ -877,11 +877,14 @@ impl Conductor<'_> {
                     .to_string(),
             ),
             None if facts.second_review_runs()
-                && !facts
-                    .reviewed_nodes
-                    .iter()
-                    .any(|node| node == SECOND_REVIEW) =>
+                && !self.shape(ticket).pipeline.has_read(SECOND_REVIEW, facts) =>
             {
+                brief.push_str(&self.placed_review(
+                    ticket,
+                    facts,
+                    SECOND_REVIEW,
+                    JobKind::Review,
+                )?);
                 return self.second_review_step(at, brief, asked);
             }
             None => return Err(Halt::Error(ConductorError::Missing("a review to run"))),
@@ -890,10 +893,15 @@ impl Conductor<'_> {
             ReviewKind::Behaviour => JobKind::Behaviour,
             _ => JobKind::Review,
         };
+        if kind != ReviewKind::Merge {
+            brief.push_str(&self.placed_review(ticket, facts, &review_node, job_kind)?);
+        }
         // A review left behind by a pass that died is the review of
         // the commit it started on: on another head it is discarded,
         // so a head adopted since is never merged on an old review.
-        let (job, result) = match &facts.resolution[..] {
+        // Only an order that carries every placement may start a job: one
+        // made since `facts` was read sends the step back to the record.
+        let ran = match &facts.resolution[..] {
             resolutions if !resolutions.is_empty() && kind == ReviewKind::Merge => {
                 // Every merge of main still unread goes in: a second
                 // merge never hides the resolution of the first.
@@ -948,9 +956,15 @@ impl Conductor<'_> {
                     failed_first: Vec::new(),
                     compare_base: false,
                 };
-                self.job(step, run, &spec, Some(&commit))?
+                self.job_read(step, run, &spec, Some(&commit), Some(facts.placements))?
             }
-            _ => self.step_job(at, job_kind, worktree, brief, Vec::new(), Some(&commit))?,
+            _ => {
+                let spec = self.step_spec(at, job_kind, worktree, brief, Vec::new())?;
+                self.job_read(step, run, &spec, Some(&commit), Some(facts.placements))?
+            }
+        };
+        let Some((job, result)) = ran else {
+            return Ok(());
         };
         let JobOutput::Review {
             findings,
@@ -993,6 +1007,33 @@ impl Conductor<'_> {
             .record_review_marked(held, kind, &commit, job, &findings, marks, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
+    }
+
+    /// What the order of the review of `node` says of the placements it is
+    /// owed to: empty when there is none. A job of `kind` that a dead pass
+    /// began before the newest of them read the head without its decision, so
+    /// it is discarded and the review starts afresh (t-1773).
+    fn placed_review(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        node: &str,
+        kind: JobKind,
+    ) -> Result<String, Halt> {
+        let pipeline = self.shape(ticket).pipeline;
+        let owing: Vec<_> = pipeline.owing(node, facts).collect();
+        if owing.is_empty() {
+            return Ok(String::new());
+        }
+        let after = owing.iter().filter_map(|placed| placed.after).max();
+        while let Some(job) = self.store.unfinished_job(ticket.id, kind)?
+            && Some(job.id) <= after
+        {
+            self.jobs.stop(&job.key)?;
+            let log = "discarded: it started before the ticket was placed at its review";
+            self.finish_stopped(job.id, &job.key, log)?;
+        }
+        Ok(placed_review_section(self.store, ticket.id, &owing)?)
     }
 
     /// Main of `ticket`'s repo when the ticket carries the `fixes_main`
@@ -1135,10 +1176,12 @@ impl Conductor<'_> {
             .step_spec(third, JobKind::Review, worktree, brief, Vec::new())
             .and_then(|mut spec| {
                 spec.family_preference = prefers.then(|| Box::new(firsts.clone()));
-                self.job(at.step, at.run, &spec, Some(&commit))
+                let read = Some(facts.placements);
+                self.job_read(at.step, at.run, &spec, Some(&commit), read)
             });
         let (job, result) = match ran {
-            Ok(done) => done,
+            Ok(Some(done)) => done,
+            Ok(None) => return Ok(()),
             Err(Halt::Wait(step, Wait::NoModel(_))) if !prefers => return Err(none_left(step)),
             Err(Halt::Wait(step, Wait::Quota(_, out)))
                 if !prefers
@@ -1307,8 +1350,13 @@ impl Conductor<'_> {
         // Under each finding a verify kept open, that verify's file,
         // line and `why`, as it wrote them (t-292).
         let quotes = self.verify_quotes(ticket.id, &sent)?;
-        let findings = fix_quotes::with_quotes(findings, &quotes);
-        let (job, result) = self.step_job(at, JobKind::Fix, worktree, brief, findings, None)?;
+        // One an earlier fix was sent and a later verify left open is
+        // marked, and the brief asks what that fix assumed (t-1816).
+        let survived = self.survived_fix(ticket.id, &sent)?;
+        let findings = fix_quotes::with_quotes(findings, &quotes, &survived);
+        let mut spec = self.step_spec(at, JobKind::Fix, worktree, brief, findings)?;
+        spec.lane.fix_again = !survived.is_empty();
+        let (job, result) = self.job(at.step, at.run, &spec, None)?;
         // The head is where the worktree is, not what the record says:
         // a crash after the commit leaves nothing to commit on the
         // resumed pass, and the record still holds the old head. A

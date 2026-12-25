@@ -742,6 +742,8 @@ impl Config {
                     serde::de::Error::custom(format!("[repos.{name:?}.release_hold] {error}"))
                 })?;
             }
+            repo.check_alert_workflows(name)
+                .map_err(serde::de::Error::custom)?;
             repo.pull_requests.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
             })?;

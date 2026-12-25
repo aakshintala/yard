@@ -305,10 +305,12 @@ fn private_dir(name: &str) -> PathBuf {
 }
 
 /// `text`, the example config and what a test adds, less the example's
-/// `[roles]` and its table of switchyard where the test adds its own.
+/// `[roles]` and its table of flywheel or switchyard where the test adds its
+/// own.
 fn own_roles(mut text: String) -> String {
     for part in [
         "\n[roles]\nstandup_chair = \"surveyor\"\n",
+        "\n[roles.flywheel]\nactivations = false\nratifier = \"surveyor\"\n",
         "\n[roles.switchyard]\nactivations = false\nratifier = \"surveyor\"\n\
          may = [\"workflows\"]\n",
     ] {
@@ -566,6 +568,9 @@ use job_cap::job_world;
 #[path = "service/release_hold.rs"]
 mod release_hold;
 use release_hold::{to_flywheel, waits_with};
+
+#[path = "service/workflow_alerts.rs"]
+mod workflow_alerts;
 
 #[path = "service/run_mark.rs"]
 mod run_mark;

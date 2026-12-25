@@ -128,7 +128,7 @@ impl Store {
             second_review_late_card(ask),
         )?;
         if let Some(post) = &post {
-            self.immediate_review_alert(post)?;
+            self.immediate_alert(post)?;
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -159,7 +159,7 @@ impl Store {
             second_review_card(ask),
         )?;
         if let Some(post) = &post {
-            self.immediate_review_alert(post)?;
+            self.immediate_alert(post)?;
         }
         if let Some(tx) = tx {
             tx.commit()?;

@@ -1,4 +1,4 @@
-//! System's tabs: Overview, Work, Machines and Fuel (console-api.md, "System"). Which of them is
+//! System's tabs: Overview, Work, Machines, Fuel and Reports (console-api.md, "System"). Which of them is
 //! open and whether Work's "Rounds and waits" fold and Machines' "Check times by repo" fold are,
 //! all kept while the app runs, what each
 //! tab counts and holds, and the page under the head. The row and the layout are `tabbed.rs`'s.
@@ -8,7 +8,7 @@ use rune_kit::Kit;
 
 use super::system::{self, System};
 use super::tabbed::{self, Measure, Page, Pill};
-use super::{Device, Screen, State, system_page, system_work};
+use super::{Device, Screen, State, reports, system_page, system_work};
 use crate::client::system as client;
 
 /// The scrolling area's key, the same for every tab.
@@ -21,10 +21,17 @@ pub(super) enum Tab {
     Work,
     Machines,
     Fuel,
+    Reports,
 }
 
 impl Tab {
-    pub(super) const ALL: [Tab; 4] = [Tab::Overview, Tab::Work, Tab::Machines, Tab::Fuel];
+    pub(super) const ALL: [Tab; 5] = [
+        Tab::Overview,
+        Tab::Work,
+        Tab::Machines,
+        Tab::Fuel,
+        Tab::Reports,
+    ];
 
     fn name(self) -> &'static str {
         match self {
@@ -32,6 +39,7 @@ impl Tab {
             Tab::Work => "Work",
             Tab::Machines => "Machines",
             Tab::Fuel => "Fuel",
+            Tab::Reports => "Reports",
         }
     }
 
@@ -41,6 +49,7 @@ impl Tab {
             Tab::Work => "system-tab-work",
             Tab::Machines => "system-tab-machines",
             Tab::Fuel => "system-tab-fuel",
+            Tab::Reports => "system-tab-reports",
         }
     }
 
@@ -48,7 +57,7 @@ impl Tab {
     /// left off.
     fn count(self, sys: &client::System) -> Option<usize> {
         let n = match self {
-            Tab::Overview => 0,
+            Tab::Overview | Tab::Reports => 0,
             Tab::Work => system_work::work_count(sys),
             Tab::Machines => sys.hosts.len(),
             Tab::Fuel => sys.quota.len(),
@@ -103,6 +112,7 @@ fn select(st: &mut State, tab: Tab, tx: &mut Tx) {
     let y = s.room.start();
     tx.scroll_to_instant(MAIN, 0.0, y);
     keep(st, |kept| kept.tab = tab);
+    reports::start(st);
     system::read_rounds(st);
 }
 
@@ -157,6 +167,12 @@ pub(super) fn page(s: &System, sys: &client::System, device: &Device, k: &Kit) -
         label: "System",
         width: system::MOST_WIDE,
         side: 16.0,
+        // The week and the standing rows bring their own side padding.
+        panel_side: if s.kept.tab == Tab::Reports {
+            0.0
+        } else {
+            16.0
+        },
         select: select_at,
         measure: measured,
     };

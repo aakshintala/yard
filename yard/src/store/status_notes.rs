@@ -8,7 +8,9 @@
 //!
 //! Edit it for: what a facts pack holds, what counts as activity, the
 //! schedule. The template the role writes to is `briefs/status.md`. The
-//! pack's Cost section is `status_notes/cost.rs`.
+//! pack's Cost section is `status_notes/cost.rs`; its merges and role's
+//! actions are `status_notes/done.rs`; its running tickets and repeats are
+//! `status_notes/failures.rs`; its byte limit is `status_notes/trim.rs`.
 
 use rusqlite::{OptionalExtension, params};
 
@@ -22,6 +24,12 @@ use crate::brief::{cut, when};
 use crate::types::{TicketId, Timestamp};
 
 mod cost;
+mod done;
+mod failures;
+mod trim;
+
+use done::Since;
+use trim::{Kind, Line, Section, Why, fit};
 
 const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
@@ -29,7 +37,7 @@ const DAY_MS: i64 = 24 * HOUR_MS;
 const WEEK_MS: i64 = 7 * DAY_MS;
 /// Bytes of a question's or alert's body in the pack.
 const BODY_MAX: usize = 800;
-/// A first note counts visible merges this far back.
+/// A first note counts merges and the role's actions this far back.
 const FIRST_LOOKBACK_MS: i64 = WEEK_MS;
 /// Bytes of a park's cause, a hold's reason or a headline in the pack.
 const LINE_MAX: usize = 200;
@@ -94,11 +102,10 @@ fn status_line(text: &str) -> String {
 }
 
 /// SQL: event `e` of a ticket `t` changes the facts pack (D-1181-1, 2): a
-/// park, a failure, a merge hold set or lifted, or the merge of a
-/// `visible` ticket. Other merges do not count.
+/// park, a failure, a merge hold set or lifted, or a merge.
 const PACK_EVENT: &str = "(e.name IN ('parked', 'spend.stopped', 'ci.tests_failed', '{HOLD}')
      OR e.name LIKE '%.failed'
-     OR (e.name = 'merge.done' AND t.visible = 1))";
+     OR e.name = 'merge.done')";
 
 impl Store {
     /// The note with `id`.
@@ -341,16 +348,21 @@ impl Store {
     }
 
     /// The facts pack of `note`: everything its role needs to write the
-    /// note, so the activation reads nothing else (D-1181-1). Each list
-    /// shows at most 10 entries and counts the rest; an empty one says
-    /// "None.".
+    /// note, so the activation reads nothing else (D-1181-1). An empty list
+    /// says "None."; a pack past [`crate::status_note::PACK_MAX_BYTES`]
+    /// leaves lines out and counts them.
     pub fn status_facts(&self, note: &StatusNote) -> Result<String, StoreError> {
         let repo = note.repo.as_str();
         let now = self.now();
         let last = self.last_good_status_note(repo, Some(note.id))?;
         let since = last.map(|(at, _)| at);
-        let mut out = format!("Repo {repo}, as of {}.\n\n", when(now));
-        out.push_str(&match since {
+        let counted = Since {
+            marks: last.map(|(_, marks)| marks).unwrap_or_default(),
+            at: since.unwrap_or(Timestamp(now.0 - FIRST_LOOKBACK_MS)),
+            settled: last.is_some(),
+        };
+        let mut head = format!("Repo {repo}, as of {}.\n\n", when(now));
+        head.push_str(&match since {
             Some(at) => format!("The last settled note was started {}.\n\n", when(at)),
             None => "This is the repo's first note.\n\n".to_string(),
         });
@@ -370,7 +382,7 @@ impl Store {
                 park.reason,
                 when(park.since),
                 park_headline(&park.reason),
-                cut(park.cause.trim(), LINE_MAX)
+                one_line(&park.cause, LINE_MAX)
             ));
         }
         for (post, ticket) in self.owed_to_owner()? {
@@ -390,7 +402,15 @@ impl Store {
                 ));
             }
         }
-        section(&mut out, "Owed to the owner (cards and parks)", owed);
+        let owed = owed
+            .into_iter()
+            .map(|text| Line::new(Kind::Owed, text))
+            .collect();
+        let mut sections = vec![Section::new(
+            "Owed to the owner (cards and parks)",
+            Why::None,
+            owed,
+        )];
 
         let mut holds = Vec::new();
         for (ticket, hold) in self.merge_holds()? {
@@ -400,11 +420,11 @@ impl Store {
                     self.ticket_title(ticket)?,
                     hold.by,
                     when(hold.since),
-                    cut(hold.why.trim(), LINE_MAX)
+                    one_line(&hold.why, LINE_MAX)
                 ));
             }
         }
-        section(&mut out, "Merge holds", holds);
+        sections.push(Section::plain("Merge holds", holds));
 
         let mut parked = Vec::new();
         for park in parks.iter().filter(|park| park.taker != OWNER) {
@@ -414,10 +434,11 @@ impl Store {
             let cause = if cause.trim_end_matches('.') == headline.trim_end_matches('.') {
                 String::new()
             } else {
-                format!(" {}", cut(cause, LINE_MAX))
+                format!(" {}", one_line(cause, LINE_MAX))
             };
+            let marks = self.park_marks(park.ticket, &park.reason, false, &note.role)?;
             parked.push(format!(
-                "- {} {}: `{}`, taken by {}, since {}. {headline}.{cause}",
+                "- {} {}: `{}`, taken by {}, since {}. {headline}.{cause}{marks}",
                 park.ticket,
                 self.ticket_title(park.ticket)?,
                 park.reason,
@@ -425,25 +446,83 @@ impl Store {
                 when(park.since),
             ));
         }
-        section(&mut out, "Parked (taken by a role)", parked);
-
-        section(&mut out, "Open milestone gates", self.open_gates(repo)?);
-        section(
-            &mut out,
-            "Stopped or failed the same way twice or more (7 days)",
-            self.repeats(repo, Timestamp(now.0 - WEEK_MS))?,
-        );
-        out.push_str(&format!(
-            "### Cost\n\n{}\n\n",
-            self.cost_section(repo, note.at, since)?
+        sections.push(Section::plain("Parked (taken by a role)", parked));
+        sections.push(Section::plain(
+            "Open milestone gates",
+            self.open_gates(repo)?,
         ));
-        section(
-            &mut out,
-            "Merged and visible since the last note (not yet seen by the owner)",
-            self.merged_visible(repo, last.map(|(_, through)| through.event), now)?,
-        );
-        section(&mut out, "Milestones", self.milestone_counts(repo)?);
-        Ok(out)
+        sections.push(self.repeats_section(repo, &note.role, Timestamp(now.0 - WEEK_MS))?);
+        let cost = self.cost_section(repo, note.at, since)?;
+        sections.push(Section::plain(
+            "Cost",
+            cost.lines().map(str::to_string).collect(),
+        ));
+        sections.push(self.merged_section(repo, counted)?);
+        sections.push(self.running_section(repo)?);
+        sections.push(self.role_section(repo, &note.role, counted)?);
+        sections.push(Section::plain("Milestones", self.milestone_counts(repo)?));
+        // The part the pack is held in adds a heading and a blank line.
+        let around = crate::brief::heading("The facts pack").len() + 2;
+        Ok(fit(
+            &head,
+            sections,
+            crate::status_note::PACK_MAX_BYTES - around,
+        ))
+    }
+
+    /// What the note of `role` must know of a role's park of `ticket` with
+    /// `reason`: that the owner stopped it, and the first line of an owner's
+    /// decision recorded after it began. The park is the newest, or with
+    /// `of_reason` the newest with that reason. A record for its recorder
+    /// alone keeps its words from another role (D-1452-1).
+    fn park_marks(
+        &self,
+        ticket: TicketId,
+        reason: &str,
+        of_reason: bool,
+        role: &str,
+    ) -> Result<String, StoreError> {
+        let parked: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT seq, json_extract(payload, '$.stopped_by') FROM events
+                 WHERE ticket_id = ?1 AND name IN ('parked', 'spend.stopped')
+                   AND (?2 IS NULL OR json_extract(payload, '$.reason') = ?2)
+                 ORDER BY seq DESC LIMIT 1",
+                params![ticket.0, of_reason.then_some(reason)],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((seq, stopped_by)) = parked else {
+            return Ok(String::new());
+        };
+        let mut marks = String::new();
+        if reason == "stopped" && matches!(stopped_by.as_deref(), Some(OWNER | "admin")) {
+            marks.push_str(" [stopped by the owner]");
+        }
+        let decided: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT n FROM decisions
+                 WHERE ticket_id = ?1 AND kind IN ('owner', 'owner_session')
+                   AND retracted_at IS NULL AND after_seq >= ?2
+                 ORDER BY id DESC LIMIT 1",
+                params![ticket.0, seq],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(n) = decided {
+            let decision = self.decision_named(&format!("D-{}-{n}", ticket.0))?;
+            let recorder = decision.recorded_by.as_deref().unwrap_or_default();
+            let said = if self.recorder_only(&decision)? && recorder != role {
+                format!("{}, for {recorder} only", decision.name())
+            } else {
+                let first = decision.text.trim().lines().next().unwrap_or_default();
+                one_line(first, LINE_MAX)
+            };
+            marks.push_str(&format!(" [owner's decision since: {said}]"));
+        }
+        Ok(marks)
     }
 
     /// What waits on the owner in an open thread (console-api.md, Needs
@@ -498,62 +577,6 @@ impl Store {
         Ok(rows)
     }
 
-    /// Each open ticket of `repo` that since `since` parked with one reason,
-    /// or wrote one `*.failed` event, two or more times.
-    fn repeats(&self, repo: &str, since: Timestamp) -> Result<Vec<String>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT e.ticket_id, t.title,
-                    CASE WHEN e.name = 'parked'
-                         THEN 'parked `' || COALESCE(json_extract(e.payload, '$.reason'), '') || '`'
-                         ELSE e.name END AS way,
-                    COUNT(*) AS n
-             FROM events e JOIN tickets t ON t.id = e.ticket_id
-             WHERE t.repo = ?1 AND t.state = 'open' AND e.at >= ?2
-               AND (e.name IN ('parked', 'ci.tests_failed', 'spend.stopped') OR e.name LIKE '%.failed')
-             GROUP BY e.ticket_id, way HAVING COUNT(*) >= ?3
-             ORDER BY n DESC, e.ticket_id",
-        )?;
-        let rows = statement
-            .query_map(params![repo, since.0, REPEATS], |row| {
-                let (id, title, way, n): (i64, String, String, i64) =
-                    (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?);
-                Ok(format!("- {} {title}: {way} {n} times", TicketId(id)))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
-    }
-
-    /// Each `visible` ticket of `repo` merged since `since`, with its
-    /// summary. No deploy record exists for most repos, so a merge since
-    /// the last note stands for merged and not yet deployed (roles.md,
-    /// "The status note").
-    fn merged_visible(
-        &self,
-        repo: &str,
-        after_event: Option<i64>,
-        now: Timestamp,
-    ) -> Result<Vec<String>, StoreError> {
-        // After a settled note, its event mark bounds; before one, a week.
-        let floor = match after_event {
-            Some(_) => i64::MIN,
-            None => now.0 - FIRST_LOOKBACK_MS,
-        };
-        let mut statement = self.conn.prepare(
-            "SELECT t.id, COALESCE(t.summary, t.title) FROM tickets t
-             WHERE t.repo = ?1 AND t.visible = 1
-               AND EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                           AND e.name = 'merge.done' AND e.seq > ?2 AND e.at > ?3)
-             ORDER BY t.id",
-        )?;
-        let rows = statement
-            .query_map(params![repo, after_event.unwrap_or(0), floor], |row| {
-                let (id, summary): (i64, String) = (row.get(0)?, row.get(1)?);
-                Ok(format!("- {}: {summary}", TicketId(id)))
-            })?
-            .collect::<Result<_, _>>()?;
-        Ok(rows)
-    }
-
     /// One line of counts per milestone of `repo` with an open ticket, in
     /// rank order, then the open tickets with no milestone.
     fn milestone_counts(&self, repo: &str) -> Result<Vec<String>, StoreError> {
@@ -603,25 +626,15 @@ fn post_text(post: &Post) -> String {
         }
         _ => post.body.clone(),
     };
-    cut(
-        &text.split_whitespace().collect::<Vec<_>>().join(" "),
-        BODY_MAX,
-    )
+    one_line(&text, BODY_MAX)
 }
 
-/// Append `### title` and its lines, or "None.".
-fn section(out: &mut String, title: &str, lines: Vec<String>) {
-    out.push_str(&format!("### {title}\n\n"));
-    if lines.is_empty() {
-        out.push_str("None.\n\n");
-        return;
-    }
-    for line in lines {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    out.push('\n');
+/// `text` on one line, fitted to `max` bytes.
+fn one_line(text: &str, max: usize) -> String {
+    cut(&text.split_whitespace().collect::<Vec<_>>().join(" "), max)
 }
 
+#[cfg(test)]
+mod pack_tests;
 #[cfg(test)]
 mod tests;

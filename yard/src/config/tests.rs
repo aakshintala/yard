@@ -787,6 +787,44 @@ fn release_hold_loads_with_its_defaults_and_a_bad_form_names_its_key() {
     assert!(error.contains("unknown field `branch`"), "{error}");
 }
 
+/// order.md, "A failed listed workflow starts the repo's role":
+/// `alert_workflows` loads with `release_hold`'s defaults, and a bad entry,
+/// or a workflow that also holds merges, fails the load naming the key.
+#[test]
+fn alert_workflows_load_with_their_defaults_and_refuse_the_release_holds_workflow() {
+    let text = testing::full("yard.db");
+    let entry = |table: &str| format!("\n[[repos.\"example/widgets\".alert_workflows]]\n{table}");
+    let parse = |more: String| Config::parse(&format!("{text}{more}"), Path::new(""));
+
+    let config = parse(entry("workflow = \"nightly.yml\"\n")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].alert_workflows,
+        [AlertWorkflow {
+            workflow: "nightly.yml".to_string(),
+            events: vec!["schedule".to_string(), "workflow_dispatch".to_string()],
+            jobs: Vec::new(),
+        }]
+    );
+
+    let hold = "\n[repos.\"example/widgets\".release_hold]\nworkflow = \"release.yml\"\n";
+    let both = format!("{hold}{}", entry("workflow = \"release.yml\"\n"));
+    let error = parse(both).unwrap_err().to_string();
+    for key in ["alert_workflows", "release_hold", "release.yml"] {
+        assert!(error.contains(key), "{error}");
+    }
+
+    for more in [
+        entry("workflow = \"\"\n"),
+        entry("workflow = \"a:b.yml\"\n"),
+        entry("workflow = \"nightly.yml\"\nevents = []\n"),
+        entry("workflow = \"nightly.yml\"\njobs = [\"\"]\n"),
+        entry("workflow = \"nightly.yml\"\n").repeat(2),
+    ] {
+        let error = parse(more.clone()).unwrap_err().to_string();
+        assert!(error.contains("alert_workflows"), "{more}: {error}");
+    }
+}
+
 #[test]
 fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
     let text = testing::full("yard.db");
@@ -1258,6 +1296,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         import: Import::default(),
         export: Export::default(),
         release_hold: None,
+        alert_workflows: Vec::new(),
         report: None,
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
