@@ -593,7 +593,7 @@ impl Conductor<'_> {
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.code_host.for_ticket(ticket.id);
         match github.rerun_failed(&ticket.repo, &commit)? {
             Rerun::Requested { runs, tests } => {
                 let event = Event::RerunRequested {
@@ -1312,7 +1312,7 @@ impl Conductor<'_> {
             Some(ParkReason::CiFailed) => {
                 findings.clear();
                 let commit = need(&facts.pushed, "a pushed commit")?;
-                let github = self.github.for_ticket(ticket.id);
+                let github = self.code_host.for_ticket(ticket.id);
                 let logs = github.failed_logs(&ticket.repo, commit)?;
                 // Yardd's own round on that head, or a role's ruling.
                 match &facts.ci_fix {

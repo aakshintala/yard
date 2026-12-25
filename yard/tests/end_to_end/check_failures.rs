@@ -4,9 +4,9 @@ use super::*;
 fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parking() {
     let world = World::new().parking_ci();
     let ticket = ci_failed_after_main_moved(&world);
-    let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
+    let mut failed = FakeCodeHost::snapshot(&sha("c1"), CheckState::Failed);
     failed.checks[0].run = None;
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
 
     let report = world.run(ticket);
 
@@ -24,10 +24,10 @@ fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parki
     // With main in the branch, a failure on the merge parks. It is another
     // check than the one that failed before the merge: a repeat of that one
     // would go to the fix as a repeat (t-1104).
-    let mut failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    let mut failed = FakeCodeHost::snapshot(&sha("m1"), CheckState::Failed);
     failed.checks[0].run = None;
     failed.checks[0].name = "lint".to_string();
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -36,7 +36,7 @@ fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parki
         report.seen,
         "failed checks that are not GitHub Actions jobs and cannot be rerun: lint"
     );
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 #[test]
@@ -44,8 +44,8 @@ fn a_failure_after_a_rerun_merges_main_that_moved_meanwhile_instead_of_parking()
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Failed);
-    let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    let snapshot = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.code_host.set_pr(PrNumber(1), snapshot).unwrap();
     world.git.set_merge_main(MergeMain::Merged(sha("m1")));
 
     let report = world.run(ticket);
@@ -60,7 +60,7 @@ fn a_failure_after_a_rerun_merges_main_that_moved_meanwhile_instead_of_parking()
         ]
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
 }
 
 /// A conflict merging main in `src/widget.rs` against main commit `main<n>`.
@@ -98,14 +98,14 @@ fn a_conflict_merging_main_after_a_ci_failure_is_repaired_every_time() {
         assert_eq!(world.git.pushed().last(), Some(&head));
         // Each head fails a different check: the same one again after a
         // repaired merge is a repeat, which goes to the fix (t-1104).
-        let mut failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+        let mut failed = FakeCodeHost::snapshot(&head, CheckState::Failed);
         failed.checks[0].name = format!("ci-{n}");
-        world.github.set_pr(PrNumber(1), failed).unwrap();
+        world.code_host.set_pr(PrNumber(1), failed).unwrap();
     }
     assert_eq!(times(&world, ticket, "merge.repair_started"), 3);
     assert_eq!(times(&world, ticket, "parked"), 0);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 3);
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
     // The third repair is reported to a role: the news first, the title last
     // and whole (console-api.md, "First line").
     let reports: Vec<_> = world
@@ -159,7 +159,7 @@ fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets
     );
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
     assert!(jobs_of(&world, JobKind::Fix).is_empty());
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 #[test]
@@ -170,8 +170,8 @@ fn a_merge_of_main_a_pass_died_before_recording_is_recorded_before_green_ci_is_t
     // then turned green on the old head.
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     world.git.merge_main(&worktree).unwrap();
-    let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
 
     world.run(ticket);
 
@@ -201,8 +201,8 @@ fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_se
     // closed its finding; CI then fails on that merge while main has moved on.
     let (ticket, _) = conflicting_at_merge(&world, MergeMain::Merged(sha("m1")));
     assert_eq!(world.store.open_findings(ticket).unwrap(), Vec::new());
-    let failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
-    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let failed = FakeCodeHost::snapshot(&sha("m1"), CheckState::Failed);
+    world.code_host.set_pr(PrNumber(1), failed).unwrap();
     world.git.set_merge_main(MergeMain::Merged(sha("m2")));
     let output = local_failure(&[], &[]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -232,7 +232,7 @@ fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_fla
     // Three tickets each see the test fail, then pass on a rerun.
     for (n, commit) in [(1, "c1"), (2, "c2"), (3, "c3")] {
         let ticket = world.ticket(TicketKind::Task, &[]);
-        world.github.set_failed_tests(&sha(commit), &[flaky]);
+        world.code_host.set_failed_tests(&sha(commit), &[flaky]);
         rerun_then(&world, ticket, n, commit, CheckState::Passed);
         assert_eq!(world.run(ticket), done());
         let record = world.record(ticket);
@@ -272,13 +272,13 @@ fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
     world
-        .github
+        .code_host
         .set_failed_tests(&sha("c1"), &["widgets::holds_three"]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
     // The rerun passes, the review finds something, the fix pushes c2.
     world.run(ticket);
-    let green = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c2"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
 
     assert_eq!(world.run(ticket), done());
 
@@ -300,15 +300,15 @@ fn a_rerun_whose_event_was_lost_still_records_the_flake_sighting() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let flaky = "widgets::holds_three";
-    world.github.set_failed_tests(&sha("c1"), &[flaky]);
-    world.github.open_with(CheckState::Failed);
-    world.github.die_after_next_rerun();
+    world.code_host.set_failed_tests(&sha("c1"), &[flaky]);
+    world.code_host.open_with(CheckState::Failed);
+    world.code_host.die_after_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
     assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
 
-    let green = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
@@ -320,7 +320,7 @@ fn a_rerun_whose_event_was_lost_still_records_the_flake_sighting() {
         record[at..at + 3],
         ["wait_ci.rerun", "flake.seen", "wait_ci.done"]
     );
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.code_host.reruns(), [sha("c1")]);
 }
 
 /// Green checks never start CI work. A failed run on the commit that nobody
@@ -330,14 +330,14 @@ fn a_rerun_whose_event_was_lost_still_records_the_flake_sighting() {
 fn green_checks_beside_a_failed_run_nobody_reran_rerun_nothing() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.add_failed_run(&sha("c1"), 7, true);
+    world.code_host.add_failed_run(&sha("c1"), 7, true);
 
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
     assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
     assert!(record.contains(&"wait_ci.done".to_string()));
-    assert!(world.github.reruns().is_empty());
+    assert!(world.code_host.reruns().is_empty());
 }
 
 /// The pass died after GitHub accepted the rerun. Another run on the commit
@@ -349,13 +349,13 @@ fn a_lost_rerun_is_recorded_though_another_run_is_still_failing() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let flaky = "widgets::holds_three";
-    world.github.set_failed_tests(&sha("c1"), &[flaky]);
-    world.github.open_with(CheckState::Failed);
-    world.github.die_after_next_rerun();
+    world.code_host.set_failed_tests(&sha("c1"), &[flaky]);
+    world.code_host.open_with(CheckState::Failed);
+    world.code_host.die_after_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
-    world.github.add_failed_run(&sha("c1"), 9, false);
-    let green = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 2);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    world.code_host.add_failed_run(&sha("c1"), 9, false);
+    let green = FakeCodeHost::snapshot_at(&sha("c1"), CheckState::Passed, 2);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
 
     assert_eq!(world.run(ticket), done());
 
@@ -376,7 +376,7 @@ fn a_lost_rerun_is_recorded_though_another_run_is_still_failing() {
 fn a_merge_whose_event_was_lost_is_recorded_and_counts_in_the_spend_median() {
     let world = World::new();
     let ticket = world.published(false);
-    world.github.die_after_next_merge();
+    world.code_host.die_after_next_merge();
     assert!(world.conductor("lane-a").run(ticket).is_err());
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
     assert!(world.store.merged_spends(REPO).unwrap().is_empty());
@@ -387,7 +387,7 @@ fn a_merge_whose_event_was_lost_is_recorded_and_counts_in_the_spend_median() {
     let merges = record.iter().filter(|name| *name == "merge.done").count();
     assert_eq!(merges, 1);
     assert_eq!(world.store.merged_spends(REPO).unwrap().len(), 1);
-    let (_, note) = &world.github.comments()[0];
+    let (_, note) = &world.code_host.comments()[0];
     assert!(note.contains("merged as merge-c1"), "{note}");
 }
 
@@ -532,8 +532,8 @@ fn mains_known_failing_tests_come_from_its_red_ci_and_leave_when_it_passes_them(
         .store
         .set_fixes_main(fix, true, "surveyor", Some("main is red"))
         .unwrap();
-    world.github.set_main_red("m-red", &["ci"]);
-    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    world.code_host.set_main_red("m-red", &["ci"]);
+    world.code_host.add_failed_log(&sha("m-red"), "ci", log);
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.run(ticket);
     let brief = build_brief(&world, ticket);
@@ -544,8 +544,8 @@ fn mains_known_failing_tests_come_from_its_red_ci_and_leave_when_it_passes_them(
 
     // Red, with no fix marked.
     let world = World::new();
-    world.github.set_main_red("m-red", &["ci"]);
-    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    world.code_host.set_main_red("m-red", &["ci"]);
+    world.code_host.add_failed_log(&sha("m-red"), "ci", log);
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.run(ticket);
     let brief = build_brief(&world, ticket);
@@ -556,7 +556,7 @@ fn mains_known_failing_tests_come_from_its_red_ci_and_leave_when_it_passes_them(
 
     // Main's latest run passed it: green, the old log is not read.
     let world = World::new();
-    world.github.add_failed_log(&sha("m-red"), "ci", log);
+    world.code_host.add_failed_log(&sha("m-red"), "ci", log);
     let ticket = world.ticket(TicketKind::Task, &[]);
     assert_eq!(world.run(ticket), done());
     assert!(!build_brief(&world, ticket).contains("widgets::red"));
@@ -577,7 +577,7 @@ fn mains_known_failing_tests_come_from_its_red_ci_and_leave_when_it_passes_them(
 #[test]
 fn a_local_failure_the_base_shares_while_base_ci_is_red_parks_with_no_repair() {
     let world = World::new();
-    world.github.set_base(BaseCi::Red);
+    world.code_host.set_base(BaseCi::Red);
     let ticket = world.ticket(TicketKind::Task, &[]);
     let output = local_failure(&["widgets::tmpdir"], &["widgets::tmpdir"]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);

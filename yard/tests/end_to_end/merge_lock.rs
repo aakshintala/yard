@@ -45,7 +45,7 @@ fn trust_on_returns_only_after_a_post_under_way_has_returned() {
     gate.hold_after_check(None);
     // Posted on the decision made under the gate before trust-on.
     assert_eq!(
-        world.github.statuses()[0],
+        world.code_host.statuses()[0],
         (sha("c1"), ReviewStatus::Approved)
     );
     assert!(
@@ -90,7 +90,7 @@ fn trust_on_waits_for_a_post_under_way_no_longer_than_its_limit() {
     assert!(!world.store.review_trusted().unwrap());
     assert_eq!(world.store.review_epoch().unwrap(), 0);
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
 }
@@ -369,7 +369,7 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
                 passes: passes_dir("overlap-a"),
                 store: Store::open(&db, clock.clone()).unwrap(),
                 clock: clock.clone(),
-                github: FakeGitHub::new(),
+                code_host: FakeCodeHost::new(),
                 jobs: FakeJobRunner::new(),
                 git: FakeGit::new(),
                 pipelines: Default::default(),
@@ -381,7 +381,7 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
             world.jobs.on_start(JobKind::Check, move |_| {
                 run_clock_on(&clock, &db, 3);
             });
-            world.github.before_next_merge(move || {
+            world.code_host.before_next_merge(move || {
                 in_merge.send(()).unwrap();
                 released.recv().unwrap();
             });
@@ -432,7 +432,7 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
     second_world
         .git
         .set_merge_main(MergeMain::Merged(sha(&merged)));
-    second_world.github.queue_base_heads(&[&merged, &merged]);
+    second_world.code_host.queue_base_heads(&[&merged, &merged]);
     assert_eq!(
         drive_with(
             &second_world,
@@ -467,7 +467,7 @@ fn a_merge_call_is_aborted_when_the_keeper_loses_the_lock() {
     let repo = repo_of(&world, ticket);
     {
         let (db, repo) = (db.clone(), repo.clone());
-        world.github.lose_lock_in_next_merge(move || {
+        world.code_host.lose_lock_in_next_merge(move || {
             // The lock row goes, as a lost write or a rival's take would
             // leave it; the keeper's next tick finds it so, and the call
             // waits for that.
@@ -503,7 +503,7 @@ fn a_merge_step_whose_keeper_failed_does_not_call_merge() {
     let db = world.passes.join("yard.db");
     let ticket = world.ticket(TicketKind::Task, &[]);
     let repo = repo_of(&world, ticket);
-    world.github.lose_lock_in_next_merge(move || {
+    world.code_host.lose_lock_in_next_merge(move || {
         rusqlite::Connection::open(&db)
             .unwrap()
             .execute_batch(
@@ -638,7 +638,7 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
     // Main read as b1 before the check and b2 after it.
-    world.github.queue_base_heads(&["b1", "b2"]);
+    world.code_host.queue_base_heads(&["b1", "b2"]);
 
     let outcome = drive_with(&world, &merge_checked(&world), ticket);
 
@@ -647,7 +647,7 @@ fn a_base_that_moves_while_the_merge_check_runs_waits_instead_of_merging() {
     assert!(record.contains(&"merge.refused".to_string()), "{record:?}");
     assert!(!record.contains(&"merge.done".to_string()));
     // The base is re-read right before the merge call, after the status post.
-    assert!(!world.github.statuses().is_empty());
+    assert!(!world.code_host.statuses().is_empty());
 }
 
 /// The merge step writes the PR's title and body before it first reads the
@@ -661,7 +661,7 @@ fn the_merge_step_writes_the_pr_before_it_reads_the_base() {
     let outcome = drive_with(&world, &merge_checked(&world), ticket);
 
     assert_eq!(outcome, Outcome::Done);
-    let order = world.github.write_and_base_order();
+    let order = world.code_host.write_and_base_order();
     let first_base = order.iter().position(|call| *call == "base").unwrap();
     assert!(
         !order[first_base..].contains(&"write"),
@@ -693,7 +693,7 @@ fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
-    world.github.queue_base_heads(&["b1", "b1"]);
+    world.code_host.queue_base_heads(&["b1", "b1"]);
     // The first check job is the ticket's own; the second is the merge check.
     let checks = Cell::new(0);
     let started = |kind| {
@@ -737,7 +737,7 @@ fn a_hold_set_during_the_merge_call_is_refused() {
         refused.set(result.is_err());
     };
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &|| {},
@@ -747,7 +747,7 @@ fn a_hold_set_during_the_merge_call_is_refused() {
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
 
@@ -791,7 +791,7 @@ fn a_hold_is_refused_after_a_reclaim_inside_the_merge_call() {
         refused.set(result.is_err());
     };
     let github = Limited {
-        inner: &world.github,
+        inner: &world.code_host,
         on_open: Cell::new(false),
         on_read: Cell::new(false),
         after_read: &|| {},
@@ -801,7 +801,7 @@ fn a_hold_is_refused_after_a_reclaim_inside_the_merge_call() {
         runs_down: Cell::new(false),
     };
     let conductor = Conductor {
-        github: &github,
+        code_host: &github,
         ..world.conductor("lane-a")
     };
 
@@ -811,8 +811,8 @@ fn a_hold_is_refused_after_a_reclaim_inside_the_merge_call() {
         if fired.get() {
             break;
         }
-        let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-        world.github.set_pr(PrNumber(1), green).unwrap();
+        let green = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+        world.code_host.set_pr(PrNumber(1), green).unwrap();
     }
     assert!(fired.get(), "the merge call ran");
     assert!(refused.get(), "the hold was set during the merge call");
@@ -829,24 +829,24 @@ fn a_merge_hold_shows_over_a_pending_check_and_over_exhausted_refusals() {
     assert_eq!(drive(&world, ticket), merge_held());
 
     // A check turns pending after review: without the hold, a CI wait.
-    let pending = FakeGitHub::snapshot(&sha("c1"), CheckState::Pending);
-    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let pending = FakeCodeHost::snapshot(&sha("c1"), CheckState::Pending);
+    world.code_host.set_pr(PrNumber(1), pending).unwrap();
     assert_eq!(world.run(ticket).outcome, merge_held());
 
     // The PR read shows a head the record did not push, or no checks yet:
     // each is a wait at merge, and the hold shows over it.
-    let stale = FakeGitHub::snapshot(&sha("c0"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), stale).unwrap();
+    let stale = FakeCodeHost::snapshot(&sha("c0"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), stale).unwrap();
     assert_eq!(world.run(ticket).outcome, merge_held());
-    let mut none = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    let mut none = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
     none.checks.clear();
-    world.github.set_pr(PrNumber(1), none).unwrap();
+    world.code_host.set_pr(PrNumber(1), none).unwrap();
     assert_eq!(world.run(ticket).outcome, merge_held());
 
     // GitHub refused the merge as often as it will be asked: without the
     // hold, a park.
-    let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), green).unwrap();
+    let green = FakeCodeHost::snapshot(&sha("c1"), CheckState::Passed);
+    world.code_host.set_pr(PrNumber(1), green).unwrap();
     for count in 1..=5 {
         let event = Event::MergeRefused {
             commit: sha("c1"),
@@ -864,7 +864,7 @@ fn with_the_base_still_the_merge_check_runs_once() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
-    world.github.queue_base_heads(&["b1", "b1"]);
+    world.code_host.queue_base_heads(&["b1", "b1"]);
 
     assert_eq!(
         drive_with(&world, &merge_checked(&world), ticket),
@@ -883,7 +883,7 @@ fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
     world.git.set_parents("m1", &["head", "main1"]);
-    world.github.queue_base_heads(&["b1", "b2"]);
+    world.code_host.queue_base_heads(&["b1", "b2"]);
     world.git.track_changes();
     world.jobs.use_check_command(Some(&CHECK));
     let started = |kind| {
@@ -910,7 +910,7 @@ fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
     assert_eq!(merge_checks(&world).len(), 1);
 
     // The base held still this time; git's merge gives the same tree.
-    world.github.queue_base_heads(&["b2", "b2"]);
+    world.code_host.queue_base_heads(&["b2", "b2"]);
     world.git.set_merge_main(MergeMain::Merged(sha("m2")));
     world.git.set_parents("m2", &["head", "main1"]);
     world.git.set_tree("m2", "tree-m1");
@@ -928,7 +928,7 @@ fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_before_the_merge(&world, MergeMain::Merged(sha("m1")));
     world.git.set_parents("m1", &["head", "main1"]);
-    world.github.queue_base_heads(&["b1", "b2"]);
+    world.code_host.queue_base_heads(&["b1", "b2"]);
     world.git.track_changes();
     world.jobs.use_check_command(Some(&CHECK));
     let started = |kind| {
@@ -955,7 +955,7 @@ fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
     assert_eq!(merge_checks(&world).len(), 1);
 
     // The base held still this time; git's merge gives the same tree.
-    world.github.queue_base_heads(&["b2", "b2"]);
+    world.code_host.queue_base_heads(&["b2", "b2"]);
     world.git.set_merge_main(MergeMain::Merged(sha("m2")));
     world.git.set_parents("m2", &["head", "main2"]);
     world.git.set_tree("m2", "tree-m1");
@@ -1001,7 +1001,7 @@ fn a_merge_check_that_passes_on_the_merge_with_main_lets_the_pushed_head_merge()
     assert!(!record.contains(&"merge_check.failed".to_string()));
     assert_eq!(world.git.pushed(), [sha("c1")]);
     assert_eq!(
-        world.github.statuses(),
+        world.code_host.statuses(),
         [(sha("c1"), ReviewStatus::Approved)]
     );
 }

@@ -15,7 +15,7 @@ pub fn direct_name() -> String {
 /// The live adapters for a ticket in `repo`.
 pub struct LivePorts {
     pub git: LiveGit,
-    pub github: LiveGitHub,
+    pub code_host: LiveGitHub,
     pub jobs: LiveJobRunner,
 }
 
@@ -92,7 +92,11 @@ pub fn live_ports(
         // that host's (`LiveJobRunner::with_test_threads`).
         test_threads: crate::config::Host::test_threads_of(config, &config.service.host),
     });
-    Ok(LivePorts { git, github, jobs })
+    Ok(LivePorts {
+        git,
+        code_host: github,
+        jobs,
+    })
 }
 
 /// How `yardd` reaches GitHub: with both App keys, or, with no `[github]`,

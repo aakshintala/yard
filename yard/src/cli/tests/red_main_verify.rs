@@ -144,8 +144,8 @@ fn drive_form_verify(world: &World, new: Value) -> Output {
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
         let opened = events.iter().rev().find(|e| e.name == "open_pr.done");
         let pr = opened.map_or(1, |e| e.payload["pr"].as_i64().unwrap());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(pr), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(pr), green).unwrap();
     }
     panic!("the ticket did not stop in twenty passes");
 }
@@ -331,8 +331,8 @@ fn drive_settled_verify(name: &str, settles: usize, dies: bool) {
         let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
         let opened = events.iter().rev().find(|e| e.name == "open_pr.done");
         let pr = opened.map_or(1, |e| e.payload["pr"].as_i64().unwrap());
-        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
-        world.github.set_pr(PrNumber(pr), green).unwrap();
+        let green = FakeCodeHost::snapshot(&commit, CheckState::Passed);
+        world.code_host.set_pr(PrNumber(pr), green).unwrap();
     }
     panic!("the ticket did not stop in twenty passes");
 }

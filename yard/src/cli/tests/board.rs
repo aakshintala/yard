@@ -1436,7 +1436,7 @@ fn a_miss_marks_a_post_and_a_session_day_is_recorded_once() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };
@@ -2297,7 +2297,7 @@ fn read_topic_after_with_decisions_is_refused() {
     let env = Env {
         store: &world.store,
         config: &world.config,
-        github: &world.github,
+        code_host: &world.code_host,
         jobs: &world.jobs,
         git: &world.git,
     };

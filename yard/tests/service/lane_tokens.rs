@@ -64,8 +64,8 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
             main: yard::types::CommitSha("main1".to_string()),
             paths: vec!["src/widget.rs".to_string()],
         });
-        let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
-        let github = world.lanes.github.lock().unwrap();
+        let failed = FakeCodeHost::snapshot(&head, CheckState::Failed);
+        let github = world.lanes.code_host.lock().unwrap();
         github.set_pr(yard::types::PrNumber(1), failed).unwrap();
     }
     world.clock.advance(WAIT);

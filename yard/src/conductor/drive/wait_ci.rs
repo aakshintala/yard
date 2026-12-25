@@ -25,7 +25,7 @@ impl Conductor<'_> {
         // is recorded now and the pass after it takes the
         // passed-on-rerun path. A failed run nobody reran is not one.
         if facts.rerun.as_ref() != Some(&commit) {
-            let github = self.github.for_ticket(ticket.id);
+            let github = self.code_host.for_ticket(ticket.id);
             let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
             if !runs.is_empty() {
                 let event = Event::RerunRequested {

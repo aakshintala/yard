@@ -18,18 +18,18 @@ use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
 /// The login the fake's own issues carry.
 pub const OWN_LOGIN: &str = "yard-agents[bot]";
 
-/// Each run [`FakeGitHub`] cancelled or reran, oldest first.
+/// Each run [`FakeCodeHost`] cancelled or reran, oldest first.
 type RunActs = Vec<(&'static str, RunAttempt)>;
 
 /// GitHub held in memory. A PR opens with one check, `ci`, passing unless a
-/// test says otherwise with [`FakeGitHub::open_with`], unless the
+/// test says otherwise with [`FakeCodeHost::open_with`], unless the
 /// branch already has an open PR, which is returned instead; a test
-/// changes what later reads see with [`FakeGitHub::set_pr`]. Like the real
+/// changes what later reads see with [`FakeCodeHost::set_pr`]. Like the real
 /// ruleset, `merge` refuses a head with no approved review status, and one
-/// where a check named by [`FakeGitHub::require_check`] is not passing; a
+/// where a check named by [`FakeCodeHost::require_check`] is not passing; a
 /// check nobody requires may be red. Like the API, a moved head and an
 /// unmergeable PR are different errors.
-pub struct FakeGitHub {
+pub struct FakeCodeHost {
     opened: RefCell<Vec<OpenPr>>,
     bodies: RefCell<Vec<(PrNumber, String)>>,
     titles: RefCell<Vec<(PrNumber, String)>>,
@@ -97,7 +97,7 @@ pub struct FakeGitHub {
     /// When each issue last changed, by a count every change raises.
     updated: RefCell<Vec<(IssueNumber, u64)>>,
     changes: Cell<u64>,
-    /// When the changes made from now on happened, once [`FakeGitHub::set_time`]
+    /// When the changes made from now on happened, once [`FakeCodeHost::set_time`]
     /// says, and the `updated_at` of each change made since.
     time: RefCell<Option<String>>,
     times: RefCell<Vec<(u64, String)>>,
@@ -152,9 +152,9 @@ pub struct FakeGitHub {
     open_pulls: RefCell<Vec<(String, OpenPull)>>,
 }
 
-/// How [`FakeGitHub::fail_next_ready`] makes a `mark_ready` call fail.
+/// How [`FakeCodeHost::fail_next_ready`] makes a `mark_ready` call fail.
 /// A change to the fake's state made after a numbered read of main's history.
-type HistoryChange = Box<dyn FnOnce(&FakeGitHub) + Send>;
+type HistoryChange = Box<dyn FnOnce(&FakeCodeHost) + Send>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadyFailure {
@@ -171,9 +171,9 @@ fn failed(message: String) -> PortError {
     }
 }
 
-impl FakeGitHub {
-    pub fn new() -> FakeGitHub {
-        FakeGitHub {
+impl FakeCodeHost {
+    pub fn new() -> FakeCodeHost {
+        FakeCodeHost {
             opened: RefCell::new(Vec::new()),
             bodies: RefCell::new(Vec::new()),
             titles: RefCell::new(Vec::new()),
@@ -518,10 +518,10 @@ impl FakeGitHub {
     /// An open PR at `head` whose one check, `ci`, is in `state`, on the
     /// first attempt of Actions run 1.
     pub fn snapshot(head: &CommitSha, state: CheckState) -> PrSnapshot {
-        FakeGitHub::snapshot_at(head, state, 1)
+        FakeCodeHost::snapshot_at(head, state, 1)
     }
 
-    /// [`FakeGitHub::snapshot`] with `ci` on `attempt` of run 1.
+    /// [`FakeCodeHost::snapshot`] with `ci` on `attempt` of run 1.
     pub fn snapshot_at(head: &CommitSha, state: CheckState, attempt: u32) -> PrSnapshot {
         PrSnapshot {
             head: head.clone(),
@@ -713,7 +713,7 @@ impl FakeGitHub {
     /// Make the next `merge` time out with no answer, leaving the PR
     /// `state`: merged (GitHub took it), open (it never arrived) or closed
     /// (closed by hand meanwhile). The `failed_reads` PR reads after it
-    /// fail, as [`FakeGitHub::fail_next_reads`].
+    /// fail, as [`FakeCodeHost::fail_next_reads`].
     pub fn time_out_next_merge(&self, state: PrState, failed_reads: u32) {
         self.merge_times_out.set(Some((state, failed_reads)));
     }
@@ -758,12 +758,12 @@ impl FakeGitHub {
     }
 
     /// Make `rerun_failed_jobs` refuse `run` with `reason` whenever it
-    /// would send it, until [`FakeGitHub::accept_reruns`].
+    /// would send it, until [`FakeCodeHost::accept_reruns`].
     pub fn refuse_rerun_of(&self, run: i64, reason: &str) {
         self.refused_run.replace(Some((run, reason.to_string())));
     }
 
-    /// Stop refusing the run [`FakeGitHub::refuse_rerun_of`] named.
+    /// Stop refusing the run [`FakeCodeHost::refuse_rerun_of`] named.
     pub fn accept_reruns(&self) {
         self.refused_run.replace(None);
     }
@@ -810,7 +810,7 @@ impl FakeGitHub {
         self.before_merge.replace(Some(Box::new(act)));
     }
 
-    /// [`FakeGitHub::before_next_merge`] for a merge call that holds a lock:
+    /// [`FakeCodeHost::before_next_merge`] for a merge call that holds a lock:
     /// after `act` the call waits until the lock's keeper has given up on the
     /// lock, as a real request takes the time the keeper needs, then answers
     /// that the lock was lost.
@@ -881,12 +881,12 @@ impl FakeGitHub {
     }
 
     /// Make main red at `head`, with the checks named failed on it, each on
-    /// Actions run 9. [`FakeGitHub::set_base`] turns it green again.
+    /// Actions run 9. [`FakeCodeHost::set_base`] turns it green again.
     pub fn set_main_red(&self, head: &str, failed: &[&str]) {
         self.set_main_red_attempt(head, failed, 1);
     }
 
-    /// [`FakeGitHub::set_main_red`] on attempt `attempt` of run 9.
+    /// [`FakeCodeHost::set_main_red`] on attempt `attempt` of run 9.
     pub fn set_main_red_attempt(&self, head: &str, failed: &[&str], attempt: u32) {
         self.base.set(BaseCi::Red);
         let failed = failed.iter().map(|name| Check {
@@ -915,7 +915,7 @@ impl FakeGitHub {
     }
 }
 
-impl FakeGitHub {
+impl FakeCodeHost {
     /// Make `repo` allow auto-merge, or not.
     pub fn set_allows_auto_merge(&self, repo: &str, allows: bool) {
         let mut repos = self.auto_merge.borrow_mut();
@@ -926,7 +926,7 @@ impl FakeGitHub {
     }
 }
 
-impl FakeGitHub {
+impl FakeCodeHost {
     /// Main's commits, newest first, each with its CI. A commit not listed
     /// reads [`super::CommitCi::Missing`].
     pub fn set_history(&self, history: Vec<(CommitSha, super::CommitCi)>) {
@@ -943,7 +943,11 @@ impl FakeGitHub {
     /// (1 is the next) has answered: runs or artifacts that change between
     /// two reads of one pass, such as a rerun of main's run on the same
     /// commit.
-    pub fn after_history_read(&self, nth: u32, change: impl FnOnce(&FakeGitHub) + Send + 'static) {
+    pub fn after_history_read(
+        &self,
+        nth: u32,
+        change: impl FnOnce(&FakeCodeHost) + Send + 'static,
+    ) {
         *self.on_history_read.borrow_mut() = Some((nth, Box::new(change)));
     }
 
@@ -967,13 +971,13 @@ impl FakeGitHub {
     }
 }
 
-impl Default for FakeGitHub {
-    fn default() -> FakeGitHub {
-        FakeGitHub::new()
+impl Default for FakeCodeHost {
+    fn default() -> FakeCodeHost {
+        FakeCodeHost::new()
     }
 }
 
-impl GitHub for FakeGitHub {
+impl GitHub for FakeCodeHost {
     fn open_pr(&self, request: &OpenPr) -> Result<PrNumber, PortError> {
         if let Some(act) = self.before_open.take() {
             act();
@@ -992,7 +996,7 @@ impl GitHub for FakeGitHub {
             .map_err(|error| failed(error.to_string()))?;
         if open.is_none() {
             opened.push(request.clone());
-            prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
+            prs.push(FakeCodeHost::snapshot(&request.head, self.opens_with.get()));
             self.pr_created.borrow_mut().push(None);
         } else {
             self.bodies.borrow_mut().push((pr, request.body.clone()));
@@ -1121,7 +1125,7 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
-    /// The hook of [`FakeGitHub::before_next_merge`] runs first, as time
+    /// The hook of [`FakeCodeHost::before_next_merge`] runs first, as time
     /// passes inside a real call, and the flag is read after it.
     fn merge_unless_lost(
         &self,
@@ -1377,7 +1381,7 @@ impl GitHub for FakeGitHub {
 
     /// Reruns each of `runs` at its attempt, as often as asked: its failed
     /// checks on PRs at `commit` go back to pending on its next attempt.
-    /// `commit` is listed in [`FakeGitHub::reruns`] once per call.
+    /// `commit` is listed in [`FakeCodeHost::reruns`] once per call.
     fn rerun_failed_jobs(
         &self,
         _repo: &str,
@@ -1700,7 +1704,7 @@ impl GitHub for FakeGitHub {
             .unwrap_or_default())
     }
 
-    /// The failed checks [`FakeGitHub::set_main_red`] gave.
+    /// The failed checks [`FakeCodeHost::set_main_red`] gave.
     fn base_failed(&self, _repo: &str) -> Result<Vec<Check>, PortError> {
         Ok(self.base_failed.borrow().1.clone())
     }
@@ -1713,7 +1717,7 @@ impl GitHub for FakeGitHub {
             .any(|allowed| allowed == repo))
     }
 
-    /// The head [`FakeGitHub::set_main_red`] gave.
+    /// The head [`FakeCodeHost::set_main_red`] gave.
     fn base_head(&self, _repo: &str) -> Result<Option<CommitSha>, PortError> {
         self.order.borrow_mut().push("base");
         if let Some(head) = self.base_heads.borrow_mut().pop_front() {
@@ -2004,7 +2008,7 @@ mod tests {
     use super::*;
 
     /// A PR at `c1` with one check, `lint`, in `state`, opened and approved.
-    fn approved(github: &FakeGitHub, state: CheckState) -> (PrNumber, CommitSha) {
+    fn approved(github: &FakeCodeHost, state: CheckState) -> (PrNumber, CommitSha) {
         let head = CommitSha("c1".to_string());
         let pr = github
             .open_pr(&OpenPr {
@@ -2017,7 +2021,7 @@ mod tests {
                 body: String::new(),
             })
             .unwrap();
-        let mut snapshot = FakeGitHub::snapshot(&head, state);
+        let mut snapshot = FakeCodeHost::snapshot(&head, state);
         snapshot.checks[0].name = "lint".to_string();
         github.set_pr(pr, snapshot).unwrap();
         github
@@ -2028,7 +2032,7 @@ mod tests {
 
     #[test]
     fn find_pr_keeps_a_pr_from_the_tickets_fractional_second() {
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let (pr, _) = approved(&github, CheckState::Passed);
         github.set_pr_created(pr, Timestamp(1_000));
         assert_eq!(
@@ -2041,9 +2045,9 @@ mod tests {
 
     #[test]
     fn find_pr_filters_old_open_prs_before_selecting_open_else_latest() {
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let (old, head) = approved(&github, CheckState::Passed);
-        let mut closed = FakeGitHub::snapshot(&head, CheckState::Passed);
+        let mut closed = FakeCodeHost::snapshot(&head, CheckState::Passed);
         closed.state = PrState::Closed;
         github.set_pr(old, closed.clone()).unwrap();
         github.set_pr_created(old, Timestamp(0));
@@ -2051,7 +2055,7 @@ mod tests {
         github.set_pr_created(new, Timestamp(2_000));
         github.set_pr(new, closed).unwrap();
         github
-            .set_pr(old, FakeGitHub::snapshot(&head, CheckState::Passed))
+            .set_pr(old, FakeCodeHost::snapshot(&head, CheckState::Passed))
             .unwrap();
         assert_eq!(
             github.find_pr("example/widgets", "yard/t-1", None).unwrap(),
@@ -2067,7 +2071,7 @@ mod tests {
 
     #[test]
     fn a_red_check_nobody_requires_does_not_stop_a_merge() {
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let (pr, head) = approved(&github, CheckState::Failed);
         github
             .merge("example/widgets", pr, &head, &Squash::default())
@@ -2076,7 +2080,7 @@ mod tests {
 
     #[test]
     fn a_required_check_that_is_not_passing_or_not_there_stops_a_merge() {
-        let github = FakeGitHub::new();
+        let github = FakeCodeHost::new();
         let (pr, head) = approved(&github, CheckState::Failed);
         github.require_check("lint");
         let refused = github
@@ -2087,7 +2091,7 @@ mod tests {
             "{refused}"
         );
         github
-            .set_pr(pr, FakeGitHub::snapshot(&head, CheckState::Passed))
+            .set_pr(pr, FakeCodeHost::snapshot(&head, CheckState::Passed))
             .unwrap();
         let refused = github
             .merge("example/widgets", pr, &head, &Squash::default())

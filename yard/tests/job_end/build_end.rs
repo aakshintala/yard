@@ -43,7 +43,7 @@ fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
     assert_eq!(report.outcome, Outcome::Done, "{report:?}");
     assert_eq!(world.started(JobKind::Build), 1);
     assert_eq!(world.started(JobKind::Check), 1);
-    let body = world.github.body(PR).unwrap();
+    let body = world.code_host.body(PR).unwrap();
     assert!(
         body.contains("## What changed\n\n- A full widget refuses a fourth item."),
         "{body}"
@@ -134,7 +134,7 @@ fn the_description_holds_the_check_repairs_four_fields() {
 
     assert_eq!(report.outcome, Outcome::Done, "{report:?}");
     assert_eq!(world.started(JobKind::Build), 2);
-    let body = world.github.body(PR).unwrap();
+    let body = world.code_host.body(PR).unwrap();
     let order = [
         "## What changed\n\n- The repair's change.",
         "## How to check\n\n- `cargo test holds_three`: passes",
@@ -167,7 +167,7 @@ fn killed_after_done_goes_on(name: &str, last: &str) {
     assert_eq!(report.outcome, Outcome::Done, "{report:?}");
     assert_eq!(world.started(JobKind::Build), 1);
     assert_eq!(world.started(JobKind::Check), 1);
-    let body = world.github.body(PR).unwrap();
+    let body = world.code_host.body(PR).unwrap();
     assert!(body.contains("## What changed\n\n- A change."), "{body}");
 }
 
