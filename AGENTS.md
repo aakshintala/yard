@@ -33,6 +33,7 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Moving a repo's tickets onto yard: `yard/docs/design/move.md`.
 - Roles, charters, activations, journals and lessons: `yard/docs/design/roles.md`.
 - Sign-in, tokens, lane users or GitHub Apps: `yard/docs/design/identities.md`.
+- Setting up yard for a new person: the install script, the chief's own session, or the interview: `yard/docs/design/setup.md`.
 - `yard worker` and running jobs on a machine: `yard/docs/design/worker.md`.
 - Renting a machine, or what yard asks of a service that rents them (not built): `yard/docs/design/machines.md`.
 - Operator settings changed without a release (not built): `yard/docs/design/settings.md`.
