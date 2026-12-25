@@ -444,8 +444,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "wasi",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -455,9 +457,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
 dependencies = [
  "cfg-if",
+ "js-sys",
  "libc",
  "r-efi",
  "rand_core",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -2285,8 +2289,11 @@ dependencies = [
  "base64",
  "block2",
  "emojis",
+ "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "hpke",
  "image",
+ "js-sys",
  "objc2",
  "objc2-foundation",
  "pulldown-cmark",
@@ -2301,6 +2308,7 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+ "wasm-bindgen",
 ]
 
 [[package]]

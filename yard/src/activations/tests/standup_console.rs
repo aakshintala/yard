@@ -136,6 +136,8 @@ fn only_what_is_for_the_owner_is_unread_and_notifies_and_the_summary_leads() {
     assert_eq!(waiting["standup"]["folded"], 2);
     assert_eq!(waiting["standup"]["summary"], Value::Null);
     assert_eq!(waiting["standup"]["post"], Value::Null, "a fixed line");
+    assert_eq!(waiting["standup"]["post_sender"], Value::Null);
+    assert_eq!(waiting["standup"]["post_at"], Value::Null);
 
     // A post to owner before the summary, and a reply to the owner's post.
     let told = say(&h, OTHER, &["owner"], root.id, "The disk is full.").unwrap();
@@ -379,4 +381,26 @@ fn a_ledger_outcome_to_a_role_is_news_and_stays_visible() {
     assert!(thread(&h, put.id).to_string().contains("walnuts"));
     assert_eq!(entry(&h, put.id)["last_id"], put.id);
     assert_eq!(found(&h, "walnuts"), 1);
+}
+
+/// t-1863: a stand-up's text in a channel stays the summary's after a later
+/// reply for the owner.
+#[test]
+fn a_later_reply_leaves_the_entrys_text_on_the_summary() {
+    let mut h = chaired();
+    let (_, _, root) = opened(&mut h);
+    let summary = say(&h, CHIEF, &["owner"], root.id, "All is well.").unwrap();
+    assert_eq!(entry(&h, root.id)["standup"]["summary"]["id"], summary);
+    let asked = say(&h, "owner", &[], root.id, "Which disk?").unwrap();
+    say(&h, OTHER, &[], asked, "The box's.").unwrap();
+    let shown = entry(&h, root.id);
+    assert_eq!(shown["last"], "The box's.");
+    assert_eq!(shown["last_from"], OTHER);
+    assert_eq!(shown["standup"]["line"], "The box's.");
+    assert_eq!(shown["root_text"], "All is well.");
+    assert_eq!(shown["root_more"], false);
+    assert_eq!(shown["standup"]["post"], summary);
+    assert_eq!(shown["standup"]["post_sender"], CHIEF);
+    let written = h.store.post(summary).unwrap().at.0;
+    assert_eq!(shown["standup"]["post_at"], written);
 }
