@@ -369,6 +369,13 @@ mod tests {
     }
 
     #[test]
+    fn dark_selected_and_field_fill_is_distinguishable_from_base() {
+        let k = kit(true);
+        let ratio = contrast(&k, k.c.bg_deep, k.c.bg_base);
+        assert!(ratio >= 3.0, "bg_deep against bg_base: {ratio:.2}:1, expected at least 3:1");
+    }
+
+    #[test]
     fn wcag_steps_use_the_highest_reached_threshold() {
         for (ratio, step) in [
             (2.99, 0.0),
